@@ -163,18 +163,46 @@ nonisolated extension APIClient {
         return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
     }
 
+    /// Result of `POST /api/v1/todos/{id}/criteria/review`.
+    nonisolated struct CriterionReviewResponse: Decodable, Sendable {
+        var todo: TodoItem
+        var delivery: String?
+
+        enum CodingKeys: String, CodingKey { case todo, delivery }
+    }
+
+    /// Returns one acceptance criterion for rework (`POST /api/v1/todos/{id}/criteria/review`).
+    func returnCriterion(todoID: String, criterion: String, revision: String, reason: String,
+                         opID: UUID = UUID()) async throws -> CriterionReviewResponse {
+        struct Body: Encodable {
+            var criterion: String
+            var revision: String
+            var action: String
+            var reason: String
+        }
+        let body = Body(criterion: criterion, revision: revision, action: "return",
+                        reason: HubNaming.outbound(reason, canonical: personaNaming))
+        let data = try await request("POST", "/api/v1/todos/\(Self.todoPath(todoID))/criteria/review", body: body,
+                                     timeout: Self.todoRelayWait, opID: opID)
+        return try JSON.decoder.decode(CriterionReviewResponse.self, from: data)
+    }
+
     /// Tells a to-do's work something through its origin conversation (`POST …/conversations/{origin}/route`); with
-    /// `askedAt`, as the answer to the decision of that round. `opID` rides as `X-Persona-Op-Id`, so a send repeated
+    /// `askedAt`, as the answer to the decision of that round (or with `verification: true`, as verification rework
+    /// feedback that reopens the `user_check` round). `opID` rides as `X-Persona-Op-Id`, so a send repeated
     /// after an unknown outcome gets the first one's answer; the answer is the conversation's new `routed` item.
-    func route(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID) async throws -> FeedItem {
+    func route(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID,
+               verification: Bool = false) async throws -> FeedItem {
         struct Body: Encodable {
             var todoID: String
             var text: String
             var askedAt: String?
-            enum CodingKeys: String, CodingKey { case text, todoID = "todo_id", askedAt = "asked_at" }
+            var verification: Bool?
+            enum CodingKeys: String, CodingKey { case text, verification, todoID = "todo_id", askedAt = "asked_at" }
         }
         struct Answer: Decodable { var item: FeedItem }
-        let body = Body(todoID: todoID, text: HubNaming.outbound(text, canonical: personaNaming), askedAt: askedAt)
+        let body = Body(todoID: todoID, text: HubNaming.outbound(text, canonical: personaNaming),
+                        askedAt: askedAt, verification: verification ? true : nil)
         let data = try await request("POST", "/api/v1/assistant/conversations/\(Self.todoPath(conversation))/route", body: body,
                                      timeout: Self.todoRelayWait, opID: opID)
         return try JSON.decoder.decode(Answer.self, from: data).item

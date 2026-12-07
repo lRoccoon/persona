@@ -30,5 +30,11 @@
   "group_access_invalid": "The group access setting's {field} is missing or not valid",
   "group_access_tool_bad": "{tool} is not a read-only connector tool",
   "group_access_needs_owner": "Pair the bot first: group access is the owner's",
-  "group_access_conflict": "Group access was changed elsewhere. Reload and try again."
+  "group_access_conflict": "Group access was changed elsewhere. Reload and try again.",
+  "meeting_config_patch_scope": "Could not update this app automatically because the \"Modify app info\" permission (application:application:patch) is not enabled. Use the apply link to request meeting permissions and subscribe to the meeting events in the developer console.",
+  "meeting_config_under_review": "Meeting permissions were saved, but the app version requires administrator review before taking effect. Check the approval status or request permissions in the developer console.",
+  "meeting_config_bot_capability": "Turn on the app's bot capability in the developer console before enabling meeting permissions.",
+  "meeting_config_incompatible": "This app could not be updated for meetings automatically. Use the apply link, or pair Persona with a custom app created in the developer console.",
+  "meeting_config_unreachable": "Could not reach the open platform to update meeting permissions. Try again shortly, or use the apply link in the developer console.",
+  "meeting_config_skipped": "Automatic setup is unavailable for private deployments. Add the meeting permissions and events manually in your developer console."
 }

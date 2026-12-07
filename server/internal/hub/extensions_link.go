@@ -239,7 +239,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 // features are the hub's features with those of the extensions serving part of the API.
 func (h *Hub) features() []string {
 	out := append(slices.Clone(proto.Features), featureSnapshotPages, featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
-		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsAgentsOnly, featureMachineRename, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages")
+		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages")
 	out = append(out, h.agentSessionArchiveFeatures()...)
 	out = append(out, h.agentAutonameFeatures()...)
 	out = append(out, h.sessionsManagerFeatures()...)
@@ -1052,6 +1052,12 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 		out, err = h.hubMachinesPairLink(ctx, from, a.Extension, a.Request)
 	case extwire.HubMachinesStatus:
 		out, err = h.hubMachinesStatus(from, a.Request)
+	case extwire.HubDeviceRelayDevices:
+		out, err = h.hubDeviceRelayDevices(a.Request)
+	case extwire.HubDeviceRelayCall:
+		out, err = h.hubDeviceRelayCall(ctx, from, a.Extension, a.Request)
+	case extwire.HubDeviceRelayCancel:
+		out, err = h.hubDeviceRelayCancel(from, a.Extension, a.Request)
 	case extwire.HubViewLinkMint:
 		out, err = h.hubViewLinkMint(ctx, p.Params)
 	default:

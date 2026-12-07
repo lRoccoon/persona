@@ -464,4 +464,96 @@ describe("sharing uses the frozen HTTP contract", () => {
       await initI18n("zh-Hans");
     }
   });
+
+  it("supports single-owner self-claim for unattributed local CLI / Antigravity Desktop sessions", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    await initI18n("en");
+    const sess = { machine_id: "computer-synthetic", session_id: "desktop-agy-c0000000-0000-4000-8000-000000000099", manager: "assistant-synthetic" } as Session;
+    let claimed = false;
+
+    const mockFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/share-catalog")) {
+        if (!claimed) {
+          return response({
+            can_share: false,
+            reason: "ownership_unbound",
+            can_claim: true,
+            claim_kind: "single_owner",
+            can_include_future: false,
+            messages: [],
+          });
+        }
+        return response({
+          can_share: true,
+          reason: null,
+          can_include_future: true,
+          snapshot_id: "snap-self-claimed",
+          snapshot_version: "sv-self-1",
+          expires_at: now(),
+          complete: true,
+          total_messages: 1,
+          omitted_messages: 1,
+          omissions: ["unknown_provenance"],
+          messages: [{ message_id: "m1", role: "assistant", text: "Desktop verified summary.", selectable: true }],
+          next_cursor: null,
+        });
+      }
+      if (url.includes("/ownership-claim") && method === "GET") {
+        return response({
+          verification_id: "ver-self-1",
+          verification_version: "vv-self-1",
+          incarnation: "inc-self-1",
+          source_kind: "agy",
+          complete: true,
+          message_count: 1,
+          preview: [{ message_id: "p1", role: "assistant", text: "Desktop verified summary." }],
+          next_cursor: null,
+          expires_at: now(),
+        });
+      }
+      if (url.includes("/ownership-claim") && method === "POST") {
+        claimed = true;
+        return response({ owner_subject: "sub-sole", owner_revision: 1, incarnation: "inc-self-1", audit_id: "aud-self-1" });
+      }
+      return response({ shares: [] });
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
+    const findBtn = (labelText: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === labelText);
+
+    try {
+      await act(async () => root.render(createElement(SharingDialog, { session: sess, onClose: () => {} })));
+      await flush();
+
+      await act(async () => findBtn("New link")!.click());
+      await flush();
+
+      const claimPanel = document.querySelector<HTMLElement>('[data-sharing-claim-kind="single_owner"]');
+      expect(claimPanel).toBeTruthy();
+      expect(claimPanel!.textContent).toContain("Antigravity Desktop");
+
+      await act(async () => findBtn("Review & confirm ownership")!.click());
+      await flush();
+      expect(claimPanel!.textContent).toContain("Desktop verified summary.");
+
+      const checkbox = claimPanel!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      await act(async () => { checkbox.click(); });
+      await flush();
+      await act(async () => findBtn("Confirm ownership")!.click());
+      await flush();
+
+      expect(document.querySelector("[data-sharing-claim]")).toBeNull();
+      expect(document.querySelector("[data-sharing-selected]")?.textContent).toContain("1");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      await initI18n("zh-Hans");
+    }
+  });
 });

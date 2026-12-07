@@ -4,7 +4,7 @@ Report individual done_when entries as they change with `criteria`: `number` is 
 
 For a to-do handoff, copy handoff_receipt from the request and report the head you checked. Use done with the result and evidence, or blocked for a failed check. The report goes to the originating to-do’s supervisor.
 
-Use phase when the task changes state. For a wait, supply wait_state with its specific target and reason. External waits without a known GitHub observer require an explicit until recheck, for progress and blocked reports alike; alternatively use the approved blocked command-watch form. A later phase other than waiting clears the wait. Phase done reports your work for review. Use delivery_pr for the task's actual delivery PR. GitHub and running-build checks establish merge and deployment.
+Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved progress or blocked waits need an until recheck or an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.
 
 ```json
 {

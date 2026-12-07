@@ -126,7 +126,7 @@ func TestOrchestrationPolicyMCPToolConfirmationAndNotAutoApproved(t *testing.T) 
 			toolCall := func(args string) proto.ToolResult {
 				return s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "c1", Arguments: json.RawMessage(args)})
 			}
-			for _, action := range []string{`{"action":"list"}`, `{"action":"get","key":"assistant.orchestration_policy"}`} {
+			for _, action := range []string{`{"action":"list","query":"assistant.orchestration_policy"}`, `{"action":"get","key":"assistant.orchestration_policy"}`} {
 				r := toolCall(action)
 				if r.IsError || !strings.Contains(r.Content[0].Text, orchestrationGuided) {
 					t.Fatalf("%s: %+v", action, r)

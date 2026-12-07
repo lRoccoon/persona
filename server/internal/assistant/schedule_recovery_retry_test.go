@@ -691,6 +691,7 @@ func TestProviderRecoveryEligibleRejectsUnrecoverableAndUserErrors(t *testing.T)
 		{"401 unauthorized", proto.Session{}, "API Error: 401 authentication_error (Retry-After: 1800)"},
 		{"403 forbidden", proto.Session{}, "API Error: 403 forbidden (Retry-After: 1800)"},
 		{"user aborted", proto.Session{}, "Request was aborted by user (Retry-After: 1800)"},
+		{"safety refusal", proto.Session{TurnErrorKind: proto.TurnErrorTransient}, "API Error: 500 The model's safeguards flagged this request. (Retry-After: 1800)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := tc.sess

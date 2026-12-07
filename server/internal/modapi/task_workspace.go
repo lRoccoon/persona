@@ -113,14 +113,6 @@ type WorkspaceConfigPort interface {
 	EditDirectionNotes(context.Context, WorkspaceDirectionID, WorkspaceDirectionNotes) (WorkspaceDirectionNotes, error)
 	EndDirection(context.Context, WorkspaceDirectionID) (bool, error)
 
-	Repositories(context.Context) (WorkspaceRepositoryCatalog, error)
-	Repository(context.Context, WorkspaceRepositoryID) (WorkspaceRepository, error)
-	RepositoryProviders(context.Context) []WorkspaceRepositoryProvider
-	PreviewRepository(context.Context, WorkspaceRepositorySave) (WorkspaceRepository, error)
-	SaveRepository(context.Context, WorkspaceRepositoryID, WorkspaceRepositorySave) (WorkspaceRepository, error)
-	RemoveRepository(context.Context, WorkspaceRepositoryID) (string, error)
-	RestoreRepository(context.Context, WorkspaceRepositoryID, string) (WorkspaceRepository, error)
-
 	Profile(context.Context) (WorkspaceProfile, error)
 	EditProfile(context.Context, WorkspaceProfileEdit) (WorkspaceProfile, error)
 	AttentionPrefs(context.Context) (WorkspaceAttentionPrefs, error)
@@ -128,7 +120,6 @@ type WorkspaceConfigPort interface {
 
 	// Tool writes use the Manager's owner confirmation flow.
 	ProposeDirectionNotes(context.Context, ToolCall, string, WorkspaceDirectionID, string) (string, error)
-	ProposeRepository(context.Context, ToolCall, string, WorkspaceRepositorySave) (string, error)
 	ProposeProfile(context.Context, ToolCall, string, WorkspaceProfileEdit) (string, error)
 	ProposeAttentionPrefs(context.Context, ToolCall, string, int) (string, error)
 }
@@ -163,50 +154,6 @@ type WorkspaceDirection struct {
 	SessionID WorkspaceSessionID   `json:"session_id,omitempty"`
 }
 
-type WorkspaceRepositoryInput struct {
-	URL           string   `json:"url"`
-	Provider      string   `json:"provider"`
-	Name          string   `json:"name"`
-	Aliases       []string `json:"aliases"`
-	Purpose       string   `json:"purpose"`
-	CloneURL      *string  `json:"clone_url,omitempty"`
-	TaskWorkflow  string   `json:"task_workflow,omitempty"`
-	AgentCheckURL string   `json:"agent_check_url,omitempty"`
-}
-
-type WorkspaceRepositorySave struct {
-	WorkspaceRepositoryInput
-	SaveMode string `json:"save_mode,omitempty"`
-}
-
-type WorkspaceRepositoryVerification string
-
-const (
-	WorkspaceRepositoryVerified   WorkspaceRepositoryVerification = "verified"
-	WorkspaceRepositoryUnverified WorkspaceRepositoryVerification = "unverified"
-)
-
-type WorkspaceRepository struct {
-	repositorywire.Identity
-	ID                 WorkspaceRepositoryID           `json:"id,omitempty"`
-	Name               string                          `json:"name,omitempty"`
-	Aliases            []string                        `json:"aliases,omitempty"`
-	Purpose            string                          `json:"purpose,omitempty"`
-	CloneURL           string                          `json:"clone_url,omitempty"`
-	ProviderName       string                          `json:"provider_name,omitempty"`
-	TaskWorkflow       string                          `json:"task_workflow,omitempty"`
-	AgentCheckURL      string                          `json:"agent_check_url,omitempty"`
-	VerifiedAt         time.Time                       `json:"verified_at,omitzero"`
-	VerificationStatus WorkspaceRepositoryVerification `json:"verification_status"`
-}
-
-type WorkspaceRepositoryCatalog struct {
-	Manager         WorkspaceManagerID    `json:"manager"`
-	Repositories    []WorkspaceRepository `json:"repositories"`
-	CatalogRevision int64                 `json:"catalog_revision"`
-}
-
-type WorkspaceRepositoryProvider = repositorywire.ProviderInfo
 type WorkspaceRules = repositorywire.WorkspaceRules
 type WorkspacePreference string
 

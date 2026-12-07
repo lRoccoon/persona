@@ -307,24 +307,11 @@ func (h larkHost) Location(ctx context.Context) *time.Location { return h.s.loca
 func (h larkHost) ClipFallback(text string) string             { return clip(text, reportFallbackMax) }
 
 func (h larkHost) WorkbenchAgents(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent) {
-	c, busy := h.s.workbenchCount(ctx, now)
-	out := make([]assistantwire.WorkbenchAgent, len(busy))
-	for i, b := range busy {
-		out[i] = assistantwire.WorkbenchAgent{Machine: b.d.ID, MachineName: b.d.Name, Session: b.sess}
-	}
-	return assistantwire.WorkbenchCounts{Working: c.working, Unread: c.unread, Idle: c.idle, Pending: c.pending,
-		Online: c.online, Machines: c.machines}, out
+	return h.s.workbenchCount(ctx, now)
 }
-
-func (h larkHost) WorkbenchInbox() []assistantwire.WorkbenchItem {
-	open := h.s.workbenchInbox()
-	out := make([]assistantwire.WorkbenchItem, len(open))
-	for i, it := range open {
-		out[i] = workbenchItemOf(it)
-	}
-	return out
+func (h larkHost) WorkbenchInbox(ctx context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem {
+	return h.s.workbenchInbox(ctx, l, projectLimit)
 }
-
 func (h larkHost) WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool) {
 	it, ok := h.s.workbenchItem(id)
 	if !ok {
@@ -332,11 +319,9 @@ func (h larkHost) WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool) {
 	}
 	return workbenchItemOf(it), true
 }
-
 func (s *Service) workbenchInboxAction(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse {
 	return s.larkModule().WorkbenchInboxAction(ctx, a)
 }
-
 func (s *Service) draftCard(ctx context.Context, it InboxItem, text string, err error, list string) *botcard.Card {
 	return s.larkModule().WorkbenchDraftCard(ctx, workbenchItemOf(it), text, err, list)
 }

@@ -120,7 +120,7 @@ export function pickModel(key: string, model: string | undefined) {
 }
 
 export function usePickedModel(key: string): string | undefined {
-  return useSyncExternalStore(subscribe, () => models.get(key));
+  return useSyncExternalStore(subscribe, () => models.get(key), () => models.get(key));
 }
 
 /** The reasoning effort picked for key (the new-conversation page's, sent with its start); absent: the default's. */

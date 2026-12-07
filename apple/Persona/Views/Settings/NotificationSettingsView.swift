@@ -19,6 +19,9 @@ struct NotificationSettingsView: View {
     @State private var quietRequest = 0
     /// The hub's low-distraction switch (#8157, `LowDistractionModel`): no section until the hub answers, or on a hub without it.
     @State private var lowDistraction: LowDistractionModel?
+    /// Extension alert categories (#13402, `ExtensionAlertsModel`): the hub-wide mute list after push grading; no
+    /// section until the hub announces `extension_notify_categories` and the list answers non-empty.
+    @State private var extensionAlerts: ExtensionAlertsModel?
     /// `-openIslandSettings YES` / `-openUrgentCallSettings YES` (DEBUG): the page opened for screenshots.
     @State private var debugPage: DebugPage?
     private enum DebugPage: Hashable { case island, urgentCalls }
@@ -153,6 +156,10 @@ struct NotificationSettingsView: View {
             if let on = lowDistraction?.enabled { lowDistractionSection(on) }
 
             systemSettingsSection
+
+            // Extension alert categories (#13402): the last section, after push grading. It holds for every device
+            // and appears only with the hub feature and a non-empty list; the model hides itself otherwise.
+            if let extensionAlerts { ExtensionAlertsSection(model: extensionAlerts) }
         }
         .themedPage()
         .detailTitle(String(localized: "Notifications"))
@@ -160,9 +167,13 @@ struct NotificationSettingsView: View {
         .overlay { if page?.spinning != false { ProgressView() } }
         .task { await load() }
         .task { await loadLowDistraction() }
+        .task { await loadExtensionAlerts() }
         .task { await refreshPush() } // the hub's way to this device now, not the one kept since launch (#1859)
         .onChange(of: model.isLive) { _, live in
-            if live { Task { await page?.reloadIfNeeded() } } // the hub is back: read what failed
+            if live {
+                Task { await page?.reloadIfNeeded() } // the hub is back: read what failed
+                Task { await extensionAlerts?.load() }
+            }
         }
         #if DEBUG && os(iOS)
         // `-openIslandSettings YES` (with `-openNotificationSettings YES -tab settings`): Dynamic Island.
@@ -294,6 +305,15 @@ struct NotificationSettingsView: View {
                 failed: { [model] in model.show($0) }))
         }
         await lowDistraction?.load()
+    }
+
+    /// Extension alerts (#13402): the model gates the fetch on the hub feature itself and hides the section when the
+    /// list is empty or the route is missing (an older hub). The live Deps read the shared AppModel's API and features.
+    private func loadExtensionAlerts() async {
+        if extensionAlerts == nil {
+            extensionAlerts = ExtensionAlertsModel()
+        }
+        await extensionAlerts?.load()
     }
 
     @ViewBuilder private func quietHoursSection(_ quiet: QuietHours) -> some View {

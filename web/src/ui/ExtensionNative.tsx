@@ -4,6 +4,7 @@ import type { Color, Spark } from "../lib/extension-wire";
 import { cx } from "./atoms";
 import { Disclosure } from "./Disclosure";
 import { type IconName } from "./icons";
+import { Tabs } from "./Tabs";
 const NATIVE_ICON_ALIASES: Record<string, IconName> = { plugin: "extension", doc: "read", settings: "gear", pull_request: "pullRequest", refresh: "retry", edit: "pencil", robot: "agent", speaker: "volume", location: "target", trend_up: "up", trend_down: "arrowDown" };
 export const nativeIcon = (name?: string): IconName => name ? NATIVE_ICON_ALIASES[name] ?? name : "extension";
 
@@ -28,9 +29,12 @@ export const nativeColor = (color?: Color, tone?: string) => color ? NATIVE_COLO
 /** A native active tile uses only a whitelisted design-system role, never extension CSS. */
 export const nativeActiveStyle = (color?: Color) => color && NATIVE_COLOR[color] ? { backgroundColor: `color-mix(in srgb, ${NATIVE_COLOR[color]} 12%, var(--surface))` } : undefined;
 
-/** Accessible native tabs; the fixed recipe keeps labels to one line. */
+/** Native tabs: the shared in-page tab bar (ui/Tabs.tsx, #24539), labels on one line, an extension's badge after them. */
 export function NativeTabs({ name, items, value, disabled, onChoose }: { name: string; items: Array<{ value: string; title?: string; badge?: string }>; value: string; disabled?: boolean; onChoose: (value: string) => void }) {
-  return <div role="tablist" aria-label={name} className="flex flex-wrap gap-2">{items.map((item) => <button key={item.value} type="button" role="tab" aria-selected={value === item.value} disabled={disabled} onClick={() => onChoose(item.value)} className={cx("rounded-control px-3 py-2 text-sm whitespace-nowrap disabled:opacity-60", value === item.value ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2")}><span>{item.title ?? item.value}</span>{item.badge !== undefined && <span>{item.badge}</span>}</button>)}</div>;
+  return <Tabs label={name} value={value} onChange={onChoose} items={items.map((item) => ({
+    id: item.value, label: item.title ?? item.value, disabled,
+    trailing: item.badge !== undefined ? <span className="tabular-nums text-ink-3">{item.badge}</span> : undefined,
+  }))} />;
 }
 
 /** A single trend, with point values available to keyboard, hover and screen-reader users. */

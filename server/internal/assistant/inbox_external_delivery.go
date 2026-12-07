@@ -40,15 +40,16 @@ func (s *Service) coalesceExternalOwner(ctx context.Context, store externalInbox
 		if !s.externalOwnerActive(ctx, prior) {
 			continue
 		}
-		i := slices.IndexFunc(ev.selection.candidates, func(candidate externalCandidate) bool {
-			return candidate.externalTarget == prior.Scope && candidate.owner
+		cands := ev.selection.Candidates()
+		i := slices.IndexFunc(cands, func(candidate externalCandidate) bool {
+			return candidate.Target() == prior.Scope && candidate.Owner()
 		})
 		if i < 0 {
 			ev.plan.Ask = true
 			ev.plan.Owner = nil
 			return nil
 		}
-		coalesced := ev.selection.candidates[i].recipient()
+		coalesced := cands[i].Recipient()
 		coalesced.Target = prior.Target
 		if prior.AutoTodo && !prior.Delivered {
 			_, exists := s.todoNow(string(prior.Target.ID))
@@ -112,14 +113,14 @@ func (s *Service) deliverExternalPlan(ctx context.Context, store externalInboxSt
 		return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), plan, false))
 	}
 	if owner := plan.Owner; owner != nil && !owner.Delivered {
-		at, allowed := ev.selection.deliveryTime(*owner, true)
+		at, allowed := ev.selection.DeliveryTime(*owner, true)
 		switch {
 		case !allowed:
 			plan.Owner = nil
 		case at.After(now):
 			waitFor(at)
 		default:
-			if err := s.deliverExternalOwner(ctx, ev.work, owner, ev.selection.deliveryRoute(*owner), save); err != nil {
+			if err := s.deliverExternalOwner(ctx, ev.work, owner, ev.selection.DeliveryRoute(*owner), save); err != nil {
 				return retry(err)
 			}
 			owner.Delivered = true
@@ -133,7 +134,7 @@ func (s *Service) deliverExternalPlan(ctx context.Context, store externalInboxSt
 		if fyi.Delivered {
 			continue
 		}
-		at, allowed := ev.selection.deliveryTime(*fyi, false)
+		at, allowed := ev.selection.DeliveryTime(*fyi, false)
 		if !allowed {
 			continue
 		}
@@ -146,8 +147,8 @@ func (s *Service) deliverExternalPlan(ctx context.Context, store externalInboxSt
 		}
 		fyi.Delivered = true
 	}
-	if plan.Ask && !ev.selection.readyAt.IsZero() {
-		at := ev.selection.readyAt
+	if plan.Ask && !ev.selection.ReadyAt().IsZero() {
+		at := ev.selection.ReadyAt()
 		if at.After(now) {
 			waitFor(at)
 		} else if err := s.offerExternalTodo(ctx, ev.work); err != nil {
@@ -157,28 +158,6 @@ func (s *Service) deliverExternalPlan(ctx context.Context, store externalInboxSt
 		}
 	}
 	return store.SaveExternalInboxProgress(ctx, ev.work.Key, when, plan, when.IsZero())
-}
-
-func (selection externalSelection) deliveryTime(d externalDelivery, owner bool) (time.Time, bool) {
-	for _, c := range selection.candidates {
-		if c.externalTarget != d.Scope || owner && !c.owner {
-			continue
-		}
-		if d.AutoTodo && *c.policy.NewItemPolicy != "auto_todo" {
-			break
-		}
-		return c.at, true
-	}
-	return time.Time{}, false
-}
-
-func (selection externalSelection) deliveryRoute(d externalDelivery) w.ExternalDeliveryRoute {
-	for _, c := range selection.candidates {
-		if c.externalTarget == d.Scope && c.policy.DeliveryRoute != nil {
-			return *c.policy.DeliveryRoute
-		}
-	}
-	return w.ExternalDeliveryAuto
 }
 
 func (s *Service) deliverExternalOwner(ctx context.Context, work w.ExternalInboxWork, dest *externalDelivery, route w.ExternalDeliveryRoute, save func() error) error {

@@ -22,6 +22,9 @@ type stubWebPublishPort struct {
 }
 
 func (s *stubWebPublishPort) Available(context.Context) bool { return s.available }
+func (s *stubWebPublishPort) CanDraft(context.Context, modapi.WebPublishCaller) bool {
+	return s.available
+}
 func (s *stubWebPublishPort) Execute(_ context.Context, caller modapi.WebPublishCaller, req modapi.WebPublishRequest) (modapi.WebPublishResult, error) {
 	s.lastCaller = caller
 	s.lastReq = req

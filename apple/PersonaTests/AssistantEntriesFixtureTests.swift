@@ -33,6 +33,8 @@ final class AssistantEntriesFixtureTests: XCTestCase {
 
     private struct Expected: Decodable {
         var needs_you: [String]
+        /// Calm To Verify (`user_check`) rows separated from urgent Needs You (#23511, parity with Web).
+        var web_verify: [String]?
         var running: [String]
         var shelved: [String]
         var activity: [String: Activity?]?
@@ -61,16 +63,20 @@ final class AssistantEntriesFixtureTests: XCTestCase {
             let now = try XCTUnwrap(JSON.parseDate(i.now), c.name)
             let got = AssistantEntries.split(conversation: i.conversation, main: i.main, todos: i.todos, sessions: i.sessions,
                                              interactions: i.interactions, plans: i.plans, feed: i.feed, now: now)
-            XCTAssertEqual(got.needsYou.map(\.id), c.expected.needs_you, "\(c.name): needs you")
+            let expectedVerify = c.expected.web_verify ?? []
+            let expectedNeeds = c.expected.needs_you.filter { !expectedVerify.contains($0) }
+            XCTAssertEqual(got.needsYou.map(\.id), expectedNeeds, "\(c.name): needs you")
+            XCTAssertEqual(got.verify.map(\.id), expectedVerify, "\(c.name): verify")
             XCTAssertEqual(got.running.map(\.id), c.expected.running, "\(c.name): running")
             XCTAssertEqual(got.shelved.map(\.id), c.expected.shelved, "\(c.name): shelved")
             XCTAssertEqual(got.finished.map(\.id), c.expected.finished ?? [], "\(c.name): finished")
             XCTAssertEqual(got.finished.filter(\.fresh).map(\.id), c.expected.finished_new ?? [], "\(c.name): finished, new")
             // each thing once, and each count is its rows
-            let all = (got.needsYou + got.running + got.shelved).map(\.id) + got.finished.map(\.id)
+            let all = (got.needsYou + got.verify + got.running + got.shelved).map(\.id) + got.finished.map(\.id)
             XCTAssertEqual(Set(all).count, all.count, "\(c.name): a thing in two places: \(all)")
             let content = ActionTrayContent(got)
-            XCTAssertEqual(content.count(.needsYou), c.expected.needs_you.count, c.name)
+            XCTAssertEqual(content.count(.needsYou), expectedNeeds.count, c.name)
+            XCTAssertEqual(content.count(.verify), expectedVerify.count, c.name)
             XCTAssertEqual(content.count(.running), c.expected.running.count, c.name)
             XCTAssertEqual(content.count(.finished), (c.expected.finished ?? []).count, c.name)
             // the badge is the list: grouped by supervising conversation (the main chat folding background rounds), the

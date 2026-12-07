@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -232,6 +233,10 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 				}
 			}
 			tools = append(tools, s.spawnTools(ctx, machine, session)...)
+			if t, ok := s.moduleToolIfAvailable(ctx, modapi.WebPublishToolName); ok &&
+				webpublishadapt.AgentDiscoveryAllowed(ctx, s.modules.WebPublish(), s.id, firstNonEmpty(s.canonical(machine), machine), s.machineTrust(ctx, firstNonEmpty(s.canonical(machine), machine)), session) {
+				tools = append(tools, t)
+			}
 		}
 		cfg := s.a2aConfig(ctx)
 		_, hasA2A := s.a2aStore()
@@ -417,6 +422,18 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			}
 		}
 		return proto.TextResult("unknown tool "+name, true)
+	}
+	if name == modapi.WebPublishToolName {
+		ctx = webpublishadapt.WithNodeOrigin(ctx, origin)
+		if !assistant {
+			if out, err, ran := s.runModuleTool(ctx, machine, session, name, args); ran {
+				if err != nil {
+					return proto.TextResult(err.Error(), true)
+				}
+				return proto.TextResult(out, false)
+			}
+			return proto.TextResult("unknown tool "+name, true)
+		}
 	}
 	if !assistant && isDispatchTool(name) {
 		return s.dispatchTool(ctx, machine, session, name, args)

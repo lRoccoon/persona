@@ -3,6 +3,7 @@ package proto
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -61,17 +62,33 @@ const DismissedCleared = "cleared"
 func (ix Interaction) AskedWithoutWaiting() bool { return ix.ToolName == "ask_user" && ix.Resumable }
 
 // OneTapQuestion is the question ix asks when one tap may answer it without opening the app (a notification's
-// options, a to-do's row): a question card with exactly one question, options to choose from and no fields or visual evidence,
+// options, a to-do's row): a question card with exactly one question, options to choose from and no fields or context,
 // not raised in a Just me turn (whose push says nothing of what it asks), and whose asker did not say going ahead
 // cannot be undone (cannotUndo: an answer that cannot be taken back needs a look first). A space conversation's card
 // is never answered so either; only the hub and the manager can tell one (identity.InSpace on its cwd), and each
 // checks it beside this. False otherwise.
 func (ix Interaction) OneTapQuestion() (Question, bool) {
 	if ix.Kind != IxQuestion || ix.ToolName == "persona_session_review" || len(ix.Questions) != 1 || len(ix.Fields) > 0 || len(ix.Questions[0].Options) == 0 ||
-		len(ix.ContextView) > 0 || ix.Private || ix.cannotUndo() {
+		len(ix.ContextView) > 0 || ix.HasQuestionBody() || ix.Private || ix.cannotUndo() {
 		return Question{}, false
 	}
 	return ix.Questions[0], true
+}
+
+// HasQuestionBody reports whether the card carries a non-blank preview to read before answering.
+func (ix Interaction) HasQuestionBody() bool {
+	return slices.ContainsFunc(ix.Questions, func(q Question) bool { return strings.TrimSpace(q.Body) != "" })
+}
+
+// WithoutQuestionBodies removes manager-owned previews at an untrusted interaction ingress.
+func (ix Interaction) WithoutQuestionBodies() Interaction {
+	if slices.ContainsFunc(ix.Questions, func(q Question) bool { return q.Body != "" || q.BodyFormat != "" }) {
+		ix.Questions = slices.Clone(ix.Questions)
+		for i := range ix.Questions {
+			ix.Questions[i].Body, ix.Questions[i].BodyFormat = "", ""
+		}
+	}
+	return ix
 }
 
 // cannotUndo: ix's asker said going ahead cannot be undone (an ask_user's reversible false), the card's twin of a
@@ -93,9 +110,24 @@ type Question struct {
 	Header      string           `json:"header,omitempty"`
 	MultiSelect bool             `json:"multi_select"`
 	Options     []QuestionOption `json:"options"`
+	// Body is optional manager-owned context displayed before the options. Question alone keys Resolution.Answers.
+	Body string `json:"body,omitempty"`
+	// BodyFormat opts Body into "markdown"; absent or unrecognized means literal text.
+	BodyFormat string `json:"body_format,omitempty"`
 	// Recommend is the label of the option the asker recommends (the assistant's ask_user recommend, always one of
 	// Options' labels); absent when it recommended none.
 	Recommend string `json:"recommend,omitempty"`
+}
+
+// QuestionBodyMaxBytes bounds a decoded ask_user body in UTF-8 bytes.
+const QuestionBodyMaxBytes = 16 * 1024
+
+// NormalizeQuestionBodyFormat retains the Markdown opt-in and defaults every other format to plain text.
+func NormalizeQuestionBodyFormat(format string) string {
+	if strings.TrimSpace(format) == "markdown" {
+		return "markdown"
+	}
+	return ""
 }
 
 const (

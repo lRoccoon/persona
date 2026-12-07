@@ -29,7 +29,7 @@ func TestDirectionPromptSettingReadAndMainOnly(t *testing.T) {
 	if got := callDirectionSetting(s, "side_chat", `{"action":"get","key":"direction.conv_lead.prompt"}`); got.isErr || got.text != before {
 		t.Fatalf("side-chat get = %+v, want the complete notes", got)
 	}
-	if got := callDirectionSetting(s, "side_chat", `{"action":"list"}`); got.isErr ||
+	if got := callDirectionSetting(s, "side_chat", `{"action":"list","query":"direction.conv_lead.prompt"}`); got.isErr ||
 		!strings.Contains(got.text, "direction.conv_lead.prompt") || !strings.Contains(got.text, "Weather") {
 		t.Fatalf("list does not discover the named direction setting: %+v", got)
 	}

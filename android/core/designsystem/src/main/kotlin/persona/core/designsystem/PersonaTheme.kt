@@ -226,7 +226,9 @@ fun PersonaTheme(
         LocalHazePerformanceMode provides HazePerformanceMode.Performance,
     ) {
         MaterialTheme(colorScheme = palette.materialScheme(style), typography = type.material(), shapes = shapes.material()) {
-            CompositionLocalProvider(LocalContentColor provides palette.ink, content = content)
+            ImeInputCompatHost {
+                CompositionLocalProvider(LocalContentColor provides palette.ink, content = content)
+            }
         }
     }
 }

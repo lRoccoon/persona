@@ -11,7 +11,8 @@ import (
 
 // POST /api/v1/launchers/catalog (#4975): the built-in catalog's metadata for model ids typed by hand, so a provider
 // form can show a name, a context window and thinking levels without fetching the gateway's model list. It is the
-// lookup discovery fills its models with (enrichModel); nothing is fetched, stored or keyed.
+// lookup discovery fills its models with (enrichModel), with the reference price the reply bar estimates a cost at
+// (modelPrice, #25200: the catalog's, else the last OpenRouter list read); nothing is fetched, stored or keyed.
 
 const (
 	CatalogLookupMaxIDs   = 100
@@ -27,7 +28,7 @@ func (c *Component) ProviderCatalogRoutes() {
 			writeBodyErr(w, err, i18n.Err("assistant-models_catalog_routes.err_bad_request"))
 			return
 		}
-		models, err := catalogLookup(in.IDs)
+		models, err := catalogLookup(in.IDs, c.modelPrice)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -38,9 +39,9 @@ func (c *Component) ProviderCatalogRoutes() {
 	})
 }
 
-// catalogLookup answers each trimmed, nonempty id once, in request order, with what enrichModel fills in for it; an id
-// it fills nothing for is left out. The answer is never nil.
-func catalogLookup(ids []string) ([]proto.ProviderModel, error) {
+// catalogLookup answers each trimmed, nonempty id once, in request order, with what enrichModel fills in for it and
+// its price; an id it knows nothing of is left out. The answer is never nil.
+func catalogLookup(ids []string, price func(string) *proto.ModelPrice) ([]proto.ProviderModel, error) {
 	if len(ids) > CatalogLookupMaxIDs {
 		return nil, i18n.Err("assistant-models_catalog_routes.err_too_many", i18n.Args{"max": CatalogLookupMaxIDs})
 	}
@@ -56,7 +57,8 @@ func catalogLookup(ids []string) ([]proto.ProviderModel, error) {
 		}
 		seen[id] = true
 		m := EnrichModel(proto.ProviderModel{ID: id})
-		if m.Name == "" && m.ContextWindow == 0 && len(m.Efforts) == 0 && m.DefaultEffort == "" {
+		m.Price = price(id)
+		if m.Name == "" && m.ContextWindow == 0 && len(m.Efforts) == 0 && m.DefaultEffort == "" && m.Price == nil {
 			continue
 		}
 		out = append(out, m)

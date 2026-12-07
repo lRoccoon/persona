@@ -124,8 +124,7 @@ func (d recoveryDelivery) taskReady(t Todo, rec db.TodoRecoveryState) bool {
 }
 
 func (d recoveryDelivery) sessionReady(c proto.Session) bool {
-	refused, _ := sessionSafetyRefusal(c)
-	return !refused && c.State != proto.StateNeedsYou && !d.s.sessionUnresolvedApproval(c)
+	return c.State != proto.StateNeedsYou && !d.s.sessionUnresolvedApproval(c)
 }
 
 func (d recoveryDelivery) RecoveryReceipt(ctx context.Context, rec db.TodoRecoveryState) (bool, error) {

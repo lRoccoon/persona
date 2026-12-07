@@ -24,6 +24,26 @@ import (
 
 const assistantCompactTimeout = 10 * time.Minute
 
+// takeWarmOverflowHeal atomically claims p for the warm overflow heal after the (potentially slow) whole-transcript
+// scan. The entry checks read busy/compacting/taskCount once before the scan; while the JSONL is scanned the output
+// reader can advance a queued message, start a turn or add a background task. Under n.mu and p.mu it re-verifies
+// that p is still the conversation's registered live process and that workingLocked is false (no turn, background
+// task, compaction, or delivered message Claude has not finished with), then removes it from the process map with
+// the same atomic removal as takeAssistantLocked. It returns false with p left registered and running when the
+// process was replaced/exited or gained work during the scan; the caller then skips the kill and keeps the ordinary
+// in-place compaction path, so a message already delivered to the process is never lost to a strong kill (#24951
+// review).
+func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (*assistantProc, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n.procs[id] != p || !p.alive() || p.workingLocked() {
+		return nil, false
+	}
+	return n.takeAssistantLocked(id), true
+}
+
 // assistantCompact starts compacting conversation id, resuming its process when it is not running; with onlyRunning
 // (the hub compacting a meeting's room, #8253) it refuses not_running instead: a process that exited since the hub saw it
 // running is never started only to be compacted.
@@ -59,9 +79,15 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		}
 		p = nil
 	}
+	// warmOverflowHealed marks that the warm process was intentionally stopped to heal a trailing context-overflow
+	// transcript; the cold-start branch below must run even when the caller asked only for a running process
+	// (only_running, the hub's meeting-room compaction, #8253), because the process WAS running and is gone by design.
+	warmOverflowHealed := false
 	if p != nil && p.alive() {
 		p.mu.Lock()
 		busy, compacting := p.busy, p.compacting
+		taskCount := len(p.tasks)
+		agentKind := p.agent
 		p.mu.Unlock()
 		switch {
 		case compacting:
@@ -69,8 +95,49 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		case busy:
 			return refusal("busy", "正在回答，等这一轮结束再压缩", nil)
 		}
-	} else {
-		if onlyRunning {
+		// A warm idle Claude process still holds the poisoned context-overflow turn in memory, and the transcript may
+		// end on the synthetic overflow entry plus a failed local /compact tail (#24951). Stop that process with the
+		// same machinery as the send-path refusal heal, forget its task inventory and snapshot watermark, and fall
+		// through to the cold-start branch, which prunes the transcript and starts /compact on clean history. A
+		// process with background tasks is left alone (its tasks would go with it); non-Claude agents, a session open
+		// in a genuinely external Claude client and clean/other-error transcripts keep the ordinary in-place
+		// compaction. The open-elsewhere check excludes this node's own warm process tree, whose sessions/<pid>.json
+		// lock would otherwise self-match and silently skip the heal.
+		if agentKind == "claude" && taskCount == 0 {
+			if _, _, openElsewhere := n.claudeOpenElsewhereExcept(id, warmAssistantOwnedPids(p)...); !openElsewhere &&
+				n.transcriptHasTrailingClaudeContextOverflow(id) {
+				// The scan above read the whole transcript without p.mu; re-check the process state atomically
+				// before the kill so a queued/delivered message or a turn that started during the scan keeps its
+				// process. On a failed claim the process stays registered and the ordinary in-place /compact below
+				// runs (the same rule as the task-bearing and busy guards).
+				held, claimed := n.takeWarmOverflowHeal(id, p)
+				if claimed {
+					stopAndWait([]*assistantProc{held})
+					n.rememberTasks(id, nil)
+					n.mu.Lock()
+					delete(n.ctxSent, id) // a fresh process takes the whole snapshot
+					n.mu.Unlock()
+					p = nil
+					warmOverflowHealed = true
+				} else {
+					p.mu.Lock()
+					nowCompacting := p.compacting || p.manual
+					nowBusy := p.busy
+					p.mu.Unlock()
+					switch {
+					case nowCompacting:
+						return refusal(assistantwire.CodeConversationCompacting, "正在压缩", nil)
+					case nowBusy:
+						return refusal("busy", "正在回答，等这一轮结束再压缩", nil)
+					}
+					// A background task or a held queued message appeared during the scan: do not kill the
+					// process; fall through to compactAssistantProc's in-place /compact.
+				}
+			}
+		}
+	}
+	if p == nil || !p.alive() {
+		if onlyRunning && !warmOverflowHealed {
 			return refusal("not_running", "这个对话的进程没有在运行，不为压缩启动它", nil)
 		}
 		if n.transcriptPath(id) == "" {
@@ -113,7 +180,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// A guest (a meeting's room too) starts as on any resume: spawnClaude reads its tools and kind from its record
 		// (no built-in tools, strict MCP config, project setting sources, its own settings and profile), and
 		// spawnAssistant refuses one whose launcher runs another agent by now.
-		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, Origin: st.Origin, OriginKnown: st.OriginKnown}
+		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, Origin: st.Origin, OriginKnown: st.OriginKnown}
 		resolved, current, _ := n.assistantModelDecision(ctx, id)
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
@@ -161,6 +228,9 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if current.SupervisionResolved {
 			execution.SupervisionInstructions = current.SupervisionInstructions
 		}
+		if current.SupervisionRoleResolved {
+			execution.SupervisionRole = current.SupervisionRole
+		}
 		// It starts as a send would: in interactive Claude Code while the setting is on (#10058; tuiWanted leaves guests
 		// and plan mode in print mode), so neither the compaction nor the next message runs a process of the other kind.
 		execution.Interactive = current.Interactive
@@ -185,13 +255,23 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			if pruned, clean := n.healClaudeRefusalTranscript(id); pruned && !clean {
 				drop = n.startsBegun.begin(id, n.startWait()) // started again right below: an empty chat meanwhile
 			}
+			// A trailing context-overflow turn (the synthetic overflow entry plus the failed local /compact tail) is
+			// cut next; the two signatures are distinct. With a clean turn left the cold start below runs /compact on
+			// the repaired history. If the very first turn overflowed there is no clean history to summarize: settle
+			// the compaction as done through the normal completion path and start no Claude process that would only
+			// fail with "conversation too short" (#24951). The .overflow.bak backup stays on disk.
+			if overflowPruned, overflowClean := n.healClaudeContextOverflowTranscript(id); overflowPruned && !overflowClean {
+				n.completeHealedOverflowCompact(id, origin)
+				return nil
+			}
 		}
 		if p, err = n.spawnAssistant(id, cwd, launcher, agentKind == "codex" || n.transcriptPath(id) != "", false, execution); err != nil {
 			return err
 		}
-		if st.SupervisionInstructions != execution.SupervisionInstructions {
+		if st.SupervisionInstructions != execution.SupervisionInstructions || st.SupervisionRole != execution.SupervisionRole {
 			n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: cwd}, func(v *sessionState) bool {
 				v.SupervisionInstructions = execution.SupervisionInstructions
+				v.SupervisionRole = execution.SupervisionRole
 				v.Cwd = cmp.Or(v.Cwd, cwd)
 				return true
 			})
@@ -251,6 +331,85 @@ func (n *Node) setCompaction(id, cwd string, c *proto.Compaction) {
 		return true
 	})
 	n.notifySessions()
+}
+
+// compactDoneSnapshotTTL is how long a fileless settled compaction keeps being published as a session row. The
+// Web compact-and-resend waiter times out after five minutes; the window also covers a hub/client reconnect and
+// the next list polls. A real process or transcript row for the id supersedes the snapshot immediately.
+const compactDoneSnapshotTTL = 30 * time.Minute
+
+// compactDoneSnapshot is a recently settled compaction for an assistant conversation that currently has neither
+// a live process nor a transcript file (the first-turn context-overflow heal removed the only JSONL). It carries
+// the row identity the list needs; the Compaction=Done record itself is attached from n.state by decorateIn.
+type compactDoneSnapshot struct {
+	at  time.Time
+	cwd string
+}
+
+// rememberCompactDoneSnapshot records the fileless done state for id so the next session list publishes a row
+// carrying Compaction=Done even though no process or JSONL exists for the conversation.
+func (n *Node) rememberCompactDoneSnapshot(id, cwd string) {
+	if id == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.compactDoneSnapshots == nil {
+		n.compactDoneSnapshots = map[string]compactDoneSnapshot{}
+	}
+	n.compactDoneSnapshots[id] = compactDoneSnapshot{at: time.Now().UTC(), cwd: cwd}
+}
+
+// compactDoneSnapshotRows returns the retained, unexpired snapshot rows (not yet decorated). Expired entries are
+// dropped. The caller skips ids already covered by a real list row.
+func (n *Node) compactDoneSnapshotRows(now time.Time) []proto.Session {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []proto.Session
+	for id, snap := range n.compactDoneSnapshots {
+		if now.Sub(snap.at) > compactDoneSnapshotTTL {
+			delete(n.compactDoneSnapshots, id)
+			continue
+		}
+		out = append(out, proto.Session{
+			SessionID: id,
+			Agent:     "claude",
+			Status:    proto.StatusIdle,
+			Cwd:       snap.cwd,
+			UpdatedAt: snap.at,
+		})
+	}
+	return out
+}
+
+// completeHealedOverflowCompact settles a compaction whose trailing context-overflow turn was the conversation's
+// only turn: the overflow prune backed up and removed the poisoned transcript, leaving no clean history for
+// /compact to summarize, so spawning Claude would only fail with "Not enough messages to compact". It performs the
+// same completion side effects as a successful compact_boundary: forget the context snapshot watermark and
+// recovery/fallback caches (contextCompacted), close any automatic-compact bookkeeping when the request was auto,
+// and record CompactionDone with a finish timestamp and push the session list. The .overflow.bak backup remains on
+// disk as the recoverable copy. Because the conversation now has no process and no JSONL, a short-lived snapshot
+// row keeps the Compaction=Done state in the published list so clients waiting for the compaction deterministically
+// observe done and can resend the original message (#24951).
+func (n *Node) completeHealedOverflowCompact(id string, origin []string) {
+	n.contextCompacted(id)
+	if len(origin) > 0 && origin[0] == "auto" {
+		n.finishAutomaticCompact(id, true)
+	}
+	now := time.Now().UTC()
+	var cwd string
+	n.state.update(id, func(st *sessionState) bool {
+		started := now
+		if st.Compaction != nil && st.Compaction.State == proto.CompactionRunning && !st.Compaction.StartedAt.IsZero() {
+			started = st.Compaction.StartedAt // keep the generation's start when a running record existed
+		}
+		st.Compaction = &proto.Compaction{State: proto.CompactionDone, StartedAt: started, FinishedAt: &now}
+		cwd = st.Cwd
+		return true
+	})
+	n.rememberCompactDoneSnapshot(id, cwd)
+	n.notifySessions()
+	n.logger.Printf("assistant %s: the only turn overflowed context; transcript healed and compaction settled as done", short(id))
 }
 
 // compactionEnded ends a running compaction: done with no failure, else failed with it.

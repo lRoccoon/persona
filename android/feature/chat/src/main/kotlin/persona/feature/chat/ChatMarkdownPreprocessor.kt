@@ -17,17 +17,26 @@ internal class ChatMarkdownPreprocessor(
     private var previous: String? = null
     private var previousFallback: String? = null
 
+    // Allow the cache to account for source copies, block analyses and positioned ancillary matches.
+    @get:Synchronized
+    var estimatedBytes: Long = 0
+        private set
+
     @Synchronized fun rewrite(text: String): String {
         val previousText = previous
         val append = previousText?.let(text::startsWith) == true
-        val suffix = if (append) text.substring(previousText!!.length) else null
+        val suffix = if (append) text.substring(previousText.length) else null
         val snapshot = stream.update(text, linkable = emptySet())
         val blocks = snapshot.blocks
+        estimatedBytes = 384L + 8L * text.length + blocks.sumOf { block ->
+            256L + 6L * block.text.length +
+                160L * (block.files.size + block.refs.size + block.edits.size + block.cards.size + block.ports.size)
+        }
         analyses.keys.retainAll(blocks)
         val current = blocks.map { block ->
             analyses.getOrPut(block) {
                 val safe = !block.text.contains("$$") && !block.text.contains("\\[") &&
-                    '`' !in block.text && '[' !in block.text && '<' !in block.text
+                    '`' !in block.text && '~' !in block.text && '[' !in block.text && '<' !in block.text
                 Analysis(safe, if (safe) chatMarkdown(block.text) else "")
             }
         }
@@ -37,7 +46,7 @@ internal class ChatMarkdownPreprocessor(
             val reused = if (append) previousFallback else null
             // A newline finalizes the preceding lines. Ending after a URL/entity/space is not enough: appending to the
             // same line can extend a token or reclassify a whole-line display formula, changing the earlier rewrite.
-            val lineBoundary = append && previousText?.endsWith('\n') == true
+            val lineBoundary = append && previousText.endsWith('\n')
             if (reused != null && lineBoundary && suffix != null && !canChangeWholeTextRewrite(suffix)) {
                 previousFallback = reused + suffix
                 onScan(text, text.length)
@@ -50,7 +59,17 @@ internal class ChatMarkdownPreprocessor(
         }
         previousFallback = null
         onScan(text, if (append) blocks.lastOrNull()?.start ?: 0 else 0)
-        return blocks.joinToString("\n\n") { block -> analyses.getValue(block).rewritten }
+        // Keep the exact separators: when a later fence requires whole preprocessing, its prefix must still
+        // match the offsets already used by the stream.
+        return buildString(text.length) {
+            var cursor = 0
+            for (block in blocks) {
+                append(text, cursor, block.start)
+                append(analyses.getValue(block).rewritten)
+                cursor = block.start + block.text.length
+            }
+            append(text, cursor, text.length)
+        }
     }
 
     /**

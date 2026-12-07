@@ -1,0 +1,13 @@
+{
+  // The tests in src/lib,
+  // checked against the source's declarations (tsconfig.src.json) rather than its code. The handwritten declaration
+  // files are listed too: they declare globals and modules, and a project reads only what it lists.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "tsBuildInfoFile": "node_modules/.cache/tsc/tests-lib.tsbuildinfo" },
+  "include": [
+    "src/lib/**/*.test.ts",
+    "src/lib/**/*.test.tsx",
+    "src/**/*.d.ts"
+  ],
+  "references": [{ "path": "./tsconfig.src.json" }]
+}

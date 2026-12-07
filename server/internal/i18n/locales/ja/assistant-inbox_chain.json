@@ -71,5 +71,7 @@
   "task_event_cancelled": "関連タスクがキャンセルされました。後続対応を確認してください",
   "task_event_failed_start": "関連タスクの開始に失敗しました。後続対応を確認してください",
   "task_event_blocked": "関連タスクがブロックされています。後続対応を確認してください",
-  "task_event_needs_owner": "関連タスクがあなたの確認を待っています"
+  "task_event_needs_owner": "関連タスクがあなたの確認を待っています",
+  "done_superseded": "新しい状態に置き換わったため処理済みにしました",
+  "entity_event_terminal": "フォロー中の項目が{state}になりました。後続対応を確認してください"
 }

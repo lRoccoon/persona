@@ -3,13 +3,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 import { api, ApiError } from "./api";
-import { isPersonalTodosAddress, todosSplitTarget } from "./todos-split";
+import {
+  isPersonalTodosAddress,
+  isPersonalTodosExplicitlyDisabled,
+  resetPersonalTodosExplicitlyDisabledForTest,
+  syncPersonalTodosModuleView,
+  todosSplitTarget,
+} from "./todos-split";
 import type { Todo } from "./todos";
 
 const answer = vi.mocked(api);
 const missing = () => new ApiError(404, "not found", { code: "not_found" });
 
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+  resetPersonalTodosExplicitlyDisabledForTest();
+});
 
 describe("todosSplitTarget", () => {
   it("opens one of Personal To-dos' items on its page there", async () => {
@@ -66,5 +75,31 @@ describe("todosSplitTarget", () => {
       throw new DOMException("aborted", "AbortError");
     });
     await expect(todosSplitTarget({ name: "todos", id: "todo_5" }, true, asked.signal)).rejects.toThrow();
+  });
+});
+
+describe("personal-todos per-manager explicit disabled state", () => {
+  it("defaults to false before any sync and for untouched opt_in managers", () => {
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
+    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: [], loaded: [] });
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
+  });
+
+  it("tracks explicit disabled per manager without affecting other managers and clears on enable or load", () => {
+    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
+    expect(isPersonalTodosExplicitlyDisabled("work")).toBe(false);
+
+    // Still loaded while awaiting restart after saving disabled: cleared until restart drops loaded.
+    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: ["personal-todos"] });
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
+
+    // Re-marked once restart finishes and module is no longer loaded.
+    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
+
+    // Re-enabling clears the disabled flag immediately.
+    syncPersonalTodosModuleView("assistant", { enabled: ["personal-todos"], disabled: [], loaded: [] });
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
   });
 });

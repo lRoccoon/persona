@@ -396,6 +396,9 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		}
 		return "", task.sendFailed(sctx, s, resumeFailed(c, am, err))
 	}
+	if owner, ok := ownerAnswerContext(ctx); ok {
+		owner.startSucceeded = true
+	}
 	compacted := ""
 	if full {
 		send := maps.Clone(params)
@@ -441,8 +444,21 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 				s.logf("task %s: clear timed_out on resume: %v", t.ID, err)
 			}
 		}
-		if _, err := s.appendFeed(sctx, self, feedRouted, t.ID, map[string]string{"text": told, "from": routedFromAssistant,
-			"machine_id": am.ID, "session_id": c.SessionID}); err != nil {
+		body := map[string]string{"text": told, "from": routedFromAssistant,
+			"machine_id": am.ID, "session_id": c.SessionID}
+		if owner, ok := ownerAnswerContext(ctx); ok {
+			// A relayed owner answer is the hub's line, not Persona's own assistant message. The timeline checks
+			// `from` before `relay`, so keeping from=assistant would misclassify it.
+			delete(body, "from")
+			body["relay"] = owner.relay
+			if short := clip(oneLine(owner.answer), answeredLineMax); short != "" {
+				body["answer"] = short
+			}
+			body["delivery"] = "resumed_same_session"
+			var feedErr error
+			owner.item, feedErr = s.appendFeed(sctx, self, feedRouted, t.ID, body)
+			owner.feedErr = feedErr
+		} else if _, err := s.appendFeed(sctx, self, feedRouted, t.ID, body); err != nil {
 			s.logf("task %s: routed feed: %v", t.ID, err)
 		}
 		s.noteResume(sctx, self, t.ID, am.ID, c.SessionID, note)

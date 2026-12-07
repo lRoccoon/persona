@@ -19,5 +19,10 @@
   "banner_expired_other": "{count} messages got no delivery confirmation in time and left the send queue; later messages go on as usual. They may have gone in: check the conversation, then resend or ignore each.",
   "banner_expired_more_one": "And {count} more, shown with the messages above.",
   "banner_expired_more_other": "And {count} more, shown with the messages above.",
-  "queued_default": "Queued for delivery"
+  "queued_default": "Queued for delivery",
+  "background_tasks_fallback_one": "Waiting for {count} background task ({tasks}) — will send when it ends",
+  "background_tasks_fallback_other": "Waiting for {count} background tasks ({tasks}) — will send when they end",
+  "background_tasks_fallback_no_desc_one": "Waiting for {count} background task — will send when it ends",
+  "background_tasks_fallback_no_desc_other": "Waiting for {count} background tasks — will send when they end",
+  "stop_background_and_send": "Stop background tasks and send"
 }

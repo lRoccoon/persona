@@ -934,6 +934,42 @@
       "route": "/persona"
     },
     {
+      "name": "app link to persona with prefilled text",
+      "url": "persona://open/persona?text=Plan%20a%20weekend",
+      "hubs": [
+        "home"
+      ],
+      "page": {
+        "page": "persona"
+      },
+      "route": "/persona?text=Plan+a+weekend"
+    },
+    {
+      "name": "app link to a conversation with prefilled text",
+      "url": "persona://open/persona/c-7f3a?at=msg-1&text=hi",
+      "hubs": [
+        "home"
+      ],
+      "page": {
+        "page": "conversation",
+        "id": "c-7f3a",
+        "at": "msg-1"
+      },
+      "route": "/persona/c-7f3a?at=msg-1&text=hi"
+    },
+    {
+      "name": "app link drops prefilled text on any other page",
+      "url": "persona://open/settings?tab=models&text=hi",
+      "hubs": [
+        "home"
+      ],
+      "page": {
+        "page": "settings",
+        "tab": "models"
+      },
+      "route": "/settings?tab=models"
+    },
+    {
       "name": "app link, older route= form",
       "url": "persona://open?route=%2Fpersona%2Fc-7f3a",
       "hubs": [

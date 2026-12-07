@@ -14,6 +14,7 @@ import type {
 import { hubUpdateBackupEntries, hubUpdateBackupScope } from "../../lib/hub-update-settings";
 import { Button, cx, IconButton, Loading, Pill } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { Tabs } from "../../ui/Tabs";
 
 const snapshotSelectClass =
   "h-8 w-full rounded-control bg-field px-2.5 text-label text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -277,50 +278,30 @@ export function HubBackupExplorer({
       data-testid="hub-backup-explorer"
       className="min-w-0"
     >
-      {/* Mode switcher & refresh bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-4">
-        <div
-          className="inline-flex items-center rounded-control bg-inset p-0.5 shadow-hairline"
-          role="tablist"
-          aria-label={t("settings-hubbackup.mode_label")}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "scope"}
-            onClick={() => switchMode("scope")}
-            className={cx(
-              "whitespace-nowrap rounded-chip px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
-              mode === "scope" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
-            )}
-          >
-            {t("settings-hubbackup.mode_scope")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "snapshot"}
-            onClick={() => switchMode("snapshot")}
-            className={cx(
-              "whitespace-nowrap rounded-chip px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
-              mode === "snapshot" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
-            )}
-          >
-            {t("settings-hubbackup.mode_snapshot")}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {mode === "scope" && scopeData?.policy_version != null && (
-            <Pill size="sm">{t("settings-hubbackup.policy_version", { version: scopeData.policy_version })}</Pill>
-          )}
-          <IconButton
-            icon="retry"
-            label={t("settings-hubbackup.refresh")}
-            disabled={loading || showEmptySnapshots}
-            onClick={refresh}
-          />
-        </div>
+      {/* Next update | Saved snapshot (the shared tab bar, #24539), the policy version and Refresh at the row's end */}
+      <div className="px-3 py-2.5 sm:px-4">
+        <Tabs
+          label={t("settings-hubbackup.mode_label")}
+          value={mode}
+          onChange={switchMode}
+          items={[
+            { id: "scope", label: t("settings-hubbackup.mode_scope") },
+            { id: "snapshot", label: t("settings-hubbackup.mode_snapshot") },
+          ]}
+          end={
+            <div className="flex items-center gap-1.5">
+              {mode === "scope" && scopeData?.policy_version != null && (
+                <Pill size="sm">{t("settings-hubbackup.policy_version", { version: scopeData.policy_version })}</Pill>
+              )}
+              <IconButton
+                icon="retry"
+                label={t("settings-hubbackup.refresh")}
+                disabled={loading || showEmptySnapshots}
+                onClick={refresh}
+              />
+            </div>
+          }
+        />
       </div>
 
       {/* Saved snapshot selector and policy meta */}

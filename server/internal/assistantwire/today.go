@@ -50,9 +50,14 @@ type TodayFailed struct {
 	Skipped bool `json:"skipped,omitempty"`
 }
 
+// TodayTask is one task on the card. At is when the row's list says (#25119), the same name as TodayFailed.At so a
+// client reads every row's time the same way: in Done when the task finished, in PendingReview when it reported done
+// and began waiting for review, in Waiting when its agents began waiting for the owner. Absent when the hub does not
+// know, and on a card built before it was added.
 type TodayTask struct {
 	ID    wireids.TodoID `json:"id"`
 	Title string         `json:"title"`
+	At    time.Time      `json:"at,omitzero"`
 }
 
 type TodayMeeting struct {

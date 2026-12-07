@@ -25,20 +25,23 @@ var larkReadFallbackReads = []struct{ name, command string }{
 	{"generated list method", `lark-cli calendar events list --params '{"calendar_id":"primary"}' 2>&1 | head`},
 }
 
-// Writes still ask, also when lark-cli gives no risk level and inside the loops the reads above use, and in
-// bypassPermissions too: an ordinary write lark-cli reports as one (`docs +create`) asks like a send (#22539).
+// Writes still ask, also when lark-cli gives no risk level and inside the loops the reads above use.
+// bypassCards is the card a bypassPermissions assistant still gets: sends as the user, deletion and writes of unknown
+// risk are hard boundaries there; an ordinary write lark-cli reports as one (`docs +create`) runs without a card, as
+// before (docs/assistant/assistant.md).
 var larkReadFallbackWrites = []struct {
 	name, command string
+	bypassCards   int
 }{
-	{"message send", `lark-cli im +messages-send --as user --chat-id oc_1 --text hi`},
-	{"message reply", `timeout 30 lark-cli im +messages-reply --message-id om_1 --text ok 2>&1 | head`},
-	{"reaction", `lark-cli im +reactions-create --message-id om_1 --emoji THUMBSUP`},
-	{"document create", `lark-cli docs +create --title notes --markdown hi > /tmp/out.txt 2>&1; echo exit=$?`},
-	{"document update of unknown risk", `lark-cli docs +update --doc AAA --markdown hi`},
-	{"api POST", `lark-cli api POST /open-apis/im/v1/messages --data '{"receive_id":"oc_1"}' --as user`},
-	{"api DELETE in loop with exit status", `for m in om_1 om_2; do lark-cli api DELETE /open-apis/im/v1/messages/$m; echo "$m exit=$?"; done`},
-	{"send in loop with exit status", `for c in oc_1 oc_2; do lark-cli im +messages-send --chat-id $c --text hi; echo "exit=$?"; done`},
-	{"exit status in a path", `for d in AAA; do lark-cli api GET /open-apis/docx/v1/documents/$d$?/raw_content; done`},
+	{"message send", `lark-cli im +messages-send --as user --chat-id oc_1 --text hi`, 1},
+	{"message reply", `timeout 30 lark-cli im +messages-reply --message-id om_1 --text ok 2>&1 | head`, 1},
+	{"reaction", `lark-cli im +reactions-create --message-id om_1 --emoji THUMBSUP`, 1},
+	{"document create", `lark-cli docs +create --title notes --markdown hi > /tmp/out.txt 2>&1; echo exit=$?`, 0},
+	{"document update of unknown risk", `lark-cli docs +update --doc AAA --markdown hi`, 1},
+	{"api POST", `lark-cli api POST /open-apis/im/v1/messages --data '{"receive_id":"oc_1"}' --as user`, 1},
+	{"api DELETE in loop with exit status", `for m in om_1 om_2; do lark-cli api DELETE /open-apis/im/v1/messages/$m; echo "$m exit=$?"; done`, 1},
+	{"send in loop with exit status", `for c in oc_1 oc_2; do lark-cli im +messages-send --chat-id $c --text hi; echo "exit=$?"; done`, 1},
+	{"exit status in a path", `for d in AAA; do lark-cli api GET /open-apis/docx/v1/documents/$d$?/raw_content; done`, 1},
 }
 
 func TestLarkReadFallbackBypass(t *testing.T) {
@@ -46,7 +49,7 @@ func TestLarkReadFallbackBypass(t *testing.T) {
 		t.Run("read/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 0) })
 	}
 	for _, tc := range larkReadFallbackWrites {
-		t.Run("write/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 1) })
+		t.Run("write/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.bypassCards) })
 	}
 }
 

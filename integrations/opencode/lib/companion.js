@@ -255,6 +255,7 @@ export function createOpencodeCompanion(options = {}) {
 
   const rt = createRuntime({
     listSessions,
+    listHistory,
     items,
     cursor,
     item,
@@ -936,6 +937,90 @@ export function createOpencodeCompanion(options = {}) {
       id: (r) => r.session_id,
       updatedAt: (r) => Date.parse(r.updated_at) || 0,
     })
+  }
+
+  // #24036 wave 2: windowed history over the FULL opencode.db catalog. Unlike dbRows/listSessions this is not bounded
+  // by ROOTS (200), the 7-day listDays window or maxSessions, and it keeps archived root sessions (time_archived set)
+  // with archived:true. The shared rt.history helper applies the request window, ordering and cursor paging; the real
+  // persisted epoch times (time_updated/time_created) are preserved instead of replayed as the read moment.
+  function epochMs(value) {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? n : 0
+  }
+
+  function historyRowFromDb(r) {
+    const directory = typeof r.directory === 'string' ? r.directory : ''
+    const updatedMs = epochMs(r.time_updated) || epochMs(r.time_created)
+    const createdMs = epochMs(r.time_created)
+    const row = {
+      session_id: r.id,
+      title: (typeof r.title === 'string' && r.title.trim()) || basename(directory) || 'opencode',
+      cwd: directory,
+      status: 'offline',
+      rev: 0,
+      space_id: directory,
+      space_name: basename(directory),
+      space_kind: 'opencode',
+    }
+    if (updatedMs) row.updated_at = new Date(updatedMs).toISOString()
+    if (createdMs) row.started_at = new Date(createdMs).toISOString()
+    if (epochMs(r.time_archived) > 0) row.archived = true
+    const model = parseSessionModelJson(r.model)
+    if (model) row.model = model
+    return row
+  }
+
+  // Every root session of the detected schema, archived ones included, newest first. A query failure yields [] through
+  // queryRows; listHistory distinguishes an unusable database via database()/detectSchema and reports complete:false.
+  async function historyDbRows() {
+    const kind = await detectSchema()
+    if (kind === 'v2') {
+      return queryRows(
+        'select id, title, directory, model, time_created, time_updated, time_archived from session_v2 where parent_id is null order by time_updated desc',
+      )
+    }
+    if (kind === 'v1') {
+      return queryRows(
+        'select id, title, directory, model, time_created, time_updated, time_archived from session where parent_id is null order by time_updated desc',
+      )
+    }
+    return []
+  }
+
+  async function listHistory(params) {
+    const rows = []
+    const seenIds = new Set()
+    let complete = true
+    try {
+      const d = await database()
+      if (!d) {
+        // No readable opencode.db (missing file, no sqlite binding or a repeated open failure): the only history this
+        // companion can know is the ACP sessions it drives in memory. The disk catalog is not proven complete.
+        complete = false
+      } else {
+        for (const r of await historyDbRows()) {
+          if (!r?.id || seenIds.has(r.id)) continue
+          seenIds.add(r.id)
+          rows.push(historyRowFromDb(r))
+        }
+        // Sessions this companion drives over ACP may not be flushed into opencode.db yet; merge them as listSessions does.
+        for (const [id, s] of live) {
+          if (closedSessions.has(id) || seenIds.has(id)) continue
+          seenIds.add(id)
+          rows.push(liveRow(s))
+        }
+      }
+    } catch (err) {
+      log(`persona: opencode list history: ${err.message}`)
+      complete = false
+      // Degrade to the last capped live catalog rather than answering an empty source.
+      for (const r of listCache.rows) {
+        if (!r?.id || seenIds.has(r.id)) continue
+        seenIds.add(r.id)
+        rows.push(historyRowFromDb(r))
+      }
+    }
+    return rt.history(rows, params, { complete })
   }
 
   async function sessionContent(id) {

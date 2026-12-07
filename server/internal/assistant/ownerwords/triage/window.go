@@ -124,8 +124,9 @@ func (t *Triage) sortWindow(loop context.Context, st Store, lease *db.ManagerBac
 	ctx, stop := context.WithCancelCause(loop)
 	kept := make(chan struct{})
 	go t.keep(ctx, st, lease, stop, kept)
-	g := &windowGround{liveGround: liveGround{st: st, host: t.host}, lines: map[int64]db.OwnerUtteranceRow{},
-		titles: map[string]string{}, projects: map[string]string{}}
+	g := &windowGround{liveGround: liveGround{st: st, host: t.host}, started: time.Now().Add(-time.Minute), lines: map[int64]db.OwnerUtteranceRow{},
+		titles: map[string]string{}, projects: map[string]string{},
+		suggestTitles: map[string]string{}, since: w.Since}
 	j := judge{model: t.host.PurposeModel(Purpose), lang: t.host.Lang(ctx), spent: &spending{}, limit: &newLimit{left: w.MaxNew}}
 	var report modapi.OwnerUtteranceTriageReport
 	batches := 0
@@ -260,11 +261,15 @@ const windowCountPage = 500
 type windowGround struct {
 	liveGround
 	now      time.Time // the latest line of the batch in hand
+	started  time.Time // when the run began: the tasks it opens are made after it
 	lines    map[int64]db.OwnerUtteranceRow
 	titles   map[string]string // the tasks offered and opened, by id
 	projects map[string]string
-	opened   []modapi.OwnerUtteranceWindowTask
-	rows     []modapi.OwnerUtteranceWindowRow
+	// suggestTitles are the titles of the tasks this run suggested, by the suggesting line's id
+	suggestTitles map[string]string
+	since         time.Time // the window's start: its suggestions are as old as its lines
+	opened        []modapi.OwnerUtteranceWindowTask
+	rows          []modapi.OwnerUtteranceWindowRow
 }
 
 // batch takes in the lines of the batch about to be sorted.
@@ -277,26 +282,28 @@ func (g *windowGround) batch(lines []db.OwnerUtteranceRow) {
 	}
 }
 
-func (g *windowGround) openTasks(ctx context.Context) ([]db.TriageTask, error) {
-	tasks, err := g.liveGround.openTasks(ctx)
+// openTasks are the tasks open while the batch's lines were written, those done since included, and the ones this
+// run opened.
+func (g *windowGround) openTasks(ctx context.Context, from, to time.Time) ([]db.TriageTask, error) {
+	tasks, err := g.liveGround.tasksOf(ctx, db.TriageTaskSpan{From: from, To: to.Add(taskMadeAfter), OpenedSince: g.started})
 	for _, t := range tasks {
 		g.titles[t.ID], g.projects[t.ID] = t.Title, t.Project
 	}
 	return tasks, err
 }
 
+// suggestions are the unsettled suggestions from the window's start on: the ones this run left included, however old
+// its lines.
+func (g *windowGround) suggestions(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
+	rows, err := withTimeout(ctx, func(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
+		return g.st.SuggestedOwnerUtterances(ctx, minTime(g.since, time.Now().Add(-suggestionsSince)), 4*suggestionsMost)
+	})
+	return openers(rows), err
+}
+
 // hints are where each session's lines went from the day before the batch on.
 func (g *windowGround) hints(ctx context.Context, _ time.Time) ([]db.SessionTaskWords, error) {
 	return g.liveGround.hints(ctx, g.now.Add(-hintSince))
-}
-
-func (g *windowGround) createTask(ctx context.Context, id, title, notes, project string) error {
-	if err := g.liveGround.createTask(ctx, id, title, notes, project); err != nil {
-		return err
-	}
-	g.titles[id], g.projects[id] = title, project
-	g.opened = append(g.opened, modapi.OwnerUtteranceWindowTask{Task: assistantwire.TaskID(id), Title: title})
-	return nil
 }
 
 // sorted writes the line's verdict as a round does, then keeps its row for the caller.
@@ -309,6 +316,13 @@ func (g *windowGround) sorted(ctx context.Context, s db.OwnerUtteranceSorting) e
 		Channel: modapi.OwnerUtteranceChannel(r.Channel), Rule: modapi.OwnerUtteranceRule(evidenceRule(r.Evidence)),
 		Text: strings.Join(strings.Fields(textfmt.Clip(r.Text, dryTextMax)), " "), Reason: s.Triage.Reason}
 	kind, task := verdictOf(s.Triage.Triage)
+	if title, ok := strings.CutPrefix(s.Triage.Triage, storedSuggest); ok { // a suggestion: no task yet (#25296)
+		g.opened = append(g.opened, modapi.OwnerUtteranceWindowTask{Title: title})
+		g.suggestTitles[strconv.FormatInt(r.ID, 10)] = title
+		row.Title = title
+	} else if line, ok := strings.CutPrefix(s.Triage.Triage, storedJoins); ok {
+		row.Title = g.suggestTitles[line]
+	}
 	switch kind {
 	case "attach":
 		row.Verdict = modapi.OwnerUtteranceVerdictTask

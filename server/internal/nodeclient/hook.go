@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -84,6 +85,14 @@ func RunHook(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	}
 	if len(args) > 0 && args[0] == GlobalHookFlag { // an entry in the user's settings.json: report only
 		ReportHook(ctx, input, HookPane(os.Getenv))
+		return
+	}
+	if err := persistAssistantShellPATH(input, os.Getenv); err != nil {
+		out, _ := json.Marshal(map[string]any{
+			"continue":   false,
+			"stopReason": i18n.T(i18n.From(ctx), "node-larkgate.shell_env_unavailable"),
+		})
+		_, _ = stdout.Write(append(out, '\n'))
 		return
 	}
 	if len(args) >= 2 && args[0] == GateWordsFlag && !mentionsGateWord(input, args[1]) {

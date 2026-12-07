@@ -353,4 +353,9 @@
     <string name="spacepro_quick_prompt_pending">What needs my attention?</string>
     <string name="spacepro_quick_prompt_agents">Summarize active agents</string>
     <string name="spacepro_composer_dictate_desc">Dictate voice message</string>
+    <string name="spacepro_inbox_projection_heading">Task updates</string>
+    <string name="spacepro_inbox_thread_merged">Merged</string>
+    <string name="spacepro_inbox_thread_closed">Closed</string>
+    <string name="spacepro_inbox_done_superseded">Superseded</string>
+    <string name="spacepro_inbox_done_aged_out">Archived</string>
 </resources>

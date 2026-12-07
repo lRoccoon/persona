@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -136,7 +137,7 @@ func TestShareAgyCatalogPreviewFutureAndEmptyRefusal(t *testing.T) {
 		cfg:  MachineConfig{ID: machine},
 		d:    d,
 		peer: managerPeer,
-		info: proto.NodeInfo{Capabilities: []string{devicewire.ProjectionCapability}},
+		info: proto.NodeInfo{Capabilities: []string{devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}},
 	}
 	caller := devicewire.Caller{
 		Kind: devicewire.CallerKindDevice, Issuer: issuer, OwnerSubject: subject,
@@ -290,4 +291,146 @@ func TestShareAgyCatalogPreviewFutureAndEmptyRefusal(t *testing.T) {
 	if code != 200 || dPub["publication_status"] != "paused" || len(dPub["messages"].([]any)) != 1 || !strings.Contains(rawDPub, "Synthetic desktop answer one") {
 		t.Fatalf("desktop rewrite pause: code=%d body=%s", code, rawDPub)
 	}
+}
+
+func TestShareAgyOldNodeMapsToNodeOutdatedForAdminAndOwner(t *testing.T) {
+	// Verify new nodes announce the capability and wire constants match.
+	foundAnnounced := false
+	for _, cap := range nodeproto.Announced {
+		if cap == nodeproto.ShareProjectionAgy {
+			foundAnnounced = true
+			break
+		}
+	}
+	if !foundAnnounced || nodeproto.ShareProjectionAgy != devicewire.AgyProjectionCapability {
+		t.Fatalf("ShareProjectionAgy capability mismatch: announced=%v nodeproto=%q devicewire=%q",
+			foundAnnounced, nodeproto.ShareProjectionAgy, devicewire.AgyProjectionCapability)
+	}
+
+	ctx := context.Background()
+	dsn := os.Getenv(dbtest.Env)
+	if dsn == "" {
+		t.Skip("test database is required")
+	}
+	store, err := db.Open(ctx, dsn, db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const (
+		machine     = "synthetic-old-agy-machine"
+		issuer      = "synthetic-old-agy-authority"
+		subject     = "50000000-0000-4000-8000-000000000009"
+		gen         = "synthetic-old-agy-gen"
+		cliSID      = "agy-d0000000-0000-4000-8000-000000000001"
+		desktopSID  = "desktop-agy-d0000000-0000-4000-8000-000000000002"
+		livePaneSID = "pane-live-agy-1"
+		otherSID    = "other-unsupported-1"
+	)
+
+	for i, sid := range []string{cliSID, desktopSID, livePaneSID, otherSID} {
+		if _, err := store.AttributeSession(ctx, db.SessionShareOwnership{
+			Machine: machine, SessionID: sid, Issuer: issuer, Subject: subject,
+			Incarnation: "synthetic-old-inc-" + string(rune('a'+i)), Generation: gen,
+		}, "synthetic-admin", "old node test", "synthetic-cp-"+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	managerConn, nodeConn := net.Pipe()
+	nodePeer := rpc.New("synthetic-old-node", nodeConn)
+	managerPeer := rpc.New("synthetic-old-mgr", managerConn)
+	var mu sync.Mutex
+	var calledSIDs []string
+	nodePeer.OnRequest = func(_ context.Context, _ string, params json.RawMessage) (any, error) {
+		var req devicewire.ShareProjectionRequest
+		_ = json.Unmarshal(params, &req)
+		mu.Lock()
+		calledSIDs = append(calledSIDs, string(req.SessionID))
+		mu.Unlock()
+		return devicewire.ShareProjection{Complete: false, Reason: "source_unsupported", Messages: []devicewire.ShareProjectionMessage{}}, nil
+	}
+	go nodePeer.Serve(ctx, nodeConn)
+	go managerPeer.Serve(ctx, managerConn)
+	defer nodePeer.Close(nil)
+	defer managerPeer.Close(nil)
+
+	a := devicewire.ShareAuthority{Issuer: issuer, Machine: machine, Generation: gen}
+	d := New(Options{Store: store})
+	d.cfg = devicewire.Config{
+		ShareAuthorities:  map[string]devicewire.ShareAuthority{machine: a},
+		SharePublicOrigin: "https://share.example.test",
+	}
+	// Old node advertises share_projection.v1, NOT share_projection_agy.v1.
+	m := &Machine{
+		cfg:  MachineConfig{ID: machine},
+		d:    d,
+		peer: managerPeer,
+		info: proto.NodeInfo{Protocol: nodeproto.Version, Capabilities: []string{nodeproto.Sessions, devicewire.ProjectionCapability}},
+		sessions: []proto.Session{
+			{SessionID: livePaneSID, MachineID: machine, Agent: "agy", Title: "Live agy pane"},
+		},
+	}
+	d.byID[machine] = m
+
+	mux := d.Handler(http.NotFoundHandler())
+	ownerCaller := devicewire.Caller{
+		Kind: devicewire.CallerKindDevice, Issuer: issuer, OwnerSubject: subject,
+		CredentialID: "synthetic-old-dev", BindingRevision: 1, AdmissionID: "synthetic-old-adm",
+	}
+	adminCaller := devicewire.Caller{
+		Kind: devicewire.CallerKindAdmin, Issuer: issuer,
+		CredentialID: "synthetic-admin-hash", AdmissionID: "synthetic-admin-adm",
+	}
+	call := func(c devicewire.Caller, method, path string, withAuth bool) (int, map[string]any) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		rCtx := devicewire.WithCaller(r.Context(), c)
+		if withAuth {
+			rCtx = devicewire.WithShareAuthority(rCtx, a)
+		}
+		r = r.WithContext(rCtx)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("invalid json %d: %s", w.Code, w.Body.String())
+		}
+		return w.Code, out
+	}
+
+	// 1. Admin ownership-inspection returns 409 node_outdated for agy-*, desktop-agy-*, and live agy pane.
+	for _, sid := range []string{cliSID, desktopSID, livePaneSID} {
+		code, body := call(adminCaller, "GET", "/api/v1/admin/sessions/"+machine+"/"+sid+"/ownership-inspection", true)
+		if code != http.StatusConflict || body["code"] != proto.CodeNodeOutdated {
+			t.Fatalf("admin inspection(%s) on old node: code=%d body=%+v, want 409 %s", sid, code, body, proto.CodeNodeOutdated)
+		}
+	}
+
+	// 2. Owner share-catalog returns can_share=false reason=node_outdated for agy-*, desktop-agy-*, and live agy pane.
+	for _, sid := range []string{cliSID, desktopSID, livePaneSID} {
+		code, body := call(ownerCaller, "GET", "/api/v1/sessions/"+machine+"/"+sid+"/share-catalog", false)
+		if code != http.StatusOK || body["can_share"] != false || body["reason"] != proto.CodeNodeOutdated {
+			t.Fatalf("owner share-catalog(%s) on old node: code=%d body=%+v, want can_share=false reason=%s", sid, code, body, proto.CodeNodeOutdated)
+		}
+	}
+
+	// Old node must not have been called for any agy session.
+	mu.Lock()
+	if len(calledSIDs) != 0 {
+		t.Fatalf("RPC was sent to old node lacking %s: %v", devicewire.AgyProjectionCapability, calledSIDs)
+	}
+	mu.Unlock()
+
+	// 3. Non-agy unsupported session on the same old node still calls the node and reports source_unsupported.
+	code, body := call(adminCaller, "GET", "/api/v1/admin/sessions/"+machine+"/"+otherSID+"/ownership-inspection", true)
+	if code != http.StatusConflict || body["code"] != "source_unsupported" {
+		t.Fatalf("admin inspection(%s) on old node: code=%d body=%+v, want 409 source_unsupported", otherSID, code, body)
+	}
+	mu.Lock()
+	if len(calledSIDs) != 1 || calledSIDs[0] != otherSID {
+		t.Fatalf("expected non-agy session to call node once, got %v", calledSIDs)
+	}
+	mu.Unlock()
 }

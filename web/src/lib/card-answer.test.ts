@@ -8,7 +8,8 @@ let session: Session | undefined;
 const apiOp = vi.fn();
 const ended: unknown[][] = [];
 vi.mock("./ops", () => ({ apiOp: (...a: unknown[]) => apiOp(...a) }));
-vi.mock("./store", () => ({ getSession: () => session, endInteraction: (...a: unknown[]) => ended.push(a) }));
+const queued: unknown[] = [];
+vi.mock("./store", () => ({ getSession: () => session, endInteraction: (...a: unknown[]) => ended.push(a), markCardAnswerQueued: (ix: unknown) => queued.push(ix) }));
 
 const { answerCard } = await import("./card-answer");
 const { allowBody, denyBody } = await import("./quick-answers");
@@ -19,6 +20,7 @@ beforeEach(() => {
   session = { machine_id: "m", session_id: "a" } as Session;
   apiOp.mockReset();
   ended.length = 0;
+  queued.length = 0;
 });
 
 describe("answerCard", () => {
@@ -73,6 +75,13 @@ describe("answerCard", () => {
     const r = await answerCard(ix, allowBody());
     expect(r.ok).toBe(false);
     expect(ended).toEqual([["p1", undefined, ix.created_at]]);
+  });
+
+  it("409 answer_queued: the hub took the answer, so the card shows queued, not a failed send (#25302)", async () => {
+    apiOp.mockRejectedValue(new ApiError(409, "The answer is queued. It will be delivered when the Agent is idle.", { code: "answer_queued" }));
+    expect(await answerCard(ix, allowBody())).toEqual({ ok: true, already: false });
+    expect(queued).toEqual([ix]);
+    expect(ended).toEqual([]);
   });
 
   it("prompt_changed 和别的错误：不收卡，说原因", async () => {

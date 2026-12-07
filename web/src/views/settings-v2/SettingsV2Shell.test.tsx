@@ -487,6 +487,12 @@ describe("Settings v2 shell behavior", () => {
     expect(detectModifiedCategories().has("appearance")).toBe(false);
   });
 
+  it("marks Labs modified when Settings v2 is explicitly turned off", () => {
+    expect(detectModifiedCategories({}).has("labs")).toBe(false);
+    expect(detectModifiedCategories({ settings_v2: true }).has("labs")).toBe(false);
+    expect(detectModifiedCategories({ settings_v2: false }).has("labs")).toBe(true);
+  });
+
   it("does not steal Cmd+K or Ctrl+K into the search box while recording a shortcut chord", async () => {
     clearBinding("jump");
     history.replaceState(null, "", "/settings?tab=shortcuts");

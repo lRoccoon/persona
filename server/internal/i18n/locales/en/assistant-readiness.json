@@ -28,6 +28,8 @@
   "tool_search_unsupported_fallback_detail": "The model gateway can't load tools on demand. Persona sends every tool to this gateway from now on, so try again.",
   "images_too_large_title": "Too many or too large pictures",
   "images_too_large_detail": "This conversation has too many or too large pictures. Compact the conversation and send again.",
+  "context_too_long_title": "The conversation is too long",
+  "context_too_long_detail": "This conversation's context exceeds the model's length limit. Compact the conversation and send again.",
   "model_route_title": "This model isn't available",
   "model_route_launcher_title": "Model not connected: this model isn't available on {launcher}",
   "model_route_detail": "The model name is wrong, or the model isn't available right now. Try another model.",

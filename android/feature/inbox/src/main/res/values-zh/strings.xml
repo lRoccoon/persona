@@ -124,6 +124,8 @@
     <string name="inbox_conn_certificate">hub 的证书变了</string>
     <string name="inbox_conn_revoked">配对已失效</string>
     <string name="inbox_section_folded">已折叠</string>
+    <string name="inbox_folded_loading">正在加载已折叠的条目</string>
+    <string name="inbox_folded_failed">无法加载已折叠的条目。</string>
     <string name="inbox_bulk_search">搜索「%1$s」</string>
     <plurals name="inbox_bulk_newer">
         <item quantity="other">有新消息进来，%1$d 件没有标记</item>
@@ -135,6 +137,8 @@
         <item quantity="other">已将 %1$d 件标为已处理</item>
     </plurals>
     <string name="inbox_bulk_scope_all">整个收件箱</string>
+    <string name="inbox_bulk_clean_all_uncounted">全部清理</string>
+    <string name="inbox_bulk_clean_filtered_uncounted">清理筛选结果</string>
     <plurals name="inbox_bulk_clean_all">
         <item quantity="other">全部清理 · %1$d 件</item>
     </plurals>

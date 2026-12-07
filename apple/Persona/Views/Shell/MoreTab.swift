@@ -114,6 +114,9 @@ struct MorePage: View {
         searching = false
         switch target {
         case .route(let r): open(r)
+        #if os(iOS) && canImport(PersonaNavigationSchedules)
+        case .todos(let page): SidebarNavigationCatalog.openTodosSide(page) { open(.todos) }
+        #endif
         case .health:
             // Health's home shares the Assistant page's composer and start (`AssistantView.healthPage`): it opens
             // there, on the strip, and not in More's own stack. So More steps aside first — it lies over the strip,
@@ -127,7 +130,13 @@ struct MorePage: View {
     /// One card: what it opens, its name, symbol, color (the web's sidebar icon colors, docs/design/DESIGN_SYSTEM.md
     /// "Sidebar icon colors"), and a count (`needs`: something waits on the user, drawn as needs-you).
     struct Card: Identifiable, Equatable {
-        enum Target: Equatable { case route(ShellRoute), health }
+        enum Target: Equatable {
+            case route(ShellRoute), health
+            #if os(iOS) && canImport(PersonaNavigationSchedules)
+            /// A side of the To-dos place, once To-dos has split (#24893): its page key, opened by the catalog.
+            case todos(NavigationPageID)
+            #endif
+        }
         let id: String
         let title: String
         let symbol: String
@@ -146,6 +155,14 @@ struct MorePage: View {
         #if os(iOS)
         main.append(Card(id: "recordings", title: MeetingWords.place, symbol: Theme.Icon.meeting, color: Theme.Hue.slate, target: .route(.recordings)))
         #endif
+        if WebPublishingAvailability.shared.isEnabled {
+            main.append(Card(id: "published-pages", title: String(localized: "Published Pages [Web Publishing]"),
+                             symbol: Theme.Icon.web, color: Theme.Hue.blue, target: .route(.publishedPages)))
+        }
+        if model.supportsHomeTerminal {
+            main.append(Card(id: "terminal", title: String(localized: "Terminal"), symbol: Theme.Icon.terminal,
+                             color: Theme.Hue.slate, target: .route(.terminal)))
+        }
         var away: [Card] = []
         #if os(iOS) && canImport(PersonaNavigationSchedules)
         let nav = SidebarNavigationController.shared
@@ -155,6 +172,7 @@ struct MorePage: View {
             hasMessages: false, // a tab of its own while it is on
             hasStarred: StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
+            todosSplit: TodosSplit.isOn(features: model.hubFeatures),
             hasHealth: Modules.registry.shellPage(id: SidebarRoute.healthPage) != nil,
             extensionPages: places
         )
@@ -178,6 +196,14 @@ struct MorePage: View {
             // and Tasks pink, as the web's sidebar icon colors have them.
             return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.blue,
                         count: model.todoNavigationCount ?? 0, needs: true, target: .route(.todos))
+        #if os(iOS)
+        // To-dos split (#24893): Personal To-dos teal, Tasks pink with what needs the user, as the web's icon colors
+        case SidebarNavigationCatalog.personalTodos:
+            return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.teal, target: .todos(page.id))
+        case SidebarNavigationCatalog.tasks:
+            return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.pink,
+                        count: model.todoNavigationCount ?? 0, needs: true, target: .todos(page.id))
+        #endif
         case SidebarNavigationCatalog.starred:
             return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.yellow,
                         count: StarredStore.shared.count ?? 0, target: .route(.starred))

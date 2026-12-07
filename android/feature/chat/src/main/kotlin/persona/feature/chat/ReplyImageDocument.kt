@@ -38,6 +38,12 @@ internal class ReplyImageDocument private constructor(
         return lines.next().toIntOrNull()?.let(groups::getOrNull)
     }
 
+    fun picturesIn(fence: String): List<ReplyPicture>? = groupIndices(fence)?.map(pictures::get)
+
+    /** The original omitted this marker, but an append can supply it or complete it across the old end. */
+    fun hasMarkerInAppend(text: String): Boolean =
+        text.indexOf(marker, (original.length - marker.length + 1).coerceAtLeast(0)) >= 0
+
     fun group(fence: String): IntRange? =
         groupIndices(fence)?.takeIf { it.isNotEmpty() }?.let { it.first()..it.last() }
 

@@ -59,7 +59,7 @@ const LOOK = {
   end: "ml-auto flex shrink-0 items-center gap-2",
 };
 
-export function Tabs<T extends string>({ items, value, onChange, label, idBase, end, className, ...rest }: {
+export function Tabs<T extends string>({ items, value, onChange, label, idBase, elementIds, end, className, ...rest }: {
   items: readonly TabItem<T>[];
   value: T;
   onChange: (id: T) => void;
@@ -67,6 +67,9 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   label: string;
   /** From useId in the page: each tab then names its panel (TabPanel with the same idBase). */
   idBase?: string;
+  /** Ids the page already uses for its tabs and their panels (a link or a settings search goes to `#settings-claude`),
+   *  in place of `idBase`'s. */
+  elementIds?: { tab: (id: T) => string; panel: (id: T) => string };
   /** The shown panel's controls, at the row's end. */
   end?: ReactNode;
   className?: string;
@@ -105,8 +108,8 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
               key={it.id}
               type="button"
               role="tab"
-              id={idBase ? tabElementId(idBase, it.id) : undefined}
-              aria-controls={idBase ? tabPanelElementId(idBase, it.id) : undefined}
+              id={elementIds ? elementIds.tab(it.id) : idBase ? tabElementId(idBase, it.id) : undefined}
+              aria-controls={elementIds ? elementIds.panel(it.id) : idBase ? tabPanelElementId(idBase, it.id) : undefined}
               aria-selected={on}
               tabIndex={it.id === stop ? 0 : -1}
               disabled={it.disabled}

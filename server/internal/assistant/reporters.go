@@ -104,6 +104,19 @@ func (s *Service) reporterOf(ctx context.Context, sid string) (string, bool) {
 	return r.MachineID, true
 }
 
+func (s *Service) isReporterChecked(ctx context.Context, sid string) (bool, error) {
+	if sid == "" {
+		return false, nil
+	}
+	s.reporters.mu.Lock()
+	defer s.reporters.mu.Unlock()
+	if !s.reportersLocked(ctx) {
+		return false, errors.New("task reporters unavailable")
+	}
+	r, ok := s.reporters.m[sid]
+	return ok && time.Since(r.At) <= reporterKeep, nil
+}
+
 // reporterStopped: reporting conversation sid was stopped and the user has not talked in it since.
 func (s *Service) reporterStopped(ctx context.Context, sid string) bool {
 	b := &s.reporters

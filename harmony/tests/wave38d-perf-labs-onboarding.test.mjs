@@ -20,7 +20,7 @@ const stubs = new Map([
     };
   `],
   ['w38d-stub:ability', 'export const bundleManager = { getBundleInfoForSelfSync: () => ({ versionName: "1.0.0", versionCode: 1 }), BundleFlag: { GET_BUNDLE_INFO_WITH_APPLICATION: 0 } };'],
-  ['w38d-stub:basic', 'export const deviceInfo = { marketName: "HarmonyPhone", osFullName: "HarmonyOS", sdkApiVersion: 17 };'],
+  ['w38d-stub:basic', 'export const deviceInfo = { marketName: "HarmonyPhone", osFullName: "HarmonyOS", sdkApiVersion: 17 }; export const systemDateTime = { TimeType: { STARTUP: 0 }, getUptime: () => Date.now() };'],
   ['w38d-stub:i18n', 'export const i18n = { getSystemLanguage: () => "en-US", System: { getSystemLanguage: () => "en-US" } };'],
   ['w38d-stub:hilog', 'export const hilog = { info: () => {}, warn: () => {}, error: () => {} };'],
   ['w38d-stub:crypto', 'export const cryptoFramework = {};'],
@@ -871,7 +871,7 @@ test('VerifyDrawer formatting, live subscription, offline Lab toggle error safet
   assert.match(appearanceSource, /accessibilityGroup\(true\)[\s\S]*?accessibilityText\(tr\('settings_copy_to_others'\)/);
 });
 
-test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersion, and width bounds for ?preview=N; ClientModel LAN alt handling', async () => {
+test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersion, and width bounds for ?preview=N', async () => {
   // Transcript item metadata helpers extract logical source_machine and image.version.
   assert.equal(
     galleryMod.transcriptItemSourceMachine({ id: 'img-1', source_machine: 'worker-mac-2' }),
@@ -959,16 +959,11 @@ test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersi
     '/api/v1/sessions/primary-mac/sess-1/items/img-0/image?preview=384&v=v-zero'
   );
 
-  // Verify Conversation.ets, MessagePictureBlock.ets, and ClientModel.ets wire Step 2 consistently.
+  // Verify Conversation.ets and MessagePictureBlock.ets wire Step 2 consistently.
   const convSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', testDir), 'utf8');
   assert.match(convSource, /workImages[\s\S]*?maximumThumbnailWidth:[\s\S]*?maximumThumbnailHeight:[\s\S]*?sourceMachine:\s*transcriptItemSourceMachine\(item\)[\s\S]*?imageVersion:\s*transcriptItemImageVersion\(item\)/);
   assert.match(convSource, /MessagePictureBlock\(\{[\s\S]*?messageAttachmentImages/);
 
   const blockSource = readFileSync(new URL('../entry/src/main/ets/components/MessagePictureBlock.ets', testDir), 'utf8');
   assert.match(blockSource, /TranscriptImage\(\{[\s\S]*?maximumThumbnailWidth:[\s\S]*?sourceMachine:\s*source\.sourceMachine \|\| ''[\s\S]*?imageVersion:\s*source\.imageVersion \|\| ''/);
-
-  const clientSource = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', testDir), 'utf8');
-  assert.match(clientSource, /activePin = candidateTlsPin\(profile\.pin, false, chosen\)/);
-  assert.match(clientSource, /isAllowedAltAddress\(value\)/);
-  assert.match(clientSource, /normalizeAltCandidateUrl\(raw\)/);
 });

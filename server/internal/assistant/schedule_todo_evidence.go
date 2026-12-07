@@ -273,6 +273,9 @@ func scheduledCheckOf(ctx context.Context) string {
 // owner named the option there, or a conversation passed it on: decisionTold), and the supervisor hears that instead of
 // "not told". The caller records the decision and ends the ask.
 func (s *Service) checkDecided(ctx context.Context, t Todo, a *acceptAsk, label string, told bool) error {
+	if a.Check == parkDelayCheck {
+		return s.decideParkDelay(ctx, t, a, label, told)
+	}
 	if err := s.userDecided(ctx, t.ID, a.AskedAt); err != nil {
 		return err
 	}

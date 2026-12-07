@@ -97,8 +97,10 @@ internal fun searchVisibleLines(lines: List<ChatLine>, itemId: String?): List<Ch
 @Composable
 internal fun ChatSearchNavigation(
     search: ChatSearchState, list: ChatListState, lines: List<ChatLine>, foldFailed: Set<String> = emptySet(),
+    navigationKey: suspend (String) -> String = { it },
 ) {
     val resources = LocalResources.current
+    val resolve by rememberUpdatedState(navigationKey)
     LaunchedEffect(search.pending, search.selected, lines, foldFailed) {
         val hit = search.selected ?: return@LaunchedEffect
         if (!search.pending) return@LaunchedEffect
@@ -111,8 +113,9 @@ internal fun ChatSearchNavigation(
             }
             is SearchGo.Scroll -> {
                 if (lines.none { it.contentKey == step.rowId }) return@LaunchedEffect
+                val target = resolve(step.rowId)
                 withFrameNanos { }
-                if (list.scrollToEntry(ChatListEntry(step.rowId), alignTop = true)) {
+                if (list.scrollToEntry(ChatListEntry(target), alignTop = true)) {
                     search.pending = false
                     search.highlight = step.rowId
                 }
@@ -125,8 +128,12 @@ internal fun ChatSearchNavigation(
         val rowId = origin.rowId
         withFrameNanos { }
         if (rowId == null) list.returnToLatest()
-        else if (rowId.startsWith("outbox-") || lines.any { it.contentKey == rowId }) {
-            if (!list.scrollToEntry(ChatListEntry(rowId, offsetPx = origin.offsetPx))) return@LaunchedEffect
+        else if (rowId.startsWith("outbox-") || lines.any { it.contentKey == transcriptLineKey(rowId) }) {
+            val returned = list.scrollToEntry(ChatListEntry(rowId, offsetPx = origin.offsetPx))
+            if (!returned) {
+                val lineKey = transcriptLineKey(rowId) as String
+                if (lineKey == rowId || !list.scrollToEntry(ChatListEntry(lineKey))) return@LaunchedEffect
+            }
         } else {
             // Expansion changes are projected asynchronously before the saved key becomes available.
             if (lines.any { it is ChatLine.Step && it.groupId !in origin.expanded }) return@LaunchedEffect

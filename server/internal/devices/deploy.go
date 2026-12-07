@@ -314,7 +314,7 @@ func (m *Machine) startDeployOf(auto, resend bool) (*deployRun, error) {
 		return nil, i18n.Err("hub-machine.deploy_local")
 	}
 	if linked {
-		return m.startRPCDeploymentRunOf(pkg, nil, resend)
+		return m.startRPCDeploymentRunOf(pkg, nil, auto, resend)
 	}
 	m.mu.Lock()
 	if m.deploying {
@@ -383,7 +383,7 @@ func (m *Machine) startDeployOf(auto, resend bool) (*deployRun, error) {
 			m.d.logf("[%s] deployed build %s", m.cfg.ID, target)
 		}
 		if !deferred {
-			m.saveDeployOutcome(ctx, target, prevInstance, resend, err)
+			m.saveDeployOutcome(ctx, deployOutcome{target: target, from: info.Version, prevInstance: prevInstance, auto: auto, resent: resend}, err)
 		}
 		m.d.changed()
 	}()
@@ -940,20 +940,30 @@ func (m *Machine) updateOnConnect(ctx context.Context) {
 		m.deployFailedInstance = prevInstance
 		m.mu.Unlock()
 		m.d.changed()
-		m.saveDeployOutcome(ctx, version, prevInstance, resend, err)
+		m.saveDeployOutcome(ctx, deployOutcome{target: version, from: info.Version, prevInstance: prevInstance, auto: true, resent: resend}, err)
 	}
 }
 
+// deployOutcome is which deploy saveDeployOutcome keeps: its target build, the build the machine ran before it
+// (from) and its node process, and whether the manager made it by itself (auto) as updateOnConnect's second attempt
+// (resent; nodeDeployRecord.Auto, Resent).
+type deployOutcome struct {
+	target, from string
+	prevInstance proto.NodeInstanceID
+	auto, resent bool
+}
+
 // saveDeployOutcome keeps what came of a deploy over ssh or tailcat (the update protocol saves its own,
-// deploy_rpc.go), so updateOnConnect does not send a machine the same build again on every reconnect; resent: it was
-// updateOnConnect's second attempt (nodeDeployRecord.Resent).
-func (m *Machine) saveDeployOutcome(ctx context.Context, target string, prevInstance proto.NodeInstanceID, resent bool, err error) {
-	if target == "" {
+// deploy_rpc.go), so updateOnConnect does not send a machine the same build again on every reconnect. A failed
+// automatic one is told to the owner (deploy_notice.go).
+func (m *Machine) saveDeployOutcome(ctx context.Context, o deployOutcome, err error) {
+	if o.target == "" {
 		return
 	}
-	record := nodeDeployRecord{Target: target, State: "succeeded", At: time.Now().UTC(), PreviousInstance: prevInstance, Resent: resent}
+	record := nodeDeployRecord{Target: o.target, State: "succeeded", At: time.Now().UTC(), PreviousInstance: o.prevInstance,
+		Resent: o.resent, Auto: o.auto, From: o.from}
 	m.mu.Lock()
-	if m.deployVersion == target {
+	if m.deployVersion == o.target {
 		record.Source = m.deploySource
 	}
 	m.mu.Unlock()
@@ -962,5 +972,8 @@ func (m *Machine) saveDeployOutcome(ctx context.Context, target string, prevInst
 	}
 	if saveErr := m.saveDeployRecord(ctx, record); saveErr != nil {
 		m.d.logf("[%s] save node deployment: %v", m.cfg.ID, saveErr)
+	}
+	if !errors.Is(err, errAutoNodeUpdatesDisabled) { // switched off as it started: nothing went wrong on the machine
+		m.tellAutoUpdateFailed(ctx, record)
 	}
 }

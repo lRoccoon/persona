@@ -265,7 +265,7 @@ struct GitPRSheet: View {
                     VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                         HStack(spacing: Theme.Space.xs) {
                             Text(verbatim: "@\(c.author)").font(Theme.Font.labelStrong)
-                            if let at = c.at { Text("· " + Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.secondary) }
+                            if let at = c.at { Text("· " + WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.secondary) }
                         }
                         .lineLimit(1)
                         Text(Self.markdown(c.body)).font(Theme.Font.secondary).textSelection(.enabled).readingContent()

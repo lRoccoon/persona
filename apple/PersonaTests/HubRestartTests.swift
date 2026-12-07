@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 import Testing
 @testable import Persona
 
@@ -254,6 +255,59 @@ import Testing
         #expect(live.drop == nil && !live.inGrace)
         try await until { live.cursor.seq == 8 } // the replayed broadcasts move it on
         live.disconnect()
+    }
+
+    @Test(arguments: [true, false])
+    func confirmedRecheckTriesTheVerifiedAddressAndRecoversIfItsSocketFails(upgradeWorks: Bool) async throws {
+        let first = try LoopbackHub(), second = try LoopbackHub()
+        defer { first.stop(); second.stop() }
+        try await first.ready()
+        try await second.ready()
+        let primary = URL(string: "http://127.0.0.1:\(first.port)")!
+        let alternative = URL(string: "http://127.0.0.1:\(upgradeWorks ? second.port : 1)")!
+        let config = ServerConfig(url: primary, token: "test")
+        var hub = PairedHub(config: config, hubID: "test-hub")
+        hub.mergePairingAddresses([ServerConfig(url: alternative, token: "test")])
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = AppModel(stateFolder: folder)
+        model.registry = HubRegistry(hubs: [hub])
+        model.buildLinks()
+        let link = try #require(model.link(""))
+        link.live.onConnected = nil
+        link.live.onEvent = nil
+        link.live.prepareConnection = nil
+        model.routeCheckForTests = { $0.url == primary ? .answers : .unreachable }
+        link.live.connect(config)
+        defer { model.suspendLinks() }
+        try await until { link.live.state == .connected }
+
+        model.routesInForeground = true
+        let generation = link.live.generation
+        let probes = Mutex<[URL]>([])
+        model.routeCheckForTests = { candidate in
+            probes.withLock { $0.append(candidate.url) }
+            return candidate.url == alternative ? .answers : .unreachable
+        }
+        await model.recheckDirectRoutes(link)
+        #expect(link.live.generation == generation)
+        #expect(link.live.currentConfig?.url == primary)
+        await model.recheckDirectRoutes(link)
+        #expect(link.live.generation == generation + 1)
+
+        // A successful handoff uses the verified challenger without a second race.
+        // If its upgrade fails, the following dial gives the former route a chance even though both pass health.
+        model.routeCheckForTests = { candidate in
+            probes.withLock { $0.append(candidate.url) }
+            return .answers
+        }
+        let expectedURL = upgradeWorks ? alternative : primary
+        let expectedGeneration = generation + (upgradeWorks ? 1 : 2)
+        try await until {
+            link.live.generation == expectedGeneration && link.live.state == .connected && link.live.currentConfig?.url == expectedURL
+        }
+        #expect(probes.withLock { Array($0.dropFirst(4)) } == (upgradeWorks ? [] : [primary]))
     }
 
     private func until(_ ok: () -> Bool) async throws {

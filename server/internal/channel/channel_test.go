@@ -806,3 +806,44 @@ func TestRunUnfold(t *testing.T) {
 		t.Fatal("a message it does not answer")
 	}
 }
+
+// A reply is private only in a direct chat, or for a message that names no chat kind, chat, topic or thread (a personal
+// WeChat bot's); a group, a topic, a mention and an unclassified message from a named chat are not (#14462).
+func TestPrivateReply(t *testing.T) {
+	im, mention, threads := View{Kind: KindIM}, View{Kind: KindMention}, View{Kind: KindIM, Capabilities: Capabilities{Threads: true}}
+	for _, c := range []struct {
+		name string
+		v    View
+		m    Message
+		want bool
+	}{
+		{"wechat", im, Message{ID: "1", Text: "hi"}, true},
+		{"wechat with threads", threads, Message{ID: "1"}, true},
+		{"telegram direct", im, Message{ID: "1", ChatID: "42", ChatKind: ChatKindDirect}, true},
+		{"group", im, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindGroup}, false},
+		{"topic", threads, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindTopic, TopicID: "omt_1"}, false},
+		{"unclassified chat id", im, Message{ID: "1", ChatID: "oc_g"}, false},
+		{"unclassified named chat", im, Message{ID: "1", Chat: "Team"}, false},
+		{"unclassified thread", threads, Message{ID: "1", Thread: "t1"}, false},
+		{"mention", mention, Message{ID: "1", ChatKind: ChatKindDirect}, false},
+	} {
+		if got := PrivateReply(c.m.PluginRunExt(c.v)); got != c.want {
+			t.Errorf("%s: PrivateReply = %v", c.name, got)
+		}
+	}
+}
+
+// TrimAnswer trims as strings.TrimSpace does, except that indented code on the first line keeps its indent.
+func TestTrimAnswer(t *testing.T) {
+	for in, want := range map[string]string{
+		"  hello  \n":                      "hello",
+		"\n\n  ![a](/x.png)\n":             "![a](/x.png)",
+		"\n \n    ![a](/x.png)\n    b\n\n": "    ![a](/x.png)\n    b",
+		"\t![a](/x.png)":                   "\t![a](/x.png)",
+		" \n\t\n":                          "",
+	} {
+		if got := TrimAnswer(in); got != want {
+			t.Errorf("TrimAnswer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

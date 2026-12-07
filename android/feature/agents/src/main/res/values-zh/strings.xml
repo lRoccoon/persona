@@ -408,6 +408,9 @@
         <item quantity="other">%1$d 个 Agent</item>
     </plurals>
     <string name="agents_todos_done">已完成</string>
+    <string name="agents_todo_history_more">加载更早的待办</string>
+    <string name="agents_todo_history_loading">正在加载更早的待办…</string>
+    <string name="agents_todo_history_failed">无法加载更早的待办。</string>
     <string name="agents_todo_reopen_failed">重新打开待办失败：%1$s</string>
     <string name="agents_todo_auto_done">自动完成</string>
     <string name="agents_todo_concern">关注点</string>
@@ -429,6 +432,8 @@
     <string name="agents_todo_detail">待办详情</string>
     <string name="agents_todo_gone">待办已不存在</string>
     <string name="agents_todo_gone_hint">该待办可能已被删除。</string>
+    <string name="agents_todo_detail_loading">正在加载待办…</string>
+    <string name="agents_todo_detail_load_failed">无法加载此待办。</string>
     <string name="agents_todo_delete_title">删除待办</string>
     <string name="agents_todo_delete_text">确定要删除待办「%1$s」吗？删除后无法恢复，关联的会话不会被关闭。</string>
     <string name="agents_todo_delete_error">删除失败：%1$s</string>

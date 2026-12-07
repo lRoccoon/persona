@@ -331,4 +331,11 @@
     <string name="assistant_sidebar_more_collapse">收起更多页面</string>
     <string name="assistant_recent_about">关于最近</string>
     <string name="assistant_recent_help">按最近活跃时间排列。主对话、常驻对话、已归档对话，以及定时任务与后台工作产生的对话不在此处显示。</string>
+    <!-- Permanent conversation deletion -->
+    <string name="assistant_delete_menu">删除…</string>
+    <string name="assistant_delete_title">删除「%1$s」？</string>
+    <string name="assistant_delete_body">此操作会永久移除 Persona 中的此对话及其消息，且无法撤销。关联任务、Agent、已保存的知识和电脑上的对话记录文件会保留。</string>
+    <string name="assistant_delete_confirm">删除对话</string>
+    <string name="assistant_deleted">已删除</string>
+    <string name="assistant_delete_unavailable">此对话正在运行或等待回复，暂时无法删除。</string>
 </resources>

@@ -15,7 +15,8 @@ import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
 import type { PlanStartView, PlanTaskCoveredBy } from "./plan-start-wire";
-import type { Todo, TodoAsk } from "./todos";
+import type { PlanTaskPrerequisite, Todo, TodoAsk } from "./todos";
+export type { PlanTaskPrerequisite };
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
 import { currentRoster, initialRosterRead, managerOf } from "./managers";
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
@@ -73,8 +74,11 @@ export interface PlanTask {
    *  `reuse_todo`): both stay when `todo_id` is cleared. */
   continues?: string;
   reuse_todo?: string;
+  after?: string[];
+  /** Server-resolved `after` prerequisite to-dos with current titles and completion status; omitted when none. */
+  prerequisites?: PlanTaskPrerequisite[];
   error?: string;
-  queue?: { key?: string; reason: string; claimed?: boolean };
+  queue?: { key?: string; reason: string; claimed?: boolean; blockers?: string[] };
   /** The failed start's coded refusal and its details (as a session's start_error_code / start_error_args). */
   error_code?: string;
   error_args?: Record<string, string>;
@@ -129,11 +133,20 @@ export interface FeedItem {
   body?: Record<string, unknown>;
 }
 
+/** A task a Today card lists. */
+export interface TodayTask {
+  id: string;
+  title: string;
+  at?: string;
+}
+
 export interface TodayBody {
   date: string;
-  done?: { id: string; title: string }[];
-  waiting?: { id: string; title: string }[];
-  pending_review?: { id: string; title: string }[];
+  /** Each row's `at` (#25119; absent on a card from a hub before it): when it was done, when the agent started waiting
+   *  on the owner, when it started waiting for the owner's check. */
+  done?: TodayTask[];
+  waiting?: TodayTask[];
+  pending_review?: TodayTask[];
   working?: number;
   meetings?: { start: string; end: string; title: string }[];
   at_me?: { name: string; unread?: number; preview?: string }[];
@@ -182,33 +195,16 @@ export interface BriefFailed {
 
 /** How one thing that did not go through ended, in the brief and on the "Today" card: did not start, run failed, skipped. */
 export function failedKey(x: BriefFailed): string {
-  if (x.kind === "routine") return x.skipped ? "assistant-brief.failed_skipped" : "assistant-brief.failed_run";
-  return "assistant-brief.failed_task";
+  if (x.kind === "routine") return x.skipped ? "assistant-brief.failed_skipped_how" : "assistant-brief.failed_run_how";
+  return "assistant-brief.failed_task_how";
 }
 
-/** "did not start · 03:12 — rpc: connection closed": how it ended, when, and why when the hub said. */
+/** "did not start — rpc: connection closed": how it ended, and why when the hub said. When it ended is the row's own
+ *  time column (the Today card's and a brief's failed rows, S16). */
 export function failedLine(x: BriefFailed): string {
-  const how = t(failedKey(x), { time: formatDate(x.at, { hour: "2-digit", minute: "2-digit" }) });
+  const how = t(failedKey(x));
   const why = x.why?.trim();
   return why ? `${how} — ${why}` : how;
-}
-
-/** The titles the "Today" card's row lists when several did not go through. */
-const TODAY_FAILED_LISTED = 3;
-
-/** The "Today" card's row for what did not go through overnight (#4124): one by its title, how it ended and why; several by
- *  how many (failed_total, past the hub's newest 8) and the first titles. `first` is the newest, what its button opens.
- *  Undefined when nothing did, or from a hub before it: the card stays as it was. */
-export function todayFailedRow(body: TodayBody): { title: string; detail: string; first: BriefFailed } | undefined {
-  const failed = body.failed ?? [];
-  const first = failed[0];
-  if (!first) return undefined;
-  const count = Math.max(body.failed_total ?? failed.length, failed.length);
-  if (count === 1) return { title: t("assistant-tasks.today_failed_single", { title: first.title }), detail: failedLine(first), first };
-  const shown = failed.slice(0, TODAY_FAILED_LISTED);
-  const titles = shown.map((x) => x.title).join(t("assistant-tasks.list_separator"));
-  const more = count - shown.length;
-  return { title: t("assistant-tasks.today_failed_n", { count }), detail: more > 0 ? `${titles} · ${t("assistant-tasks.more_asks", { count: more })}` : titles, first };
 }
 
 export interface BriefContribution {

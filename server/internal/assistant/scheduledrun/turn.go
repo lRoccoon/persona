@@ -115,7 +115,7 @@ func (w TurnWatcher) Wait(ctx context.Context, machine, sid string, onReady func
 			continue
 		}
 		needsYou = 0
-		if c.Status == proto.StatusWorking || c.State == proto.StateWorking {
+		if c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) {
 			ran, idle, preIdleID = true, 0, ""
 			continue
 		}

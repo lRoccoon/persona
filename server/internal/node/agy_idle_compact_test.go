@@ -1044,7 +1044,7 @@ func TestAgyIdleAutoCompactAssistantSettingsFromConfigure(t *testing.T) {
 	}
 }
 
-func TestAgyWarmCompactionSweepsOnlyMainAndDirectionLead(t *testing.T) {
+func TestAgyWarmCompactionSweepsAssistantConversationsNotTasks(t *testing.T) {
 	base := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	n, host, _ := runtimeCompactFixture(t)
 	clock := setAgyIdleClock(n, base)
@@ -1116,11 +1116,15 @@ func TestAgyWarmCompactionSweepsOnlyMainAndDirectionLead(t *testing.T) {
 		}
 	}
 	configure(policy)
-	for _, row := range rows[2:] {
-		if ready(row, atGrace) {
-			t.Fatalf("unregistered session %s eligible for warm compaction", row.SessionID)
-		}
+	// Any other Assistant conversation compacts between turns too (#24940); a task Agent keeps its idle thresholds.
+	if !ready(rows[2], atGrace) {
+		t.Fatal("an Assistant conversation outside main and leads was not eligible for warm compaction")
 	}
+	if ready(rows[3], atGrace) {
+		t.Fatal("task Agent eligible for warm compaction")
+	}
+	rows[2].ContextTokens, rows[2].Rev = 399_999, 3 // below the window: the sweep below compacts main and lead only
+	pushAgyRow(t, n, host, rows...)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := n.agyIdleCompactBeforeInput(ctx, owner, main, "next message", nil, true, false); err != nil || len(host.got("session.send")) != 0 {
@@ -1629,5 +1633,252 @@ func TestAgyIdleAutoCompactAsyncUnreadableSettlementSkipsRetries(t *testing.T) {
 	})
 	if _, ready := agyIdleReadyNow(n, n.runtimes.ownerOf(taskID), row, base.Add(24*time.Hour)); ready {
 		t.Fatal("session remained ready after async unreadable compaction failure")
+	}
+}
+
+func TestAgyIdleMaxAgeCalculation(t *testing.T) {
+	cases := []struct {
+		idleMinutes int
+		want        time.Duration
+	}{
+		{10, 24 * time.Hour},
+		{30, 24 * time.Hour},
+		{1380, 24 * time.Hour},
+		{1410, 24*time.Hour + 30*time.Minute},
+		{assistantwire.MaxAgyIdleAutoCompactMinutes, 25 * time.Hour},
+	}
+	for _, tc := range cases {
+		if got := agyIdleMaxAge(tc.idleMinutes); got != tc.want {
+			t.Fatalf("agyIdleMaxAge(%d) = %s, want %s", tc.idleMinutes, got, tc.want)
+		}
+	}
+}
+
+func TestAgyIdleAutoCompactMaxAgeBoundsAndEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	n, host, _ := runtimeCompactFixture(t)
+	setAgyIdleClock(n, now)
+	// Simulate lowering the assistant token threshold from 300k to 150k with 10m idle.
+	n.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
+		Enabled:                true,
+		IdleMinutes:            10,
+		ContextTokens:          150_000,
+		AssistantIdleMinutes:   10,
+		AssistantContextTokens: 150_000,
+		MainCompactWindow:      400_000,
+	})
+
+	recentID := runtimeCompactTestID
+	exactMaxID := "agy-10000000-1111-2222-3333-444444444444"
+	justOverID := "agy-20000000-1111-2222-3333-444444444444"
+	weekOldID := "agy-30000000-1111-2222-3333-444444444444"
+	noStampID := "agy-40000000-1111-2222-3333-444444444444"
+	warmOldID := "agy-50000000-1111-2222-3333-444444444444"
+	warmRecentID := "agy-60000000-1111-2222-3333-444444444444"
+
+	assistantCwd := filepath.Join(n.home, ".persona", "assistant")
+	projCwd := filepath.Join(n.home, "proj")
+	n.state.put(recentID, sessionState{Launcher: "agy", Cwd: assistantCwd, RuntimeAssistant: true})
+	n.state.put(exactMaxID, sessionState{Launcher: "agy", Cwd: projCwd})
+	n.state.put(justOverID, sessionState{Launcher: "agy", Cwd: projCwd})
+	n.state.put(weekOldID, sessionState{Launcher: "agy", Cwd: assistantCwd, RuntimeAssistant: true})
+	n.state.put(noStampID, sessionState{Launcher: "agy", Cwd: projCwd})
+	n.state.put(warmOldID, sessionState{Launcher: "agy", Cwd: assistantCwd, RuntimeAssistant: true})
+	n.state.put(warmRecentID, sessionState{Launcher: "agy", Cwd: assistantCwd, RuntimeAssistant: true})
+
+	rows := []proto.Session{
+		{SessionID: recentID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 180_000, UpdatedAt: now.Add(-15 * time.Minute)},
+		{SessionID: exactMaxID, Cwd: projCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 180_000, UpdatedAt: now.Add(-agyIdleCompactMaxAge)},
+		{SessionID: justOverID, Cwd: projCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 180_000, UpdatedAt: now.Add(-agyIdleCompactMaxAge - time.Second)},
+		{SessionID: weekOldID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 220_000, UpdatedAt: now.Add(-170 * time.Hour)},
+		{SessionID: noStampID, Cwd: projCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 220_000},
+		{SessionID: warmOldID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 450_000, UpdatedAt: now.Add(-72 * time.Hour)},
+		{SessionID: warmRecentID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 450_000, UpdatedAt: now.Add(-2 * time.Minute)},
+	}
+	pushAgyRow(t, n, host, rows...)
+	h := n.runtimes.ownerOf(recentID)
+
+	if _, ready := agyIdleReadyNow(n, h, rows[0], now); !ready {
+		t.Fatal("recent idle session (15m) should be eligible")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[1], now); !ready {
+		t.Fatal("session at exact 24h max idle age boundary should be eligible")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[2], now); ready {
+		t.Fatal("session past 24h max idle age (24h+1s) must be skipped by proactive sweep")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[3], now); ready {
+		t.Fatal("multi-day-old dormant session (170h) must be skipped by proactive sweep")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[5], now); ready {
+		t.Fatal("72h-old assistant session over warm threshold must be skipped by both warm and idle branches")
+	}
+
+	// Missing row.UpdatedAt must not become proactively eligible even after IdleMinutes elapses.
+	if _, ready := agyIdleReadyNow(n, h, rows[4], now.Add(15*time.Minute)); ready {
+		t.Fatal("session with missing UpdatedAt must be skipped by proactive sweep")
+	}
+
+	// Warm between-turn compaction still works without regression on a recent assistant conversation.
+	if _, ready := agyIdleReadyNow(n, h, rows[6], now); ready {
+		t.Fatal("warm compaction should still wait for agyWarmCompactGrace")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[6], now.Add(agyWarmCompactGrace)); !ready {
+		t.Fatal("warm compaction regressed for recent assistant conversation over MainCompactWindow")
+	}
+
+	// Wall-clock rollback on a 72h-old dormant session must NOT turn it into a fresh idle session.
+	n.agyIdleMu.Lock()
+	n.agyIdleSessions[weekOldID] = &agyIdleState{
+		host:          h,
+		safeIdleSince: now.Add(10 * time.Minute),
+		lastRowTime:   rows[3].UpdatedAt,
+		lastTokens:    220_000,
+	}
+	n.agyIdleMu.Unlock()
+	if _, ready := agyIdleReadyNow(n, h, rows[3], now); ready {
+		t.Fatal("dormant session became ready on clock rollback")
+	}
+	if _, ready := agyIdleReadyNow(n, h, rows[3], now.Add(15*time.Minute)); ready {
+		t.Fatal("dormant session became proactively ready 15m after clock rollback")
+	}
+
+	// Future row.UpdatedAt (clock rolled back before UpdatedAt) must wait until clock catches up + IdleMinutes.
+	futureID := "agy-70000000-1111-2222-3333-444444444444"
+	n.state.put(futureID, sessionState{Launcher: "agy", Cwd: projCwd})
+	futureAt := now.Add(5 * time.Minute)
+	futureRow := proto.Session{SessionID: futureID, Cwd: projCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 200_000, UpdatedAt: futureAt}
+	pushAgyRow(t, n, host, append(rows, futureRow)...)
+	n.agyIdleMu.Lock()
+	n.agyIdleSessions[futureID] = &agyIdleState{
+		host:          h,
+		safeIdleSince: now.Add(-20 * time.Minute),
+		lastRowTime:   futureAt,
+		lastTokens:    200_000,
+	}
+	n.agyIdleMu.Unlock()
+	if _, ready := agyIdleReadyNow(n, h, futureRow, now); ready {
+		t.Fatal("session with future UpdatedAt must not proactively compact before now reaches UpdatedAt")
+	}
+	if _, ready := agyIdleReadyNow(n, h, futureRow, futureAt.Add(10*time.Minute)); !ready {
+		t.Fatal("session should compact once clock passes UpdatedAt + IdleMinutes")
+	}
+
+	// Max configurable IdleMinutes (1440m = 24h) retains a 1h grace window (24h..25h) and skips past 25h.
+	n.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
+		Enabled:       true,
+		IdleMinutes:   assistantwire.MaxAgyIdleAutoCompactMinutes,
+		ContextTokens: 150_000,
+	})
+	maxIdleID := "agy-80000000-1111-2222-3333-444444444444"
+	n.state.put(maxIdleID, sessionState{Launcher: "agy", Cwd: projCwd})
+	maxIdleRow := proto.Session{SessionID: maxIdleID, Cwd: projCwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 200_000, UpdatedAt: now}
+	pushAgyRow(t, n, host, maxIdleRow)
+	if _, ready := agyIdleReadyNow(n, h, maxIdleRow, now.Add(24*time.Hour-time.Minute)); ready {
+		t.Fatal("IdleMinutes=1440 ready before 24h elapsed")
+	}
+	if _, ready := agyIdleReadyNow(n, h, maxIdleRow, now.Add(24*time.Hour)); !ready {
+		t.Fatal("IdleMinutes=1440 should be ready at 24h")
+	}
+	if _, ready := agyIdleReadyNow(n, h, maxIdleRow, now.Add(24*time.Hour+30*time.Minute)); !ready {
+		t.Fatal("IdleMinutes=1440 should remain eligible during its 1h grace window")
+	}
+	if _, ready := agyIdleReadyNow(n, h, maxIdleRow, now.Add(25*time.Hour)); !ready {
+		t.Fatal("IdleMinutes=1440 should remain eligible at exact 25h upper boundary")
+	}
+	if _, ready := agyIdleReadyNow(n, h, maxIdleRow, now.Add(25*time.Hour+time.Second)); ready {
+		t.Fatal("IdleMinutes=1440 must be skipped past its 25h upper boundary")
+	}
+
+	// Restart recovery + sweep: only recent session compacts; multi-day dormant sessions are skipped.
+	n2, host2, _ := runtimeCompactFixture(t)
+	restartNow := now.Add(2 * time.Hour)
+	setAgyIdleClock(n2, restartNow)
+	n2.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
+		Enabled:                true,
+		IdleMinutes:            10,
+		ContextTokens:          150_000,
+		AssistantIdleMinutes:   10,
+		AssistantContextTokens: 150_000,
+	})
+	assistantCwd2 := filepath.Join(n2.home, ".persona", "assistant")
+	projCwd2 := filepath.Join(n2.home, "proj")
+	freshID := "agy-88888888-1111-2222-3333-444444444444"
+	dormantID := "agy-90000000-1111-2222-3333-444444444444"
+	weekOldRestartID := "agy-a0000000-1111-2222-3333-444444444444"
+	n2.state.put(freshID, sessionState{Launcher: "agy", Cwd: assistantCwd2, RuntimeAssistant: true})
+	n2.state.put(dormantID, sessionState{Launcher: "agy", Cwd: assistantCwd2, RuntimeAssistant: true})
+	n2.state.put(weekOldRestartID, sessionState{Launcher: "agy", Cwd: projCwd2})
+	freshRow := proto.Session{SessionID: freshID, Cwd: assistantCwd2, Status: proto.StatusDone, Rev: 1, ContextTokens: 180_000, UpdatedAt: restartNow.Add(-20 * time.Minute)}
+	dormantRow := proto.Session{SessionID: dormantID, Cwd: assistantCwd2, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: restartNow.Add(-72 * time.Hour)}
+	weekOldRestartRow := proto.Session{SessionID: weekOldRestartID, Cwd: projCwd2, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: restartNow.Add(-170 * time.Hour)}
+	pushAgyRow(t, n2, host2, freshRow, dormantRow, weekOldRestartRow)
+	n2.sweepAgyIdleCompactions(t.Context(), restartNow)
+	waitFor(t, "restarted node compacts only recent session", func() bool {
+		return len(host2.got("session.send")) == 1
+	})
+	// Settle freshID's compaction and verify no dormant session received /compact.
+	freshRow.Rev = 2
+	freshRow.ContextTokens = 40_000
+	freshRow.UpdatedAt = restartNow
+	pushAgyRow(t, n2, host2, freshRow, dormantRow, weekOldRestartRow)
+	waitFor(t, "fresh compaction settled", func() bool {
+		return !n2.runtimes.compacting(freshID)
+	})
+	if sends := host2.got("session.send"); len(sends) != 1 {
+		t.Fatalf("restarted node sent %d compactions, want 1: %s", len(sends), sends)
+	}
+	var sent struct {
+		SessionID string `json:"session_id"`
+		Text      string `json:"text"`
+	}
+	if err := json.Unmarshal(host2.got("session.send")[0], &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.SessionID != freshID || sent.Text != "/compact" {
+		t.Fatalf("unexpected sweep compaction after restart: %+v, want %s /compact", sent, freshID)
+	}
+
+	// Pre-input compaction (proactive=false) still compacts a 72h-old dormant session when explicitly resumed.
+	var orderMu sync.Mutex
+	var preInputOrder []string
+	host2.mu.Lock()
+	host2.answer = func(method string, params json.RawMessage) (any, error) {
+		if method != "session.send" {
+			return map[string]any{"ok": true}, nil
+		}
+		var p struct {
+			SessionID string `json:"session_id"`
+			Text      string `json:"text"`
+		}
+		_ = json.Unmarshal(params, &p)
+		orderMu.Lock()
+		preInputOrder = append(preInputOrder, p.SessionID+":"+p.Text)
+		orderMu.Unlock()
+		if p.Text == "/compact" {
+			go func(sid string) {
+				cur, _, _ := n2.runtimes.rowOf(sid)
+				cur.Rev++
+				cur.Status = proto.StatusDone
+				cur.ContextTokens = 40_000
+				cur.UpdatedAt = restartNow
+				_ = host2.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{freshRow, cur, weekOldRestartRow}})
+			}(p.SessionID)
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	host2.mu.Unlock()
+	if _, err := nodeCall(t, n2, "assistant.send", map[string]any{
+		"session_id": dormantID, "text": "resume dormant chat", "launcher": "agy",
+	}); err != nil {
+		t.Fatalf("assistant.send to dormant session failed: %v", err)
+	}
+	orderMu.Lock()
+	gotOrder := append([]string(nil), preInputOrder...)
+	orderMu.Unlock()
+	wantOrder := []string{dormantID + ":/compact", dormantID + ":resume dormant chat"}
+	if strings.Join(gotOrder, "|") != strings.Join(wantOrder, "|") {
+		t.Fatalf("pre-input order for dormant session = %v, want %v", gotOrder, wantOrder)
 	}
 }

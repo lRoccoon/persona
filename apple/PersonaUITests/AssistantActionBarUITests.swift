@@ -76,7 +76,7 @@ final class AssistantActionBarUITests: XCTestCase {
         XCTAssertTrue(tray.waitForNonExistence(timeout: 5), "In Progress stayed open under Needs You")
         XCTAssertFalse(running.isSelected)
         // the photo sync waits for the user: its hand-made to-do's row, once (its Agent is folded into it), and only here
-        app.waitForRows(app.trayTasks, atLeast: 1)
+        app.waitForRows(app.trayRows, atLeast: 1)
         let needRows = rowLabels(app)
         let photos = needRows.filter { $0.contains("照片同步") }
         XCTAssertEqual(photos.count, 1, "the photo sync is not one row: \(needRows)")
@@ -101,7 +101,7 @@ final class AssistantActionBarUITests: XCTestCase {
 
     /// The task and agent rows of the open tray, by label.
     @MainActor private func rowLabels(_ app: XCUIApplication) -> [String] {
-        (app.trayTasks.allElementsBoundByIndex + app.trayAgents.allElementsBoundByIndex).map(\.label)
+        (app.trayRows.allElementsBoundByIndex + app.trayAgents.allElementsBoundByIndex).map(\.label)
     }
 
     /// The entries at every text size (#5702): side by side at the largest size they made the row, and with it the whole

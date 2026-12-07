@@ -3331,11 +3331,12 @@ func (c *Component) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRu
 	}()
 }
 
-// SessionBusy: the conversation is on a turn, or it stopped waiting for the user on something it raised itself (a
-// terminal dialog, its own question, permission or plan), as ownSession reads it.
+// SessionBusy: the conversation is on a foreground turn, or it stopped waiting for the user on something it raised
+// itself (a terminal dialog, its own question, permission or plan), as ownSession reads it. Background-only work
+// (BackgroundWorking) does not block scheduled runs.
 func (s *Component) SessionBusy(ctx context.Context, machine, id string) bool {
 	c, ok := s.ownSession(ctx, machine, id)
-	return ok && (c.Status == proto.StatusWorking || c.State == proto.StateWorking || c.State == proto.StateNeedsYou)
+	return ok && (c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.State == proto.StateNeedsYou)
 }
 
 // ownSession is session as the conversation's own: a needs_you that only questions the manager opened about it make

@@ -151,7 +151,7 @@ import Observation
                     return parentKeys.contains(SessionKey(group: row.group, machineID: row.machineID, sessionID: under))
                 }
             }
-            return rows.filter { seen.insert($0.key).inserted }
+            return rows.filter { $0.deleted != true && !model.isDeletedConversation($0.key) && seen.insert($0.key).inserted }
         })
     }
 
@@ -400,6 +400,7 @@ extension AppModel {
     /// Rows keep their places and new ones go at the end: a read that brings the same rows again leaves every list
     /// equal, so nothing that reads the sessions redraws (#4683).
     func landSessionSummaries(_ rows: [Session], group: String) {
+        let rows = keepingUndeletedConversations(rows)
         // Merge against the raw unfolded rows in `sessionsByMachine`, not folded `allSessions`: otherwise a folded
         // `.unread` state from a side session would overwrite the parent's own raw state on a later page landing (#13524).
         let old = sessionsByMachine.values.flatMap { $0 }.filter { $0.group == group }

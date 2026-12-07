@@ -50,7 +50,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_out_of_scope", err
 	}
 
-	// Safety refusal, unresolved approval, and permission-escalation checks run before anything touches the predecessor.
+	// Unresolved approval, unknown-agent-state, and permission-escalation checks run before anything touches the predecessor.
 	// When the predecessor's permission mode cannot be established, default conservatively to "default" so
 	// target launcher defaults (e.g. Auto Accept) never silently escalate permissions.
 	srcPerm := cmp.Or(pred.permission(), "default")

@@ -82,6 +82,16 @@ struct WhenTextTests {
     }
 
     /// The long-press and VoiceOver text carries the date and the minute, whichever form the row shows.
+    /// A time ahead says how long is left; one already past, or none, says nothing (5.8, #23844).
+    @Test func aTimeAheadSaysHowLongIsLeft() throws {
+        let now = try Self.date("2026-12-06T10:00:00+08:00")
+        let said = WhenText.ahead(now.addingTimeInterval(2 * 3600), now: now)
+        #expect(!said.isEmpty && said.contains("2"), "\(said)")
+        #expect(WhenText.ahead(now.addingTimeInterval(-3600), now: now) == "")
+        #expect(WhenText.ahead(nil, now: now) == "")
+        #expect(WhenText.ahead(Date(timeIntervalSince1970: 0), now: now) == "")
+    }
+
     @Test func exactTimeHasTheDateAndMinute() throws {
         let cal = try Self.calendar("Asia/Shanghai")
         let at = try Self.date("2026-12-04T14:41:00+08:00")

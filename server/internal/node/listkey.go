@@ -81,6 +81,7 @@ func listKeySized(list []proto.Session, size int) string {
 		if s.Activity != "" { // a new step shows at once, not with the next 10 s of updated_at
 			w.b.WriteString("activity:")
 			w.str(s.Activity, '/')
+			w.str(s.ActivityOriginal(), '/') // words past the line's 40 characters (#24758)
 			w.int(unixOf(s.ActivityAt), '\n')
 		}
 		// Restored runtime metadata changes assistant classification without a new runtime event. An engine runtime's

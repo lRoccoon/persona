@@ -213,6 +213,85 @@ class ServerShardCommandTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGTERM), previous_term)
         self.assertEqual(signal.getsignal(signal.SIGINT), previous_int)
 
+    def test_main_warms_only_rest_packages_and_leaves_partitioned_to_listing(self):
+        db = "/tmp/db.json"
+        # Manager-shard ordinary packages (assistant subpackages are selected into managers but are not partitioned).
+        rest_pkgs = [f"example/server/internal/assistant/fleet{i:02d}" for i in range(server.REST_BATCH_MIN)]
+        all_pkgs = rest_pkgs + ["example/server/internal/assistant"]
+        events = []
+
+        def fake_capture(command, **kwargs):
+            if command[:2] == ["go", "list"]:
+                return "\n".join(all_pkgs) + "\n"
+            events.append(("list", command))
+            return "TestOne\nTestTwo\nok  \texample/server/internal/assistant\t0.1s\n"
+
+        def fake_warm(command, **kwargs):
+            events.append(("warm", command))
+            return 0
+
+        class FakeProcess:
+            def __init__(self, command, **kwargs):
+                events.append(("run", command))
+                self.stdout = io.StringIO("")
+                self.returncode = 0
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        with mock.patch.object(sys, "argv", ["server-shards.py", "managers", "--database-file", db]), \
+                mock.patch.object(server, "capture_grouped", side_effect=fake_capture), \
+                mock.patch.object(server, "run_grouped", side_effect=fake_warm), \
+                mock.patch.object(server.subprocess, "Popen", side_effect=FakeProcess), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(server.main(), 0)
+        warm_calls = [cmd for kind, cmd in events if kind == "warm"]
+        list_calls = [cmd for kind, cmd in events if kind == "list"]
+        run_calls = [cmd for kind, cmd in events if kind == "run"]
+        self.assertEqual(len(warm_calls), 1)
+        warm_command = warm_calls[0]
+        list_index = warm_command.index("-list")
+        warm_package_args = warm_command[list_index + 2:]  # skip "-list" and the "^$" selector
+        self.assertEqual(warm_package_args, rest_pkgs)
+        self.assertNotIn("example/server/internal/assistant", warm_package_args)
+        # The partitioned giant is listed (and therefore warmed) under its canonical ./internal/... name.
+        self.assertEqual(len(list_calls), 1)
+        self.assertEqual(list_calls[0][-1], "./internal/assistant")
+        # 4 rest batches plus the two partitions produced from the two listed test names.
+        self.assertEqual(len(run_calls), server.REST_BATCHES + 2)
+        partition_runs = [cmd for cmd in run_calls if "-run" in cmd]
+        self.assertEqual(len(partition_runs), 2)
+        self.assertTrue(all(cmd[-1] == "./internal/assistant" for cmd in partition_runs))
+
+    def test_main_listing_timeout_names_the_package_and_prints_its_tail(self):
+        db = "/tmp/db.json"
+        packages = ["example/server/internal/assistant"]  # only the partitioned package: no warm phase
+
+        def fake_capture(command, **kwargs):
+            if command[:2] == ["go", "list"]:
+                return "\n".join(packages) + "\n"
+            error = subprocess.TimeoutExpired(command, 900)
+            error.output = "LISTING_TAIL_MARKER: stuck while compiling internal/assistant\n"
+            raise error
+
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "argv", ["server-shards.py", "managers", "--database-file", db]), \
+                mock.patch.object(server, "capture_grouped", side_effect=fake_capture), \
+                mock.patch.object(server.subprocess, "Popen",
+                                  side_effect=AssertionError("no shard worker may start after a listing timeout")), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", stderr):
+            self.assertEqual(server.main(), server.GROUP_TIMEOUT_EXIT)
+        text = stderr.getvalue()
+        self.assertIn("./internal/assistant", text)
+        self.assertIn("LISTING_TAIL_MARKER", text)
+        self.assertIn("timed out", text)
+        self.assertIn("streamed to the lane log", text)
+
     def test_race_flag_forwards_cli_race_and_max_procs_caps_concurrency(self):
         import threading
 
@@ -470,7 +549,7 @@ class ShardTests(unittest.TestCase):
     def test_managers_outer_budget_lets_the_inner_go_timeout_report(self):
         script = (ROOT / "scripts/ci/server.sh").read_text()
         self.assertIn("shard_budget=600", script)
-        self.assertIn('if [ "$shard" = managers ]; then shard_budget=900; fi', script)
+        self.assertIn('if [ "$shard" = managers ]; then shard_budget=1800; fi', script)
         self.assertIn('ci_run "Server $shard tests with Postgres" "$shard_budget"', script)
         self.assertIn('GOFLAGS="$GOFLAGS -tags=persona_core_only" ci_run "Server $shard tests with Postgres, core only" "$shard_budget"', script)
         workflow = (ROOT / ".github/workflows/server-test.yml").read_text()
@@ -478,6 +557,68 @@ class ShardTests(unittest.TestCase):
         # The inner Go timeout, test selection and assertions stay unchanged: a genuinely stuck test still gets 10m.
         shards = (ROOT / "scripts/ci/server-shards.py").read_text()
         self.assertIn('"--", "go", "test", "-json", "-p", str(workers), "-count=1", "-timeout=10m"]', shards)
+        # The managers outer bound (1800s) stays comfortably above the inner per-process 10m Go timeout (600s).
+        self.assertGreater(1800, 600)
+
+    def test_warm_and_listing_defaults_are_raised_and_env_overridable(self):
+        self.assertEqual(server.DEFAULT_WARM_TIMEOUT_SECONDS, 1200)
+        self.assertEqual(server.DEFAULT_LISTING_TIMEOUT_SECONDS, 900)
+        self.assertEqual(server.WARM_TIMEOUT_SECONDS, 1200)
+        self.assertEqual(server.LISTING_TIMEOUT_SECONDS, 900)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(server.WARM_TIMEOUT_ENV, None)
+            os.environ.pop(server.LISTING_TIMEOUT_ENV, None)
+            self.assertEqual(server.warm_timeout_seconds(), 1200)
+            self.assertEqual(server.listing_timeout_seconds(), 900)
+        with mock.patch.dict(os.environ, {server.WARM_TIMEOUT_ENV: "42",
+                                          server.LISTING_TIMEOUT_ENV: "77"}):
+            self.assertEqual(server.warm_timeout_seconds(), 42)
+            self.assertEqual(server.listing_timeout_seconds(), 77)
+        for bad in ("0", "-5", "abc", "12.5"):
+            with self.subTest(bad=bad), mock.patch.dict(os.environ, {server.WARM_TIMEOUT_ENV: bad}):
+                with self.assertRaises(ValueError):
+                    server.warm_timeout_seconds()
+            with self.subTest(bad=bad), mock.patch.dict(os.environ, {server.LISTING_TIMEOUT_ENV: bad}):
+                with self.assertRaises(ValueError):
+                    server.listing_timeout_seconds()
+        # A blank/whitespace-only override is treated as unset and keeps the default.
+        with mock.patch.dict(os.environ, {server.WARM_TIMEOUT_ENV: "   "}):
+            self.assertEqual(server.warm_timeout_seconds(), 1200)
+
+    def test_list_patterns_and_warm_packages_resolve_the_env_timeout_per_call(self):
+        db = "/tmp/db.json"
+        listing = "TestA\nok  \texample/server/internal/assistant\t0.1s\n"
+        with mock.patch.dict(os.environ, {server.LISTING_TIMEOUT_ENV: "333"}), \
+                mock.patch.object(server, "capture_grouped", return_value=listing) as captured:
+            server.list_patterns("./internal/assistant", db)
+        self.assertEqual(captured.call_args.kwargs["timeout"], 333)
+
+        with mock.patch.dict(os.environ, {server.WARM_TIMEOUT_ENV: "222"}), \
+                mock.patch.object(server, "run_grouped", return_value=0) as run_grouped:
+            self.assertEqual(server.warm_packages(["example/server/internal/pkg"], "other", db), 0)
+        self.assertEqual(run_grouped.call_args.kwargs["timeout"], 222)
+        # An explicit timeout still wins over the environment.
+        with mock.patch.dict(os.environ, {server.WARM_TIMEOUT_ENV: "222"}), \
+                mock.patch.object(server, "run_grouped", return_value=0) as run_grouped:
+            server.warm_packages(["example/server/internal/pkg"], "other", db, timeout=9.0)
+        self.assertEqual(run_grouped.call_args.kwargs["timeout"], 9.0)
+
+    def test_diagnostic_tail_keeps_last_lines_and_redacts_paths_and_secrets(self):
+        text = "\n".join([f"compile progress line {i} /home/ci-runner/checkout/server/pkg{i}" for i in range(100)])
+        tail = server.diagnostic_tail(text, max_lines=10, max_chars=4000)
+        self.assertIn("compile progress line 99", tail)
+        self.assertIn("compile progress line 90", tail)
+        self.assertNotIn("compile progress line 0", tail)
+        self.assertNotIn("/home/ci-runner", tail)
+        self.assertIn("/home/<user>", tail)
+        secret = server.diagnostic_tail("token=abc123secret-value\npassword: hunter2\nnormal line", max_lines=10)
+        self.assertNotIn("abc123secret-value", secret)
+        self.assertNotIn("hunter2", secret)
+        self.assertIn("<redacted>", secret)
+        self.assertIn("normal line", secret)
+        # The character cap bounds a very long last line block.
+        bounded = server.diagnostic_tail("x" * 10000, max_lines=40, max_chars=500)
+        self.assertLessEqual(len(bounded), 500 + len("…[earlier output truncated]…\n"))
 
     def test_server_go_cache_is_saved_only_by_main_dispatches(self):
         # actions/cache saves on every ref; branch entries pushed main's out of the 10 GB repository cache.
@@ -538,6 +679,16 @@ try:
     child.wait()
 except BaseException:
     pass
+"""
+
+# A warm-command stand-in that prints distinctive (and path-bearing) progress lines before sleeping, so the timeout
+# diagnostic path can be asserted end to end: the captured tail is printed redacted and bounded to the shard stderr.
+WARM_TAIL_DRIVER_SOURCE = """\
+import sys, time
+for i in range(6):
+    print(f"warm compile marker {i} /home/ci-runner/build/pkg{i}.go", flush=True)
+print("warm stderr marker", file=sys.stderr, flush=True)
+time.sleep(30)
 """
 
 
@@ -715,6 +866,24 @@ class ServerProcessGroupReapTests(unittest.TestCase):
             self.assertEqual(child_pgid, driver_pid)
             self.assertTrue(wait_pid_gone(driver_pid))
             self.assertTrue(wait_pid_gone(child_pid))
+
+    def test_warm_packages_timeout_prints_a_redacted_bounded_tail(self):
+        if server.os.name != "posix":
+            self.skipTest("process-group behavior is POSIX-only")
+        with tempfile.TemporaryDirectory(prefix="shard-warm-tail-") as directory:
+            driver = Path(directory) / "warm_tail_driver.py"
+            driver.write_text(WARM_TAIL_DRIVER_SOURCE)
+            stderr = io.StringIO()
+            with mock.patch.object(server, "server_test_env", return_value=[sys.executable, str(driver)]), \
+                    mock.patch.object(sys, "stderr", stderr):
+                code = server.warm_packages(["example/server/internal/pkg"], "other", "/tmp/db.json", timeout=1.0)
+            self.assertEqual(code, server.GROUP_TIMEOUT_EXIT)
+            text = stderr.getvalue()
+            self.assertIn("warm compile marker 5", text)
+            self.assertIn("warm stderr marker", text)
+            self.assertIn("redacted, bounded", text)
+            self.assertNotIn("/home/ci-runner", text)
+            self.assertIn("/home/<user>", text)
 
     def test_run_commands_reaps_a_worker_group_when_result_handling_raises(self):
         if server.os.name != "posix":

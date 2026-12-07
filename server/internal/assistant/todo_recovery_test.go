@@ -71,6 +71,10 @@ func TestRestartRecoveryBootEpochIsStable(t *testing.T) {
 			t.Fatalf("manager boot epochs = %v", epochs)
 		}
 	}
+	d := recoveryDelivery{s: &Service{}}
+	if !d.sessionReady(proto.Session{ModelFallback: &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}, TurnError: "API Error: 503 Service Unavailable"}) || d.sessionReady(proto.Session{PendingInteractions: 1}) {
+		t.Fatal("unexpected restart recovery sessionReady result")
+	}
 }
 
 func TestRestartAutoResumeSettingDefaultsOffAndPersists(t *testing.T) {
@@ -221,7 +225,7 @@ func TestRestartRecoveryPostgresMachineReconnect(t *testing.T) {
 }
 
 func TestRestartRecoveryPostgresEligibility(t *testing.T) {
-	for _, reason := range []string{"pending review", "needs user", "parked", "pending card", "concluded", "closed", "manual", "user stopped", "working", "safety refusal"} {
+	for _, reason := range []string{"pending review", "needs user", "parked", "pending card", "concluded", "closed", "manual", "user stopped", "working"} {
 		t.Run(reason, func(t *testing.T) {
 			s, f, database, task, now := restartRecoveryFixture(t)
 			ctx := t.Context()
@@ -258,10 +262,6 @@ func TestRestartRecoveryPostgresEligibility(t *testing.T) {
 				f.mu.Lock()
 				f.sessions["mac"][0].Status = proto.StatusWorking
 				f.mu.Unlock()
-			case "safety refusal":
-				f.mu.Lock()
-				f.sessions["mac"][0].ModelFallback = &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}
-				f.mu.Unlock()
 			}
 			if err := s.runRestartRecovery(ctx, s.settings(ctx), now, machineSessions{}); err != nil {
 				t.Fatal(err)
@@ -271,6 +271,16 @@ func TestRestartRecoveryPostgresEligibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("safety refusal stays eligible for restart recovery", func(t *testing.T) {
+		s, f, database, task, now := restartRecoveryFixture(t)
+		seedRecoveryCheckpoint(t, database, task, "boot-before")
+		f.mu.Lock()
+		f.sessions["mac"][0].ModelFallback = &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}
+		f.mu.Unlock()
+		if err := s.runRestartRecovery(t.Context(), s.settings(t.Context()), now, machineSessions{}); err != nil || len(recoveryReports(t, s)) != 1 {
+			t.Fatalf("restart recovery after safety refusal: err=%v reports=%+v", err, recoveryReports(t, s))
+		}
+	})
 }
 
 func TestRestartRecoveryPostgresAttemptBudgetAndCooldown(t *testing.T) {

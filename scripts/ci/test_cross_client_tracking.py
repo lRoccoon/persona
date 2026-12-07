@@ -53,7 +53,7 @@ class LiveRepositoryTrackingTests(unittest.TestCase):
         data = tracking.load_yaml_text(raw, source=str(tracking.DEFAULT_SPEC))
         self.assertEqual(set(data.keys()), {"schema_version", "items"})
         self.assertNotIn("exemptions", data)
-        self.assertEqual(len(data["items"]), 24)
+        self.assertEqual(len(data["items"]), 29)
         self.assertEqual([item["id"] for item in data["items"] if item["priority"] == "P0"], [])
 
 

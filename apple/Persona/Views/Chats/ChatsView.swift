@@ -38,6 +38,8 @@ nonisolated struct SpaceGroup: Identifiable, Sendable {
     var bounded = false
 
     var headingLabel: String { [name, projectFolder?.qualifier].compactMap { $0 }.joined(separator: " · ") }
+    /// Whether this group holds Agents running in the computer's home space (My terminals).
+    var isHomeSpace: Bool { sessions.contains(where: \.isHomeSpace) }
     /// A terminal space its page lists (`SpaceView` finds agents by their space): not By Project's workspace or folder
     /// groups, nor the agents in no space.
     var opensAsSpace: Bool { workspaceGroupID == nil && looseFolder == nil && spaceID != "-" && !spaceID.isEmpty }
@@ -163,7 +165,7 @@ nonisolated struct SpaceGroup: Identifiable, Sendable {
                 todoSpace = nil
             }
             groups[key] = SpaceGroup(id: key, machineID: s.machineID, spaceID: spaceID, workspaceGroupID: workspace, group: s.group,
-                                     name: s.spaceName ?? s.folderName, index: s.spaceIndex ?? 0, sessions: [], todoSpace: todoSpace)
+                                     name: s.displaySpaceName ?? s.folderName, index: s.spaceIndex ?? 0, sessions: [], todoSpace: todoSpace)
         }
         groups[key]!.sessions.append(s)
     }
@@ -1404,6 +1406,7 @@ private struct AgentsList: View {
                                        }
                                    },
                                    onMachines: { openFromList(MachineListRoute(section: .computers)) },
+                                   onHomeTerminal: { openFromList(HomeTerminalRoute()) },
                                    onTerminals: { openFromList(TerminalsRoute()) },
                                    onArchived: { openFromList(ArchivedAgentsRoute()) },
                                    showingHidden: showHiddenDirectories,
@@ -2408,11 +2411,11 @@ private struct AgentsList: View {
             // rows as every other grouping (#3753).
             WorkspaceAgentRow(session: s, pendingTitle: pendingTitle, time: time, muted: model.isMuted(s), sideUnread: sideUnread, preferHerdrTabName: preferTab)
         } else if compact {
-            CompactSlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), hideState: inStateSection, space: context ? (s.spaceName ?? s.folderName) : nil, host: host, time: time, pane: pane, sideUnread: sideUnread, preferHerdrTabName: preferTab,
+            CompactSlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), hideState: inStateSection, space: context ? (s.displaySpaceName ?? s.folderName) : nil, host: host, time: time, pane: pane, sideUnread: sideUnread, preferHerdrTabName: preferTab,
                            highlightReason: highlightReason, highlightPinned: highlightPinned, hideTodoTag: hideTodoTag)
                 .equatable()
         } else {
-            SlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), space: context ? (s.spaceName ?? s.folderName) : nil,
+            SlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), space: context ? (s.displaySpaceName ?? s.folderName) : nil,
                     machine: rowMachine(s, context: context, forHighlights: forHighlights), host: host,
                     hideState: inStateSection, surface: cardLast.map { .cardRow(last: $0) } ?? .capsule, time: time, pane: pane,
                     rowStyle: listRowStyle, dense: !ownsTop, sideUnread: sideUnread, preferHerdrTabName: preferTab,
@@ -5138,7 +5141,7 @@ nonisolated struct SlotRow: View, Equatable {
                 TaskRow(TaskItem(id: session.key.sessionID, title: rowTitle,
                                  subtitle: rowPreview, footnote: meta,
                                  status: .pending(step: 0)),
-                        shape: taskShape(), isOpen: session.leadWorkflow != nil || sideUnread != nil,
+                        shape: taskShape(), isOpen: session.leadWorkflow != nil || sideUnread != nil || session.workingRowStalledSince != nil,
                         accessory: surface == .none || Self.endsInTime ? .none : .disclosure, titleLines: 2, subtitleLines: 1) {
                     // The badge's column is 24 pt: only the badge goes there (#3004); the source tag is under the time (#3043).
                     if dot { AgentStateBadge(state: session.state, waiting: session.waitsInBackground, justFinished: session.showsJustFinished(muted: muted)).padding(.leading, indented ? Theme.Space.l : 0) }
@@ -5168,6 +5171,7 @@ nonisolated struct SlotRow: View, Equatable {
                     if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
                     if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                     RunningChildrenCaption(session: session)
+                    backgroundStallHint
                 }
                 // The badge's column holds the state alone (#3004): the agent's mark leads the title (#6390), with
                 // ultracode's mark after it while that is on (#1307; the library's row has no slot after the title).
@@ -5211,6 +5215,7 @@ nonisolated struct SlotRow: View, Equatable {
                             // A workflow running in the background (#2935): its name, phase and progress.
                             if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                             RunningChildrenCaption(session: session)
+                            backgroundStallHint
                             HStack(spacing: Theme.Space.xs) {
                                 if highlightPinned {
                                     ThemedIcon(Theme.Icon.pinned)
@@ -5249,6 +5254,12 @@ nonisolated struct SlotRow: View, Equatable {
             }
         }
         .opacity(muted ? 0.8 : 1) // quieter than live agents, never fainter than the idle spaces below
+    }
+
+    @MainActor @ViewBuilder var backgroundStallHint: some View {
+        if let since = session.workingRowStalledSince {
+            BackgroundStallLine(since: since, warning: false)
+        }
     }
 
     /// Claude Code's ultracode is on (#1307): its mark beside the title; not on an offline row.
@@ -5431,7 +5442,7 @@ struct AgentTimeText: View {
         // No time: nothing, not an empty line the source label under it would sit below (#3043).
         if let at, at.isMeaningful {
             VisibleTimelineView(interval: 30) { now in
-                Text(Fmt.relative(at, now: now)).font(font).foregroundStyle(.secondary).lineLimit(1)
+                Text(WhenText.text(of: at, now: now)).font(font).foregroundStyle(.secondary).lineLimit(1)
             }
             .fixedSize()
         }
@@ -5468,11 +5479,13 @@ nonisolated struct CompactSlotRow: View, Equatable {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("CompactSlotRow")
         #endif
+        let stalledSince = session.workingRowStalledSince
         Group {
-            if let sideUnread {
+            if sideUnread != nil || stalledSince != nil {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     mainLine
-                    SideUnreadLine(parent: session.key, summary: sideUnread)
+                    if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
+                    if let stalledSince { BackgroundStallLine(since: stalledSince, warning: false) }
                 }
             } else {
                 mainLine
@@ -5597,7 +5610,7 @@ struct QuietSpaceRow: View {
                     .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Text(Fmt.relative(group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary)
+            Text(WhenText.text(of: group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary)
         }
     }
 }
@@ -5746,7 +5759,7 @@ struct QuietSpaceCardHead: View {
                 .scaledFrame(width: Theme.Size.icon)
         } trailing: {
             HStack(spacing: Theme.Space.s) {
-                Text(Fmt.relative(group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                Text(WhenText.text(of: group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(open ? 90 : 0))
             }
@@ -5799,7 +5812,7 @@ struct SpaceMenuItems: View {
                 Label(StateName.markAllSeen(unread.count), systemImage: Theme.Icon.success)
             }
         }
-        if let rename, group.spaceID != "-" {
+        if let rename, group.spaceID != "-", !group.isHomeSpace {
             Button(action: rename) { Label("Rename Space", systemImage: Theme.Icon.edit) }
         }
         if let linkTodo {
@@ -5934,6 +5947,7 @@ private struct AgentsDestinations: ViewModifier {
             .navigationDestination(for: MachineRoute.self) { r in MachineSpacesView(ref: r.ref).splitDetailPage() }
             .navigationDestination(for: MachineListRoute.self) { r in MachinesView(initialSection: r.section).splitDetailPage() }
             .navigationDestination(for: TerminalsRoute.self) { r in TerminalsView(only: r.machine).splitDetailPage() }
+            .navigationDestination(for: HomeTerminalRoute.self) { r in HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal).splitDetailPage() }
             .navigationDestination(for: ArchivedAgentsRoute.self) { _ in ArchivedAgentsView(deps: .shared).splitDetailPage() }
             .navigationDestination(for: MachineDetailRoute.self) { r in MachineDetailView(ref: r.ref).splitDetailPage() }
             .navigationDestination(for: MachineUsageMapRoute.self) { r in UsageMapView(route: r).splitDetailPage() }

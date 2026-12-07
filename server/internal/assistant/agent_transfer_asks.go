@@ -57,11 +57,11 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 				if g.Todo != t.ID {
 					continue
 				}
-				if !msg.TriedAt.IsZero() {
+				if !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() {
 					continue
 				}
 
-				if to != target && (g.Kind == sigAsk || s.digestTo(ctx, cfg, g) == target) {
+				if to != target && (g.Kind == sigAsk || s.digestTo(ctx, cfg, g) == target || (s.digestTarget(ctx, cfg, g) != "" && s.digestTarget(ctx, cfg, g) != to)) {
 					release = append(release, g)
 				}
 			}
@@ -107,15 +107,19 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 	var moved []superviseSignal
 	var retargeted []superviseSignal
 	retargetedReview := false
+	var emptied []string
 	for to, queue := range state.Queue {
 		next := make([]relayMsg, 0, len(queue))
 		for _, msg := range queue {
-			if msg.Tool != superviseTool || !msg.TriedAt.IsZero() || msg.Withdrawn {
+			if msg.Tool != superviseTool || !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() || msg.Withdrawn {
 				next = append(next, msg)
 				continue
 			}
 			signals, ok := decodeDigestSignals(msg.Signals)
 			if !ok {
+				if to != target && s.legacySupervisionAllStaleFor(ctx, cfg, to, msg.Text) {
+					continue
+				}
 				next = append(next, msg)
 				continue
 			}
@@ -125,7 +129,8 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 				if changed && n.Kind == sigReview {
 					retargetedReview = true
 				}
-				if g.Todo == t.ID && n.To == target && to != target {
+				dest := s.digestTarget(ctx, cfg, n)
+				if g.Todo == t.ID && to != target && (n.To == target || (dest != "" && dest != to)) {
 					moved = mergeSignals(moved, []superviseSignal{n})
 				} else {
 					kept = append(kept, n)
@@ -138,6 +143,7 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 		}
 		if len(next) == 0 {
 			delete(state.Queue, to)
+			emptied = append(emptied, to)
 		} else {
 			state.Queue[to] = next
 		}
@@ -181,6 +187,11 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 		return fmt.Errorf("supervisor saved; pending card checkpoint failed: retry the transfer: %w", err)
 	}
 	b.pending = maps.Clone(committed.SupervisePending)
+	for _, to := range emptied {
+		if len(r.st.Queue[to]) == 0 {
+			r.clearRetryLocked(to)
+		}
+	}
 	for _, g := range moved {
 		delete(b.sent, g.id())
 	}

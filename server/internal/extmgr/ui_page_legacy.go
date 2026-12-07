@@ -28,7 +28,7 @@ func starting(proc *host.Proc) bool {
 // and component state stay in an owner-bound session, never serialized as code.
 // Legacy UI work is suspended after each HTTP request: hidden pages cannot poll.
 func (h *Manager) pageLegacy(ctx context.Context, p *extension.Extension, hp *hubExtension, item extension.UIItem, slot extension.UISlot, params extension.UIParams, in uiRequest) (extension.ActionResult, bool, error) {
-	if !extension.FullPage(item.Placement) {
+	if hp.proc == nil || !extension.FullPage(item.Placement) {
 		return extension.ActionResult{}, false, nil
 	}
 	hasToken := strings.HasPrefix(in.State, legacyPagePrefix)

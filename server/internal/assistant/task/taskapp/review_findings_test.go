@@ -1,10 +1,14 @@
 package taskapp
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestFindingsTakeoverPolicy(t *testing.T) {
@@ -75,6 +79,108 @@ func TestFindingsTakeoverPolicy(t *testing.T) {
 			if tc.got != tc.want {
 				t.Fatalf("%s = %v, want %v", tc.name, tc.got, tc.want)
 			}
+		}
+	})
+
+	t.Run("listed_side_status", func(t *testing.T) {
+		if got := ListedSideStatus(proto.Session{Assistant: true}); got != "" {
+			t.Fatalf("live assistant = %q, want empty", got)
+		}
+		if got := ListedSideStatus(proto.Session{Assistant: true, Archived: true}); got != "archived" {
+			t.Fatalf("archived = %q, want archived", got)
+		}
+		if got := ListedSideStatus(proto.Session{Assistant: false}); got != "gone" {
+			t.Fatalf("non-assistant = %q, want gone", got)
+		}
+		del := proto.Session{Assistant: true}
+		del.SetDeleted(true)
+		if got := ListedSideStatus(del); got != "gone" {
+			t.Fatalf("deleted = %q, want gone", got)
+		}
+	})
+
+	t.Run("logical_segment_runtime_and_target", func(t *testing.T) {
+		if got := LogicalSegmentRuntime("claude", "agy-gw", "agy"); got != "claude" {
+			t.Fatalf("explicit route = %q, want claude", got)
+		}
+		if got := LogicalSegmentRuntime("", "agy-gw", ""); got != "agy" {
+			t.Fatalf("agy launcher = %q, want agy", got)
+		}
+		if got := LogicalSegmentRuntime("", "", "agy"); got != "agy" {
+			t.Fatalf("agy engine = %q, want agy", got)
+		}
+		if got := LogicalSegmentRuntime("", "codex", "codex"); got != "" {
+			t.Fatalf("non-agy legacy = %q, want empty", got)
+		}
+		if decided, allowed, _, _, _, _ := ResolveLogicalTakeoverTarget(nil, db.ErrConversationDeleted, "box", "dir1"); !decided || !allowed {
+			t.Fatalf("deleted err = (%v, %v), want (true, true)", decided, allowed)
+		}
+		if decided, allowed, _, _, _, _ := ResolveLogicalTakeoverTarget(&db.LogicalConversation{Deleted: true}, nil, "box", "dir1"); !decided || !allowed {
+			t.Fatalf("deleted row = (%v, %v), want (true, true)", decided, allowed)
+		}
+		if decided, allowed, _, _, _, _ := ResolveLogicalTakeoverTarget(nil, errors.New("db down"), "box", "dir1"); !decided || allowed {
+			t.Fatalf("store err = (%v, %v), want (true, false)", decided, allowed)
+		}
+		if decided, allowed, check, m, id, rt := ResolveLogicalTakeoverTarget(nil, nil, "box", "dir1"); decided || allowed || check || m != "box" || id != "dir1" || rt != "" {
+			t.Fatalf("non-logical = (%v,%v,%v,%q,%q,%q)", decided, allowed, check, m, id, rt)
+		}
+		switching := &db.LogicalConversation{MachineID: "box", SessionID: "dir1", Switch: &db.ConversationSwitch{Phase: "preparing"}}
+		if decided, allowed, _, _, _, _ := ResolveLogicalTakeoverTarget(switching, nil, "box", "dir1"); !decided || allowed {
+			t.Fatalf("in-flight switch = (%v, %v), want (true, false)", decided, allowed)
+		}
+		var activeSeg conversationlog.Segment
+		activeSeg.ID, activeSeg.Ordinal, activeSeg.MachineID, activeSeg.SessionID, activeSeg.State = "s2", 2, "remote", "agy-seg-2", "active"
+		switched := &db.LogicalConversation{
+			MachineID: "box", SessionID: "dir1",
+			Switch:   &db.ConversationSwitch{Phase: "active"},
+			Segments: []conversationlog.Segment{activeSeg},
+			Routes:   map[string]db.SegmentRoute{"s2": {Runtime: "agy"}},
+		}
+		if decided, allowed, check, m, id, rt := ResolveLogicalTakeoverTarget(switched, nil, "box", "dir1"); decided || allowed || !check || m != "remote" || id != "agy-seg-2" || rt != "agy" {
+			t.Fatalf("active switched = (%v,%v,%v,%q,%q,%q)", decided, allowed, check, m, id, rt)
+		}
+	})
+
+	t.Run("inventory_ready_and_placeholder_check", func(t *testing.T) {
+		remote := proto.Session{SessionID: "remote-live", Assistant: true, Agent: "agy"}
+		remote.SetExecutionMachineID(wireids.MachineID("other-box"))
+		placeholderOnly := []proto.Session{
+			{SessionID: "dir1", Assistant: true, Status: proto.StatusOffline, LogicalPlaceholder: true},
+			{SessionID: "agy-ph", Assistant: true, Agent: "agy", Status: proto.StatusOffline, LogicalPlaceholder: true},
+			remote,
+		}
+		if SideRuntimeInventoryReady("dir1", "", placeholderOnly) || SideRuntimeInventoryReady("agy-1", "agy", placeholderOnly) {
+			t.Fatal("placeholders or remote-projected rows must not mark inventory ready")
+		}
+		listed, rowLive, ready := FindingsTakeoverInventoryCheck("dir1", "seg-1", "", placeholderOnly)
+		if listed || rowLive || ready {
+			t.Fatalf("placeholder-only inventory = (%v,%v,%v), want (false,false,false)", listed, rowLive, ready)
+		}
+		withClaude := append(append([]proto.Session(nil), placeholderOnly...), proto.Session{SessionID: "main-chat", Assistant: true, Agent: "claude"})
+		if !SideRuntimeInventoryReady("seg-1", "", withClaude) {
+			t.Fatal("real Claude assistant should mark non-agy inventory ready")
+		}
+		if SideRuntimeInventoryReady("agy-seg-2", "", withClaude) || SideRuntimeInventoryReady("uuid-seg", "agy", withClaude) {
+			t.Fatal("Claude-only list must not mark agy inventory ready")
+		}
+		listed, rowLive, ready = FindingsTakeoverInventoryCheck("dir1", "seg-1", "", withClaude)
+		if listed || rowLive || !ready {
+			t.Fatalf("offline placeholder with real Claude session = (%v,%v,%v), want (false,false,true)", listed, rowLive, ready)
+		}
+		withAgy := append(append([]proto.Session(nil), withClaude...), proto.Session{SessionID: "live-agy", Assistant: true, Agent: "agy"})
+		listed, rowLive, ready = FindingsTakeoverInventoryCheck("dir1", "uuid-seg", "agy", withAgy)
+		if listed || rowLive || !ready {
+			t.Fatalf("offline agy placeholder with real agy session = (%v,%v,%v), want (false,false,true)", listed, rowLive, ready)
+		}
+		livePhysical := []proto.Session{{SessionID: "dir1", Assistant: true, Agent: "claude"}}
+		listed, rowLive, ready = FindingsTakeoverInventoryCheck("dir1", "dir1", "", livePhysical)
+		if !listed || !rowLive || !ready {
+			t.Fatalf("real live physical session = (%v,%v,%v), want (true,true,true)", listed, rowLive, ready)
+		}
+		archivedPlaceholder := []proto.Session{{SessionID: "dir1", Assistant: true, Archived: true, LogicalPlaceholder: true}}
+		listed, rowLive, ready = FindingsTakeoverInventoryCheck("dir1", "seg-1", "", archivedPlaceholder)
+		if !listed || rowLive || ready {
+			t.Fatalf("archived placeholder = (%v,%v,%v), want (true,false,false)", listed, rowLive, ready)
 		}
 	})
 }

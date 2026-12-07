@@ -251,6 +251,7 @@ struct ExtensionDetailView: View {
                         ExtensionInfoAccessSection(page: trust, editable: ExtensionInfoAccessSection.editable(d))
                     }
                     contributions(d)
+                    schedules(d)
                     dependencies(d)
                     permissions(d)
                 }
@@ -652,6 +653,34 @@ struct ExtensionDetailView: View {
                 }
             } header: {
                 SettingsHeading(String(localized: "Provides"))
+            }
+        }
+    }
+
+    /// Automatic runs (#13402, design section 8): one row per declared job from the server's `schedules[]`, after the
+    /// Provides list whose per-job contribution switch is the job's on/off switch. The row draws only server values:
+    /// the translated title, the server rule words, the server-worded `next_text` (owner zone and language, shown
+    /// verbatim; the device-zone `next_run` fallback with an explicit zone label is used only for older hubs), and the
+    /// localized last-run status, plus the off/held state words. Nothing is drawn on an older hub without schedules
+    /// or when the extension has no jobs.
+    @ViewBuilder private func schedules(_ d: HubExtensionDetail) -> some View {
+        if let schedules = d.schedules, !schedules.isEmpty {
+            Section {
+                ForEach(schedules, id: \.id) { schedule in
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(schedule.title).font(Theme.Font.body).lineLimit(1)
+                        Text(ExtensionScheduleText.secondaryLine(schedule))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, Theme.Space.xxs)
+                    .accessibilityIdentifier("extension-schedule-\(schedule.id.rawValue)")
+                }
+            } header: {
+                SettingsHeading(String(localized: "Automatic runs [Extensions Views 2b4a50]"))
+            } footer: {
+                Text(String(localized: "These run on their own on the hub machine. To stop one, switch it off in the list above. [Extensions Views a94cf8]"))
             }
         }
     }

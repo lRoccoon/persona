@@ -1,77 +1,95 @@
-import type { ReactNode } from "react";
-import { todayFailedRow, type TodayBody } from "../../lib/feed";
+import { failedLine, type TodayBody } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
-import { Button, cx } from "../../ui/atoms";
-import { Icon, type IconName } from "../../ui/icons";
+import { Button } from "../../ui/atoms";
 import { formatDate, t } from "../../i18n";
+import { requestRunningTray } from "../../lib/direct-waiting";
+import { DigestHead, DigestRow, DigestSection } from "./Digest";
+import { stateName } from "../../lib/state-labels";
 
 type TodayCardViewProps = {
   body: TodayBody;
   conversation: string;
-  waitingText: string;
-  rowTitleClass: string;
-  board: boolean;
-  setBoard: (open: boolean) => void;
-  taskBoard?: ReactNode;
+  /** When the hub wrote the card (its feed item's time), for the head. */
+  at?: string;
+  /** Each waiting task's question, in `body.waiting`'s order ("" where it has none): read from the store by the wrapper. */
+  waitingAsks: string[];
 };
 
-/** The loaded Today implementation. Its wrapper in Tasks.tsx owns the open-board state and the TaskBoard boundary. */
-export function TodayCardView({ body, conversation, waitingText, rowTitleClass, board, setBoard, taskBoard }: TodayCardViewProps) {
+/** How many rows a section shows; the rest is a "N more" line (as the brief's sections, which the hub cuts). */
+const SECTION_ROWS = 3;
+
+/**
+ * The loaded Today card (the card audit's S16, the owner's 2026-12-07 decision): the digest look it shares with a
+ * routine's brief (Digest.tsx). Sections for what needs you, what happened since last night, today and messages; one row
+ * per thing, the whole row opening it; Prepare and Go through keep their buttons, as they say something to Persona.
+ * "N tasks in progress" opens the In progress tray, the one way to the list of running work.
+ */
+export function TodayCardView({ body, conversation, at, waitingAsks }: TodayCardViewProps) {
   const say = useSayToPersona(conversation);
-  const rows: { icon: IconName; tint: string; title: string; detail?: string; lines?: string[]; action?: string; run?: () => void }[] = [];
-  if (body.done?.length)
-    rows.push({ icon: "check", tint: "bg-green-tint text-green", title: body.done.length === 1 ? t("assistant-tasks.today_done_single", { title: body.done[0].title }) : t("assistant-tasks.today_done_n", { count: body.done.length }), detail: body.done.length > 1 ? body.done.map((d) => d.title).join(t("assistant-tasks.list_separator")) : undefined, action: t("assistant-tasks.look"), run: () => openTask(body.done![0].id) });
-  // What did not go through overnight (#4124): "View" opens the newest, a task beside the conversation or a run's Scheduled tasks
-  const failed = todayFailedRow(body);
-  if (failed) {
-    const first = failed.first;
-    rows.push({ icon: "info", tint: "bg-red-tint text-red", title: failed.title, detail: failed.detail, action: t("assistant-tasks.go_look"), run: first.kind === "task" ? () => openTask(first.id) : () => navigate({ name: "routines" }) });
-  }
-  if (body.waiting?.length)
-    rows.push({ icon: "hand", tint: "bg-field text-status-needs-ink", title: body.waiting.length === 1 ? t("assistant-tasks.today_waiting_single", { title: body.waiting[0].title }) : t("assistant-tasks.today_waiting_n", { count: body.waiting.length }), lines: waitingText ? waitingText.split("\n") : undefined, action: t("assistant-tasks.go_look"), run: () => openTask(body.waiting![0].id) });
-  if (body.pending_review?.length)
-    rows.push({ icon: "hand", tint: "bg-field text-attention", title: body.pending_review.length === 1 ? t("assistant-tasks.today_pending_review_single", { title: body.pending_review[0].title }) : t("assistant-tasks.today_pending_review_n", { count: body.pending_review.length }), action: t("assistant-tasks.go_look"), run: () => openTask(body.pending_review![0].id) });
-  if (body.working) rows.push({ icon: "gear", tint: "bg-orange-tint text-orange", title: t("assistant-tasks.today_working", { count: body.working }), action: t("assistant-tasks.all"), run: () => setBoard(true) });
-  for (const m of (body.meetings ?? []).slice(0, 3)) {
-    const at = formatDate(m.start, { hour: "2-digit", minute: "2-digit" });
-    rows.push({ icon: "clock", tint: "bg-accent-tint text-accent", title: t("assistant-tasks.today_meeting", { time: at, title: m.title }), action: t("assistant-tasks.prepare"), run: () => say(t("assistant-tasks.prepare_prompt", { time: at, title: m.title })) });
-  }
-  if (body.at_me?.length)
-    rows.push({
-      icon: "at",
-      tint: "bg-accent-tint text-accent",
-      title: body.unread ? t("assistant-tasks.today_at_me_unread", { count: body.at_me.length, unread: body.unread }) : t("assistant-tasks.today_at_me", { count: body.at_me.length }),
-      detail: body.at_me.slice(0, 2).map((c) => (c.preview ? t("assistant-tasks.chat_preview", { name: c.name, preview: c.preview }) : c.name)).join("\n"),
-      action: t("assistant-tasks.review"),
-      run: () => say(t("assistant-tasks.review_prompt")),
-    });
+  const more = (n: number) => (n > 0 ? <div className="py-1 text-label text-ink-2">{t("assistant-tasks.more_asks", { count: n })}</div> : null);
+  const open = (id: string) => () => openTask(id);
+  const waiting = body.waiting ?? [];
+  const review = body.pending_review ?? [];
+  const needs = waiting.length + review.length;
+  const done = body.done ?? [];
+  const failed = body.failed ?? [];
+  const failedAll = Math.max(body.failed_total ?? 0, failed.length);
+  const meetings = (body.meetings ?? []).slice(0, 3);
+  const atMe = body.at_me ?? [];
+  const nothing = !needs && !done.length && !failedAll && !body.working && !meetings.length && !atMe.length;
+  const needRows = [
+    ...waiting.map((w, i) => <DigestRow key={`w:${w.id}`} testId="waiting" mark={{ dot: "bg-status-needs" }} title={w.title} detail={waitingAsks[i] || undefined} at={w.at} open={open(w.id)} />),
+    ...review.map((r) => <DigestRow key={`r:${r.id}`} testId="review" mark={{ dot: "bg-attention" }} title={r.title} detail={t("assistant-tasks.today_review_detail")} at={r.at} open={open(r.id)} />),
+  ];
+  const pastRows = [
+    ...failed.map((x) => (
+      <DigestRow key={`f:${x.kind}:${x.id}:${x.at}`} testId="failed" mark={{ icon: "stop", tone: "text-attention" }} title={x.title}
+        detail={failedLine(x)} at={x.at}
+        open={x.kind === "task" ? open(x.id) : () => navigate({ name: "routines" })} />
+    )),
+    ...done.map((d) => <DigestRow key={`d:${d.id}`} testId="done" mark={{ icon: "check", tone: "text-green" }} title={d.title} at={d.at} open={open(d.id)} />),
+  ];
   return (
-    <div className="flex flex-col rounded-card bg-surface p-4 shadow-card">
-      <div className="mb-2 flex items-center gap-1.5 text-label font-medium text-ink-2">
-        <Icon name="sun" size={13} />
-        {t("assistant-tasks.today_title")}
-      </div>
-      {rows.length === 0 && <div className="text-meta text-ink-2">{t("assistant-tasks.today_empty")}</div>}
-      {rows.map((r, i) => (
-        <div key={i} className={cx("flex items-center gap-3 py-2", i > 0 && "border-t border-line")}>
-          <span className={cx("flex size-8 shrink-0 items-center justify-center rounded-control", r.tint)}>
-            <Icon name={r.icon} size={15} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className={rowTitleClass}>{r.title}</div>
-            {r.detail && <div className="line-clamp-2 whitespace-pre-line text-label text-ink-2">{r.detail}</div>}
-            {r.lines?.map((l, j) => (
-              <div key={j} data-today-line className="truncate text-label text-ink-2" title={l}>
-                {l}
-              </div>
-            ))}
-          </div>
-          {r.action && r.run && <Button onClick={r.run}>{r.action}</Button>}
-        </div>
-      ))}
-      {board && taskBoard}
+    <div className="flex flex-col rounded-card bg-surface p-4 shadow-card" data-testid="today-card">
+      <DigestHead title={t("assistant-tasks.today_title")} at={at} />
+      {nothing && <div className="text-meta text-ink-2">{t("assistant-tasks.today_empty")}</div>}
+      {needs > 0 && (
+        <DigestSection title={stateName("needs_you")} count={needs} testId="needs">
+          {needRows.slice(0, SECTION_ROWS)}
+          {more(needRows.length - SECTION_ROWS)}
+        </DigestSection>
+      )}
+      {(done.length > 0 || failedAll > 0) && (
+        <DigestSection title={t("assistant-tasks.today_sec_past")} count={done.length + failedAll} testId="past">
+          {pastRows.slice(0, SECTION_ROWS)}
+          {more(done.length + failedAll - Math.min(pastRows.length, SECTION_ROWS))}
+        </DigestSection>
+      )}
+      {(body.working || meetings.length > 0) ? (
+        <DigestSection title={t("assistant-tasks.today_sec_today")} testId="today">
+          {!!body.working && (
+            <DigestRow testId="working" mark={{ dot: "bg-orange" }} title={t("assistant-tasks.today_working", { count: body.working })}
+              open={() => requestRunningTray(conversation)} />
+          )}
+          {meetings.map((m, i) => {
+            const at = formatDate(m.start, { hour: "2-digit", minute: "2-digit" });
+            return (
+              <DigestRow key={`m:${i}`} testId="meeting" mark={{ icon: "clock", tone: "text-accent" }} title={m.title} detail={at}
+                action={<Button onClick={() => say(t("assistant-tasks.prepare_prompt", { time: at, title: m.title }))}>{t("assistant-tasks.prepare")}</Button>} />
+            );
+          })}
+        </DigestSection>
+      ) : null}
+      {atMe.length > 0 && (
+        <DigestSection title={t("assistant-tasks.today_sec_messages")} testId="messages">
+          <DigestRow testId="at-me" mark={{ icon: "at", tone: "text-accent" }}
+            title={body.unread ? t("assistant-tasks.today_at_me_unread", { count: atMe.length, unread: body.unread }) : t("assistant-tasks.today_at_me", { count: atMe.length })}
+            detail={atMe.slice(0, 2).map((c) => (c.preview ? t("assistant-tasks.chat_preview", { name: c.name, preview: c.preview }) : c.name)).join("\n")}
+            action={<Button onClick={() => say(t("assistant-tasks.review_prompt"))}>{t("assistant-tasks.review")}</Button>} />
+        </DigestSection>
+      )}
     </div>
   );
 }

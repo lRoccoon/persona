@@ -41,6 +41,7 @@ struct LiveActivityBundle: WidgetBundle {
 /// a widget bundle's builder takes.
 struct HomeWidgetBundle: WidgetBundle {
     var body: some Widget {
+        AttentionHomeWidget()
         AgentsHomeWidget()
         TodayHomeWidget()
         TodosHomeWidget()

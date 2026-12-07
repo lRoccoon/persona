@@ -468,6 +468,9 @@ type FeishuFeatures struct {
 	// the Feishu bot DM (coalesced into a digest card). Off by default: pushes still deliver notify_user, reminders,
 	// failed/blocked/needs-reply agent cards, and scheduled mirrors without flooding the chat with routine completions.
 	AgentDone bool `json:"agent_done"`
+	// Meetings: allow the Feishu bot to accept meeting invitations from the paired owner and hand them to the
+	// meeting service. Off by default, and for settings saved before it.
+	Meetings bool `json:"meetings"`
 }
 
 // FeishuStatus is feishu.status's answer.

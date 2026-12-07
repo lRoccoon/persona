@@ -159,5 +159,14 @@
   "group_access_remove": "{name} を削除",
   "group_access_request_actions": "{name} の操作",
   "group_access_allow": "許可",
-  "group_access_block": "ブロック"
+  "group_access_block": "ブロック",
+  "feature_meetings_title": "オンライン会議に参加",
+  "feature_meetings_detail": "あなたが招待したときに Persona がオンライン会議へ参加して記録できるようにします。既定ではオフで、他の人からの招待は拒否されます。",
+  "meetings_configure_title": "会議権限の有効化",
+  "meetings_configure_detail": "ペアリング済みのアプリに会議権限とイベント購読を追加し、公開申請を送信します。",
+  "meetings_configure_button": "会議権限を有効にする",
+  "meetings_configure_ok": "会議権限を更新して公開を申請しました",
+  "meetings_configure_failed": "会議権限を有効にできませんでした：{error}",
+  "meetings_configure_apply": "会議権限を申請する",
+  "meetings_configure_console": "開発者コンソールを開く"
 }

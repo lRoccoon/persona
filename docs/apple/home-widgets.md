@@ -6,17 +6,21 @@ Activity, the Control Center controls and the extension widget are documented el
 `docs/apple/intents.md`, `docs/extensions/extensions.md`). The Mac app is frozen and gets none of these widgets. The
 watch has its own complications (`docs/apple/persona.md`, "The Milk Frog on the watch").
 
-**Who it serves.** Everyday people first: **Calendar**, **To-dos**, **Record**, **Health** and **Inbox** need no
-knowledge of Agents and use plain words. **Agents**, **Usage** and **Computers** serve people who work with Agents.
-They show titles and state words, never engine names, session IDs, paths or model IDs (DESIGN_SYSTEM.md 5.6).
+**Who it serves.** Everyday people first: **Persona** (the default Attention Overview widget), **Calendar**, **To-dos**,
+**Record**, **Health** and **Inbox** need no knowledge of Agents and use plain words. **Agents**, **Usage** and
+**Computers** serve people who work with Agents. They show titles and state words, never engine names, session IDs,
+paths or model IDs (DESIGN_SYSTEM.md 5.6).
 
 ## The widgets
 
 Each widget has one hero (a number, a ring, a chart, a button) and one color that says which widget it is.
+`AttentionHomeWidget` (`persona.home.attention`) is registered first in `HomeWidgetBundle`, so long-pressing the
+Persona app icon defaults to it while keeping `AgentsHomeWidget` (`persona.home.agents`) intact as a separate widget.
 
 | Widget | Its color | Small | Medium | Large | Lock Screen | Edit Widget |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Agents** | Needs You's blue (the lead state's) | how many need you, big; the other counts in a line | + the one waiting longest | the three counts side by side, then five agents | circular (count, or the face), rectangular, inline | Show: All Agents · Agents on Your Computers · Persona's Tasks; Computer |
+| **Persona** | Needs You's blue when urgent, calm neutral otherwise | urgent count + top L0 item (or top L1 / all clear) + Message button | left summary + 2–3 L0/L1 rows + `[Message \| +]` and `[Inbox]` | compact single-line status + 4–5 L0/L1 rows + `[Message (<target>) \| +]` and `[Inbox]` | circular (urgent count, or face), rectangular, inline | Attention Scope: All · Work · Personal; Message Target |
+| **Agents** | Needs You's blue (the lead state's) | how many need you, big; the other counts in a line | + 2–3 agent rows (or focus when only one) | the three counts side by side, then five agents | circular (count, or the face), rectangular, inline | Show: All Agents · Agents on Your Computers · Persona's Tasks; Computer |
 | **Calendar** | the icon's coral | weekday, the day big, the next event | Today, Week or Month (the switch at its top right): the date and the next events; the week with a dot under each day that has events, the chosen day's events under it; the month with its dots, the chosen day's beside it | Today: the rest of the day as a day view, a red line at now; Week: the week, then the days from the chosen one on; Month: the month, then the chosen day's events | circular (the date), rectangular, inline | View |
 | **To-dos** | orange | the list's disc and how many, "1 overdue" | + four to-dos to tick off | eight to-dos to tick off | circular, rectangular, inline | none |
 | **Usage** | by how full: green, orange ≥ 80 %, red ≥ 95 % | the fullest window as a ring | each account as two rings, one inside the other | today's tokens, money spent, tokens by the hour, the accounts' rings | circular gauge, rectangular, inline | Account |
@@ -47,6 +51,33 @@ Nothing about the widgets lives in the app's Settings (principles 2 and 3).
   still read in one color. Mochi becomes a line drawing (`MochiGlyph`), and a package's picture is shown desaturated.
 - **StandBy**: the system removes the background and scales a small widget up. Every widget reads on black, and at
   night the system draws it in red.
+
+## Persona (Attention Overview)
+
+The default widget (`persona.home.attention`, `HomeAttentionWidget`, `HomeAttentionViews.swift`) groups what matters
+into four tiers from the offline `HomeSnapshot` (`HomeAttention.build`), keeping background noise out of the list:
+
+- **L0 (urgent, high emphasis)**: `needs_you` Agents/tasks, Inbox items needing you (urgent first), overdue today
+  to-dos, and calendar events starting within 15 minutes or in progress.
+- **L1 (calm neutral)**: recently finished (`done`) Agents/tasks within 24 hours (newest first), today's non-overdue
+  to-dos (with interactive `CompleteTodoIntent` tick-off in Medium and Large), and the next upcoming calendar event
+  today.
+- **L2 (background noise)**: `working` Agents never appear in the list or as a loud hero; a quiet secondary line
+  ("Everything running smoothly" and the working count) appears only when both L0 and L1 are empty.
+- **L3 (Plan A quick actions — one tap, zero secondary prompts)**:
+  - **Message** (`OpenHomeMessageIntent`) opens the configured conversation with keyboard focus (defaulting to Main);
+    on Large it names the bound target conversation.
+  - **`+`** (`OpenHomeNewConversationIntent`) opens a new conversation with keyboard focus (Medium and Large).
+  - **Inbox** (`OpenHomeInboxIntent`) opens Inbox directly, showing a lightweight count when Inbox items need you
+    (Medium and Large).
+- **Sizes**: Small shows a single focus item (tap opens that item via `.widgetURL`) plus a single lightweight **Message**
+  button. Medium pairs a left 1/3 status summary with 2–3 tappable L0/L1 rows and the bottom action bar in the right
+  2/3. Large uses a compact single-line status summary (never a giant gray `0`), 4–5 tappable L0/L1 rows, and the
+  bottom thumb-zone action bar.
+- **Timeline**: `HomeAttentionTimeline` schedules bounded entries at meetings entering the 15-minute urgent window or
+  ending, to-dos becoming overdue, finished agents aging past 24 hours, midnight, and snapshot staleness.
+- **Agents Medium layout**: `AgentsHomeWidget` (`persona.home.agents`) keeps its stable kind and fills the Medium right
+  column top-aligned with 2–3 tappable `HomeAgentRowView` rows (or the single focus block when only one row exists).
 
 ## Calendar: Today, Week and Month
 
@@ -92,25 +123,27 @@ holds a list.
 Every widget but Record and Today's Health comes in the Lock Screen's three families; Record in the circle and the rectangle (one action).
 Water and Protein stay visible while locked. Today's Health has no Lock Screen family and is privacy sensitive in StandBy and the Smart Stack.
 
-- **Circular**: the hero alone. Agents: how many need you (the face when none). Calendar: the weekday and the day. To-dos,
+- **Circular**: the hero alone. Persona: how many L0 items need you (the face when none). Agents: how many need you (the face when none). Calendar: the weekday and the day. To-dos,
   Inbox: the count under the widget's mark. Usage: the fullest window as a gauge. Computers: online of all. Health: a
   gauge of the steps against the average. Record: the button.
-- **Rectangular**: the widget's line in its accent ("2 need you", the next event, "6 to-dos today", "3 of 4 online")
-  and one or two lines under it (the agent waiting longest, the event after, two to-dos, the windows, two computers,
-  last night's sleep, the newest message). Agents keeps the face beside it, Record its button.
+- **Rectangular**: the widget's line in its accent ("2 need you", "All clear", the next event, "6 to-dos today", "3 of 4 online")
+  and one or two lines under it (the top L0/L1 items, the agent waiting longest, the event after, two to-dos, the windows, two computers,
+  last night's sleep, the newest message). Persona and Agents keep the face beside it, Record its button.
 - **Inline**, beside the clock: one line after the widget's mark.
 
 The system draws them in one color (`vibrant`): every part is in the accent group or a level of the primary color.
 Before pairing a Lock Screen widget shows its mark and "Open Persona to connect"; when the snapshot is an hour old its
-content steps back, as on the Home Screen. Inbox and Health stay `privacySensitive`.
+content steps back, as on the Home Screen. Persona, Inbox and Health stay `privacySensitive`.
 
 ## Edit Widget
 
-Five widgets have choices, on the widget itself (touch and hold, Edit Widget); nothing about the widgets is in the
+Six widgets have choices, on the widget itself (touch and hold, Edit Widget); nothing about the widgets is in the
 app's Settings (principles 2 and 3). Every choice starts at a default that works on a fresh install.
 
 | Widget | Choice | Default | The others |
 | --- | --- | --- | --- |
+| Persona | Attention Scope | All | Work (Agents/tasks only), Personal (Inbox, to-dos and calendar) |
+| Persona | Message Target | Main Conversation | each non-Main conversation in the snapshot (`HomeSnapshot.conversations`) |
 | Agents | Show | All Agents | Agents on Your Computers (the coding agents), Persona's Tasks |
 | Agents, Computers | Computer | Any Computer | each computer in the snapshot |
 | Calendar | View | Today | Week, Month: where the widget starts; its switch changes it from there |
@@ -118,8 +151,9 @@ app's Settings (principles 2 and 3). Every choice starts at a default that works
 | Today's Health | First / Second / Third / Fourth Item | Water / Protein / Activity / Sleep | Water, Protein, Activity, Steps, Sleep; repeats are allowed |
 
 - The lists come from the snapshot the app last wrote (`HomeChoices`), so Edit Widget never calls the hub and names
-  everything as the widgets do. The choices are `HomeWidgetEdit` intents whose entities (`HomeComputerEntity`,
-  `HomeAccountEntity`) keep the computer's or the account's id; the empty id is the default.
+  everything as the widgets do. The choices are `HomeWidgetEdit` intents whose entities (`HomeConversationEntity`,
+  `HomeComputerEntity`, `HomeAccountEntity`) keep the conversation's, computer's or account's id; the empty id is the
+  default. A removed conversation falls back to the Main conversation.
 - A narrowed widget counts only what it shows: the Agents counts, the corner's mood and the Smart Stack's score are its
   rows' (the rows past the snapshot's cap count only with no choice). Usage's tokens stay every computer's. A computer
   or an account that is gone leaves the widget's empty state until another is chosen.
@@ -130,7 +164,8 @@ app's Settings (principles 2 and 3). Every choice starts at a default that works
 The persona never takes the hero's place. It appears in three places:
 
 - **The corner**: a 22 pt face at the top right (`HomeWidgetTokens.faceCorner`) whose mood says how this widget's
-  subject is. Agents: needs you, working, done (an agent finished, unseen). Calendar: working when an event starts within
+  subject is. Persona: needs you when any L0 item is present, done when calm with a recent finished agent, idle
+  otherwise. Agents: needs you, working, done (an agent finished, unseen). Calendar: working when an event starts within
   15 minutes. To-dos: needs you when one is overdue, done when all are done. Usage: working over 80 %, needs you over
   95 %. Computers: what their agents do, offline when all are. Health: done once the steps pass the average. Inbox:
   needs you when a message does.
@@ -167,7 +202,7 @@ The same definition as the app, from the same code (principle 4):
 | Health | steps, sleep, resting heart rate | Health's own numbers, with the user's permission | `HealthTool.daily` / `.summary` |
 | Inbox | Need You | open items the triage marks as yours, read ones included (`InboxStore.actionCount`). The snapshot also carries the unread ones among them (`InboxStore.unreadCount`, the Inbox badge's number), which no widget draws | `InboxStore` |
 
-**Private content**: Inbox, Health and Today's Health are `privacySensitive`. While the phone is locked the system blurs them on the
+**Private content**: Persona, Inbox, Health and Today's Health are `privacySensitive`. While the phone is locked the system blurs them on the
 Lock Screen, in StandBy and in the Smart Stack.
 
 ## Water, Protein and Today's Health (#13275)
@@ -327,7 +362,9 @@ writes the same made-up snapshot instead of the app's, so the widgets added to a
 without a hub (`-showHomeWidgetSample ticked`: two to-dos just ticked, one on its way and one the hub refused); those
 shots, on each PR, are the proof (both DEBUG launch arguments, in `scripts/release/debug_switches.txt`). `-showHomeWidgets calendar:<page>`
 draws the Calendar widget's views a page at a time (`medium`, `large`, `large2`, `more`; an iPad's screen holds one), and
-`-showHomeWidgets home:<kind>[,<kind>…]` only those widgets (`home:computers`: its three sizes in one screenshot).
+`-showHomeWidgets home:<kind>[,<kind>…]` only those widgets (`home:computers`: its three sizes in one screenshot), and
+`-showHomeWidgets attention:<page>` draws the Persona Attention Overview widget's states (`default`, `calm`, `quiet`,
+`mono`, `lock`, `scoped`).
 
 ## Phases
 

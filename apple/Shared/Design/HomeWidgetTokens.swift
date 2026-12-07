@@ -62,6 +62,13 @@ nonisolated enum HomeWidgetTokens {
     static let healthLargestTypeSize = DynamicTypeSize.xxxLarge
     /// Inbox: Needs You's blue.
     static let inbox = StatusPalette.needsYou
+    /// Attention: calm neutral tone when nothing is urgent (L0 == 0).
+    static let attentionCalm = Color(light: 0x636366, dark: 0xAEAEB2)
+    /// Plan A quick-action pills: subtle translucent fills that stay crisp in Light, Dark, Tinted, Clear and StandBy.
+    static let actionPrimaryFill = dynamic(light: (0x0A84FF, 0.14), dark: (0x0A84FF, 0.24))
+    static let actionSecondaryFill = dynamic(light: (0x787880, 0.12), dark: (0x787880, 0.28))
+    static let actionFillMono = Color.white.opacity(0.18)
+    static let actionPrimaryFillMono = Color.white.opacity(0.24)
 
     // MARK: Type
 
@@ -125,6 +132,15 @@ nonisolated enum HomeWidgetTokens {
     static let recordMarkLock = Font.system(size: 24, weight: .semibold)
     /// A state's dot.
     static let dot: CGFloat = 8
+    /// Attention & Agents Medium summary column widths, row leading mark slot, and Plan A quick-action pills.
+    static let attentionSummaryWidth: CGFloat = 100
+    static let agentsMediumSummary: CGFloat = 112
+    static let rowMarkWidth: CGFloat = 16
+    static let actionHeight: CGFloat = 28
+    static let actionHeightLarge: CGFloat = 34
+    static let actionCorner: CGFloat = 9
+    static let actionPadH: CGFloat = 10
+    static let actionPadCompact: CGFloat = 8
 
     // MARK: Calendar (the switch, the week and the month)
 
@@ -200,6 +216,9 @@ nonisolated enum HomeWidgetTokens {
     static let fitnessSymbol = "figure.run" // icon: mirrors Theme.Icon.fitness
     static let inboxSymbol = "tray.full" // icon: mirrors Theme.Icon.inbox
     static let checkSymbol = "checkmark" // icon: mirrors Theme.Icon.done
+    static let attentionSymbol = "sparkle" // icon: mirrors Theme.Icon.persona
+    static let messageSymbol = "text.bubble" // icon: mirrors Theme.Icon.conversation
+    static let addSymbol = "plus" // icon: mirrors Theme.Icon.add
 
     /// A symbol as the widgets draw it: plain, at the size of the words around it (the extension builds no
     /// `ThemedIcon`; every name is one of the tokens above).

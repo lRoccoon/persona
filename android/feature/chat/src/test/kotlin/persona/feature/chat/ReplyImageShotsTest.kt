@@ -180,6 +180,30 @@ class ReplyImageShotsTest {
         }, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 
+    @Test fun mountedStandaloneGroupUsesTheLatestImagesWithTheSameMarker() {
+        val first = image("First lake", 1)
+        val second = image("Second lake", 2)
+        val single = checkNotNull(ReplyImageDocument.parse(first))
+        val pair = checkNotNull(ReplyImageDocument.parse("$first\n$second"))
+        assertEquals(single.markdown, pair.markdown)
+        val gallery = ReplyGallery(single, Pictures(), null, null, throughHub = true, ownReply = true,
+            allowed = mutableMapOf(), open = { _, _ -> })
+
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalReplyGallery provides gallery) {
+                    ChatMarkdown(single.markdown, "streamed-pictures")
+                }
+            }
+        }
+        awaitPicture("First lake")
+        rule.runOnIdle { gallery.update(pair, null) }
+        awaitPicture("Second lake")
+        rule.runOnIdle { gallery.update(single, null) }
+        rule.onNodeWithContentDescription("Second lake").assertDoesNotExist()
+        awaitPicture("First lake")
+    }
+
     @Test fun galleryContainsInlineVisibleAndHiddenPicturesAndDrawsEveryStyle() {
         val source = Pictures()
         val labels = listOf("Canyon", "Coast", "Evening", "Foothills", "Mesa", "Inlet", "Island")

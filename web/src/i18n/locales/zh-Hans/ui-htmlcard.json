@@ -4,7 +4,6 @@
   "stop": "停止",
   "retry": "重新运行",
   "run": "运行",
-  "loading": "正在启动…",
   "queued": "已暂停运行，以保持应用流畅",
   "stopped_user": "已停止",
   "limit_time": "该页面运行时间过长，已自动停止",
@@ -27,11 +26,6 @@
   "mode_side_panel": "侧栏",
   "mode_fullscreen": "全屏",
   "close": "关闭",
-  "run_native_sandbox": "在原生沙箱中运行",
-  "lane_tier1": "桌面原生沙箱",
-  "lane_2a": "严格隔离 QuickJS",
-  "lane_2b": "原生沙箱",
-  "lane_2c": "独立域沙箱",
   "compact_expand": "展开交互图解",
   "compact_collapse": "收起图解"
 }

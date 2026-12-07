@@ -100,7 +100,11 @@ input_binary() { cached_helper "$INPUT_CACHE" "$(sources_key "$*" "${INPUT_SOURC
 # ad hoc, without one.
 signing_identity() {
   local id=${PERSONA_LINK_SIGNING_IDENTITY:-$(python3 scripts/persona_config.py get mac.link_signing_identity 2>/dev/null || true)}
-  echo "${id:--}"
+  if [ -z "$id" ] && [ "${1:-}" = install ]; then
+    python3 server/internal/update/macsign.py identity "/Applications/Persona Link.app" "${PERSONA_HOME:-$HOME/.persona}"
+  else
+    echo "${id:--}"
+  fi
 }
 # helper_bundle <bundle> <executable> <product> <Info.plist template> <placeholder> <bundle id> <identity>
 helper_bundle() {
@@ -295,7 +299,7 @@ build() {
     nodes+=("$OUT/persona-node-$a")
   done
   local identity screen="$APP/Contents/Helpers/Persona Screen.app" input="$APP/Contents/Helpers/Persona Input.app"
-  identity=$(signing_identity)
+  identity=$(signing_identity "${1:-}")
   if [ "${PERSONA_LINK_RELEASE_SIGNING:-0}" = 1 ] && { [ -z "$identity" ] || [ "$identity" = "-" ]; }; then
     echo "Persona Link release signing requires PERSONA_LINK_SIGNING_IDENTITY" >&2
     exit 2
@@ -317,11 +321,11 @@ build() {
   if [ "${PERSONA_LINK_RELEASE_SIGNING:-0}" = 1 ]; then
     sign_release_bundle "$identity" "$screen" "$input"
   else
-    # Ad-hoc signatures keep local development self-contained; production signing is a separate authorized step.
-    codesign --force --sign - --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
-    codesign --force --sign - --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
+    # The app and both service programs carry the same local identity as the permission-bearing helpers.
+    codesign --force --sign "$identity" --timestamp=none --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
+    codesign --force --sign "$identity" --timestamp=none --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
     # The App last, sealing the helpers as they are (no --deep: Persona Screen's and Persona Input's own signatures stay).
-    codesign --force --sign - --identifier "$ID" "$APP"
+    codesign --force --sign "$identity" --timestamp=none --identifier "$ID" "$APP"
   fi
   codesign --verify --strict "$APP/Contents/Helpers/persona-link" "$APP/Contents/Helpers/persona-node" "$screen" "$input" "$APP"
   echo "built $APP ($ID, persona-link $version)"
@@ -427,10 +431,9 @@ case "${1:-build}" in
     [ -n "${2:-}" ] || { echo "usage: $0 release <out-dir>" >&2; exit 2; }
     release_bundle "$2" ;;
   install)
-    build
+    build install
+    python3 scripts/app/install_mac_link.py "$APP" "/Applications/Persona Link.app"
     pkill -x PersonaLink 2>/dev/null && sleep 1 || true
-    rm -rf "/Applications/Persona Link.app"
-    ditto "$APP" "/Applications/Persona Link.app"
     # The helpers have stable paths for the node's Persona Screen lookup. launchd owns the connector and its login
     # startup; the menu bar App only shows and pairs it, and starts at login when its menu says so.
     "/Applications/Persona Link.app/Contents/Helpers/persona-link" install --node-bin "/Applications/Persona Link.app/Contents/Helpers/persona-node"

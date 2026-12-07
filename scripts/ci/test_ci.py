@@ -686,7 +686,7 @@ if [ "$1" = run ]; then exit "$FIXTURE_RUN_STATUS"; fi
 
 class ServerShardBudgetTests(unittest.TestCase):
     def test_isolated_lanes_initialize_ordinary_and_core_budgets(self):
-        cases = [(lane, lane.removeprefix("core-"), "900" if "managers" in lane else "600", lane.startswith("core-"))
+        cases = [(lane, lane.removeprefix("core-"), "1800" if "managers" in lane else "600", lane.startswith("core-"))
                  for lane in ("node", "managers", "other", "core-node", "core-managers", "core-other")]
         for lane, shard, seconds, core in cases:
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as directory:

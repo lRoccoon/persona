@@ -119,6 +119,10 @@ export interface Task {
    *  ("machine|folder|read" or "…|edit", as Settings › Assistant's remembered rules). Only the owner adds to it, by
    *  ticking it on one of its runs' cards; the editor shows it and removes kinds (DELETE …/start-grant), never saves it. */
   start_grant?: StartGrant | null;
+  /** The domain space (track slug) the task runs in (#13529): "" is the assistant's own space, "health" the health
+   *  space, any other slug a track with a directory. Sent on POST/PUT as `space`; `topic_policy` (`new`/`continue`) is
+   *  the write-only name for `fresh_each_run`. */
+  space?: string;
 }
 
 export interface StartGrant {

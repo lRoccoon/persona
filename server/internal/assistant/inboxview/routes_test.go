@@ -29,7 +29,16 @@ func TestMain(m *testing.M) { os.Exit(dbtest.Main(m)) }
 
 type observedStore struct {
 	*repositorystore.Store
-	linkReads, bindingReads, requestedRefs int
+	linkReads, bindingReads, requestedRefs, progressReads int
+	progressErr                                           error
+}
+
+func (s *observedStore) ListTaskWorkspaceProgress(ctx context.Context, ids []string) (map[string]db.TaskWorkspaceProgressRow, error) {
+	s.progressReads++
+	if s.progressErr != nil {
+		return nil, s.progressErr
+	}
+	return s.Store.ListTaskWorkspaceProgress(ctx, ids)
 }
 
 func (s *observedStore) InboxTodoLinks(ctx context.Context, ids []string) ([]db.InboxTodoLink, error) {
@@ -292,10 +301,10 @@ func TestInboxListAndDetailProjectLiveAssociations(t *testing.T) {
 		}
 	}
 	want := []w.InboxLinkedTask{
-		{ID: "agent", Title: "agent title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual},
-		{ID: "backlink", Title: "backlink title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan},
-		{ID: "follow", Title: "follow title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaEntity, Following: true, BindingID: specific, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding},
-		{ID: "forward", Title: "forward title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward},
+		{ID: "agent", Title: "agent title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual, StatusLine: "Not started"},
+		{ID: "backlink", Title: "backlink title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan, StatusLine: "Not started"},
+		{ID: "follow", Title: "follow title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaEntity, Following: true, BindingID: specific, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding, StatusLine: "Not started"},
+		{ID: "forward", Title: "forward title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward, StatusLine: "Not started"},
 	}
 	if !reflect.DeepEqual(detail.LinkedTasks, want) {
 		t.Fatalf("linked_tasks: got %+v, want %+v", detail.LinkedTasks, want)
@@ -421,9 +430,9 @@ func TestInboxProjectionSuppressesRejectedTombstonesAndShowsSuggested(t *testing
 	s := newService(st)
 	detail := request[assistant.InboxItem](t, s, "GET", "/api/v1/inbox/inbox-gov", "", "", 200)
 	want := []w.InboxLinkedTask{
-		{ID: "confirmed-keep", Title: "confirmed-keep title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "l-confirmed", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual},
-		{ID: "entity-follow", Title: "entity-follow title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaEntity, Following: true, BindingID: binding.ID, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding},
-		{ID: "suggested-show", Title: "suggested-show title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "l-suggested", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceHigh},
+		{ID: "confirmed-keep", Title: "confirmed-keep title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "l-confirmed", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual, StatusLine: "Not started"},
+		{ID: "entity-follow", Title: "entity-follow title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaEntity, Following: true, BindingID: binding.ID, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding, StatusLine: "Not started"},
+		{ID: "suggested-show", Title: "suggested-show title", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "l-suggested", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceHigh, StatusLine: "Not started"},
 	}
 	if !reflect.DeepEqual(detail.LinkedTasks, want) {
 		t.Fatalf("linked_tasks with tombstones: got %+v, want %+v", detail.LinkedTasks, want)

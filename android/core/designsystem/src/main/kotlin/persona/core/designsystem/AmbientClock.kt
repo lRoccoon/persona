@@ -1,22 +1,25 @@
 package persona.core.designsystem
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
 /** How long the ambient light keeps moving after the last input that reached the app: five seconds. */
 internal const val AmbientIdleAfterNanos = 5_000_000_000L
+internal const val GlassScrollSettleMillis = 200L
 
 /**
- * The time the ambient light ([AmbientLight]) moves on. While someone is using the app it runs with the clock it is
- * given (the frame clock's nanoseconds), so the light moves exactly as it always has; [idleAfterNanos] after the last
- * [touch] it stops where it is, and the next [touch] carries on from that value, so the light neither jumps back to
- * where it rests nor leaps ahead by the time it stood still. Every copy of the light reads one clock, so panes side
- * by side stop at, and resume from, the same moment.
+ * The ambient light's timeline. The light holds still while scrolling and after [idleAfterNanos] without
+ * input, and resumes from the same phase. All panes read one clock and draw the same phase.
  *
  * Light time = `at - offset`, never below [floor]. Stopping holds `at` at the deadline; resuming adds the pause to
  * `offset` and keeps the stopped value as [floor], so a frame stamped slightly before the input that resumed it
- * cannot step the light back. Plain Kotlin with an injectable [now] (nanoseconds on the same timeline as the frame
- * times passed to [activeNanos]) so it can be tested without Compose or Android.
+ * cannot step the light back. [now] and the frame times passed to [activeNanos] share a monotonic timeline.
  */
 internal class AmbientClock(
     private val idleAfterNanos: Long = AmbientIdleAfterNanos,
@@ -25,14 +28,18 @@ internal class AmbientClock(
     private var lastInput = now()
     private var offset = 0L
     private var floor = Long.MIN_VALUE
-    /** Bumped each time an input wakes the clock, for the light's loops parked in [awaitActivity]. */
+    private var scrollPausedAt = 0L
+    private var scrollingCount = 0
+    var isScrolling by mutableStateOf(false)
+        private set
+    /** Bumped each time the clock resumes, for the light's loops parked in [awaitActivity]. */
     private val wakes = MutableStateFlow(0)
 
     /** Input reached the app at [at]: keep moving, or carry on from where the light stopped. */
     @Synchronized
     fun touch(at: Long = now()) {
         val deadline = lastInput + idleAfterNanos
-        if (at >= deadline) {
+        if (!isScrolling && at >= deadline) {
             floor = deadline - offset
             offset += at - deadline
             wakes.value += 1
@@ -40,19 +47,63 @@ internal class AmbientClock(
         if (at > lastInput) lastInput = at
     }
 
-    /** True once [idleAfterNanos] have passed since the last input: the value no longer changes. */
-    @Synchronized
-    fun isIdle(at: Long): Boolean = at >= lastInput + idleAfterNanos
+    /** A scroll holds the clock until its last observer settles or leaves composition. */
+    internal suspend fun trackScroll(scrolling: Flow<Boolean>) {
+        var paused = false
+        try {
+            scrolling.collectLatest { active ->
+                if (active && !paused) {
+                    pauseForScroll()
+                    paused = true
+                } else if (!active && paused) {
+                    delay(GlassScrollSettleMillis)
+                    resumeAfterScroll()
+                    paused = false
+                }
+            }
+        } finally {
+            if (paused) resumeAfterScroll()
+        }
+    }
 
-    /** Nanoseconds of light time at the clock reading [at]: equal to [at] until the first pause, frozen while idle. */
     @Synchronized
-    fun activeNanos(at: Long): Long = maxOf(floor, minOf(at, lastInput + idleAfterNanos) - offset)
+    private fun pauseForScroll() {
+        if (scrollingCount++ == 0) {
+            scrollPausedAt = minOf(now(), lastInput + idleAfterNanos)
+            isScrolling = true
+        }
+    }
 
-    /** Returns when the clock is moving: at once if it is, otherwise at the next [touch]. Requests no frames. */
+    @Synchronized
+    private fun resumeAfterScroll() {
+        if (--scrollingCount == 0) {
+            val at = now()
+            floor = maxOf(floor, scrollPausedAt - offset)
+            offset += at - scrollPausedAt
+            lastInput = maxOf(lastInput, at)
+            isScrolling = false
+            wakes.value += 1
+        }
+    }
+
+    /** Whether the light's current phase is held. */
+    @Synchronized
+    fun isIdle(at: Long): Boolean = isScrolling || at >= lastInput + idleAfterNanos
+
+    /** Nanoseconds of light time at the clock reading [at]. */
+    @Synchronized
+    fun activeNanos(at: Long): Long {
+        val stop = if (isScrolling) scrollPausedAt else lastInput + idleAfterNanos
+        return maxOf(floor, minOf(at, stop) - offset)
+    }
+
+    /** Returns when the clock is moving. Requests no frames. */
     suspend fun awaitActivity() {
-        val seen = wakes.value
-        if (!isIdle(now())) return
-        wakes.first { it != seen }
+        while (true) {
+            val seen = wakes.value
+            if (!isIdle(now())) return
+            wakes.first { it != seen }
+        }
     }
 
     companion object {

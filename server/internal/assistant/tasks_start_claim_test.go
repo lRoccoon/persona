@@ -75,7 +75,7 @@ func startPlanBounded(t *testing.T, s *Service, id string) *TaskPlan {
 // that task (the to-do is starting again already), and only the Retry's agent starts.
 func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
-	todo, _ := failOnWork(t, s, f, errDiskFull)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	release := holdLaunchers(t, s, f)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
@@ -110,7 +110,7 @@ func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 // had; only the plan's agent starts.
 func TestRetryWhileATodoIDPlanIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
-	todo, _ := failOnWork(t, s, f, errDiskFull)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	release := holdLaunchers(t, s, f)
 	if p := startPlanBounded(t, s, plan); p.Tasks[0].Error != "" {
@@ -145,7 +145,7 @@ func TestTodoIDPlanAfterAnotherReopenedTheFailedStart(t *testing.T) {
 	_, f := launcherRetryHub(t)
 	database := todoTestDB(t)
 	s := newServiceOn(t, f, database)
-	todo, _ := failOnWork(t, s, f, errDiskFull)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	if _, run, err := database.RetryTodo(context.Background(), todo.ID, time.Now()); err != nil || run == nil {
 		t.Fatalf("the other assistant's reopen: run = %+v, error = %v", run, err)

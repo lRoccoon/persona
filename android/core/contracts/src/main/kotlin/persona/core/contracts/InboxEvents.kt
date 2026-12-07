@@ -35,7 +35,7 @@ data class InboxHandling(
 @Serializable(with = InboxSuggestionSerializer::class)
 data class InboxSuggestion(
     val version: Long = 0,
-    @WireEnum("reply", "agent", "conclusion", "unknown") val kind: String = "unknown",
+    @WireEnum("reply", "agent", "handoff", "todo", "conclusion", "unknown") val kind: String = "unknown",
     val text: String = "",
     val note: String? = null,
     /** Needs judgment: confirming hands it back to the processing conversation instead of running it. */
@@ -44,13 +44,40 @@ data class InboxSuggestion(
     @WireTime val at: String? = null,
 )
 
-/** Who a follow-up waits on, what happens next, and when to look again (`follow`). */
+/** Who or what a follow-up waits on, what happens next, and when to look again (`follow`). */
 @KeepGeneratedSerializer
 @Serializable(with = InboxFollowSerializer::class)
 data class InboxFollow(
     val who: String? = null,
     val next: String? = null,
     @WireTime @SerialName("check_at") val checkAt: String? = null,
+    @SerialName("target_kind") val targetKind: String? = null,
+    @SerialName("task_id") val taskId: String? = null,
+    @SerialName("external_ref") val externalRef: String? = null,
+)
+
+/** A task linked to an inbox item, carrying Stage 1 governance metadata and Stage 3 progress projection (`linked_tasks`). */
+@KeepGeneratedSerializer
+@Serializable(with = InboxLinkedTaskSerializer::class)
+data class InboxLinkedTask(
+    val id: String = "",
+    val title: String = "",
+    val phase: String = "",
+    val via: String = "",
+    @SerialName("binding_id") val bindingId: String? = null,
+    val following: Boolean = false,
+    @SerialName("link_id") val linkId: String? = null,
+    @SerialName("link_state") val linkState: String = "confirmed",
+    @SerialName("source_kind") val sourceKind: String? = null,
+    val confidence: String? = null,
+    @SerialName("progress_state") val progressState: String? = null,
+    @SerialName("progress_summary") val progressSummary: String? = null,
+    @SerialName("progress_on") val progressOn: String? = null,
+    @WireTime @SerialName("progress_at") val progressAt: String? = null,
+    @SerialName("leader_name") val leaderName: String? = null,
+    @SerialName("leader_machine_id") val leaderMachineId: String? = null,
+    @SerialName("leader_session_id") val leaderSessionId: String? = null,
+    @SerialName("status_line") val statusLine: String? = null,
 )
 
 /** One message of a `received` entry. */
@@ -117,6 +144,8 @@ data class InboxEventFields(
     val now: String? = null,
     /** The hub's normalized external source path followed by its ancestors (`external_path`). */
     val externalPath: List<persona.core.contracts.api.ExternalRef> = emptyList(),
+    /** Tasks linked to this item with projected rolling progress and governance state (`linked_tasks`). */
+    val linkedTasks: List<InboxLinkedTask> = emptyList(),
 ) {
     /** The hub sent any of them: the item opens as an event (Summary, Recap, Suggestion, Handling chain) rather than straight into its source. */
     val present: Boolean get() = status != null || recap != null || handling != null || suggestion != null || chain.isNotEmpty()
@@ -149,6 +178,9 @@ fun inboxEventFields(item: JsonObject): InboxEventFields = InboxEventFields(
     externalPath = (item["external_path"] as? JsonArray).orEmpty()
         .mapNotNull { it.decoded<persona.core.contracts.api.ExternalRef>() }
         .filter { it.provider.isNotBlank() },
+    linkedTasks = (item["linked_tasks"] as? JsonArray).orEmpty()
+        .mapNotNull { it.decoded<InboxLinkedTask>() }
+        .filter { it.id.isNotBlank() },
 )
 
 /** The sections an open item can be in (`status`). */
@@ -157,6 +189,13 @@ val InboxStatuses = setOf("action", "working", "fyi", "noise")
 object InboxHandlingSerializer : WireSerializer<InboxHandling>(InboxHandling.generatedSerializer())
 object InboxSuggestionSerializer : WireSerializer<InboxSuggestion>(InboxSuggestion.generatedSerializer())
 object InboxFollowSerializer : WireSerializer<InboxFollow>(InboxFollow.generatedSerializer())
+object InboxLinkedTaskSerializer : WireSerializer<InboxLinkedTask>(InboxLinkedTask.generatedSerializer()) {
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): InboxLinkedTask {
+        val decoded = super.deserialize(decoder)
+        // Older hubs omit link_state or send empty string; preserve non-blank unknown values as-is.
+        return if (decoded.linkState.isBlank()) decoded.copy(linkState = "confirmed") else decoded
+    }
+}
 object InboxChainMessageSerializer : WireSerializer<InboxChainMessage>(InboxChainMessage.generatedSerializer())
 object InboxChainLinkSerializer : WireSerializer<InboxChainLink>(InboxChainLink.generatedSerializer())
 object InboxChainEntrySerializer : WireSerializer<InboxChainEntry>(InboxChainEntry.generatedSerializer())

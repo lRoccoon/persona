@@ -1,9 +1,10 @@
-// Orca's workers in their coordinator's chat (#4575, docs/integrations/orca.md "Mapping"): the node names the
-// coordinator Orca reports for each worker as the worker's parent_agent_id, so the hub folds the workers into the
-// coordinator's chat as side sessions (#7944): no worker is a row of its own, and the coordinator's header has a
-// "Side sessions" button whose panel lists them. --before checks the list as a node before #4575 sent it, the workers
-// peers of their coordinator. Checked against the fake hub, with screenshots on a wide window and a phone, light and
-// dark.
+// Orca's workers in their coordinator's chat (#4575, #25242, docs/integrations/orca.md "Mapping"): the
+// node lists each worker as a subagent of the session that dispatched it (the one waiting for the user names it as its
+// asking parent meanwhile), so the hub folds the workers into the coordinator's chat as child cards: no worker is a row
+// of its own, and a finished worker whose coordinator is gone (an orphan subagent) is no row either. --before checks
+// the list as a node before #25242 sent it: the workers side sessions of their coordinator, whose header has a "Side
+// sessions" button listing them, and the orphan an Unread row of its own. Checked against the fake hub, with
+// screenshots on a wide window and a phone, light and dark.
 //
 //   MOCK_ORCA_WORKERS=1 MOCK_MANAGERS=0 PORT=18796 python3 scripts/mock/mock_hub.py &      (MOCK_ORCA_WORKERS=before: --before)
 //   (cd web && PERSONA_HUB_URL=http://127.0.0.1:18796 npx vite --port 5196 --strictPort &)
@@ -34,6 +35,7 @@ const watchdog = setTimeout(() => { console.log("VERDICT TIMEOUT orca workers");
 const MID = "macbook";
 const COORDINATOR = "c4575000-0000-4000-8000-000000000001";
 const WORKERS = ["c4575000-0000-4000-8000-000000000002", "c4575000-0000-4000-8000-000000000003", "c4575000-0000-4000-8000-000000000004"];
+const ORPHAN = "c4575000-0000-4000-8000-000000000005";
 const failures = [];
 const check = (ok, what, detail = "") => {
   console.log(`${ok ? "ok  " : "FAIL"} ${what}${detail ? `: ${detail}` : ""}`);
@@ -41,18 +43,24 @@ const check = (ok, what, detail = "") => {
 };
 const hubGet = async (path) => (await fetch(`${base}/api/v1${path}`, { headers: { Authorization: "Bearer mock" }, signal: AbortSignal.timeout(10_000) })).json();
 
-// What the hub lists: the coordinator's rollup counts its three workers as sides, or (before) nothing names a parent.
+// What the hub lists: the coordinator's rollup counts its three workers as children (before: as sides), and the orphan
+// is a subagent with no parent (before: a plain row).
 const rows = (await hubGet("/sessions")).sessions ?? [];
 const coordinator = rows.find((s) => s.session_id === COORDINATOR);
 const workers = rows.filter((s) => WORKERS.includes(s.session_id));
-check(Boolean(coordinator) && workers.length === 3, "the fake hub lists the coordinator and its three workers (MOCK_ORCA_WORKERS)");
+const orphan = rows.find((s) => s.session_id === ORPHAN);
+check(Boolean(coordinator) && workers.length === 3 && Boolean(orphan), "the fake hub lists the coordinator, its three workers and the orphan (MOCK_ORCA_WORKERS)");
+const c = coordinator?.children ?? {};
 if (before) {
-  check(workers.every((s) => !s.parent_agent_id && !s.folded_under), "no worker names a parent or folds");
-} else {
   check(workers.every((s) => s.folded_as === "side" && s.folded_under === COORDINATOR), "every worker folds into the coordinator as a side",
     workers.map((s) => `${s.folded_as}/${s.folded_under === COORDINATOR}`).join(" "));
-  const c = coordinator?.children ?? {};
-  check(c.sides === 3 && c.sides_needs_you === 1 && c.sides_working === 1, "the coordinator's rollup counts them", JSON.stringify(c));
+  check(c.sides === 3 && c.sides_needs_you === 1 && c.sides_working === 1, "the coordinator's rollup counts them as sides", JSON.stringify(c));
+  check(!orphan?.is_subagent && orphan?.state === "unread", "the orphan is an Unread row of its own");
+} else {
+  check(workers.every((s) => !s.folded_as && !s.parent_agent_id && s.folded_under === COORDINATOR), "every worker folds into the coordinator as a child",
+    workers.map((s) => `${s.folded_as ?? "-"}/${s.folded_under === COORDINATOR}`).join(" "));
+  check(c.total === 3 && c.needs_you === 1 && c.working === 1 && !c.sides, "the coordinator's rollup counts them as children", JSON.stringify(c));
+  check(orphan?.is_subagent === true && !orphan?.parent_session_id && !orphan?.folded_under, "the orphan is a subagent with no parent");
 }
 
 const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}), ...(executablePath ? { executablePath } : {}) });
@@ -80,8 +88,10 @@ try {
     await page.waitForTimeout(1500);
     const shown = [];
     for (const sid of WORKERS) if (await row(sid).count()) shown.push(sid);
-    if (before) check(shown.length === 3, `${name}: the workers are rows beside their coordinator`, `${shown.length} of 3`);
-    else check(shown.length === 0, `${name}: no worker is a row of its own`, shown.join(" "));
+    check(shown.length === 0, `${name}: no worker is a row of its own`, shown.join(" "));
+    const orphanRow = (await row(ORPHAN).count()) > 0;
+    if (before) check(orphanRow, `${name}: the orphan is a row of its own`);
+    else check(!orphanRow, `${name}: the orphan is no row`);
     await row(COORDINATOR).first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${out}/${before ? "before" : "after"}-${name}-list.png` });
 
@@ -91,8 +101,18 @@ try {
       await page.waitForTimeout(1500);
     }
     const button = page.locator("main header [data-side-sessions]");
-    if (before) {
+    if (!before) {
       check((await button.count()) === 0, `${name}: the coordinator has no Side sessions button`);
+      // the cards are in the turn that dispatched them ("N jobs the agent started"), folded into its work summary
+      const cards = page.locator("main [data-child-card]");
+      if (!(await cards.count())) await page.locator("main").getByText(/^Worked for/).first().click().catch(() => {});
+      await cards.nth(2).waitFor({ timeout: 10_000 }).catch(() => {});
+      const titles = await cards.allTextContents();
+      check(titles.length === 3 && ["Checkout form validation", "Payment retries", "Document the retry rules"].every((t) => titles.some((x) => x.includes(t))),
+        `${name}: the coordinator's chat has a card for each worker`, titles.map((x) => x.slice(0, 40)).join(" | "));
+      await cards.first().scrollIntoViewIfNeeded().catch(() => {});
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${out}/after-${name}-chat.png` });
     } else {
       check((await button.getAttribute("data-side-sessions")) === "3", `${name}: the coordinator's header has Side sessions (3)`);
       await button.click();
@@ -105,7 +125,7 @@ try {
         `${name}: the panel lists the three workers`, titles.join(" | "));
       check(((await pills.nth(0).getAttribute("aria-label")) ?? "").includes("Needs you"), `${name}: the waiting worker comes first`);
       await page.waitForTimeout(500);
-      await page.screenshot({ path: `${out}/after-${name}-panel.png` });
+      await page.screenshot({ path: `${out}/before-${name}-panel.png` });
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(overflow <= 1, `${name}: no sideways scroll`, `${overflow}px`);

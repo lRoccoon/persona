@@ -23,15 +23,47 @@ const (
 // claudeOpenElsewhere is the running claude that has session id open, outside any pane Persona drives (callers ask
 // for sessions with no live agent), and where it runs (whereOpen).
 func (n *Node) claudeOpenElsewhere(id string) (pid int, where string, ok bool) {
+	return n.claudeOpenElsewhereExcept(id)
+}
+
+// claudeOpenElsewhereExcept is claudeOpenElsewhere while ignoring the node-owned process identities in
+// excludePids: the warm compaction heal passes its own live process group leader (the tracked *exec.Cmd pid).
+// A sessions/<pid>.json written by that process itself — or by a shell wrapper's child Claude Code in the same
+// process group (Claude launches with osproc.GroupAttr/Setpgid) — is the node's own lock file, not a Claude
+// opened in another client, and must not skip the heal (#24951). A live record for the same session id whose
+// pid is outside those owned identities (a desktop app, a terminal Persona does not drive) still reports open
+// elsewhere, so the warm block keeps its kill guard. The post-stop guard inside healClaudeContextOverflowTranscript
+// still calls the unfiltered claudeOpenElsewhere after the owned pid is reaped, as defense in depth.
+func (n *Node) claudeOpenElsewhereExcept(id string, excludePids ...int) (pid int, where string, ok bool) {
 	if id == "" {
 		return 0, "", false
 	}
-	for _, c := range n.liveClaudes() {
-		if c.SessionID == id {
-			return c.pid, whereOpen(c.Entrypoint), true
+	owned := make(map[int]struct{}, len(excludePids))
+	for _, exclude := range excludePids {
+		if exclude > 0 {
+			owned[exclude] = struct{}{}
 		}
 	}
+	for _, c := range n.liveClaudes() {
+		if c.SessionID != id {
+			continue
+		}
+		if claudeSessionPidOwned(c.pid, owned) {
+			continue // the node's own warm process tree wrote this session record
+		}
+		return c.pid, whereOpen(c.Entrypoint), true
+	}
 	return 0, "", false
+}
+
+// warmAssistantOwnedPids returns the process identities the warm compaction path owns and may stop: the launched
+// process group leader behind p.cmd. Records written by wrapper children are matched to this leader by process
+// group in claudeSessionPidOwned. Bare test procs with no command yield none.
+func warmAssistantOwnedPids(p *assistantProc) []int {
+	if p != nil && p.cmd != nil && p.cmd.Process != nil {
+		return []int{p.cmd.Process.Pid}
+	}
+	return nil
 }
 
 // claudeProc is a running claude's sessions/<pid>.json: the session it has open and how it runs it.

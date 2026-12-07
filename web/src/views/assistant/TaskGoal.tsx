@@ -4,6 +4,7 @@ import { credentialOwner, errorText } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
 import { sendRouted } from "../../lib/feed";
 import { personalVerificationAsk, type Todo } from "../../lib/todos";
+import { CardOption } from "../../ui/CardHead";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Button, Dialog, toast } from "../../ui/atoms";
 
@@ -19,7 +20,7 @@ export function TaskGoal({ todo }: { todo: Todo }) {
 }
 
 /** Task-level feedback uses the existing round-bound route, never a synthetic criterion write. */
-export function GoalReturn({ todo, disabled }: { todo: Todo; disabled?: boolean }) {
+export function GoalReturn({ todo, disabled, option }: { todo: Todo; disabled?: boolean; /** Drawn as one of the card's answer rows (card audit P1). */ option?: { detail: string } }) {
   const ask = personalVerificationAsk(todo);
   const origin = todo.origin;
   const [target, setTarget] = useState<{ askedAt: string; owner: string; todoId: string; origin: string; manager?: string }>();
@@ -36,8 +37,11 @@ export function GoalReturn({ todo, disabled }: { todo: Todo; disabled?: boolean 
     } catch (error) { toast(errorText(error), "error"); }
     finally { admitted.current = false; setBusy(false); }
   };
+  const openReturn = () => setTarget({ askedAt: ask.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
   return <>
-    <Button size="sm" tone="secondary" className="touch-hit font-normal!" disabled={disabled || busy} onClick={() => setTarget({ askedAt: ask.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() })}>{t("criterion-review.acceptance_return_short")}</Button>
+    {option
+      ? <CardOption label={t("criterion-review.acceptance_return_short")} detail={option.detail} disabled={disabled} busy={busy} onClick={openReturn} testId="accept-return" onFill />
+      : <Button size="sm" tone="secondary" className="touch-hit font-normal!" disabled={disabled || busy} onClick={openReturn}>{t("criterion-review.acceptance_return_short")}</Button>}
     <Dialog open={!!target} onClose={() => { if (!busy) setTarget(undefined); }} title={t("criterion-review.goal_return_title")} footer={<>
       <Button disabled={busy} onClick={() => setTarget(undefined)}>{t("common.cancel")}</Button>
       <Button busy={busy} disabled={!reason.trim()} onClick={() => void submit()}>{t("criterion-review.acceptance_return_short")}</Button>

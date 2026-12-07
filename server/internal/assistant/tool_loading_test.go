@@ -66,7 +66,7 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 		return got
 	}
 	got := list("o1", true, false)
-	for name, deferred := range map[string]bool{"agent_read": false, "ask_user": false, "lark_chats": false, "task_plan": false, "persona_settings": false,
+	for name, deferred := range map[string]bool{"agent_read": false, "ask_user": false, "lark_chats": false, "task_plan": false, "persona_settings": true,
 		"inbox_move": true, "view_show": true, "task_plan_withdraw": true, "lark_agent_reply": true, "computer_run": true,
 		"conn_read": true} {
 		if d, ok := got[name]; !ok || d != deferred {
@@ -74,8 +74,9 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 		}
 	}
 	for name, deferred := range got {
-		if deferred == slices.Contains(toolfold.LegacyCoreTools, name) {
-			t.Errorf("%s: deferred %v", name, deferred)
+		wantDeferred := name == "persona_settings" || !slices.Contains(toolfold.LegacyCoreTools, name)
+		if deferred != wantDeferred {
+			t.Errorf("%s: deferred %v, want %v", name, deferred, wantDeferred)
 		}
 	}
 	none := func(what string, got map[string]bool) {
@@ -92,12 +93,14 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	none("a guest", list("g1", true, true))
 	none("a guest the node did not name", list("g1", true, false))
 	none("an agent", list("a1", false, false))
-	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOn })
-	if enabled := list("o1", true, false); !enabled["persona_settings"] || enabled["ask_user"] {
-		t.Fatal("Settings v2 should defer persona_settings and keep ask_user eager")
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
+	if deferred, listed := list("o1", true, false)["persona_settings"]; !listed || deferred {
+		t.Fatal("opting out of Settings v2 should keep persona_settings eager")
 	}
-	t.Log("settings_v2 off: persona_settings eager; on: deferred and discoverable")
-	setSettings(t, s, func(v *Settings) { on := true; v.LoadAllTools = &on })
+	setSettings(t, s, func(v *Settings) {
+		on := true
+		v.SettingsV2.state, v.LoadAllTools = labsUnset, &on
+	})
 	none("load_all_tools on", list("o1", true, false))
 }
 
@@ -252,10 +255,13 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 					t.Errorf("%s: tool absent or deferred incorrectly (index %d, want %v)", name, i, tc.deferred)
 				}
 			}
-			for _, tool := range res.Tools {
-				if slices.Contains(toolfold.LegacyCoreTools, tool.Name) && tool.DeferLoading {
-					t.Errorf("shared core tool %s was deferred", tool.Name)
+			for _, tool := range res.Tools { // Settings v2, on by default (#25006), defers persona_settings; it stays listed
+				if slices.Contains(toolfold.LegacyCoreTools, tool.Name) && tool.DeferLoading != (tool.Name == toolfold.SettingsToolName) {
+					t.Errorf("shared core tool %s: deferred %v", tool.Name, tool.DeferLoading)
 				}
+			}
+			if !slices.ContainsFunc(res.Tools, func(tool proto.Tool) bool { return tool.Name == toolfold.SettingsToolName }) {
+				t.Errorf("%s is not listed", toolfold.SettingsToolName)
 			}
 		})
 	}

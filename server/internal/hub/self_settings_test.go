@@ -21,7 +21,7 @@ func TestSelfSettingsRedactsSecretsWithoutChangingDelivery(t *testing.T) {
 
 func TestSelfSettingsToolOnlyForAssistant(t *testing.T) {
 	h := newTestHub(t)
-	connectAssistant(t, h)
+	connectAssistant(t, h, &settingsStore{vals: map[string][]byte{"assistant": []byte(`{"settings_v2":false}`)}})
 	for _, tool := range h.mcpTools(false) {
 		if tool.Name == "persona_settings" {
 			t.Fatal("ordinary agent gets self settings")
@@ -34,7 +34,7 @@ func TestSelfSettingsToolOnlyForAssistant(t *testing.T) {
 	if !found || !h.isAssistantTool(context.Background(), "persona_settings") {
 		t.Fatal("assistant lacks self settings")
 	}
-	// The list is the assistant's: its own settings and the hub's (settings.list).
+	// The legacy list includes the assistant's own settings and the hub's (settings.list).
 	res := h.asst().Tool(context.Background(), assistantwire.ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{}`)})
 	out := res.Content[0].Text
 	// The inbox's rules and the mail accounts are the manager's settings (extmgr), not connected here.
@@ -51,7 +51,7 @@ func TestSettingsV2HubCatalog(t *testing.T) {
 			Settings []extwire.Setting `json:"settings"`
 		}{[]extwire.Setting{{Key: "extension.example", About: "push alerts"}}}, nil
 	})
-	manager := connectAssistant(t, h, &settingsStore{vals: map[string][]byte{"assistant": []byte(`{"settings_v2":true}`)}})
+	manager := connectAssistant(t, h)
 	list := func(method string, filter assistantwire.SettingsFilter) assistantwire.SettingsCatalog {
 		t.Helper()
 		params, err := json.Marshal(filter)

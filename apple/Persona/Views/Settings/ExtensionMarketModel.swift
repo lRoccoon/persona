@@ -324,7 +324,7 @@ enum ExtensionMarketText {
     static func marketSummary(_ m: ExtensionMarket) -> String {
         var parts = [String(localized: "\(m.plugins ?? 0) extensions")]
         if m.hasToken { parts.append(String(localized: "Has token")) }
-        if let t = m.fetchedAt { let when = Fmt.relative(t); parts.append(String(localized: "Read \(when)", comment: "When a market's index was read; the time is relative, e.g. 5 minutes ago")) }
+        if let t = m.fetchedAt { let when = WhenText.text(of: t); parts.append(String(localized: "Read \(when)", comment: "When a market's index was read; the time is relative, e.g. 5 minutes ago")) }
         return parts.joined(separator: " · ")
     }
 }

@@ -872,3 +872,743 @@ export function shouldContinueCoreTaskPaging(opts: {
   }
   return opts.tasks.filter((t: TasksKernelItemSummary) => isTerminalCoreTaskPhase(t.phase)).length < opts.counts.closed;
 }
+
+// ── Inbox linked-task progress projection, follow targets & TaskInboxRoutes (#23350 Stage 1/2/3) ──
+
+export const ROUTE_TASK_LINK_INBOX: string = '/api/v1/tasks/{id}/inbox-items';
+export const ROUTE_TASK_UNLINK_INBOX: string = '/api/v1/tasks/{id}/inbox-items/{inbox_id}';
+export const ROUTE_TASK_CONFIRM_INBOX: string = '/api/v1/tasks/{id}/inbox-items/{inbox_id}/confirm';
+export const ROUTE_TASK_REBIND_INBOX: string = '/api/v1/tasks/{id}/inbox-items/{inbox_id}/rebind';
+export const ROUTE_TASK_UNDO_INBOX: string = '/api/v1/tasks/{id}/inbox-items/undo';
+export const ROUTE_TASK_FROM_INBOX: string = '/api/v1/tasks/from-inbox';
+export const ROUTE_TASK_BIND_INBOX: string = '/api/v1/tasks/{id}/inbox-entity-binding';
+export const ROUTE_EXTERNAL_SOURCE_BINDINGS: string = '/api/v1/assistant/external-source-bindings';
+
+export type TasksKernelLinkState = 'confirmed' | 'suggested' | 'unknown';
+export type TasksKernelTaskVia = 'link' | 'entity' | 'forward' | 'agent' | 'unknown';
+export type TasksKernelLinkSourceKind =
+  | 'manual'
+  | 'url'
+  | 'judge'
+  | 'forward'
+  | 'handoff'
+  | 'plan'
+  | 'binding'
+  | '';
+export type TasksKernelLinkConfidence = 'high' | 'medium' | 'low' | '';
+export type TasksKernelTaskProgressState =
+  | 'working'
+  | 'waiting_on_you'
+  | 'done_for_review'
+  | 'stuck'
+  | 'unknown';
+export type TasksKernelInboxFollowTargetKind =
+  | 'counterparty'
+  | 'task'
+  | 'external_entity'
+  | ''
+  | 'unknown';
+export type TasksKernelConnectorThreadState = 'open' | 'merged' | 'closed' | 'draft' | '';
+export type TasksKernelInboxNowState =
+  | 'confirm_reply'
+  | 'confirm_agent'
+  | 'confirm_handoff'
+  | 'confirm_todo'
+  | 'decide'
+  | 'queued'
+  | 'looking'
+  | 'agent_working'
+  | 'waiting'
+  | 'follow_up_ask'
+  | 'check_due'
+  | 'failed'
+  | 'needs_you'
+  | 'fyi'
+  | 'folded'
+  | 'done_replied'
+  | 'done_manager'
+  | 'done_user'
+  | 'done_read'
+  | 'done_dismissed'
+  | 'done_muted'
+  | 'done_superseded'
+  | 'done_aged_out'
+  | '';
+
+export interface TasksKernelLinkedTask {
+  readonly id: string;
+  readonly title: string;
+  readonly phase: TasksKernelPhase;
+  readonly rawPhase: string;
+  readonly via: TasksKernelTaskVia;
+  readonly rawVia: string;
+  readonly binding_id: string;
+  readonly following: boolean;
+  readonly link_id: string;
+  readonly link_state: TasksKernelLinkState;
+  readonly rawLinkState: string;
+  readonly source_kind: TasksKernelLinkSourceKind;
+  readonly rawSourceKind: string;
+  readonly confidence: TasksKernelLinkConfidence;
+  readonly rawConfidence: string;
+  readonly progress_state?: TasksKernelTaskProgressState;
+  readonly rawProgressState: string;
+  readonly progress_summary: string;
+  readonly progress_on: string;
+  readonly progress_at: string;
+  readonly leader_name: string;
+  readonly leader_machine_id: string;
+  readonly leader_session_id: string;
+  readonly status_line: string;
+}
+
+export interface TasksKernelLinkedTaskGroups {
+  readonly confirmed: TasksKernelLinkedTask[];
+  readonly suggested: TasksKernelLinkedTask[];
+}
+
+export interface TasksKernelSessionTarget {
+  readonly machineId: string;
+  readonly sessionId: string;
+  readonly leaderName: string;
+}
+
+export interface TasksKernelInboxFollow {
+  readonly target_kind: TasksKernelInboxFollowTargetKind;
+  readonly rawTargetKind: string;
+  readonly task_id: string;
+  readonly external_ref: string;
+  readonly who: string;
+  readonly next: string;
+  readonly note: string;
+  readonly check_at: string;
+  readonly checks: number;
+  readonly due: boolean;
+}
+
+export interface TasksKernelInboxFollowTarget {
+  readonly kind: 'task' | 'external_entity';
+  readonly taskId: string;
+  readonly externalRef: string;
+  readonly label: string;
+  readonly checkAt: string;
+  readonly note: string;
+}
+
+export interface TasksKernelInboxSelection {
+  readonly id: string;
+  readonly version?: string;
+}
+
+export interface TasksKernelLinkInboxOptions {
+  readonly mark_done?: boolean;
+  readonly forward_once?: boolean;
+  readonly manager?: string;
+}
+
+export interface TasksKernelInboxLinkGovernance {
+  readonly canConfirm: boolean;
+  readonly canDismiss: boolean;
+  readonly canUnlink: boolean;
+  readonly canRebind: boolean;
+  readonly canStopFollowing: boolean;
+}
+
+const KNOWN_TASK_VIAS: readonly string[] = ['link', 'entity', 'forward', 'agent'];
+const KNOWN_LINK_SOURCE_KINDS: readonly string[] = [
+  'manual',
+  'url',
+  'judge',
+  'forward',
+  'handoff',
+  'plan',
+  'binding'
+];
+const KNOWN_LINK_CONFIDENCES: readonly string[] = ['high', 'medium', 'low'];
+const KNOWN_PROGRESS_STATES: readonly string[] = [
+  'working',
+  'waiting_on_you',
+  'done_for_review',
+  'stuck'
+];
+const KNOWN_FOLLOW_TARGET_KINDS: readonly string[] = [
+  'counterparty',
+  'task',
+  'external_entity'
+];
+const KNOWN_CONNECTOR_THREAD_STATES: readonly string[] = ['open', 'merged', 'closed', 'draft'];
+const KNOWN_INBOX_NOW_STATES: readonly string[] = [
+  'confirm_reply',
+  'confirm_agent',
+  'confirm_handoff',
+  'confirm_todo',
+  'decide',
+  'queued',
+  'looking',
+  'agent_working',
+  'waiting',
+  'follow_up_ask',
+  'check_due',
+  'failed',
+  'needs_you',
+  'fyi',
+  'folded',
+  'done_replied',
+  'done_manager',
+  'done_user',
+  'done_read',
+  'done_dismissed',
+  'done_muted',
+  'done_superseded',
+  'done_aged_out'
+];
+
+export function normalizeTasksKernelTaskVia(raw: string | undefined | null): TasksKernelTaskVia {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return KNOWN_TASK_VIAS.includes(clean) ? (clean as TasksKernelTaskVia) : 'unknown';
+}
+
+/**
+ * Normalizes active `link_state`. Older (N-1) backends omit `link_state` on active links,
+ * which gracefully normalizes to `'confirmed'`; unknown future non-empty values map to `'unknown'`
+ * and are excluded from confirmed progress projection.
+ */
+export function normalizeTasksKernelLinkState(raw: string | undefined | null): TasksKernelLinkState {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (clean === '' || clean === 'confirmed') return 'confirmed';
+  if (clean === 'suggested') return 'suggested';
+  return 'unknown';
+}
+
+export function normalizeTasksKernelLinkSourceKind(raw: string | undefined | null): TasksKernelLinkSourceKind {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return KNOWN_LINK_SOURCE_KINDS.includes(clean) ? (clean as TasksKernelLinkSourceKind) : '';
+}
+
+export function normalizeTasksKernelLinkConfidence(raw: string | undefined | null): TasksKernelLinkConfidence {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return KNOWN_LINK_CONFIDENCES.includes(clean) ? (clean as TasksKernelLinkConfidence) : '';
+}
+
+export function normalizeTasksKernelTaskProgressState(
+  raw: string | undefined | null
+): TasksKernelTaskProgressState | undefined {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean) return undefined;
+  return KNOWN_PROGRESS_STATES.includes(clean) ? (clean as TasksKernelTaskProgressState) : 'unknown';
+}
+
+export function normalizeInboxFollowTargetKind(
+  raw: string | undefined | null
+): TasksKernelInboxFollowTargetKind {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean) return '';
+  return KNOWN_FOLLOW_TARGET_KINDS.includes(clean) ? (clean as TasksKernelInboxFollowTargetKind) : 'unknown';
+}
+
+export function normalizeConnectorThreadState(
+  raw: string | undefined | null
+): TasksKernelConnectorThreadState {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return KNOWN_CONNECTOR_THREAD_STATES.includes(clean) ? (clean as TasksKernelConnectorThreadState) : '';
+}
+
+export function normalizeInboxNowState(raw: string | undefined | null): TasksKernelInboxNowState {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return KNOWN_INBOX_NOW_STATES.includes(clean) ? (clean as TasksKernelInboxNowState) : '';
+}
+
+export function isSuggestedLinkedTask(task: TasksKernelLinkedTask): boolean {
+  return task.via !== 'entity' && task.link_state === 'suggested';
+}
+
+export function isConfirmedLinkedTask(task: TasksKernelLinkedTask): boolean {
+  return task.link_state === 'confirmed';
+}
+
+export function parseInboxLinkedTask(raw: Object | undefined | null): TasksKernelLinkedTask | undefined {
+  const obj = asObj(raw);
+  if (!obj) return undefined;
+  const id = asStr(obj, 'id').trim();
+  if (!id) return undefined;
+
+  const rawPhase = asStr(obj, 'phase').trim();
+  const rawVia = asStr(obj, 'via').trim();
+  const rawLinkState = asStr(obj, 'link_state').trim();
+  const rawSourceKind = asStr(obj, 'source_kind').trim();
+  const rawConfidence = asStr(obj, 'confidence').trim();
+  const rawProgressState = asStr(obj, 'progress_state').trim();
+
+  const parsed: TasksKernelLinkedTask = {
+    id,
+    title: asStr(obj, 'title').trim(),
+    phase: normalizeTasksKernelPhase(rawPhase),
+    rawPhase,
+    via: normalizeTasksKernelTaskVia(rawVia),
+    rawVia,
+    binding_id: asStr(obj, 'binding_id').trim(),
+    following: asBool(obj, 'following', false),
+    link_id: asStr(obj, 'link_id').trim(),
+    link_state: normalizeTasksKernelLinkState(rawLinkState),
+    rawLinkState,
+    source_kind: normalizeTasksKernelLinkSourceKind(rawSourceKind),
+    rawSourceKind,
+    confidence: normalizeTasksKernelLinkConfidence(rawConfidence),
+    rawConfidence,
+    progress_state: normalizeTasksKernelTaskProgressState(rawProgressState),
+    rawProgressState,
+    progress_summary: asStr(obj, 'progress_summary').trim(),
+    progress_on: asStr(obj, 'progress_on').trim(),
+    progress_at: asStr(obj, 'progress_at').trim(),
+    leader_name: asStr(obj, 'leader_name').trim(),
+    leader_machine_id: asStr(obj, 'leader_machine_id').trim(),
+    leader_session_id: asStr(obj, 'leader_session_id').trim(),
+    status_line: asStr(obj, 'status_line').trim()
+  };
+  return parsed;
+}
+
+/**
+ * Tolerant decoder for `linked_tasks`: accepts either the `linked_tasks` array directly
+ * or an enclosing Inbox item object containing `linked_tasks`.
+ */
+export function parseInboxLinkedTasks(raw: Object | undefined | null): TasksKernelLinkedTask[] {
+  let rows: Object[] = [];
+  if (Array.isArray(raw)) {
+    rows = raw as Object[];
+  } else {
+    const obj = asObj(raw);
+    if (obj && Array.isArray(obj['linked_tasks'])) {
+      rows = obj['linked_tasks'] as Object[];
+    }
+  }
+  const out: TasksKernelLinkedTask[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < rows.length; i++) {
+    const parsed = parseInboxLinkedTask(rows[i]);
+    if (!parsed || seen.has(parsed.id)) continue;
+    seen.add(parsed.id);
+    out.push(parsed);
+  }
+  return out;
+}
+
+export function partitionInboxLinkedTasks(
+  tasks: readonly TasksKernelLinkedTask[]
+): TasksKernelLinkedTaskGroups {
+  const confirmed: TasksKernelLinkedTask[] = [];
+  const suggested: TasksKernelLinkedTask[] = [];
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    if (isConfirmedLinkedTask(task)) {
+      confirmed.push(task);
+    } else if (isSuggestedLinkedTask(task)) {
+      suggested.push(task);
+    }
+  }
+  const groups: TasksKernelLinkedTaskGroups = { confirmed, suggested };
+  return groups;
+}
+
+function taskProgressUrgencyRank(state: TasksKernelTaskProgressState | undefined): number {
+  if (state === 'waiting_on_you') return 4;
+  if (state === 'stuck') return 3;
+  if (state === 'done_for_review') return 2;
+  if (state === 'working') return 1;
+  return 0;
+}
+
+function parseProgressTimestamp(iso: string): number {
+  const clean = (iso || '').trim();
+  if (!clean) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(clean);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function comparePrimaryConfirmedTasks(
+  left: TasksKernelLinkedTask,
+  leftIndex: number,
+  right: TasksKernelLinkedTask,
+  rightIndex: number
+): number {
+  // 1. Prefer non-empty status_line over blank status_line.
+  const leftHasStatus = left.status_line.trim().length > 0 ? 1 : 0;
+  const rightHasStatus = right.status_line.trim().length > 0 ? 1 : 0;
+  if (leftHasStatus !== rightHasStatus) return rightHasStatus - leftHasStatus;
+
+  // 2. Non-terminal phases outrank terminal phases (done / cancelled).
+  const leftActive = isTerminalCoreTaskPhase(left.phase) ? 0 : 1;
+  const rightActive = isTerminalCoreTaskPhase(right.phase) ? 0 : 1;
+  if (leftActive !== rightActive) return rightActive - leftActive;
+
+  // 3. progress_state urgency: waiting_on_you > stuck > done_for_review > working > other.
+  const leftUrgency = taskProgressUrgencyRank(left.progress_state);
+  const rightUrgency = taskProgressUrgencyRank(right.progress_state);
+  if (leftUrgency !== rightUrgency) return rightUrgency - leftUrgency;
+
+  // 4. following === true first, then newer progress_at, then preserve input order stably.
+  const leftFollowing = left.following ? 1 : 0;
+  const rightFollowing = right.following ? 1 : 0;
+  if (leftFollowing !== rightFollowing) return rightFollowing - leftFollowing;
+
+  const leftAt = parseProgressTimestamp(left.progress_at);
+  const rightAt = parseProgressTimestamp(right.progress_at);
+  if (leftAt !== rightAt) return rightAt > leftAt ? 1 : -1;
+
+  return leftIndex - rightIndex;
+}
+
+/**
+ * Selects the primary confirmed linked task for list-row `status_line` projection using
+ * deterministic cross-platform priority (matching Web & backend ID-ordered `linked_tasks`):
+ * 1. Strictly excludes `suggested` and `unknown` links; prefers non-empty `status_line`.
+ * 2. Non-terminal phase (`done`/`cancelled` last).
+ * 3. `progress_state` urgency (`waiting_on_you` > `stuck` > `done_for_review` > `working` > other).
+ * 4. `following === true` -> newer `progress_at` -> stable input order.
+ */
+export function primaryConfirmedLinkedTask(
+  tasks: readonly TasksKernelLinkedTask[]
+): TasksKernelLinkedTask | undefined {
+  let best: TasksKernelLinkedTask | undefined = undefined;
+  let bestIndex = -1;
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    if (!isConfirmedLinkedTask(task)) continue;
+    if (best === undefined || comparePrimaryConfirmedTasks(task, i, best, bestIndex) < 0) {
+      best = task;
+      bestIndex = i;
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolves the deep-link session target `(leader_machine_id, leader_session_id)` for a linked task.
+ * Returns `undefined` when either coordinate is missing (e.g., N-1 hubs or idle tasks without a leader session).
+ */
+export function resolveInboxTaskSessionTarget(
+  task: TasksKernelLinkedTask | undefined | null
+): TasksKernelSessionTarget | undefined {
+  if (!task) return undefined;
+  const machineId = task.leader_machine_id.trim();
+  const sessionId = task.leader_session_id.trim();
+  if (!machineId || !sessionId) return undefined;
+  const target: TasksKernelSessionTarget = {
+    machineId,
+    sessionId,
+    leaderName: task.leader_name.trim()
+  };
+  return target;
+}
+
+function parseInboxFollowObject(obj: Record<string, Object>): TasksKernelInboxFollow | undefined {
+  const rawTargetKind = asStr(obj, 'target_kind').trim();
+  const taskId = asStr(obj, 'task_id').trim();
+  const externalRef = asStr(obj, 'external_ref').trim();
+  const who = asStr(obj, 'who').trim();
+  const next = asStr(obj, 'next').trim();
+  const note = asStr(obj, 'note').trim();
+  const checkAt = asStr(obj, 'check_at').trim();
+  const checks = asInt(obj, 'checks', 0);
+  const due = asBool(obj, 'due', false);
+
+  if (!rawTargetKind && !taskId && !externalRef && !who && !next && !note && !checkAt && checks === 0 && !due) {
+    return undefined;
+  }
+  const parsed: TasksKernelInboxFollow = {
+    target_kind: normalizeInboxFollowTargetKind(rawTargetKind),
+    rawTargetKind,
+    task_id: taskId,
+    external_ref: externalRef,
+    who,
+    next,
+    note,
+    check_at: checkAt,
+    checks,
+    due
+  };
+  return parsed;
+}
+
+const ENCLOSING_INBOX_ITEM_MARKERS: readonly string[] = [
+  'source',
+  'title',
+  'tier',
+  'done_at',
+  'linked_tasks',
+  'now'
+];
+
+function isEnclosingInboxItemKeys(keys: readonly string[]): boolean {
+  if (!keys.includes('id')) return false;
+  for (let i = 0; i < ENCLOSING_INBOX_ITEM_MARKERS.length; i++) {
+    if (keys.includes(ENCLOSING_INBOX_ITEM_MARKERS[i])) return true;
+  }
+  return false;
+}
+
+/**
+ * Tolerant decoder for Stage 2 `InboxFollow`: accepts either the `follow` object directly
+ * or an enclosing Inbox item object containing `follow`.
+ */
+export function parseInboxFollow(raw: Object | undefined | null): TasksKernelInboxFollow | undefined {
+  const top = asObj(raw);
+  if (!top) return undefined;
+  const keys = Object.keys(top);
+  if (keys.includes('follow')) {
+    const nested = asObj(top['follow']);
+    if (!nested) return undefined;
+    return parseInboxFollowObject(nested);
+  }
+  if (isEnclosingInboxItemKeys(keys)) {
+    return undefined;
+  }
+  return parseInboxFollowObject(top);
+}
+
+export function resolveInboxFollowTarget(
+  follow: TasksKernelInboxFollow | undefined | null,
+  linkedTasks: readonly TasksKernelLinkedTask[] = []
+): TasksKernelInboxFollowTarget | undefined {
+  if (!follow) return undefined;
+  const note = follow.note || follow.next;
+  if (follow.target_kind === 'task') {
+    if (!follow.task_id) return undefined;
+    let linkedTitle = '';
+    for (let i = 0; i < linkedTasks.length; i++) {
+      if (linkedTasks[i].id === follow.task_id && linkedTasks[i].title) {
+        linkedTitle = linkedTasks[i].title;
+        break;
+      }
+    }
+    const label = linkedTitle || follow.who || follow.task_id;
+    const target: TasksKernelInboxFollowTarget = {
+      kind: 'task',
+      taskId: follow.task_id,
+      externalRef: '',
+      label,
+      checkAt: follow.check_at,
+      note
+    };
+    return target;
+  }
+  if (follow.target_kind === 'external_entity') {
+    if (!follow.external_ref) return undefined;
+    const label = follow.who || follow.external_ref;
+    const target: TasksKernelInboxFollowTarget = {
+      kind: 'external_entity',
+      taskId: '',
+      externalRef: follow.external_ref,
+      label,
+      checkAt: follow.check_at,
+      note
+    };
+    return target;
+  }
+  return undefined;
+}
+
+export function taskProgressStateLabelKey(
+  state: TasksKernelTaskProgressState | undefined
+): string {
+  if (state === 'working') return 'inbox_task_progress_working';
+  if (state === 'waiting_on_you') return 'inbox_task_progress_waiting_on_you';
+  if (state === 'done_for_review') return 'inbox_task_progress_done_for_review';
+  if (state === 'stuck') return 'inbox_task_progress_stuck';
+  return '';
+}
+
+export function taskProgressStateTone(
+  state: TasksKernelTaskProgressState | undefined
+): 'needs' | 'working' | 'unread' | 'danger' | 'teal' | 'neutral' {
+  if (state === 'waiting_on_you') return 'needs';
+  if (state === 'working') return 'working';
+  if (state === 'done_for_review') return 'teal';
+  if (state === 'stuck') return 'danger';
+  return 'neutral';
+}
+
+export function inboxNowLabelKey(raw: string | undefined | null): string {
+  const normalized = normalizeInboxNowState(raw);
+  return normalized ? 'inbox_now_' + normalized : '';
+}
+
+export function inboxNowTone(
+  raw: string | undefined | null
+): 'needs' | 'working' | 'danger' | 'teal' | 'neutral' {
+  const normalized = normalizeInboxNowState(raw);
+  if (normalized === 'failed') return 'danger';
+  if (
+    normalized === 'confirm_reply' ||
+    normalized === 'confirm_agent' ||
+    normalized === 'confirm_handoff' ||
+    normalized === 'confirm_todo' ||
+    normalized === 'decide' ||
+    normalized === 'follow_up_ask' ||
+    normalized === 'check_due' ||
+    normalized === 'needs_you'
+  ) {
+    return 'needs';
+  }
+  if (
+    normalized === 'queued' ||
+    normalized === 'looking' ||
+    normalized === 'agent_working' ||
+    normalized === 'waiting'
+  ) {
+    return 'working';
+  }
+  return 'neutral';
+}
+
+export function connectorThreadStateLabelKey(raw: string | undefined | null): string {
+  const normalized = normalizeConnectorThreadState(raw);
+  return normalized ? 'connector_thread_state_' + normalized : '';
+}
+
+export function connectorThreadStateTone(
+  raw: string | undefined | null
+): 'ai' | 'danger' | 'unread' | 'neutral' {
+  const normalized = normalizeConnectorThreadState(raw);
+  if (normalized === 'merged') return 'ai';
+  if (normalized === 'closed') return 'danger';
+  if (normalized === 'open') return 'unread';
+  return 'neutral';
+}
+
+/**
+ * Checks whether the target manager (or single-manager Hub) explicitly advertises `tasks_inbox_v1`.
+ * Parity with `supportsTasksInbox` in `web/src/features/tasks/api.ts`.
+ */
+export function supportsTasksInbox(input: TasksKernelCapabilityInput): boolean {
+  const features = input.features || [];
+  const roster = input.roster || [];
+  const target = (input.targetManager || input.defaultManager || '').trim();
+  if (roster.length > 0 && target) {
+    const entry = roster.find((m: TasksKernelManagerEntry) => m.id === target);
+    if (entry) {
+      return entry.online && entry.tasks_inbox_v1 === true;
+    }
+  }
+  return features.includes(CAPABILITY_TASKS_INBOX);
+}
+
+export function isFullViewerRole(viewerRole: string | undefined | null): boolean {
+  return (viewerRole || '').trim().toLowerCase() === 'full';
+}
+
+/**
+ * Governance actions on Inbox task links require BOTH `tasks_inbox_v1` capability
+ * AND a full-access viewer role (`viewerRole === 'full'`).
+ */
+export function canGovernInboxTaskLinks(
+  input: TasksKernelCapabilityInput,
+  viewerRole: string | undefined | null
+): boolean {
+  return isFullViewerRole(viewerRole) && supportsTasksInbox(input);
+}
+
+export function resolveInboxTaskLinkGovernance(
+  task: TasksKernelLinkedTask,
+  canGovern: boolean
+): TasksKernelInboxLinkGovernance {
+  const isEntity = task.via === 'entity';
+  const suggested = isSuggestedLinkedTask(task);
+  const gov: TasksKernelInboxLinkGovernance = {
+    canConfirm: canGovern && suggested,
+    canDismiss: canGovern && !isEntity && suggested,
+    canUnlink: canGovern && !isEntity && !suggested,
+    canRebind: canGovern && !isEntity,
+    canStopFollowing: canGovern && isEntity && task.binding_id.length > 0
+  };
+  return gov;
+}
+
+// ── TaskInboxRoutes request builders (aligned with server/internal/assistant/task/taskapp/routes.go) ──
+
+export function buildConfirmInboxTaskLinkRequest(
+  taskId: string,
+  inboxId: string,
+  manager?: string
+): TasksKernelHttpRequest {
+  const req: TasksKernelHttpRequest = {
+    path: '/api/v1/tasks/' + enc((taskId || '').trim()) + '/inbox-items/' + enc((inboxId || '').trim()) + '/confirm',
+    method: 'POST',
+    headers: buildTasksManagerHeaders(manager)
+  };
+  return req;
+}
+
+/**
+ * Builds the `DELETE /api/v1/tasks/{id}/inbox-items/{inbox_id}` request used by the server
+ * for both dismissing a suggested link and unlinking a confirmed link.
+ */
+export function buildUnlinkInboxTaskLinkRequest(
+  taskId: string,
+  inboxId: string,
+  manager?: string
+): TasksKernelHttpRequest {
+  const req: TasksKernelHttpRequest = {
+    path: '/api/v1/tasks/' + enc((taskId || '').trim()) + '/inbox-items/' + enc((inboxId || '').trim()),
+    method: 'DELETE',
+    headers: buildTasksManagerHeaders(manager)
+  };
+  return req;
+}
+
+export function buildRebindInboxTaskLinkRequest(
+  taskId: string,
+  inboxId: string,
+  toTaskId: string,
+  manager?: string
+): TasksKernelHttpRequest {
+  const body: Record<string, Object> = {};
+  body['to_task_id'] = (toTaskId || '').trim();
+  const req: TasksKernelHttpRequest = {
+    path: '/api/v1/tasks/' + enc((taskId || '').trim()) + '/inbox-items/' + enc((inboxId || '').trim()) + '/rebind',
+    method: 'POST',
+    headers: buildTasksManagerHeaders(manager),
+    body
+  };
+  return req;
+}
+
+export function buildLinkInboxItemsToTaskRequest(
+  taskId: string,
+  items: readonly TasksKernelInboxSelection[],
+  opts?: TasksKernelLinkInboxOptions
+): TasksKernelHttpRequest {
+  const wireItems: Record<string, Object>[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const cleanId = (items[i].id || '').trim();
+    if (!cleanId) continue;
+    const entry: Record<string, Object> = {};
+    entry['id'] = cleanId;
+    const cleanVer = (items[i].version || '').trim();
+    if (cleanVer) entry['version'] = cleanVer;
+    wireItems.push(entry);
+  }
+  const body: Record<string, Object> = {};
+  body['items'] = wireItems;
+  if (opts && opts.mark_done === true) body['mark_done'] = true;
+  if (opts && opts.forward_once === true) body['forward_once'] = true;
+  const req: TasksKernelHttpRequest = {
+    path: '/api/v1/tasks/' + enc((taskId || '').trim()) + '/inbox-items',
+    method: 'POST',
+    headers: buildTasksManagerHeaders(opts ? opts.manager : undefined),
+    body
+  };
+  return req;
+}
+
+export function buildDeleteExternalBindingRequest(
+  bindingId: string,
+  manager?: string
+): TasksKernelHttpRequest {
+  const req: TasksKernelHttpRequest = {
+    path: ROUTE_EXTERNAL_SOURCE_BINDINGS + '/' + enc((bindingId || '').trim()),
+    method: 'DELETE',
+    headers: buildTasksManagerHeaders(manager)
+  };
+  return req;
+}

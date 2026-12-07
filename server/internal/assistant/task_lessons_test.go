@@ -105,6 +105,29 @@ func TestTaskLessonsLearnedFromAReworkedTask(t *testing.T) {
 	}
 }
 
+// The lessons read an Agent's last turn as before #25023: its last text, a line that only leads into tool calls
+// included. Only the outcome passes such a line over, and the outcome model in the same acceptance does not get it.
+func TestTaskLessonsReadTheTurnsLastText(t *testing.T) {
+	const leadIn = "Let me check what's left in the scratch directory before deleting it:"
+	s, f, todo := lessonsEnv(t, true)
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", Text: "清理一下临时目录"},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: outcomeReply},
+		proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolName: "Bash", Text: "ls /tmp/scratch"},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: leadIn},
+		proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolName: "Bash", Text: "rm -r /tmp/scratch"})
+	acceptAfterRework(t, s, todo)
+	asked := lessonsAsked(f)
+	if len(asked) != 1 || !strings.Contains(asked[0].User, leadIn) || strings.Contains(asked[0].User, "注意 iPad 模拟器要用原版的") {
+		t.Fatalf("lessons model asked %d times, want the turn's last text:\n%v", len(asked), asked)
+	}
+	f.mu.Lock()
+	outcome := append([]modelCall(nil), f.outcomeAsked...)
+	f.mu.Unlock()
+	if len(outcome) != 1 || strings.Contains(outcome[0].User, leadIn) || !strings.Contains(outcome[0].User, "注意 iPad 模拟器要用原版的") {
+		t.Fatalf("outcome model input, want the report before the lead-in:\n%v", outcome)
+	}
+}
+
 // The model gets a separate, bounded list of the most recently deleted lessons so it can skip a paraphrase.
 func TestTaskLessonsShowsRecentDeletionsToTheModel(t *testing.T) {
 	s, f, todo := lessonsEnv(t, true)

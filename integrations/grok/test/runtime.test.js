@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createGrokRuntime, isConversationDir } from '../lib/runtime.js'
-import { parseTranscript } from '../lib/map.js'
+import { parseTranscript, parseTsMs } from '../lib/map.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
 const ID = `grok-chat-${RAW}`
@@ -1145,4 +1145,156 @@ test('failed overlapping scan clears rescanning so subsequent scans recover', as
   const [rows3, rows4] = await Promise.all([third, fourth])
   assert.equal(rows3.some((r) => r.session_id === ID), true)
   assert.equal(rows4.some((r) => r.session_id === ID), true)
+})
+
+// ---- Wave 2 (#24036): uncapped listHistory and persisted timestamp fidelity ----
+
+const HISTORY_UUIDS = {
+  oldTerminal: 'aaaaaaaa-0000-4000-8000-000000000001',
+  assistantA: 'aaaaaaaa-0000-4000-8000-000000000002',
+  assistantB: 'aaaaaaaa-0000-4000-8000-000000000003',
+  assistantC: 'aaaaaaaa-0000-4000-8000-000000000004',
+  headless: 'aaaaaaaa-0000-4000-8000-000000000005',
+  subagent: 'aaaaaaaa-0000-4000-8000-000000000006',
+  otherProgram: 'aaaaaaaa-0000-4000-8000-000000000007',
+}
+
+async function writeHistorySession(f, { raw, cwd, updatedAt, kind, title = 'History session' }) {
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(cwd), raw)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({
+    info: { id: raw, cwd }, generated_title: title, current_model_id: 'fast-model',
+    reasoning_effort: 'high', updated_at: updatedAt, ...(kind ? { session_kind: kind } : {}),
+  }))
+  return dir
+}
+
+const historyWindow = () => ({
+  since: new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString(),
+  until: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+})
+
+test('listHistory declares caps.history and returns a 30-day-old terminal session with real timestamps', async (t) => {
+  const f = await fixture(t)
+  assert.equal(f.node.hello.caps.history, true)
+  const oldAt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString()
+  const cwd = join(f.home, 'code', 'old-project')
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.oldTerminal, cwd, updatedAt: oldAt, title: 'Old terminal work' })
+  await holdInTerminal(f, HISTORY_UUIDS.oldTerminal)
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, true)
+  const row = res.rows.find((r) => r.session_id === `grok-chat-${HISTORY_UUIDS.oldTerminal}`)
+  assert.ok(row, 'the 30-day-old terminal session is enumerated without the 7-day live cap')
+  assert.equal(row.title, 'Old terminal work')
+  assert.equal(row.updated_at, oldAt)
+  assert.equal(row.active_at, oldAt)
+  assert.equal(row.agent, 'grok')
+  assert.equal(row.agent_label, 'Grok')
+  assert.equal(row.cwd, cwd)
+  assert.equal(row.space_id, cwd)
+  assert.equal(row.space_name, 'old-project')
+  assert.equal(row.model, 'fast-model')
+  assert.equal(row.effort, 'high')
+  assert.equal(row.archived, undefined)
+})
+
+test('listHistory keeps grok-owned rows and excludes other programs and headless/subagent records', async (t) => {
+  const f = await fixture(t)
+  const assistantCwd = f.cwd
+  const projectCwd = join(f.home, 'projects', 'menu')
+  const oldAt = new Date(Date.now() - 12 * 24 * 3600 * 1000).toISOString()
+  // An assistant-directory conversation needs neither registry entry nor companion metadata.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantA, cwd: assistantCwd, updatedAt: oldAt, title: 'Assistant chat' })
+  // Background run kinds are excluded even when the terminal registry holds the pid.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.headless, cwd: projectCwd, updatedAt: oldAt, kind: 'headless', title: 'Headless run' })
+  await holdInTerminal(f, HISTORY_UUIDS.headless)
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.subagent, cwd: projectCwd, updatedAt: oldAt, kind: 'subagent', title: 'Subagent thread' })
+  await holdInTerminal(f, HISTORY_UUIDS.subagent)
+  // A session another ACP program opened: no metadata, not an assistant directory, not in the registry.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.otherProgram, cwd: projectCwd, updatedAt: oldAt, title: 'Other program chat' })
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.deepEqual(res.rows.map((r) => r.session_id).sort(), [`grok-chat-${HISTORY_UUIDS.assistantA}`])
+})
+
+test('listHistory pages the full catalog with the shared cursor and stable newest-first order', async (t) => {
+  const f = await fixture(t)
+  const window = historyWindow()
+  const raws = [HISTORY_UUIDS.assistantA, HISTORY_UUIDS.assistantB, HISTORY_UUIDS.assistantC,
+    'aaaaaaaa-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000009']
+  const base = Date.now() - 5 * 24 * 3600 * 1000
+  await Promise.all(raws.map((raw, i) =>
+    writeHistorySession(f, { raw, cwd: f.cwd, updatedAt: new Date(base + i * 3600 * 1000).toISOString(), title: `Assistant chat ${i + 1}` })))
+
+  const collected = []
+  let cursor
+  let pages = 0
+  do {
+    const page = await f.runtime.driver.listHistory({ ...window, limit: 2, ...(cursor ? { cursor } : {}) })
+    pages += 1
+    collected.push(...page.rows)
+    cursor = page.next_cursor
+    assert.ok(pages <= 10, 'pagination must terminate')
+  } while (cursor)
+
+  assert.equal(pages, 3) // 5 rows at limit 2: 2 + 2 + 1
+  assert.equal(collected.length, 5)
+  assert.equal(new Set(collected.map((r) => r.session_id)).size, 5, 'pages must not repeat or skip rows')
+  const times = collected.map((r) => Date.parse(r.active_at))
+  assert.deepEqual(times, [...times].sort((a, b) => b - a), 'rows stay newest first across pages')
+  assert.equal(collected[0].session_id, `grok-chat-${raws.at(-1)}`, 'the newest row is first')
+})
+
+test('listHistory degrades to in-memory rows with complete:false when the catalog root is unreadable', async (t) => {
+  const f = await fixture(t)
+  const sessionsPath = join(f.home, '.grok', 'sessions')
+  await mkdir(join(f.home, '.grok'), { recursive: true })
+  await writeFile(sessionsPath, 'not-a-directory')
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, false)
+  assert.deepEqual(res.rows, [])
+})
+
+test('parseTsMs accepts epoch seconds, milliseconds and ISO strings', () => {
+  assert.equal(parseTsMs(1767323045), 1767323045000)
+  assert.equal(parseTsMs(1767323045000), 1767323045000)
+  assert.equal(parseTsMs('1767323045'), 1767323045000)
+  assert.equal(parseTsMs('1767323045000'), 1767323045000)
+  assert.equal(parseTsMs('2026-01-02T03:04:05.000Z'), Date.parse('2026-01-02T03:04:05.000Z'))
+  assert.ok(Number.isNaN(parseTsMs('not-a-time')))
+  assert.ok(Number.isNaN(parseTsMs(undefined)))
+  assert.ok(Number.isNaN(parseTsMs(null)))
+})
+
+test('parseTranscript preserves persisted event timestamps and uses the stable file fallback', () => {
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  const records = [
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Persisted question' } } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Persisted answer' }, timestamp: 1767323045000 } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Fallback question' } } } }),
+  ].join('\n')
+  const parsed = parseTranscript(records, 1767200000000)
+  assert.equal(parsed.items[0].text, 'Persisted question')
+  assert.equal(parsed.items[0].ts, eventAt)
+  assert.equal(parsed.items[1].text, 'Persisted answer')
+  assert.equal(parsed.items[1].ts, new Date(1767323045000).toISOString())
+  assert.equal(parsed.items[2].text, 'Fallback question')
+  assert.equal(parsed.items[2].ts, new Date(1767200000000).toISOString())
+  for (const item of parsed.items) assert.ok(Number.isFinite(Date.parse(item.ts)), 'every replayed item has a valid timestamp')
+})
+
+test('session items from a rediscovered transcript carry the persisted event timestamp', async (t) => {
+  const f = await fixture(t)
+  const raw = HISTORY_UUIDS.oldTerminal
+  const cwd = join(f.home, 'code', 'timestamped-project')
+  const dir = await writeHistorySession(f, { raw, cwd, updatedAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), title: 'Timestamped terminal chat' })
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  await writeFile(join(dir, 'updates.jsonl'),
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Old persisted question' } } } }) + '\n')
+  await holdInTerminal(f, raw)
+  await f.runtime.driver.listSessions() // scan discovers the terminal session and replays its transcript
+  const page = await f.node.peer.call('session.items', { session_id: `grok-chat-${raw}` })
+  assert.equal(page.items[0].text, 'Old persisted question')
+  assert.equal(page.items[0].ts, eventAt)
 })

@@ -196,6 +196,14 @@
     <string name="assistant_settings_auto_supervision_mode_outcomes">結果と判断待ちのみ</string>
     <string name="assistant_settings_auto_supervision_mode_off">オフ</string>
     <string name="assistant_settings_auto_supervision_mode_unconfirmed">自動の進捗確認メッセージの設定を確認できませんでした。再読み込みして再試行してください。</string>
+    <string name="assistant_settings_supervision_digest">定例の監督通知をまとめる</string>
+    <string name="assistant_settings_supervision_digest_hint">既定はオフです。定例の進捗だけを1件にまとめます。完了、受け入れ待ち、Agent 返信の完了、待機期限、決定、失敗、緊急度不明の通知はすぐに監督役を起こします。</string>
+    <string name="assistant_settings_supervision_digest_unconfirmed">アシスタントが監督通知のまとめ設定を確認できませんでした。再読み込みして再試行してください。</string>
+    <string name="assistant_settings_supervision_digest_value">%1$d 分</string>
+    <string name="assistant_settings_supervision_digest_range">0〜1440の整数分で入力してください。</string>
+    <string name="assistant_settings_supervision_digest_batch">まとめる時間</string>
+    <string name="assistant_settings_supervision_digest_todo_interval">同じTo-doの最小通知間隔</string>
+    <string name="assistant_settings_supervision_digest_dedup_window">類似通知の重複排除期間</string>
     <string name="assistant_settings_standing_memory">すべてのチャットに含めるメモリ</string>
     <string name="assistant_settings_standing_memory_hint">メモリ拡張の常駐メモリを、Persona が各チャットにどれだけ含めるかを選びます。</string>
     <string name="assistant_settings_standing_memory_4kb">4 KB（既定）</string>

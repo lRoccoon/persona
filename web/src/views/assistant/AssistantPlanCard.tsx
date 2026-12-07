@@ -28,9 +28,9 @@ import type { Machine } from "../../lib/types";
 import { namedLauncher, providerIdNote, providerTitle, useProviderNames } from "../../lib/provider-names";
 import { useChosenManager, useLinkManager } from "../../lib/manager-choice";
 import { machineStartBlocked, planOffersUltracode, ULTRACODE_FEATURE } from "../../lib/ultracode";
+import { CardHead, CardQuestion } from "../../ui/CardHead";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { StatusMark } from "../../ui/StatusMark";
 import { UltracodeChip } from "../chat/Ultracode";
 import { formatList, t } from "../../i18n";
 import { lazyPage } from "../../lib/lazy-page";
@@ -387,13 +387,10 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
     // an open plan may carry a suggested rule: its line goes under the card (#5802)
     <>
     <div className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
-      {/* the shape every card that waits on the owner has (DESIGN_SYSTEM 4.8): what it is, then the one question it asks */}
+      {/* the shell every card that waits on the owner has (DESIGN_SYSTEM 4.8, card audit P1): what it is, then the one question */}
       <div className="flex flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-submeta font-medium text-status-needs-ink">
-          <StatusMark state="needs_you" size="sm" label={false} />
-          {t("assistant-tasks.plan_card_kicker")}
-        </div>
-        <div className="text-card-title font-semibold text-ink">{t("assistant-tasks.plan_question", { count: plan.tasks.length })}</div>
+        <CardHead word={t("assistant-tasks.plan_card_kicker")} />
+        <CardQuestion>{t("assistant-tasks.plan_question", { count: plan.tasks.length })}</CardQuestion>
       </div>
       {editedPlan.tasks.map((tTask, i) => {
         const c = classifications[i]!;

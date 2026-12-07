@@ -4,6 +4,7 @@ import persona.core.contracts.Endpoint
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.EndpointOverrides
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -94,7 +95,7 @@ class HubEndpointConnectionTest {
     @Test fun networkChangeCanUseASavedAlternateMissingFromHello() = runBlocking<Unit> {
         lateinit var advertised: String
         LoopbackHub(endpoints = { advertised }).use { primary ->
-            LoopbackHub().use { alternate ->
+            LoopbackHub(healthy = false).use { alternate ->
                 advertised = "[${primary.wire("lan")}]"
                 connection(listOf(primary.endpoint("lan"), alternate.endpoint("lan"))).use { connection ->
                     connection.updateNetwork(HubNetwork("wifi", transport = HubNetworkTransport.Wifi))
@@ -103,10 +104,71 @@ class HubEndpointConnectionTest {
                     withTimeout(5000) { connection.advertised.first { it == setOf(primary.url) } }
 
                     primary.healthy = false
+                    alternate.healthy = true
                     connection.updateNetwork(HubNetwork("cellular", transport = HubNetworkTransport.Cellular))
                     connection.awaitRoute(alternate.url)
                     eventually { alternate.opened.get() == 1 }
                     assertEquals("Bearer test-token", alternate.authorizations.single { it.first == "/api/v1/ws" }.second)
+                }
+            }
+        }
+    }
+
+    @Test fun returningToEachTransportDialsItsOwnLastFastestRouteFirst() = runBlocking<Unit> {
+        val probes = ConcurrentLinkedQueue<String>()
+        LoopbackHub(log = probes).use { wifi ->
+            LoopbackHub(healthy = false, log = probes).use { cellular ->
+                connection(listOf(wifi.endpoint("lan"), cellular.endpoint("lan"))).use { connection ->
+                    suspend fun move(id: String, transport: HubNetworkTransport): HubRoute {
+                        probes.clear()
+                        connection.updateNetwork(HubNetwork(id, transport = transport))
+                        val route = withTimeout(5000) { connection.route.first { it != null } }!!
+                        connection.awaitOnline()
+                        withTimeout(5000) { connection.currentHello.first { it != null } }
+                        return route
+                    }
+
+                    assertEquals(wifi.url, endpointKey(move("first-wifi", HubNetworkTransport.Wifi).endpoint.url))
+                    wifi.healthy = false
+                    cellular.healthy = true
+                    assertEquals(cellular.url, endpointKey(move("first-cellular", HubNetworkTransport.Cellular).endpoint.url))
+
+                    // Both now work. Each transport starts with the route it learned there.
+                    wifi.healthy = true
+                    move("second-wifi", HubNetworkTransport.Wifi)
+                    assertEquals(wifi.url, probes.first())
+                    move("second-cellular", HubNetworkTransport.Cellular)
+                    assertEquals(cellular.url, probes.first())
+                }
+            }
+        }
+    }
+
+    @Test fun theExplicitManualPriorityOverridesTheLearnedFastestRouteAndAllowsFallback() = runBlocking<Unit> {
+        LoopbackHub().use { automatic ->
+            LoopbackHub().use { manual ->
+                val unreachable = Endpoint("http://${InetAddress.getLoopbackAddress().hostAddress}:${closedPort()}/", "lan")
+                connection(listOf(automatic.endpoint("lan"), unreachable)).use { connection ->
+                    connection.updateNetwork(HubNetwork("wifi", transport = HubNetworkTransport.Wifi))
+                    val learned = connection.awaitRoute(automatic.url)
+                    connection.awaitOnline()
+
+                    manual.answerMillis = 500
+                    connection.updateOverrides(EndpointOverrides(manual = listOf(manual.url), order = listOf(manual.url, automatic.url)))
+                    assertSame(learned, connection.route.value)
+                    val automaticProbes = automatic.probes.get()
+                    connection.reconnect()
+                    connection.awaitRoute(manual.url)
+                    connection.awaitOnline()
+                    eventually { manual.opened.get() == 1 }
+                    assertEquals(automaticProbes, automatic.probes.get())
+
+                    manual.healthy = false
+                    connection.reconnect()
+                    connection.awaitRoute(automatic.url)
+                    connection.awaitOnline()
+                    eventually { automatic.opened.get() == 2 }
+                    assertEquals(2, automatic.sockets.get())
                 }
             }
         }
@@ -151,11 +213,12 @@ class HubEndpointConnectionTest {
                             connection.updateNetwork(HubNetwork("network"))
                             val initial = connection.awaitRoute(first.url)
                             connection.awaitOnline()
+                            val initialProbes = hubs.map { it.probes.get() }
                             suspend fun stays(change: EndpointOverrides) {
                                 connection.updateOverrides(change)
                                 delay(300)
                                 assertSame(initial, connection.route.value)
-                                assertEquals(listOf(1, 0, 0, 0), hubs.map { it.probes.get() })
+                                assertEquals(initialProbes, hubs.map { it.probes.get() })
                                 assertEquals(1, first.sockets.get())
                             }
                             // Reordering below it, a manual candidate at the end, disabling one below, going back to the
@@ -198,51 +261,42 @@ class HubEndpointConnectionTest {
         }
     }
 
-    @Test fun thePeriodicRecheckProbesOnlyCandidatesAboveTheOneInUseAndNeverMovesDown() = runBlocking<Unit> {
-        LoopbackHub(healthy = false).use { above ->
-            LoopbackHub().use { used ->
-                LoopbackHub().use { below ->
-                    connection(listOf(above.endpoint("ipv6"), used.endpoint("name"), below.endpoint("lan")), recheckMillis = 200).use { connection ->
-                        connection.updateNetwork(HubNetwork("network"))
-                        val initial = connection.awaitRoute(used.url)
-                        connection.awaitOnline()
-                        // Every recheck probes the one above; the one in use and the one below, alive as they are, never.
-                        eventually { above.probes.get() >= 4 }
-                        assertSame(initial, connection.route.value)
-                        assertEquals(listOf(1, 1, 0), listOf(used.probes.get(), used.sockets.get(), below.probes.get()))
-                        // Once the one above answers, the connection moves up to it.
-                        above.healthy = true
-                        connection.awaitRoute(above.url)
-                        val moved = connection.route.value
-                        connection.awaitOnline()
-                        // On top nothing is probed any more, and it never moves down by itself.
-                        val probes = listOf(above, used, below).map { it.probes.get() }
-                        delay(1000)
-                        assertSame(moved, connection.route.value)
-                        assertEquals(probes, listOf(above, used, below).map { it.probes.get() })
-                        assertEquals(listOf(1, 1, 0), listOf(above.sockets.get(), used.sockets.get(), below.sockets.get()))
-                        assertNull(connection.diagnostics.value.lastDisconnectReason)
-                    }
+    @Test fun automaticRechecksCanPromoteALowerListedRouteAfterRepeatedImprovements() = runBlocking<Unit> {
+        LoopbackHub().use { current ->
+            LoopbackHub(healthy = false).use { alternate ->
+                connection(listOf(current.endpoint("ipv6"), alternate.endpoint("name")), recheckMillis = 200).use { connection ->
+                    connection.updateNetwork(HubNetwork("network"))
+                    connection.awaitRoute(current.url)
+                    connection.awaitOnline()
+
+                    current.answerMillis = 700
+                    val currentProbes = current.probes.get()
+                    alternate.healthy = true
+                    connection.awaitRoute(alternate.url)
+                    connection.awaitOnline()
+                    eventually { alternate.opened.get() == 1 }
+                    assertTrue(current.probes.get() >= currentProbes + 2)
+                    assertEquals(listOf(1, 1), listOf(current.sockets.get(), alternate.sockets.get()))
+                    assertNull(connection.diagnostics.value.lastDisconnectReason)
                 }
             }
         }
     }
 
-    @Test fun aHigherCandidateSlowerThanItsStepDoesNotMakeTheConnectionStartOverAtEveryRecheck() = runBlocking<Unit> {
+    @Test fun aSlowerHigherListedRouteDoesNotMakeTheConnectionStartOverOnRechecks() = runBlocking<Unit> {
         LoopbackHub().use { slow ->
             LoopbackHub().use { fast ->
-                // Alive, but it answers only after the next one has started and won the race.
-                slow.answerMillis = HubRouteSelector.STEP_MILLIS + 1500
+                // Alive, but slower than the next one in the initial race and when retested.
+                slow.answerMillis = 1000
                 connection(listOf(slow.endpoint("ipv6"), fast.endpoint("name")), recheckMillis = 200).use { connection ->
                     connection.updateNetwork(HubNetwork("network"))
                     val initial = connection.awaitRoute(fast.url)
                     connection.awaitOnline()
-                    // Each recheck gives it the step it has in the race and gives up: the race would pick the same route.
-                    eventually(10_000) { slow.probes.get() >= 4 }
+                    eventually(10_000) { minOf(slow.probes.get(), fast.probes.get()) >= 4 }
                     assertSame(initial, connection.route.value)
                     assertEquals(listOf(0, 1), listOf(slow.sockets.get(), fast.sockets.get()))
                     val reported = connection.diagnostics.value.candidates.single { it.url == slow.paired }
-                    assertEquals("连接超时", (reported.result).zhAny())
+                    assertEquals("已通过身份校验", (reported.result).zhAny())
                 }
             }
         }

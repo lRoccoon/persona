@@ -4,7 +4,6 @@
   "stop": "停止",
   "retry": "もう一度実行",
   "run": "実行",
-  "loading": "起動中…",
   "queued": "アプリを軽く保つため一時停止中",
   "stopped_user": "停止しました",
   "limit_time": "このページは時間を使いすぎたため停止しました",
@@ -27,11 +26,6 @@
   "mode_side_panel": "サイドパネル",
   "mode_fullscreen": "全画面",
   "close": "閉じる",
-  "run_native_sandbox": "ネイティブサンドボックスで実行",
-  "lane_tier1": "デスクトップ Tier 1",
-  "lane_2a": "厳格隔離 QuickJS",
-  "lane_2b": "ネイティブサンドボックス",
-  "lane_2c": "別オリジンサンドボックス",
   "compact_expand": "インタラクティブ図解を表示",
   "compact_collapse": "図解を折りたたむ"
 }

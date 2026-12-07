@@ -17,8 +17,8 @@ import (
 // had passed.
 func expireRollouts(home string, older bool) {
 	c := rolloutCacheFor(home)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock("test-expire-rollouts")
+	defer c.unlock()
 	c.at = time.Time{}
 	if older {
 		c.olderAt = time.Time{}
@@ -404,8 +404,8 @@ func TestRolloutPathMissesNotAskedAboutAreLetGo(t *testing.T) {
 	rolloutPath(codex, forgotten)
 	cache := rolloutCacheFor(codex)
 	misses := func() []string {
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
+		cache.lock("test-list-rollout-misses")
+		defer cache.unlock()
 		var out []string
 		for id := range cache.misses {
 			out = append(out, id)
@@ -420,11 +420,11 @@ func TestRolloutPathMissesNotAskedAboutAreLetGo(t *testing.T) {
 	if got := misses(); len(got) != 2 {
 		t.Fatalf("misses after two listings in a row = %v, want both", got)
 	}
-	cache.mu.Lock()
+	cache.lock("test-age-rollout-miss")
 	m := cache.misses[forgotten]
 	m.asked = m.asked.Add(-missKeptFor - time.Minute)
 	cache.misses[forgotten] = m
-	cache.mu.Unlock()
+	cache.unlock()
 	expireRollouts(codex, true)
 	rollouts(codex)
 	if got := misses(); len(got) != 1 || got[0] != asked {
@@ -610,9 +610,9 @@ func TestRolloutPathNamesListedDuringAChangeAreNotKept(t *testing.T) {
 		t.Fatalf("still no rollout: %q", p)
 	}
 	cache := rolloutCacheFor(codex)
-	cache.mu.Lock()
+	cache.lock("test-read-recent-stamp")
 	kept := cache.recentStamp
-	cache.mu.Unlock()
+	cache.unlock()
 	if kept != nil {
 		t.Fatal("names listed while a directory changed were kept")
 	}
@@ -651,19 +651,19 @@ func TestRolloutPathMissAskedAgainIsKept(t *testing.T) {
 		t.Fatalf("no rollout: %q", p)
 	}
 	cache := rolloutCacheFor(codex)
-	cache.mu.Lock()
+	cache.lock("test-seed-rollout-miss")
 	m := cache.misses[id]
 	m.asked = m.asked.Add(-missKeptFor - time.Minute)
 	cache.misses[id] = m
-	cache.mu.Unlock()
+	cache.unlock()
 	if p := rolloutPath(codex, id); p != "" { // asked about again
 		t.Fatalf("no rollout: %q", p)
 	}
 	expireRollouts(codex, true)
 	rollouts(codex)
-	cache.mu.Lock()
+	cache.lock("test-check-rollout-miss")
 	_, kept := cache.misses[id]
-	cache.mu.Unlock()
+	cache.unlock()
 	if !kept {
 		t.Fatal("a miss asked about again was let go")
 	}

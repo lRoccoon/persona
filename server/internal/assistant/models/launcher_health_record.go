@@ -22,7 +22,7 @@ import (
 
 // ---- recording ----
 
-var individualQuotaReset = lazyre.New(`(?i)\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+m)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)\b`)
+var quotaResetDuration = lazyre.New(`(?i)\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)\b`)
 
 var usageLimitModel = lazyre.New(`(?i)\b(opus|sonnet|haiku) limit\b`)
 
@@ -624,7 +624,7 @@ func UsageLimitResetText(text string, at time.Time) (time.Time, bool) {
 	if ClassifyLauncherError(text) != ErrKindUsageLimit {
 		return time.Time{}, false
 	}
-	m := individualQuotaReset.FindStringSubmatch(text)
+	m := quotaResetDuration.FindStringSubmatch(text)
 	if len(m) < 2 || at.IsZero() {
 		return time.Time{}, false
 	}

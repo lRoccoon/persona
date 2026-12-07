@@ -14,15 +14,8 @@ const OWNER = "ui/Tabs.tsx";
  *  line, when a place moves; never raise one or add a line. */
 const STILL_TO_MOVE: Record<string, number> = {
   "modules/weekly-review/Presenter.tsx": 1, // the slides' dots: a carousel's picker
-  "ui/ExtensionNative.tsx": 1,
   "views/chat/TeamPanel.tsx": 1, // scrolls with arrow buttons
-  "views/knowledge/KnowledgeMap.tsx": 1,
-  "views/machines/PortsProcessesPanel.tsx": 1,
   "views/session/files/SheetView.tsx": 1, // a spreadsheet's sheets, docked at the bottom
-  "views/settings-v2/AgentsPage.tsx": 1,
-  "views/settings-v2/SkillsPage.tsx": 1,
-  "views/settings/ExtensionView.tsx": 1,
-  "views/settings/HubBackupExplorer.tsx": 1,
 };
 
 function sources(dir: string): string[] {

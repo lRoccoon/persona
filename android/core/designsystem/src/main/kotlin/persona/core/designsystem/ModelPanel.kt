@@ -113,7 +113,8 @@ fun JModelPanel(
     JSheet(onDismiss = onDismiss, showDragHandle = true, contentPadding = Tokens.Space.flush) {
         val open = customizing?.let { key -> rows.firstOrNull { it.key == key } }
         if (open != null) {
-            SetupPage(open, prefs, onPrefs, words, live = onApplyCurrent != null && open.current, onApplyCurrent = onApplyCurrent,
+            SetupPage(open, prefs, onPrefs, words, live = onApplyCurrent != null && open.current, starting = state.starting,
+                onApplyCurrent = onApplyCurrent,
                 onApplySpeed = if (open.current) onApplySpeed else null, speedApplying = speedApplying,
                 extra = if (open.current) currentExtra else null, onBack = { customizing = null })
             return@JSheet
@@ -286,7 +287,12 @@ private fun ModelRow(
         row.reportsSessionEffort || row.model.efforts.isNotEmpty() -> row.shownEffort.takeIf(String::isNotEmpty)?.let(words.effort)
         else -> null
     }
-    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort).joinToString(" · ")
+    val rowSpeed = row.setup.effectiveSpeed?.takeUnless { it == SessionSpeed.STANDARD }
+    val speedWord = rowSpeed?.let { speed ->
+        val option = row.model.speeds.firstOrNull { it.id == speed } ?: SpeedOption(speed)
+        words.speed(option)
+    }
+    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort, speedWord).joinToString(" · ")
     Row(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.xs).clip(RoundedCornerShape(Tokens.Radius.control))
         .then(if (row.current) Modifier.background(palette.surfaceStrong) else Modifier)
         .clickable(enabled = !off, role = Role.Button, onClick = onPick)
@@ -304,6 +310,7 @@ private fun ModelRow(
             modifier = Modifier.semantics { contentDescription = setupWords }) {
             words.mark(row.provider.engine)?.let { JAgentMark(it, size = Tokens.Size.markXS) }
             effort?.let { Text(it, style = PersonaTheme.type.micro, color = palette.ink3, maxLines = 1, softWrap = false) }
+            rowSpeed?.let { JSpeedMark(it, size = Tokens.Size.markXS, tint = palette.ink2) }
         }
         if (row.kind != PanelRow.Kind.Typed) JIconButton(PhIcons.Star,
             stringResource(if (starred) R.string.designsystem_modelpanel_remove_favorite else R.string.designsystem_modelpanel_save_favorite),
@@ -323,7 +330,7 @@ private const val DIMMED = 0.5f
  */
 @Composable
 private fun SetupPage(
-    row: PanelRow, prefs: PanelPrefs, onPrefs: (PanelPrefs) -> Unit, words: ModelPanelWords, live: Boolean,
+    row: PanelRow, prefs: PanelPrefs, onPrefs: (PanelPrefs) -> Unit, words: ModelPanelWords, live: Boolean, starting: Boolean,
     onApplyCurrent: ((String) -> Unit)?, onApplySpeed: ((String) -> Unit)?, speedApplying: Boolean,
     extra: (@Composable () -> Unit)?, onBack: () -> Unit,
 ) {
@@ -371,8 +378,14 @@ private fun SetupPage(
                 }
             }
         }
-        if (model.speeds.isNotEmpty() && onApplySpeed != null) {
-            SpeedSection(row.provider.engine, model.speeds, shownSpeed, !speedApplying, words, onApplySpeed)
+        val speedAction: ((String) -> Unit)? = when {
+            model.speeds.isEmpty() -> null
+            onApplySpeed != null -> onApplySpeed
+            starting -> { chosen -> onPrefs(prefs.setOverride(row.provider.id, model.id, PanelOverride(speed = chosen))) }
+            else -> null
+        }
+        if (speedAction != null) {
+            SpeedSection(row.provider.engine, model.speeds, shownSpeed, onApplySpeed == null || !speedApplying, words, speedAction)
         }
         extra?.invoke()
         JDivider()

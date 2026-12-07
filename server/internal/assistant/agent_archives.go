@@ -840,7 +840,8 @@ func (svc *Service) noteAgentArchiveAt(ctx context.Context, s proto.Session, arc
 	snapshot.SessionID = archiveSessionOf(s) // a pane's row: its conversation's own id
 	key := runtimeListID(s.MachineID, snapshot.SessionID)
 	next := maps.Clone(b.records)
-	changedAt := nextAgentArchiveChangedAt(b.records[key].ChangedAt)
+	prev := b.records[key]
+	changedAt := nextAgentArchiveChangedAt(prev.ChangedAt)
 	next[key] = agentArchive{
 		Session:   snapshot,
 		Archived:  archived,
@@ -852,7 +853,12 @@ func (svc *Service) noteAgentArchiveAt(ctx context.Context, s proto.Session, arc
 		return time.Time{}, err
 	}
 	delete(b.pending, key)
-	svc.nativeArchiveWanted(snapshot, archived) // the tool's own archive follows (agent_archive_native.go)
+	switch {
+	case next[key].personaOnly(): // the automatic pass's archive leaves the tool alone (#25036)
+	case !archived && prev.personaOnly() && !svc.nativeArchiveAsked(key): // so does lifting it, while the tool has none
+	default:
+		svc.nativeArchiveWanted(snapshot, archived) // the tool's own archive follows (agent_archive_native.go)
+	}
 	b.unlock()
 	if archived {
 		markArchivedSessionRead(svc, ctx, s)

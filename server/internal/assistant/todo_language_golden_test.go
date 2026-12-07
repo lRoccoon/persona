@@ -33,7 +33,7 @@ func TestGoldenTodoLanguageCallers(t *testing.T) {
 				t.Fatalf("title = %q", title)
 			}
 			golden(t, "todo_language.title."+name, modelPrompt(f.todoTitleAsked[0]))
-			receipt, err := s.pullOutcome(ctx, todo, []outcomeAgent{{Machine: "box", Cwd: "/code/weather/ios", Text: outcomeReply}})
+			receipt, err := s.pullOutcome(ctx, todo, []outcomeAgent{{Machine: "box", Cwd: "/code/weather/ios", Text: outcomeReply}}, outcomeClose{})
 			if err != nil || len(receipt.Decisions) != 1 || receipt.Decisions[0].Choice != "Keep it" {
 				t.Fatalf("outcome = %+v, %v", receipt, err)
 			}

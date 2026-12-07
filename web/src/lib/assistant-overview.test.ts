@@ -86,7 +86,7 @@ describe("assistant-overview", () => {
   });
 
   describe("buildRowSteps", () => {
-    it("keeps the Details partition and opens a parent row onto its running and not started subtasks", () => {
+    it("folds running and not started subtasks into one visible parent row", () => {
       const now = Date.parse("2026-11-29T01:01:00Z");
       const at = new Date(now - 60_000).toISOString();
       const personal = makeTodo({ id: "personal", title: "Book a dentist", item_type: "personal", origin: "main", created_at: at, updated_at: at });
@@ -106,17 +106,63 @@ describe("assistant-overview", () => {
       const details = partitionRunningDetails(input);
       const rowSteps = buildRowSteps(input);
 
-      expect(entries.runningCount).toBe(4);
+      expect(entries.runningCount).toBe(3);
       expect(entries.needsYou.map((item) => item.key)).toEqual(["task:ask"]);
-      expect(details.working.map((item) => item.key)).toEqual(expect.arrayContaining(["task:parent", "task:child", "task:external"]));
+      expect(details.working.map((item) => item.key).sort()).toEqual(["task:external", "task:parent"]);
       expect(details.queued.map(({ item }) => item.todo.id)).toEqual([queued.id]);
-      expect(details.notStarted.map((item) => item.todo.id).sort()).toEqual([laterChild.id, personal.id]);
-      expect(rowSteps.get(parent.id)?.steps.map((step) => [step.todoId, step.state])).toEqual([[child.id, "working"], [laterChild.id, "open"]]);
-      expect(rowSteps.get(child.id)?.steps).toEqual([]);
+      expect(details.notStarted.map((item) => item.todo.id)).toEqual([personal.id]);
+      expect(rowSteps.get(parent.id)?.steps.map((step) => [step.todoId, step.state])).toEqual([[child.id, "working"], [laterChild.id, "not_started"]]);
+      expect(rowSteps.has(child.id)).toBe(false);
       expect(rowSteps.has(ask.id)).toBe(false);
     });
 
-    it("lists a task's direct subtasks as its steps, done first, with their state, line and Agent", () => {
+    it("folds all four partitions through an off-tray intermediate, while keeping orphans and standalone Agents", () => {
+      const root = makeTodo({ id: "root", title: "Prepare the launch" });
+      const closed = makeTodo({ id: "closed", title: "Build the site", part_of: root.id, done_at: root.updated_at });
+      const working = makeTodo({ id: "work", title: "Set up hosting", part_of: closed.id });
+      const queued = makeTodo({ id: "queue", title: "Publish the site", part_of: root.id, after: [working.id] });
+      const later = makeTodo({ id: "later", title: "Write the announcement", part_of: root.id });
+      const shelved = makeTodo({ id: "shelved", title: "Set up a mirror", part_of: closed.id });
+      const standaloneShelf = makeTodo({ id: "shelf-root", title: "Write a guide" });
+      const parked = makeTodo({ id: "parked", title: "Wait for delivery", view: { phase: "waiting", section: "can_wait", reason: "someone_else", rank: 0 } });
+      const orphan = makeTodo({ id: "orphan", title: "Confirm delivery address", part_of: parked.id });
+      const session = makeSession({ machine_id: "m1", session_id: "free", state: "working" });
+      const input = {
+        running: [makeRunningTask(root), makeRunningTask(working), makeRunningTask(queued, { status: "not_started" }),
+          makeRunningTask(later, { status: "not_started" }), makeRunningTask(orphan), { kind: "agent", key: "agent:m1/free", session } as const],
+        shelved: [makeRunningTask(shelved, { status: "not_started", countsOpen: false }),
+          makeRunningTask(standaloneShelf, { status: "not_started", countsOpen: false })],
+        todos: [root, closed, working, queued, later, shelved, standaloneShelf, parked, orphan],
+        sessions: [session],
+        now: Date.parse(root.updated_at),
+      };
+
+      const details = partitionRunningDetails(input);
+      expect(details.working.map((item) => item.key)).toEqual(["task:root", "task:orphan", "agent:m1/free"]);
+      expect(details.queued).toEqual([]);
+      expect(details.notStarted).toEqual([]);
+      expect(details.shelved.map((item) => item.key)).toEqual(["task:shelf-root"]);
+      expect(buildRowSteps(input).get(root.id)?.steps.map(({ todoId, state }) => [todoId, state])).toEqual([
+        [closed.id, "done"], [working.id, "working"], [queued.id, "queued"], [later.id, "not_started"], [shelved.id, "shelved"],
+      ]);
+    });
+
+    it("keeps cycle members at the top and attaches a descendant to the first visible member it reaches", () => {
+      const one = makeTodo({ id: "one", title: "First task", part_of: "two" });
+      const two = makeTodo({ id: "two", title: "Second task", part_of: "one" });
+      const self = makeTodo({ id: "self", title: "Self reference", part_of: "self" });
+      const tail = makeTodo({ id: "tail", title: "Child of second task", part_of: "two" });
+      const todos = [one, two, self, tail];
+      const input = { running: todos.map((todo) => makeRunningTask(todo)), todos, sessions: [] };
+
+      expect(partitionRunningDetails(input).working.map((item) => item.key)).toEqual(["task:one", "task:two", "task:self"]);
+      const rowSteps = buildRowSteps(input);
+      expect(rowSteps.get(one.id)?.steps).toEqual([]);
+      expect(rowSteps.get(self.id)?.steps).toEqual([]);
+      expect(rowSteps.get(two.id)?.steps.map((step) => step.todoId)).toEqual([tail.id]);
+    });
+
+    it("lists a task's direct subtasks as its steps, done first, with their state and line", () => {
       const root = makeTodo({ id: "goal-1", title: "Upgrade tray", kind: "concern" });
       const stepDone = makeTodo({
         id: "step-1",
@@ -158,13 +204,9 @@ describe("assistant-overview", () => {
         ["step-3", "queued"],
       ]);
       expect(steps[1].statusText).toBe("Wiring the row's steps");
-      // Both historical and live bound agents remain directly reachable.
-      expect(steps[0].agent).toEqual({ machineId: "m1", sessionId: "s-hist", live: false });
-      expect(steps[1].agent).toEqual({ machineId: "m1", sessionId: "s-live", live: true });
       expect(steps[2].waitingOnTitles).toEqual(["Build UI"]);
       expect(rowSteps.get("goal-1")!.planItems).toBeUndefined();
-      // a subtask's own row has no steps of its own, only its Agent
-      expect(rowSteps.get("step-2")).toEqual({ steps: [], agent: { machineId: "m1", sessionId: "s-live", live: true } });
+      expect(rowSteps.has("step-2")).toBe(false);
     });
 
     it("shows the live Agent's checklist only for a task without subtasks", () => {
@@ -570,7 +612,7 @@ describe("assistant-overview", () => {
       expect(details.working.filter((it) => it.kind === "task").map((it) => it.todo.id)).toEqual(["slot-starting"]);
     });
 
-    it("excludes legacy external agent blocks, 72h shelved children, and idle open concerns from Queued", () => {
+    it("folds 72h shelved children without misclassifying external waits and idle concerns as Queued", () => {
       const now = Date.now();
       const stale72h = relativeIso(-72 * 3_600_000);
 
@@ -655,8 +697,11 @@ describe("assistant-overview", () => {
       // Legacy external wait is not queued.
       expect(details.queued.map((q) => q.item.todo.id)).not.toContain("legacy-ext");
 
-      // 72h shelved child is NOT reintroduced as a step of its active parent's row.
-      expect(rowSteps.get("goal-parent")?.steps.map((s) => s.todoId)).toEqual(["child-active"]);
+      expect(details.shelved).toEqual([]);
+      expect(rowSteps.get("goal-parent")?.steps.map((s) => [s.todoId, s.state])).toEqual([
+        ["child-active", "working"], ["child-shelved", "shelved"],
+      ]);
+      // An inactive subtask outside this tray stays out of the opened row.
       expect(rowStepsWithoutShelvedProp.get("goal-parent")?.steps.map((s) => s.todoId)).toEqual(["child-active"]);
 
       // Idle childless open concern is NOT misclassified as Queued.

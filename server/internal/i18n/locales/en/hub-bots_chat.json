@@ -26,5 +26,8 @@
   "chat_unknown": "Couldn't tell which chat this card is in. Try again in a moment.",
   "guest_busy": "Still answering the last question in this thread. Try again in a moment.",
   "guest_rate_limited": "Too many questions here right now. Try again later.",
-  "guest_too_long": "That message is too long for me to answer here."
+  "guest_too_long": "That message is too long for me to answer here.",
+  "meeting_someone": "Someone",
+  "meeting_invite_declined": "{who} tried to invite Persona to a meeting, and it was declined because only your own invitations are accepted.",
+  "meeting_invite_declined_topic": "{who} tried to invite Persona to the meeting \"{topic}\", and it was declined because only your own invitations are accepted."
 }

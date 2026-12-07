@@ -139,6 +139,10 @@ type Options struct {
 	// HeldChanged: what is held for a machine's Agents changed (held.go): its rows are published again, with
 	// HeldMessages' read anew (the assistant's publishSessions). nil: nobody draws them.
 	HeldChanged func(machine string)
+	// NodeUpdateFailed tells the owner that an automatic update of machine (name: what the apps call it) from build
+	// from ("" when not known) to build target failed for good (deploy_notice.go): once per machine and target, never
+	// for a Redeploy. It must not block. nil: nobody is told.
+	NodeUpdateFailed func(machine, name, from, target string)
 	// DoctorChecks returns manager-side self-check entries appended to a machine's node.doctor / node.doctor.fix
 	// report (for example, mismatches between selectable picker launchers and the execution catalog). nil: none.
 	DoctorChecks func(ctx context.Context, machine string, lang i18n.Lang, fix bool) []devicewire.DoctorCheck

@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,8 +39,8 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.components.markdownComponents
-import com.mikepenz.markdown.compose.components.MarkdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownBlockQuote
 import com.mikepenz.markdown.compose.elements.MarkdownBulletList
 import com.mikepenz.markdown.compose.elements.MarkdownOrderedList
@@ -47,20 +48,11 @@ import com.mikepenz.markdown.compose.elements.listDepth
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.MarkdownPadding
 import com.mikepenz.markdown.model.markdownAnimations
 import com.mikepenz.markdown.model.markdownDimens
 import com.mikepenz.markdown.model.markdownPadding
-import com.mikepenz.markdown.model.ImageTransformer
-import com.mikepenz.markdown.model.MarkdownAnnotator
-import com.mikepenz.markdown.model.MarkdownAnimations
-import com.mikepenz.markdown.model.MarkdownColors
-import com.mikepenz.markdown.model.MarkdownDimens
-import com.mikepenz.markdown.model.MarkdownExtendedSpans
-import com.mikepenz.markdown.model.MarkdownInlineContent
-import com.mikepenz.markdown.model.MarkdownPadding
-import com.mikepenz.markdown.model.MarkdownTypography
 import org.intellij.markdown.MarkdownTokenTypes
-import org.intellij.markdown.ast.ASTNode
 import com.mikepenz.markdown.model.State as MarkdownResult
 import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
@@ -72,6 +64,7 @@ import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.row
 import persona.core.domain.lines.*
+import persona.core.domain.views.AssistantFence
 import androidx.compose.runtime.key
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -86,7 +79,7 @@ internal val LocalChatMarkdownCache = staticCompositionLocalOf<ChatMarkdownCache
  * Markdown in a conversation. A message's words pass [selectable] false: a long press on a message opens its menu (whose
  * "Select" shows the text to select from), and a SelectionContainer would take the press (docs/android/android.md, the old App's
  * lessons). Text without that menu (thinking, a plan, a recap) stays selectable. [streaming]: a reply's row says whether
- * it is still streaming ([ChatMarkdownCache.parse]).
+ * it is still streaming ([ChatMarkdownCache.parseRenderState]).
  */
 @Composable
 internal fun ChatMarkdown(text: String, id: String = text,
@@ -124,103 +117,195 @@ fun StreamingReplyMarkdown(
     streaming = streaming,
 )
 
-/**
- * [text] with its card blocks (docs/assistant/assistant-views.md "Card identity", the hub's fence rules): the Markdown around them as
- * Markdown, each ```persona-view as a card under its key ([viewKeys] maps its number in the text to `<item id>/<n>`;
- * none: a local one, which only draws), each ```persona-card as it always was. A card shown inside another code block
- * is an example and stays code.
- */
 @Composable
-private fun ChatMarkdownCards(text: String, id: String, fences: List<persona.core.domain.views.AssistantFence>,
-    bodyStyle: TextStyle, color: Color, viewKeys: ((Int) -> String)?, streaming: Boolean?) {
+private fun DrawAssistantFence(fence: AssistantFence, id: String, viewKeys: ((Int) -> String)?) {
     val blocks = LocalViewBlocks.current
-    val inPicture = LocalInPicture.current
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        var at = 0
-        fences.forEachIndexed { n, fence ->
-            text.substring(at, fence.start).takeIf { it.isNotBlank() }?.let { ChatMarkdownBody(it, "$id/m$n", bodyStyle, color, null, streaming) }
-            at = fence.end
-            when {
-                blocks == null -> CodeText(fence.raw.trimEnd('\n', '\r'), fence.language, syntax = true)
-                // Share's picture: the card as it looks, with nothing that answers, never its JSON (#7261).
-                inPicture -> key(fence.start) { InterfaceContent { blocks.picture(fence.language, fence.raw, fence.complete, fence.index) } }
-                // A card is not words: a selection of the message goes round it.
-                fence.isView -> key(fence.index) { DisableSelection { InterfaceContent { blocks.block(viewKeys?.invoke(fence.index) ?: "$id/local/${fence.index}", fence.raw, fence.complete) } } }
-                else -> {
-                    val card = remember(blocks, fence.raw, fence.complete) { if (fence.complete) blocks.parse(fence.language, fence.raw) else null }
-                    if (card != null) DisableSelection { InterfaceContent { blocks.draw(card) } } else CodeText(fence.raw.trimEnd('\n', '\r'), fence.language, syntax = true)
-                }
-            }
+    when {
+        blocks == null -> CodeText(fence.raw.trimEnd('\n', '\r'), fence.language, syntax = true, disclosureKey = "card")
+        // Share shows the visible card without actions or its JSON.
+        LocalInPicture.current -> InterfaceContent { blocks.picture(fence.language, fence.raw, fence.complete, fence.index) }
+        fence.isView -> DisableSelection {
+            InterfaceContent { blocks.block(viewKeys?.invoke(fence.index) ?: "$id/local/${fence.index}", fence.raw, fence.complete) }
         }
-        text.substring(at).takeIf { it.isNotBlank() }?.let { ChatMarkdownBody(it, "$id/m${fences.size}", bodyStyle, color, null, streaming) }
+        else -> {
+            val card = remember(blocks, fence.raw, fence.complete) { if (fence.complete) blocks.parse(fence.language, fence.raw) else null }
+            if (card != null) DisableSelection { InterfaceContent { blocks.draw(card) } }
+            else CodeText(fence.raw.trimEnd('\n', '\r'), fence.language, syntax = true, disclosureKey = "card")
+        }
     }
 }
 
 @Composable
-private fun ChatMarkdownBody(text: String, id: String, bodyStyle: TextStyle, color: Color, viewKeys: ((Int) -> String)? = null,
-    streaming: Boolean? = null) {
-    val ancillaryStream = remember(id, streaming == true) { AssistantAncillaryStream { _, _ -> } }
-    val ancillary = if (streaming == true) ancillaryStream.update(text, linkable = emptySet()) else null
-    val fences = ancillary?.cards ?: remember(text) {
-        if (persona.core.domain.views.AssistantFences.mentions(text)) persona.core.domain.views.AssistantFences.blocks(text) else emptyList()
+private fun ChatMarkdownBody(
+    text: String,
+    id: String,
+    bodyStyle: TextStyle,
+    color: Color,
+    viewKeys: ((Int) -> String)? = null,
+    streaming: Boolean? = null,
+) {
+    val gallery = LocalReplyGallery.current
+    val render = rememberPreparedChatMarkdown(text, id, streaming, gallery)
+    if (render == null || render.failed) {
+        // Never show the renderer's internal picture markers while a parse is pending.
+        val plain = when {
+            gallery == null -> text
+            text == gallery.document.markdown -> gallery.document.original
+            else -> null
+        }
+        if (plain != null) DrawChatMarkdownFallback(plain, id, bodyStyle.copy(color = color), viewKeys)
+        return
     }
-    if (fences.isNotEmpty()) return ChatMarkdownCards(text, id, fences, bodyStyle, color, viewKeys, streaming)
+    // Readers, selections and shared pictures need the entire message in one layout.
+    Column(Modifier.fillMaxWidth()) {
+        render.blocks.forEachIndexed { index, block ->
+            key(block.offset) {
+                if (index > 0 && (block.fence != null || render.blocks[index - 1].fence != null)) {
+                    Spacer(Modifier.height(Tokens.Space.s))
+                }
+                DrawChatMarkdownBlock(block, id, bodyStyle, color, viewKeys)
+            }
+        }
+    }
+}
+
+/** Keep cards present while a longer parse is pending, including in the share picture. */
+@Composable
+private fun DrawChatMarkdownFallback(
+    text: String,
+    id: String,
+    style: TextStyle,
+    viewKeys: ((Int) -> String)?,
+) {
+    val cards = remember(text) { PathLinks.cardFences(text) }
+    if (cards.isEmpty()) {
+        ChatLinkText(text, Modifier.fillMaxWidth(), style)
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        var from = 0
+        for (card in cards) {
+            text.substring(from, card.start).takeUnless(String::isBlank)?.let {
+                ChatLinkText(it, Modifier.fillMaxWidth(), style)
+            }
+            key(card.start) { DrawAssistantFence(card, id, viewKeys) }
+            from = card.end
+        }
+        text.substring(from).takeUnless(String::isBlank)?.let { ChatLinkText(it, Modifier.fillMaxWidth(), style) }
+    }
+}
+
+@Composable
+internal fun rememberPreparedChatMarkdown(
+    text: String,
+    id: String,
+    streaming: Boolean?,
+    gallery: ReplyGallery? = LocalReplyGallery.current,
+): ChatMarkdownRenderState? {
     val cache = LocalChatMarkdownCache.current ?: remember { ChatMarkdownCache() }
-    // The paths there on the session's machine become links that open the files pane (PathLinks.kt) or image gallery.
     val actions = LocalChatRowActions.current
     val presence = actions?.paths
     val open = actions?.openPath
-    val gallery = LocalReplyGallery.current
     val galleryLinks = gallery?.linkableLocalPaths().orEmpty()
-    val asked = if (presence == null) emptyList() else ancillary?.paths ?:
-        remember(text, presence) { PathLinks.asked(text) }
+    val pathsStream = remember(id, streaming == true) { AssistantAncillaryStream { _, _ -> } }
+    val linksStream = remember(id, streaming == true) { AssistantAncillaryStream { _, _ -> } }
+    val asked = when {
+        presence == null -> emptyList()
+        streaming == true -> pathsStream.update(text, linkable = emptySet()).paths
+        else -> remember(text) { PathLinks.asked(text) }
+    }
     if (presence != null && asked.isNotEmpty()) LaunchedEffect(presence, asked) { presence.ask(asked) }
     val linkable = buildSet {
         if (presence != null && open != null) asked.filterTo(this, presence::linkable)
         if (presence == null) addAll(galleryLinks) else galleryLinks.filterTo(this, presence::linkable)
     }
-    val source = if (streaming == true) ancillaryStream.update(text, linkable = linkable).linkedMarkdown
-        else remember(text, linkable) { PathLinks.markdown(text, linkable) }
-    // Keep this message's rendered Markdown while its next parse runs. Falling back to raw text on each delta
-    // repeatedly changes block geometry. A different message or cache must start with its own state.
-    val render by key(id, cache) {
-        // A new short reply parses in place, so its first frame is never its raw Markdown.
-        val first = remember { cache.cachedRenderState(id, source) ?: cache.firstRenderStateNow(id, source, streaming) }
-        produceState(first, source, streaming) {
-            value = cache.parseRenderState(id, source, streaming)
+    val source = when {
+        linkable.isEmpty() -> text
+        streaming == true -> linksStream.update(text, linkable = linkable).linkedMarkdown
+        else -> remember(text, linkable) { PathLinks.markdown(text, linkable) }
+    }
+    return rememberChatMarkdownRenderState(cache, id, source, streaming)
+}
+
+/** The same block renderer serves the viewport and the full-message reader and share card. */
+@Composable
+internal fun DrawChatMarkdownBlock(
+    block: ChatMarkdownBlock,
+    id: String,
+    bodyStyle: TextStyle = PersonaTheme.type.body,
+    color: Color = PersonaTheme.palette.ink,
+    viewKeys: ((Int) -> String)? = null,
+) {
+    val content = block.content
+    if (content is ChatMarkdownBlockContent.Card) {
+        DrawAssistantFence(content.fence, id, viewKeys)
+        return
+    }
+    val gallery = LocalReplyGallery.current
+    val open = LocalChatRowActions.current?.openPath
+    val outer = LocalUriHandler.current
+    val uriHandler = remember(outer, open, gallery) {
+        if (open == null && gallery == null) outer else PathLinks.handler(outer, open, gallery?.let { it::openLocalPath })
+    }
+    val padding = markdownPadding(blockQuote = PaddingValues(start = Tokens.Space.m), blockQuoteBar = PaddingValues.Absolute())
+    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+        Column(Modifier.fillMaxWidth()) {
+            // Account for invisible AST siblings without emitting a lazy row or composable for every newline.
+            val spacerPx = with(LocalDensity.current) { padding.block.roundToPx() }
+            val before = with(LocalDensity.current) { (spacerPx * (block.leadingSpacers + 1)).toDp() }
+            Spacer(Modifier.height(before))
+            when (content) {
+                is ChatMarkdownBlockContent.Formatted -> DrawFormattedChatMarkdown(content, bodyStyle, color, gallery, padding)
+                is ChatMarkdownBlockContent.Indented -> CodeText(content.code, bar = true, disclosureKey = "code")
+                is ChatMarkdownBlockContent.Fenced -> {
+                    val document = gallery?.document
+                    val group = remember(document, content.pictureMarker) {
+                        content.pictureMarker?.let { document?.picturesIn(it) }
+                    }
+                    if (gallery != null && group != null) ReplyPictureRun(gallery, group)
+                    else {
+                        val fence = content.fence
+                        val diagram = renderedFence(fence.language)
+                        if (diagram != null) RenderedFence(diagram, fence.code, color, bodyStyle) {
+                            CodeText(fence.code, fence.language, syntax = true, bar = true, disclosureKey = "code")
+                        } else CodeText(fence.code, fence.language, syntax = true, bar = true, disclosureKey = "code")
+                    }
+                }
+                is ChatMarkdownBlockContent.Card -> Unit
+            }
+            if (block.trailingSpacers > 0) {
+                val after = with(LocalDensity.current) { (spacerPx * block.trailingSpacers).toDp() }
+                Spacer(Modifier.height(after))
+            }
         }
     }
-    val parsed = render?.result
+}
+
+@Composable
+private fun DrawFormattedChatMarkdown(
+    content: ChatMarkdownBlockContent.Formatted,
+    bodyStyle: TextStyle,
+    color: Color,
+    gallery: ReplyGallery?,
+    padding: MarkdownPadding,
+) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
-    val outer = LocalUriHandler.current
-    val openImage: ((String) -> Boolean)? = gallery?.let { g -> g::openLocalPath }
-    val uriHandler = remember(outer, open, openImage) {
-        if (open == null && openImage == null) outer else PathLinks.handler(outer, open, openImage)
-    }
-    // Linked code opens its target; elsewhere a tap copies the code.
     val copy = rememberCopy()
-    val codeInk = if (color == palette.ink) palette.replyCodeInk else Color.Unspecified
-    // …except in a message whose words "Select" has selected in place: a tap there is the selection's (#4210).
+    val copyWords: (String) -> Unit = remember(copy) { { words -> copy(words, null) } }
     val selecting = LocalSelectionAbove.current
-    val root = (parsed as? MarkdownResult.Success)?.node
-    val richInlines = rememberPreparedRichTextInlines(
-        root = root,
-        // The node offsets index the text the parse ran on (links and formulas rewritten, possibly an older delta).
-        source = (parsed as? MarkdownResult.Success)?.content ?: source,
-        bodyStyle = bodyStyle,
-        type = type,
-        palette = palette,
-        codeInk = codeInk,
-        selecting = selecting,
-        copy = { words: String -> copy(words, null) },
-    )
-    val annotator = remember(bodyStyle, type, palette, codeInk, copy, selecting) {
-        DelegatingMarkdownAnnotator(richInlines.annotator)
+    val codeInk = if (color == palette.ink) palette.replyCodeInk else Color.Unspecified
+    // The parser tree has already been released. Only this row adapts its own compiled layout for the current theme.
+    val node = remember(content.layout) { content.layout.rendererNode() }
+    val state = remember(node, content.source, content.links) {
+        MarkdownResult.Success(node, content.source, linksLookedUp = true, referenceLinkHandler = content.links)
     }
-    annotator.delegate = richInlines.annotator
+    val richInlines = rememberPreparedRichTextInlines(
+        root = node, source = content.source, bodyStyle = bodyStyle, type = type, palette = palette,
+        codeInk = codeInk, selecting = selecting, copy = copyWords,
+    )
     val inlinePictures = rememberInlineReplyPictures(gallery, bodyStyle)
-    val components = remember(color, bodyStyle, palette, type, gallery) {
+    val components = remember(color, bodyStyle, gallery) {
         markdownComponents(
             paragraph = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.paragraph) },
             heading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
@@ -241,88 +326,45 @@ private fun ChatMarkdownBody(text: String, id: String, bodyStyle: TextStyle, col
                 enabled = !LocalInPicture.current) },
             codeFence = { model ->
                 val raw = model.content.substring(model.node.startOffset, model.node.endOffset)
-                val group = gallery?.document?.groupIndices(raw)
+                val group = gallery?.document?.picturesIn(raw)
                 if (group != null) ReplyPictureRun(gallery, group) else MarkdownFence(raw, color, bodyStyle) {
                     // A card fence the hub's rules do not take as standalone (in a list or a quote): an example, drawn as
-                    // code. Standalone ones never get here (ChatMarkdownCards).
-                    CodeText(it.code, it.language, syntax = true, bar = true)
+                    // code. Standalone ones have their own compiled card rows.
+                    CodeText(it.code, it.language, syntax = true, bar = true, disclosureKey = "code:${model.node.startOffset}")
                 }
             },
-            codeBlock = { model -> CodeText(model.content.substring(model.node.startOffset, model.node.endOffset).trimIndent(), bar = true) },
-            blockQuote = { model -> ReplyQuote(bodyStyle) { MarkdownBlockQuote(model.content, model.node) } },
+            codeBlock = { model ->
+                CodeText(model.content.substring(model.node.startOffset, model.node.endOffset).trimIndent(),
+                    bar = true, disclosureKey = "code:${model.node.startOffset}")
+            },
+            blockQuote = { model ->
+                ReplyQuote(bodyStyle, disclosureKey = "quote:${model.node.startOffset}") { MarkdownBlockQuote(model.content, model.node) }
+            },
         )
     }
-    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
-        val current = render
-        if (parsed == null || current == null) {
-            // The renderer's internal picture markers are never shown as reply text while the Markdown parse finishes.
-            val plain = when { gallery == null -> text; text == gallery.document.markdown -> gallery.document.original; else -> null }
-            if (plain != null) ChatLinkText(plain, Modifier.fillMaxWidth(), bodyStyle.copy(color = color))
-        }
-        else DrawParsedMarkdown(current, modifier = Modifier.fillMaxWidth(), imageTransformer = rememberMathImages(color, bodyStyle, inlinePictures),
-            annotator = annotator,
-            extendedSpans = richInlines.extendedSpans,
-            inlineContent = richInlines.inlineContent,
-            // Text grows at its measured size; the library's default spring trails each streamed line wrap.
-            animations = markdownAnimations(animateTextSize = { this }),
-            // A quote is ReplyQuote's card: the library's own bar and indent are off.
-            dimens = markdownDimens(blockQuoteThickness = Dp(0f)), // none (a hairline still draws a pixel)
-            padding = markdownPadding(blockQuote = PaddingValues(start = Tokens.Space.m), blockQuoteBar = PaddingValues.Absolute()),
-            colors = markdownColor(text = color, codeBackground = palette.codeSurface,
-                inlineCodeBackground = palette.inlineCodeFill, dividerColor = palette.line,
-                tableBackground = palette.surface, darkTheme = palette.dark,
-                highlightText = palette.ink, highlightBackground = palette.marker),
-            typography = markdownTypography(h1 = type.largeTitle, h2 = type.title, h3 = type.headline,
-                h4 = type.bodyStrong, h5 = type.callout, h6 = type.caption,
-                text = bodyStyle, paragraph = bodyStyle, code = type.code, inlineCode = type.code,
-                quote = type.callout.copy(color = palette.ink2), ordered = bodyStyle,
-                bullet = bodyStyle, list = bodyStyle, table = bodyStyle, alertTitle = type.bodyStrong,
-                textLink = TextLinkStyles(SpanStyle(color = palette.link, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))),
-            components = components)
-    }
-}
-
-private class DelegatingMarkdownAnnotator(
-    var delegate: MarkdownAnnotator,
-) : MarkdownAnnotator {
-    override val annotate: (AnnotatedString.Builder, String, ASTNode) -> Boolean = { builder, content, node ->
-        delegate.annotate?.invoke(builder, content, node) == true
-    }
-    override val config get() = delegate.config
-}
-
-@Composable
-private fun DrawParsedMarkdown(
-    render: ChatMarkdownRenderState,
-    modifier: Modifier,
-    imageTransformer: ImageTransformer,
-    annotator: MarkdownAnnotator,
-    extendedSpans: MarkdownExtendedSpans,
-    inlineContent: MarkdownInlineContent,
-    animations: MarkdownAnimations,
-    dimens: MarkdownDimens,
-    padding: MarkdownPadding,
-    colors: MarkdownColors,
-    typography: MarkdownTypography,
-    components: MarkdownComponents,
-) {
-    val result = render.result
-    val stable = render.stable
-    if (stable != null && result is MarkdownResult.Success) {
-        val state = remember(render) {
-            stable.state.update(result, stable.stableCount)
-            stable.state
-        }
-        Markdown(state, modifier = modifier, imageTransformer = imageTransformer, annotator = annotator,
-            extendedSpans = extendedSpans, inlineContent = inlineContent,
-            animations = animations, dimens = dimens, padding = padding, colors = colors, typography = typography,
-            components = components)
-    } else {
-        Markdown(result, modifier = modifier, imageTransformer = imageTransformer, annotator = annotator,
-            extendedSpans = extendedSpans, inlineContent = inlineContent,
-            animations = animations, dimens = dimens, padding = padding, colors = colors, typography = typography,
-            components = components)
-    }
+    Markdown(
+        state, modifier = Modifier.fillMaxWidth(), imageTransformer = rememberMathImages(color, bodyStyle, inlinePictures),
+        annotator = richInlines.annotator, extendedSpans = richInlines.extendedSpans, inlineContent = richInlines.inlineContent,
+        // Text grows at its measured size; the library's default spring trails each streamed line wrap.
+        animations = markdownAnimations(animateTextSize = { this }),
+        // A quote is ReplyQuote's card: the library's own bar and indent are off.
+        dimens = markdownDimens(blockQuoteThickness = Dp(0f)),
+        padding = padding,
+        colors = markdownColor(text = color, codeBackground = palette.codeSurface,
+            inlineCodeBackground = palette.inlineCodeFill, dividerColor = palette.line,
+            tableBackground = palette.surface, darkTheme = palette.dark,
+            highlightText = palette.ink, highlightBackground = palette.marker),
+        typography = markdownTypography(h1 = type.largeTitle, h2 = type.title, h3 = type.headline,
+            h4 = type.bodyStrong, h5 = type.callout, h6 = type.caption,
+            text = bodyStyle, paragraph = bodyStyle, code = type.code, inlineCode = type.code,
+            quote = type.callout.copy(color = palette.ink2), ordered = bodyStyle,
+            bullet = bodyStyle, list = bodyStyle, table = bodyStyle, alertTitle = type.bodyStrong,
+            textLink = TextLinkStyles(SpanStyle(color = palette.link, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))),
+        components = components,
+        success = { parsed, elements, _ ->
+            MarkdownElement(parsed.node, elements, parsed.content, includeSpacer = false)
+        },
+    )
 }
 
 /**
@@ -331,10 +373,12 @@ private fun DrawParsedMarkdown(
  * plain. [bar]: a reply's block, as Telegram draws it (#2984): the caption and Copy in a title bar on top of the code.
  */
 @Composable
-internal fun CodeText(text: String, language: String = "", syntax: Boolean = false, bar: Boolean = false) {
+internal fun CodeText(text: String, language: String = "", syntax: Boolean = false, bar: Boolean = false,
+    disclosureKey: String? = null) {
     // In a picture the whole code shows, with nothing to tap (iOS's card theme).
     if (LocalInPicture.current) return CodeBody(text, language, syntax && language.isNotBlank())
-    var expanded by remember(text) { mutableStateOf(false) }
+    val disclosure = rememberReplyDisclosure(disclosureKey, text)
+    val expanded = disclosure.open
     val preview = remember(text, expanded) { if (expanded) text else text.lineSequence().take(40).joinToString("\n") }
     val copy = rememberCopy()
     val palette = PersonaTheme.palette
@@ -355,7 +399,7 @@ internal fun CodeText(text: String, language: String = "", syntax: Boolean = fal
         // buttons, not words
         DisableSelection {
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                if (preview.length < text.length) InterfaceContent { JTextButton(stringResource(R.string.chat_content_show_all), { expanded = true }) }
+                if (preview.length < text.length) InterfaceContent { JTextButton(stringResource(R.string.chat_content_show_all), { disclosure.setOpen(true) }) }
                 ReaderEntry(text, language.ifBlank { stringResource(R.string.chat_content_full_text) })
             }
         }

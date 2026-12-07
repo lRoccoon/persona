@@ -3,8 +3,9 @@
 // wraps the page's WebSocket so the recorder (lib/dev-mode.ts, its own chunk) hears the hub socket's frames by type,
 // its connects and drops; everything else the recorder watches itself. iOS's twin is apple/Shared/DevProbe.swift.
 
-/** Where this browser keeps the switch: the moment it was turned on (ISO), absent while off. */
-export const DEV_MODE_KEY = "persona.devMode";
+import { DEV_MODE_KEY } from "./early-contract";
+
+export { DEV_MODE_KEY } from "./early-contract";
 
 export interface DevSink {
   frame(type: string, bytes: number): void;

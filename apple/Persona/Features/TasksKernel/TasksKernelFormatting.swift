@@ -44,18 +44,10 @@ nonisolated enum PersonalTodoFilter: String, CaseIterable, Hashable, Identifiabl
     }
 }
 
-/// View mode for Personal To-dos (list vs server-projected calendar).
-nonisolated enum PersonalTodoViewMode: String, CaseIterable, Hashable, Sendable {
-    case list
-    case calendar
-}
-
 nonisolated enum TasksKernelFormat {
     private static let isoDateTimeStyle = Date.ISO8601FormatStyle()
     private static let shortDateStyle = Date.FormatStyle(date: .abbreviated, time: .omitted)
     private static let shortDateTimeStyle = Date.FormatStyle(date: .abbreviated, time: .shortened)
-    private static let shortTimeStyle = Date.FormatStyle(date: .omitted, time: .shortened)
-    private static let weekdayHeaderStyle = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day()
 
     static func civilDateString(from date: Date, calendar: Calendar = .current) -> String {
         let comps = calendar.dateComponents([.year, .month, .day], from: date)
@@ -96,22 +88,6 @@ nonisolated enum TasksKernelFormat {
 
     static func shortDate(_ date: Date) -> String {
         date.formatted(shortDateStyle)
-    }
-
-    static func shortTime(_ date: Date) -> String {
-        date.formatted(shortTimeStyle)
-    }
-
-    static func calendarDayHeading(_ civilDay: String) -> String {
-        guard let date = parseCivilDate(civilDay) else { return civilDay }
-        return date.formatted(weekdayHeaderStyle)
-    }
-
-    /// Computes a 7-day civil date window `[from, to)` starting from the anchor day (exclusive upper bound).
-    static func weekRange(startingAt anchor: Date, calendar: Calendar = .current) -> (from: String, to: String) {
-        let start = calendar.startOfDay(for: anchor)
-        let end = calendar.date(byAdding: .day, value: 7, to: start) ?? start
-        return (civilDateString(from: start, calendar: calendar), civilDateString(from: end, calendar: calendar))
     }
 
     static func phaseTitle(_ phase: CoreTaskPhase) -> String {

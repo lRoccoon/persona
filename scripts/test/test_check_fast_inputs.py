@@ -1041,7 +1041,10 @@ class CheckFastWebInputsTests(unittest.TestCase):
                              ("web/src/i18n/index.ts", "web/src/i18n/index.ts is a shared entry point"),
                              ("web/vite.config.ts", "web/vite.config.ts is outside web/src"),
                              ("web/src/startup.ts", "web/src/startup.ts is part of the Vite config"),
-                             ("web/tsconfig.json", "web/tsconfig.json is outside web/src")):
+                             ("web/tsconfig.json", "web/tsconfig.json is outside web/src"),
+                             # the type check's projects (#24682): any of them can move a file in or out of the check
+                             ("web/tsconfig.src.json", "web/tsconfig.src.json is outside web/src"),
+                             ("web/tsconfig.tests-rest.json", "web/tsconfig.tests-rest.json is outside web/src")):
             with self.subTest(path=path):
                 self.write(path, "// changed\n")
                 try:
@@ -1397,7 +1400,8 @@ class WebPlanTests(unittest.TestCase):
     def test_shared_entry_points_run_the_whole_suite(self):
         for path in ("web/src/lib/store.ts", "web/src/lib/api.ts", "web/src/ui/atoms.tsx", "web/src/i18n/index.ts",
                      "web/src/i18n/test-setup.ts", "web/src/admin/catalog.ts", "web/vite.config.ts",
-                     "web/tsconfig.json", "web/package.json", "web/package-lock.json",
+                     "web/tsconfig.json", "web/tsconfig.base.json", "web/tsconfig.src.json", "web/tsconfig.tests-lib.json",
+                     "web/package.json", "web/package-lock.json",
                      "web/scripts/installed-deps.mjs"):
             with self.subTest(path=path):
                 self.assertEqual("full", self.paths.web_plan([path, "web/src/views/chat/ChatView.tsx"])[0])

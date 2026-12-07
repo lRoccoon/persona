@@ -1,0 +1,30 @@
+{
+  // Everything the type check covers but the tests: the app, the public share page, the Vite configs and the files
+  // they import. A composite project lists every file it reads, so a new file outside src/ and public-share/ that the
+  // configs import fails `tsc -b` with TS6307 until it is added here. Its declarations go to node_modules/.cache, for
+  // the test projects to read.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "..",
+    "declarationDir": "node_modules/.cache/tsc/declarations",
+    "tsBuildInfoFile": "node_modules/.cache/tsc/src.tsbuildinfo"
+  },
+  "include": [
+    "src",
+    "public-share",
+    "vite.config.ts",
+    "vite.public.config.ts",
+    "compat-bootstrap.ts",
+    "core-only.ts",
+    "hold-lazy-imports.ts",
+    "i18n-catalogs.ts",
+    "page-tokens.ts",
+    "test-scheduling.ts",
+    "third-party-licenses.ts",
+    "scripts/browser-extension-zip.ts"
+  ],
+  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
+}

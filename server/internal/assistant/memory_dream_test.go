@@ -191,10 +191,7 @@ func TestMemoryDreamTracksTranscriptHistory(t *testing.T) {
 	st := &memStore{}
 	h := &dreamTestHub{fakeHub: f}
 	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-	setSettings(t, s, func(v *Settings) {
-		v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-	})
-
+	setSettings(t, s, func(v *Settings) { v.Main, v.MainMachineID, v.MachineID = "main", "server", "server" })
 	for _, tc := range []struct {
 		name, answer, wantHistory string
 		seq, wantSeq              int
@@ -204,16 +201,11 @@ func TestMemoryDreamTracksTranscriptHistory(t *testing.T) {
 		{"same transcript", "original", "original", 2, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := st.PutSetting(ctx, memoryDreamKey, memoryDreamProgress{
-				Machine: "server", Session: "main", Seq: 100, History: "original", CheckedAt: time.Now().Add(-48 * time.Hour),
-			}); err != nil {
+			if err := st.PutSetting(ctx, memoryDreamKey, memoryDreamProgress{Machine: "server", Session: "main", Seq: 100, History: "original", CheckedAt: time.Now().Add(-48 * time.Hour)}); err != nil {
 				t.Fatal(err)
 			}
 			f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
-				return map[string]any{
-					"history": tc.answer,
-					"items":   []proto.Item{{Seq: tc.seq, Role: "user", Kind: proto.KindText, Text: "I prefer tea."}},
-				}, nil
+				return map[string]any{"history": tc.answer, "items": []proto.Item{{Seq: tc.seq, Role: "user", Kind: proto.KindText, Text: "I prefer tea."}}}, nil
 			})
 			before := f.judged
 			s.memoryDream(ctx)
@@ -233,167 +225,99 @@ func TestMemoryDreamTracksTranscriptHistory(t *testing.T) {
 
 func TestMemoryDreamSettingsPrecedenceAndMidFlightAbort(t *testing.T) {
 	ctx := t.Context()
-
-	t.Run("saved setting true enables dreaming without manager.json", func(t *testing.T) {
+	setup := func(t *testing.T, on bool, init func(*fakeHub, *memStore)) (*Service, *fakeHub, *dreamTestHub, *memStore) {
+		t.Helper()
 		f := newFakeHub().withMachine()
 		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
 		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
 		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		f.judge = `{"body":"Prefers tea."}`
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
+		h, st := &dreamTestHub{fakeHub: f}, &memStore{}
+		if init != nil {
+			init(f, st)
+		}
 		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
 		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			on := true
-			v.MemoryDreaming = &on
+			v.Main, v.MainMachineID, v.MachineID, v.MemoryDreaming = "main", "server", "server", &on
 		})
+		return s, f, h, st
+	}
+	disableOnJudge := func(t *testing.T, s *Service, reply string) func(string) string {
+		return func(string) string {
+			if _, err := s.updateSettings(context.Background(), func(v *Settings) error { off := false; v.MemoryDreaming = &off; return nil }); err != nil {
+				t.Errorf("updateSettings: %v", err)
+			}
+			return reply
+		}
+	}
+	progressSeq := func(t *testing.T, st *memStore) int {
+		var progress memoryDreamProgress
+		if _, err := st.Setting(ctx, memoryDreamKey, &progress); err != nil {
+			t.Fatal(err)
+		}
+		return progress.Seq
+	}
+
+	t.Run("saved setting true enables dreaming without manager.json", func(t *testing.T) {
+		s, f, h, _ := setup(t, true, func(f *fakeHub, _ *memStore) { f.judge = `{"body":"Prefers tea."}` })
 		s.memoryDream(ctx)
 		if f.judged != 1 || len(h.writes) != 1 || h.writes[0].Content != "Prefers tea." {
 			t.Fatalf("model calls = %d, writes = %+v", f.judged, h.writes)
 		}
 	})
-
 	t.Run("saved setting false overrides manager.json true", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
-		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
-		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		f.hello.Assistant.MemoryDreaming = true
-		f.judge = `{"body":"Prefers tea."}`
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			off := false
-			v.MemoryDreaming = &off
+		s, f, h, _ := setup(t, false, func(f *fakeHub, _ *memStore) {
+			f.hello.Assistant.MemoryDreaming = true
+			f.judge = `{"body":"Prefers tea."}`
 		})
 		s.memoryDream(ctx)
 		if f.judged != 0 || len(h.writes) != 0 {
 			t.Fatalf("saved false still ran dreaming: model calls = %d, writes = %+v", f.judged, h.writes)
 		}
 	})
-
 	t.Run("turning off mid-flight aborts dream-write and skips checkpoint", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
-		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
-		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			on := true
-			v.MemoryDreaming = &on
-		})
-		f.judgeBy = func(string) string {
-			if _, err := s.updateSettings(context.Background(), func(v *Settings) error {
-				off := false
-				v.MemoryDreaming = &off
-				return nil
-			}); err != nil {
-				t.Errorf("updateSettings: %v", err)
-			}
-			return `{"body":"Prefers tea."}`
-		}
+		s, f, h, st := setup(t, true, nil)
+		f.judgeBy = disableOnJudge(t, s, `{"body":"Prefers tea."}`)
 		s.memoryDream(ctx)
 		if f.judged != 1 || len(h.writes) != 0 {
 			t.Fatalf("aborted pass wrote memory: model calls = %d, writes = %+v", f.judged, h.writes)
 		}
-		var progress memoryDreamProgress
-		if _, err := st.Setting(ctx, memoryDreamKey, &progress); err != nil {
-			t.Fatal(err)
-		}
-		if progress.Seq != 0 {
-			t.Fatalf("aborted pass advanced checkpoint to %d", progress.Seq)
+		if seq := progressSeq(t, st); seq != 0 {
+			t.Fatalf("aborted pass advanced checkpoint to %d", seq)
 		}
 	})
-
 	t.Run("turning off mid-flight with empty body still skips checkpoint", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
-		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
-		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
-		if err := st.PutSetting(ctx, memoryDreamKey, memoryDreamProgress{Machine: "server", Session: "main", Seq: 3}); err != nil {
-			t.Fatal(err)
-		}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			on := true
-			v.MemoryDreaming = &on
-		})
-		f.judgeBy = func(string) string {
-			if _, err := s.updateSettings(context.Background(), func(v *Settings) error {
-				off := false
-				v.MemoryDreaming = &off
-				return nil
-			}); err != nil {
-				t.Errorf("updateSettings: %v", err)
+		s, f, h, st := setup(t, true, func(_ *fakeHub, st *memStore) {
+			if err := st.PutSetting(ctx, memoryDreamKey, memoryDreamProgress{Machine: "server", Session: "main", Seq: 3}); err != nil {
+				t.Fatal(err)
 			}
-			return `{"body":""}`
-		}
+		})
+		f.judgeBy = disableOnJudge(t, s, `{"body":""}`)
 		s.memoryDream(ctx)
 		if f.judged != 1 || len(h.writes) != 0 {
 			t.Fatalf("aborted empty-body pass unexpected: model calls = %d, writes = %+v", f.judged, h.writes)
 		}
-		var progress memoryDreamProgress
-		if _, err := st.Setting(ctx, memoryDreamKey, &progress); err != nil {
-			t.Fatal(err)
-		}
-		if progress.Seq != 3 {
-			t.Fatalf("aborted empty-body pass advanced checkpoint from 3 to %d", progress.Seq)
+		if seq := progressSeq(t, st); seq != 3 {
+			t.Fatalf("aborted empty-body pass advanced checkpoint from 3 to %d", seq)
 		}
 	})
-
 	t.Run("mid-flight standby skips write and checkpoint", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
-		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
-		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			on := true
-			v.MemoryDreaming = &on
-		})
+		s, f, h, st := setup(t, true, nil)
 		f.judgeBy = func(string) string {
-			f.hello.Assistant.Standby = true
+			f.setHello(func(h *Hello) { h.Assistant.Standby = true })
 			return `{"body":"Prefers tea."}`
 		}
 		s.memoryDream(ctx)
 		if f.judged != 1 || len(h.writes) != 0 {
 			t.Fatalf("mid-flight standby wrote memory: model calls = %d, writes = %+v", f.judged, h.writes)
 		}
-		var progress memoryDreamProgress
-		if _, err := st.Setting(ctx, memoryDreamKey, &progress); err != nil {
-			t.Fatal(err)
-		}
-		if progress.Seq != 0 {
-			t.Fatalf("mid-flight standby advanced checkpoint to %d", progress.Seq)
+		if seq := progressSeq(t, st); seq != 0 {
+			t.Fatalf("mid-flight standby advanced checkpoint to %d", seq)
 		}
 	})
-
 	t.Run("standby instance stays off even when saved setting is true", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.devices = []Device{{ID: "server", Online: true, Home: "/home/example"}}
-		f.sessions["server"] = []proto.Session{{SessionID: "main", Assistant: true, Status: proto.StatusDone}}
-		f.items = []proto.Item{{Seq: 7, Role: "user", Kind: proto.KindText, Text: "I always prefer tea."}}
-		f.hello.Assistant.Standby = true
-		f.judge = `{"body":"Prefers tea."}`
-		h := &dreamTestHub{fakeHub: f}
-		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-		setSettings(t, s, func(v *Settings) {
-			v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
-			on := true
-			v.MemoryDreaming = &on
+		s, f, h, _ := setup(t, true, func(f *fakeHub, _ *memStore) {
+			f.hello.Assistant.Standby = true
+			f.judge = `{"body":"Prefers tea."}`
 		})
 		s.memoryDream(ctx)
 		if f.judged != 0 || len(h.writes) != 0 {
@@ -419,9 +343,7 @@ func TestMemoryDreamSettingHTTP(t *testing.T) {
 	}
 
 	// manager.json fallback applies while Settings.MemoryDreaming is nil.
-	f.mu.Lock()
-	f.hello.Assistant.MemoryDreaming = true
-	f.mu.Unlock()
+	f.setHello(func(h *Hello) { h.Assistant.MemoryDreaming = true })
 	if !get().MemoryDreaming {
 		t.Fatal("manager.json fallback did not surface in GET")
 	}
@@ -512,9 +434,7 @@ func TestMemoryDreamApprovalTitleLocalized(t *testing.T) {
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		t.Run(string(lang), func(t *testing.T) {
-			f.mu.Lock()
-			f.hello.Locale = string(lang)
-			f.mu.Unlock()
+			f.setLocale(string(lang))
 			type result struct {
 				out string
 				err error
@@ -533,15 +453,9 @@ func TestMemoryDreamApprovalTitleLocalized(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantTitle := i18n.T(lang, "assistant-settings_tool.title_memory_dreaming")
-			wantChange := i18n.T(lang, "assistant-settings_tool.change_memory_dreaming", i18n.Args{
-				"before": i18n.T(lang, "assistant-settings_tool.off"),
-				"after":  i18n.T(lang, "assistant-settings_tool.on"),
-			})
-			if shown.Setting != wantTitle {
-				t.Fatalf("title = %q, want %q", shown.Setting, wantTitle)
-			}
-			if cardChange(card.Summary) != wantChange {
-				t.Fatalf("summary = %q, want %q", card.Summary, wantChange)
+			wantChange := i18n.T(lang, "assistant-settings_tool.change_memory_dreaming", i18n.Args{"before": i18n.T(lang, "assistant-settings_tool.off"), "after": i18n.T(lang, "assistant-settings_tool.on")})
+			if shown.Setting != wantTitle || cardChange(card.Summary) != wantChange {
+				t.Fatalf("title = %q (want %q), summary = %q (want %q)", shown.Setting, wantTitle, cardChange(card.Summary), wantChange)
 			}
 			allow := false
 			raw, _ := json.Marshal(proto.Resolution{Allow: &allow})

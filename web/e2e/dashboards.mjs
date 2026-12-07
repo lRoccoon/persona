@@ -114,7 +114,7 @@ async function exerciseD3a(s, w, tag) {
   const overviewSwitch = page.getByRole("switch", { name: w.showOverview, exact: true });
   await done.waitFor({ timeout: 45_000 });
   await overviewSwitch.waitFor({ timeout: 45_000 });
-  await page.waitForLoadState("networkidle").catch(() => {});
+  await page.waitForLoadState("load");
   await page.waitForTimeout(800);
   await overviewSwitch.scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);

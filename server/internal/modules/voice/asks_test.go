@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -74,6 +75,30 @@ func TestAskAQuestionByVoice(t *testing.T) {
 	}
 	if msgs := hub.messages(); len(msgs) != 0 {
 		t.Fatalf("sent %+v", msgs)
+	}
+}
+
+func TestVoiceQuestionWithBodyNeedsScreenReview(t *testing.T) {
+	hub := agentHub(t)
+	hub.sessions["a1"].status = "working"
+	up := boundUpstream(t, false)
+	pl := testPlugin(t, liveProvider(up), hub.server(t))
+	a := dialApp(t, pl, boundStart("a1", nil), http.Header{extwire.HeaderLang: {"en"}})
+	a.until(ofType("ready"))
+	hub.subscribed("a1")
+
+	const question, body = "Approve the draft?", "**Draft wording**"
+	hub.raise(proto.Interaction{ID: "ix_review", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: question, Body: body, BodyFormat: "markdown", Options: []proto.QuestionOption{{Label: "Wait"}}}}})
+	announced := content(up.nextMatch(saying("a question to answer on the screen")))
+	if strings.Contains(announced, question) || strings.Contains(announced, body) {
+		t.Fatalf("voice announced a question that needs screen review: %q", announced)
+	}
+	a.mu.Lock()
+	asked := a.types["ask"]
+	a.mu.Unlock()
+	if asked || len(hub.resolutions()) != 0 {
+		t.Fatalf("voice asked or resolved a question that needs screen review: ask=%t resolutions=%+v", asked, hub.resolutions())
 	}
 }
 

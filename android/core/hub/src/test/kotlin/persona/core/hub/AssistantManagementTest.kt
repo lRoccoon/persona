@@ -10,9 +10,14 @@ import persona.core.contracts.api.ConversationSwitchRequest
 import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.AssistantSkills
+import persona.core.contracts.api.DefaultRepositoryProviders
+import persona.core.contracts.api.DirectionNotesConflictException
+import persona.core.contracts.api.GovernanceUnsupportedException
 import persona.core.contracts.api.MemoryEdit
 import persona.core.contracts.api.NewMainResult
+import persona.core.contracts.api.RepositoryInput
 import persona.core.contracts.api.ScheduledTask
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -266,10 +271,11 @@ class AssistantManagementTest {
             assertEquals("POST", unarchive.method)
             assertEquals("/api/v1/assistant/conversations/side-1/unarchive", unarchive.requestUrl?.encodedPath)
 
-            // Only the archived ones, never a health chat, each on the list's machine when it names none, newest first.
+            // Only the archived ones, never a health chat or deleted tombstone, each on the list's machine when it names none, newest first.
             server.enqueue(MockResponse().setBody("""{"machine_id":"hub","main":"main","conversations":[
                 {"machine_id":"hub","session_id":"main","assistant":true,"updated_at":"2026-11-12T09:00:00Z"},
                 {"session_id":"old","assistant":true,"archived":true,"updated_at":"2026-11-10T09:00:00Z"},
+                {"machine_id":"hub","session_id":"gone","assistant":true,"archived":true,"deleted":true,"updated_at":"2026-11-12T08:30:00Z"},
                 {"machine_id":"hub","session_id":"health","assistant":true,"archived":true,"space":"health","updated_at":"2026-11-12T08:00:00Z"},
                 {"machine_id":"hub","session_id":"new","assistant":true,"archived":true,"updated_at":"2026-11-11T09:00:00Z"}]}"""))
             val archived = api.archivedConversations()
@@ -279,6 +285,55 @@ class AssistantManagementTest {
             assertEquals("1", list.requestUrl?.queryParameter("archived"))
             assertEquals("the assistant shown", "work", list.requestUrl?.queryParameter(ManagerQuery))
             assertEquals(listOf(SessionKey("hub", "new"), SessionKey("hub", "old")), archived.map { it.key })
+        }
+    }
+
+    @Test fun deleteConversationSendsMachineIdAcceptsDeletedTombstoneAndMapsRefusals() = runBlocking {
+        MockWebServer().use { server ->
+            var current = true
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { current }
+                .forManager("work")
+            val target = SessionKey("mac/1", "chat/1")
+
+            server.enqueue(MockResponse().setBody("""{"ok":true,"deleted":true}"""))
+            api.deleteConversation(target)
+            val delete = server.takeRequest()
+            assertEquals("DELETE", delete.method)
+            assertEquals("/api/v1/assistant/conversations/chat%2F1", delete.requestUrl?.encodedPath)
+            assertEquals("work", delete.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("work", delete.getHeader(ManagerHeader))
+            assertEquals("""{"machine_id":"mac/1"}""", delete.body.readUtf8())
+
+            // Already-deleted tombstone is treated as idempotent success.
+            server.enqueue(MockResponse().setResponseCode(410).setBody("""{"code":"conversation_deleted","error":"Already deleted"}"""))
+            api.deleteConversation(target)
+            server.takeRequest()
+
+            // A 404 without conversation_deleted stays a real HubFailure.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            assertEquals(404, (runCatching { api.deleteConversation(target) }.exceptionOrNull() as HubFailure).status)
+            server.takeRequest()
+
+            // An unconfirmed 200 without ok && deleted is a protocol error.
+            server.enqueue(MockResponse().setBody("""{"ok":true,"deleted":false}"""))
+            assertEquals(HubError.Protocol, (runCatching { api.deleteConversation(target) }.exceptionOrNull() as HubFailure).kind)
+            server.takeRequest()
+
+            // Busy and protected refusals preserve code and message via AssistantRefused.
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"conversation_busy","error":"Conversation is still running"}"""))
+            val busy = runCatching { api.deleteConversation(target) }.exceptionOrNull() as AssistantRefused
+            assertEquals("conversation_busy" to "Conversation is still running", busy.code to busy.message)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"code":"conversation_protected","error":"Main conversation cannot be deleted"}"""))
+            val guarded = runCatching { api.deleteConversation(target) }.exceptionOrNull() as AssistantRefused
+            assertEquals("conversation_protected" to "Main conversation cannot be deleted", guarded.code to guarded.message)
+            server.takeRequest()
+
+            // Stale pairing guard stops requests before sending.
+            current = false
+            assertTrue(runCatching { api.deleteConversation(target) }.exceptionOrNull() is CancellationException)
+            assertEquals(6, server.requestCount)
         }
     }
 
@@ -601,6 +656,143 @@ class AssistantManagementTest {
             assertEquals("daily", putBody.getValue("repeat").jsonPrimitive.content)
             assertEquals("09:00", putBody.getValue("time").jsonPrimitive.content)
             assertEquals("", putBody.getValue("cron").jsonPrimitive.content)
+        }
+    }
+
+    @Test fun previewCronAndRevokeStartGrantMatchServerContract() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
+            server.enqueue(MockResponse().setBody(
+                """{"cron":"0 9 * * 1-5","text":"At 09:00 AM, Monday through Friday","timezone":"Asia/Shanghai","next_runs":["2026-11-02T01:00:00Z","2026-11-03T01:00:00Z"]}"""
+            ))
+            val preview = api.previewCron("0 9 * * 1-5")
+            val previewReq = server.takeRequest()
+            assertEquals("GET", previewReq.method)
+            assertEquals("/api/v1/assistant/tasks/cron", previewReq.requestUrl?.encodedPath)
+            assertEquals("0 9 * * 1-5", previewReq.requestUrl?.queryParameter("cron"))
+            assertEquals("0 9 * * 1-5", preview.cron)
+            assertEquals("At 09:00 AM, Monday through Friday", preview.text)
+            assertEquals("Asia/Shanghai", preview.timezone)
+            assertEquals(2, preview.nextRuns.size)
+
+            server.enqueue(MockResponse().setBody(
+                """{"tasks":[{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly","mac|/repo|edit"],"granted_at":"2026-11-02T00:00:00Z"}}]}"""
+            ))
+            val task = api.tasks().single()
+            server.takeRequest()
+            assertEquals(listOf("mac|/repo|readonly", "mac|/repo|edit"), task.startGrant?.kinds)
+            assertFalse("start_grant" in task.editable())
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly"]}}}"""
+            ))
+            val updated = api.revokeTaskStartGrant("t-grant", "mac|/repo|edit")
+            val revokeOne = server.takeRequest()
+            assertEquals("DELETE", revokeOne.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeOne.path)
+            assertEquals("mac|/repo|edit", JsonCodec.parseToJsonElement(revokeOne.body.readUtf8()).jsonObject["kind"]?.jsonPrimitive?.content)
+            assertEquals(listOf("mac|/repo|readonly"), updated.startGrant?.kinds)
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true}}"""
+            ))
+            val cleared = api.revokeTaskStartGrant("t-grant", null)
+            val revokeAll = server.takeRequest()
+            assertEquals("DELETE", revokeAll.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeAll.path)
+            assertEquals("", revokeAll.body.readUtf8())
+            assertNull(cleared.startGrant)
+        }
+    }
+
+    @Test fun governanceTaskTrustDirectionNotesAndRepositoriesWireContracts() = runBlocking {
+        assertTrue(isCurrentAssistantPath("https://hub.invalid/api/v1/task-trust".toHttpUrl(), "GET"))
+        assertTrue(isCurrentAssistantPath("https://hub.invalid/api/v1/task-trust?key=a".toHttpUrl(), "DELETE"))
+
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+
+            // Task trust list & revoke + 404 unsupported.
+            server.enqueue(MockResponse().setBody("""{"kinds":[{"key":"mac|/repo|edit","machine":"mac","cwd":"/repo","readonly":false,"ambiguous":true}]}"""))
+            val kinds = api.taskTrust()
+            val trustReq = server.takeRequest()
+            assertEquals("/api/v1/task-trust", trustReq.requestUrl?.encodedPath)
+            assertEquals("work", trustReq.getHeader(ManagerHeader))
+            assertEquals(1, kinds.size)
+            assertEquals("mac|/repo|edit", kinds.single().key)
+            assertTrue(kinds.single().ambiguous)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            api.revokeTaskTrust("mac|/repo|edit")
+            val revokeTrust = server.takeRequest()
+            assertEquals("DELETE", revokeTrust.method)
+            assertEquals("mac|/repo|edit", revokeTrust.requestUrl?.queryParameter("key"))
+
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            assertTrue(runCatching { api.taskTrust() }.exceptionOrNull() is GovernanceUnsupportedException)
+            server.takeRequest()
+
+            // Direction leaders + notes save (with explicit null notes_at) + 409 notes_changed conflict.
+            server.enqueue(MockResponse().setBody("""{"leaders":[{"id":"dir-1","name":"Platform","project":"infra","ended":false,"notes":"Ship weekly","notes_at":"2026-11-01T10:00:00Z"},{"id":"dir-old","name":"Old","ended":true}]}"""))
+            val leaders = api.leaders()
+            server.takeRequest()
+            assertEquals(2, leaders.size)
+            assertEquals("Platform", leaders[0].displayName)
+            assertEquals("2026-11-01T10:00:00Z", leaders[0].notesAt)
+
+            server.enqueue(MockResponse().setBody("""{"notes":"New standing note","notes_at":"2026-11-02T11:00:00Z"}"""))
+            val savedNote = api.updateDirectionNotes("dir-1", "New standing note", null)
+            val noteReq = server.takeRequest()
+            assertEquals("PUT", noteReq.method)
+            assertEquals("/api/v1/assistant/directions/dir-1/notes", noteReq.requestUrl?.encodedPath)
+            val noteBody = JsonCodec.parseToJsonElement(noteReq.body.readUtf8()).jsonObject
+            assertEquals("New standing note", noteBody.getValue("notes").jsonPrimitive.content)
+            assertTrue(noteBody["notes_at"] is JsonNull)
+            assertEquals("2026-11-02T11:00:00Z", savedNote.notesAt)
+
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"notes_changed","error":"Notes updated elsewhere","notes":"Remote text","notes_at":"2026-11-03T12:00:00Z"}"""))
+            val conflict = runCatching { api.updateDirectionNotes("dir-1", "Mine", "2026-11-01T10:00:00Z") }.exceptionOrNull() as DirectionNotesConflictException
+            assertEquals("Remote text", conflict.currentNotes)
+            assertEquals("2026-11-03T12:00:00Z", conflict.currentNotesAt)
+            server.takeRequest()
+
+            // Repositories list, providers (404 fallback), preview, create, update, delete, restore.
+            server.enqueue(MockResponse().setBody("""{"manager":"work","catalog_revision":7,"repositories":[{"id":"repo_1","provider":"github","instance_url":"https://github.com","path":"acme/app","canonical_url":"https://github.com/acme/app","name":"App","aliases":["frontend"],"purpose":"Main app","task_workflow":"shared_branch"}]}"""))
+            val catalog = api.repositories()
+            server.takeRequest()
+            assertEquals(7L, catalog.catalogRevision)
+            assertEquals("acme/app", catalog.repositories.single().path)
+            assertEquals("shared_branch", catalog.repositories.single().taskWorkflow)
+
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            assertEquals(DefaultRepositoryProviders, api.repositoryProviders())
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","identity":{"provider":"github","instance_url":"https://github.com","path":"acme/api","canonical_url":"https://github.com/acme/api"}}"""))
+            val preview = api.previewRepository("https://github.com/acme/api", "github")
+            assertEquals("https://github.com/acme/api", preview.identity.canonicalUrl)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","repository":{"id":"repo_2","provider":"github","instance_url":"https://github.com","path":"acme/api","canonical_url":"https://github.com/acme/api","name":"API"}}"""))
+            val created = api.createRepository(RepositoryInput(url = "https://github.com/acme/api", provider = "github", name = "API", aliases = listOf("backend"), purpose = "API service", taskWorkflow = "isolated"))
+            val createReq = server.takeRequest()
+            assertEquals("POST", createReq.method)
+            val createJson = JsonCodec.parseToJsonElement(createReq.body.readUtf8()).jsonObject
+            assertEquals("isolated", createJson.getValue("task_workflow").jsonPrimitive.content)
+            assertFalse(createJson.containsKey("clone_url"))
+            assertEquals("repo_2", created.id)
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","receipt":"rcpt_abc"}"""))
+            val removed = api.deleteRepository("repo_2")
+            assertEquals("rcpt_abc", removed.receipt)
+            assertEquals("DELETE", server.takeRequest().method)
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","repository":{"id":"repo_2","provider":"github","instance_url":"https://github.com","path":"acme/api","canonical_url":"https://github.com/acme/api","name":"API"}}"""))
+            val restored = api.restoreRepository("repo_2", "rcpt_abc")
+            val restoreReq = server.takeRequest()
+            assertEquals("/api/v1/assistant/repositories/repo_2/restore", restoreReq.requestUrl?.encodedPath)
+            assertEquals("""{"receipt":"rcpt_abc"}""", restoreReq.body.readUtf8())
+            assertEquals("repo_2", restored.id)
         }
     }
 }

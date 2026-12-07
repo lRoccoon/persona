@@ -155,6 +155,7 @@ type busConn struct {
 	helloed         chan struct{} // closed once a handshake went through
 	once            sync.Once
 	closing         sync.Once
+	tokenRevoked    atomic.Bool // the identity was removed while the socket may still be closing
 
 	lanesAllowed atomic.Bool // the accepted hello offered lanes
 
@@ -952,6 +953,10 @@ func (h *Hub) revokeBusToken(ctx context.Context, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if c := h.busConnOf(id); c != nil {
+		c.tokenRevoked.Store(true)
+	}
+	h.todoAnswers.forgetManager(id)
 	h.ownersChanged()      // the roster kept (ownership.go) no longer has it
 	h.extRoster.forget(id) // not in the roster any more, from now on (extensions_proof.go)
 	h.busHangUp(id, bus.CloseRevoked, "its token was revoked")

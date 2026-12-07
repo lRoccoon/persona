@@ -217,6 +217,7 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 	if identity.IsAssistantDir(st.Cwd) || n.isAssistantSession(id) {
 		next.Origin, next.OriginKnown = st.Origin, st.OriginKnown
 		next.SupervisionInstructions = st.SupervisionInstructions
+		next.SupervisionRole = st.SupervisionRole
 		next.FollowsSetting = st.FollowsSetting
 	} else if (!live || next.Launcher == "" || next.ConfigDir != "") && cwd != "" && profile != "" {
 		// A session Persona did not start (typed in one of its terminals, or elsewhere) has no launcher on record, running

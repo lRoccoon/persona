@@ -46,6 +46,7 @@ module code-viewer
 module alarms
 module briefing
 module weekly-review
+module cache-monitor
 module personal-todos
 module task-workspace
 module second-opinion
@@ -113,6 +114,7 @@ go server/internal/assistant/cardanswer core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/cardpolicy core
 go server/internal/assistant/cardreceipt core
+go server/internal/assistant/channelimages core
 go server/internal/assistant/chatsearch core
 go server/internal/assistant/closedtasks core
 go server/internal/assistant/codereview core
@@ -169,12 +171,14 @@ go server/internal/assistant/launch/launchadapt core
 go server/internal/assistant/launch/launchtest core
 go server/internal/assistant/freshness core
 go server/internal/assistant/lifecycle core
+go server/internal/assistant/localimage core
 go server/internal/assistant/logicalrow core
 go server/internal/assistant/mcpdedup core
 go server/internal/assistant/memrecall core
 go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
 go server/internal/assistant/navprefs core
+go server/internal/assistant/nodeupdate core
 go server/internal/assistant/overviewdigest core
 go server/internal/assistant/ownercard core
 go server/internal/assistant/ownerwords core
@@ -247,6 +251,7 @@ go server/internal/assistant/todohandoff core
 go server/internal/assistant/todolist core
 go server/internal/assistant/topicsnapshot core
 go server/internal/assistant/turnchanges core
+go server/internal/assistant/undeliveredbg core
 go server/internal/assistant/usagelimit core
 go server/internal/assistant/views core
 go server/internal/assistant/visualanswers core
@@ -342,6 +347,7 @@ go server/internal/kbcli core
 go server/internal/kbwire core
 go server/internal/knowledgeuihost core
 go server/internal/larkhost core
+go server/internal/larkmeetingwire core
 go server/internal/larksyncwire core
 go server/internal/lazyre core
 go server/internal/lcuconfirm core
@@ -643,6 +649,7 @@ web web/src/views/settings/configuration core
 web web/src/views/settings/integrations core
 web web/src/views/settings/integrations/compat core
 web web/src/views/spaces core
+web web/src/views/spaces/entries core
 web web/src/views/subscriptions core
 web web/src/views/terminal core
 web web/src/views/tasks core

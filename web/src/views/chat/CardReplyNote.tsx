@@ -10,6 +10,7 @@ import { getSession } from "../../lib/store";
 import { Collapse, cx } from "../../ui/atoms";
 import { DisclosureChevron } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
+import { scrollBehavior } from "../../ui/stream/motion";
 import { PathText } from "../../ui/PathLinks";
 import { t } from "../../i18n";
 
@@ -18,7 +19,7 @@ export function revealCard(view: string, doc: Document = document): boolean {
   const key = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(view) : view.replace(/["\\]/g, "\\$&");
   const el = doc.querySelector<HTMLElement>(`[data-card-key="${key}"]`);
   if (!el) return false;
-  el.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  el.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
   el.setAttribute("data-card-revealed", "");
   setTimeout(() => el.removeAttribute("data-card-revealed"), 1600);
   return true;
@@ -33,7 +34,7 @@ export function CardReplyNote({ reply, attached, loaded, mid, sid }: {
   const values = Object.entries(reply.values);
   const detail = (
     <Collapse open={open} lazy>
-      <div id={panel} className={cx("mt-1 flex max-w-full flex-col gap-1.5 rounded-[12px] border border-line bg-inset/60 px-3 py-2 text-meta leading-[1.5] text-ink", attached ? "self-start" : "self-end")} data-card-reply-detail>
+      <div id={panel} className={cx("mt-1 flex max-w-full flex-col gap-1.5 rounded-card border border-line bg-inset/60 px-3 py-2 text-meta leading-[1.5] text-ink", attached ? "self-start" : "self-end")} data-card-reply-detail>
         {reply.text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]"><PathText text={reply.text} mid={mid} cwd={getSession(mid, sid)?.cwd} /></div>}
         {values.length > 0 && (
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-t border-line pt-1.5 text-label" data-card-reply-values>
@@ -53,7 +54,7 @@ export function CardReplyNote({ reply, attached, loaded, mid, sid }: {
     return (
       <div className="-mt-2 flex w-full min-w-0 flex-col items-start" data-card-reply="attached" data-card-view={reply.view}>
         <button type="button" {...toggle} title={summary}
-          className="touch-hit flex h-5 max-w-full min-w-0 items-center gap-1 rounded-[6px] text-label leading-5 whitespace-nowrap text-ink-3 transition-colors hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent">
+          className="touch-hit flex h-5 max-w-full min-w-0 items-center gap-1 rounded-chip text-label leading-5 whitespace-nowrap text-ink-3 transition-colors hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent">
           <Icon name="check" size={12} stroke={2.4} className="shrink-0 text-accent" />
           <span className="shrink-0">{t("ui-assistantcard.reply_chosen")}</span>
           <span aria-hidden="true">·</span>

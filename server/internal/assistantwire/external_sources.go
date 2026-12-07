@@ -296,6 +296,7 @@ type ExternalInboxEvent struct {
 	Mentions     []string            `json:"mentions,omitempty"`
 	URL          string              `json:"url,omitempty"`
 	Signal       ExternalInboxSignal `json:"signal,omitempty"`
+	EntityState  ExternalEntityState `json:"entity_state,omitempty"`
 	ManualTask   TaskID              `json:"manual_task,omitempty"`
 	WatchOnly    bool                `json:"watch_only,omitempty"`
 	SharedCursor bool                `json:"shared_cursor,omitempty"`

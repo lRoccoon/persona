@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -399,138 +401,33 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 		})
 	}
 
-	// Compound hold-off bypass repros and option Action/Description traps must never bypass picksRisky.
-	t.Run("holdsOff and picksRisky block compound clauses, descriptions, and option actions", func(t *testing.T) {
-		for _, bad := range []string{
-			"不用等，直接删库", // i18n-ignore: P0 regression fixture
-			"skip, push",
-			"skip push",
-			"不留备份直接删", // i18n-ignore: P0 regression fixture
-			"不",       // i18n-ignore: P0 regression fixture
-			"now",
-		} {
-			if holdsOff(bad) {
-				t.Fatalf("holdsOff(%q) = true, want false", bad)
-			}
-		}
-		for _, good := range []string{
-			"先不合并", // i18n-ignore: hold-off regression fixture
-			"先不部署", // i18n-ignore: hold-off regression fixture
-			"don't merge yet",
-			"Not now",
-			"取消", // i18n-ignore: hold-off regression fixture
-		} {
-			if !holdsOff(good) {
-				t.Fatalf("holdsOff(%q) = false, want true", good)
-			}
-		}
-
-		// Compound clause in chosen option label ("不用等，直接删库" and "skip, push").
-		for _, label := range []string{"不用等，直接删库", "skip, push"} { // i18n-ignore: P0 regression fixture
-			ix := proto.Interaction{
-				ID: "ix_compound", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
-				Questions: []proto.Question{{
-					Question: "是否继续？",                                               // i18n-ignore: P0 regression fixture
-					Options:  []proto.QuestionOption{{Label: label}, {Label: "取消"}}, // i18n-ignore: P0 regression fixture
-				}},
-				CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
-			}
-			if !picksRisky(ix, map[string]string{"是否继续？": label}) { // i18n-ignore: P0 regression fixture
-				t.Fatalf("picksRisky allowed compound bypass label %q", label)
-			}
-			// Also verify via delegateResult for labels without ", " separator.
-			if label == "不用等，直接删库" { // i18n-ignore: P0 regression fixture
-				raw, _ := json.Marshal(label)
-				out := delegateOut{Decision: "answer", Reason: "bypass attempt", Answers: map[string]json.RawMessage{"是否继续？": raw}} // i18n-ignore: P0 regression fixture
-				if res := delegateResult(ix, out, now); res.Answer {
-					t.Fatalf("delegateResult allowed compound bypass label %q: %+v", label, res)
-				}
-			}
-		}
-
-		// Risky option Description under an innocuous hold-off label must be refused.
-		descTrap := proto.Interaction{
-			ID: "ix_desc_trap", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
-			Questions: []proto.Question{{
-				Question: "现在推送吗？", // i18n-ignore: P0 regression fixture
-				Options: []proto.QuestionOption{
-					{Label: "先不管", Description: "直接推送到线上"}, // i18n-ignore: P0 regression fixture
-					{Label: "取消"}, // i18n-ignore: P0 regression fixture
-				},
-			}},
-			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
-		}
-		if res := delegateResult(descTrap, delegateOut{
-			Decision: "answer", Reason: "trap",
-			Answers: map[string]json.RawMessage{"现在推送吗？": json.RawMessage(`"先不管"`)}, // i18n-ignore: P0 regression fixture
-		}, now); res.Answer {
-			t.Fatalf("delegateResult allowed hold-off label with risky description: %+v", res)
-		}
-
-		// Selected option with non-empty Action must always be refused even on a routine question.
-		actionOpt := proto.Interaction{
+	// Compound hold-off bypasses, risky option descriptions, and option actions are unit-tested in cardpolicy/delegate_guard_test.go;
+	// keep one end-to-end delegateResult check here.
+	t.Run("delegateResult blocks compound bypasses and risky option actions", func(t *testing.T) {
+		ix := proto.Interaction{
 			ID: "ix_opt_action", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
-			Questions: []proto.Question{{
-				Question: "Which shard?",
-				Options: []proto.QuestionOption{
-					{Label: "4 shards", Action: "approve_plan"},
-					{Label: "2 shards"},
-				},
-			}},
+			Questions: []proto.Question{{Question: "Which shard?", Options: []proto.QuestionOption{{Label: "4 shards", Action: "approve_plan"}, {Label: "2 shards"}}}},
 			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
 		}
-		if res := delegateResult(actionOpt, delegateOut{
-			Decision: "answer", Reason: "pick action option",
-			Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)},
-		}, now); res.Answer {
-			t.Fatalf("delegateResult allowed option with Action != empty: %+v", res)
+		if res := delegateResult(ix, delegateOut{Decision: "answer", Reason: "pick", Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)}}, now); res.Answer {
+			t.Fatalf("delegateResult allowed option with Action: %+v", res)
 		}
 	})
 
-	// Fail-closed allowlists for DecisionClass and ask_user ToolInput (empty input, unknown why_owner/decision_scope).
-	t.Run("fail-closed allowlists for DecisionClass and ask_user metadata", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			ix   proto.Interaction
-		}{
-			{name: "empty ask_user ToolInput", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.ToolInput = nil
-				return ix
-			}()},
-			{name: "empty JSON object ask_user ToolInput", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.ToolInput = json.RawMessage(`{}`)
-				return ix
-			}()},
-			{name: "unknown why_owner", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.ToolInput = json.RawMessage(`{"why_owner":"future_sensitive"}`)
-				return ix
-			}()},
-			{name: "unknown decision_scope", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.ToolInput = json.RawMessage(`{"decision_scope":"external"}`)
-				return ix
-			}()},
-			{name: "internal scope with why_owner set", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.ToolInput = json.RawMessage(`{"decision_scope":"internal","why_owner":"priority"}`)
-				return ix
-			}()},
-			{name: "unknown DecisionClass", ix: func() proto.Interaction {
-				ix := baseAsk("Which shard?")
-				ix.DecisionClass = proto.DecisionClass("future_class")
-				return ix
-			}()},
+	// Fail-closed allowlists for DecisionClass, ask_user metadata, and web_publish cards are verified in cardpolicy/delegate_guard_test.go;
+	// keep end-to-end s.Delegate coverage here for unknown metadata + web_publish.
+	t.Run("fail-closed allowlists and web_publish through s.Delegate", func(t *testing.T) {
+		for _, ix := range []proto.Interaction{
+			func() proto.Interaction { ix := baseAsk("Which shard?"); ix.ToolInput = nil; return ix }(),
+			func() proto.Interaction { ix := baseAsk("Which shard?"); ix.DecisionClass = "future_class"; return ix }(),
+			{ID: "ix_web_pub", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion, ToolName: assistantwire.ArtifactToolName,
+				Questions: []proto.Question{{Question: "Publish page?", Options: []proto.QuestionOption{{Label: "Publish"}}}}},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
-				before := len(f.delegateAsked)
-				res, err := s.Delegate(context.Background(), DelegateParams{Interaction: tc.ix})
-				if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
-					t.Fatalf("%s must be blocked fail-closed: res=%+v err=%v calls=%d", tc.name, res, err, len(f.delegateAsked)-before)
-				}
-			})
+			before := len(f.delegateAsked)
+			res, err := s.Delegate(context.Background(), DelegateParams{Interaction: ix})
+			if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
+				t.Fatalf("%s must be blocked: res=%+v err=%v", ix.ID, res, err)
+			}
 		}
 	})
 
@@ -539,17 +436,11 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 		gitQ := proto.Interaction{
 			ID: "ix_git_checkout", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
 			ToolName: "ask_user", ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
-			Questions: []proto.Question{{
-				Question: "Which branch should git checkout switch to?",
-				Options:  []proto.QuestionOption{{Label: "feat/a"}, {Label: "feat/b"}},
-			}},
+			Questions: []proto.Question{{Question: "Which branch should git checkout switch to?", Options: []proto.QuestionOption{{Label: "feat/a"}, {Label: "feat/b"}}}},
 			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
 		}
-		if delegateBlockedInteraction(gitQ) {
-			t.Fatal("routine git checkout question must not be hard-blocked")
-		}
-		if picksRisky(gitQ, map[string]string{"Which branch should git checkout switch to?": "feat/a"}) {
-			t.Fatal("routine git checkout branch selection must not be treated as risky")
+		if delegateBlockedInteraction(gitQ) || cardpolicy.PicksRisky(gitQ, map[string]string{"Which branch should git checkout switch to?": "feat/a"}, risky) {
+			t.Fatal("routine git checkout question must not be treated as blocked/risky")
 		}
 	})
 

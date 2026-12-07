@@ -49,8 +49,23 @@ function receiptItems(before, now) {
   if (now.history === before.history) return now.items.filter(item => item.seq > before.toSeq)
   // Cursor may drop its trailing turn_ended record and reuse the line number.
   // Only a new suffix after the complete visible transcript proves receipt.
-  if (before.items.length && isDeepStrictEqual(now.items.slice(0, before.items.length), before.items)) {
+  if (before.items.length && sameContentPrefix(now.items, before.items)) {
     return now.items.slice(before.items.length)
   }
   return []
+}
+
+// Delivery receipt identity is the records' content and positions, not their timestamps. A record without a native
+// time carries the transcript file's mtime as a stable-enough fallback ts, and that mtime moves when Cursor rewrites
+// the file (the dropped trailing record / reused line case above); comparing ts would turn an unchanged prefix into a
+// mismatch and make a confirmed delivery burn the whole confirmation deadline.
+function receiptIdentity(item) {
+  const { ts, ...identity } = item
+  return identity
+}
+
+function sameContentPrefix(nowItems, beforeItems) {
+  if (nowItems.length < beforeItems.length) return false
+  return beforeItems.every((beforeItem, index) =>
+    isDeepStrictEqual(receiptIdentity(nowItems[index]), receiptIdentity(beforeItem)))
 }

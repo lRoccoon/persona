@@ -562,7 +562,7 @@ describe("QueuePanel (#5327, cindy's pending queue)", () => {
     const onlyRelayed = panel({ session: { ...persona, queued_relayed: 2 }, persona: "Nova" });
     expect(onlyRelayed).not.toContain("data-send-now");
     // no own rows: no own list and no hairline on the relayed group
-    expect(onlyRelayed).not.toContain("px-1 pt-1.5");
+    expect(onlyRelayed).not.toContain("px-1.5 pt-1.5 pb-1.5");
     expect(onlyRelayed).not.toMatch(/data-queue-relayed-group="true" class="[^"]*border-t/);
   });
 
