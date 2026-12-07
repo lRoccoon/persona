@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -125,19 +124,47 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 		agents: map[string]host.Agent{}, watches: map[string]*watch{}, state: &stateFile{Sessions: map[string]sessionState{}},
 		// The scripted shell is ready as soon as the fake creates it. Tests of shell readiness opt back into
 		// observation with watchShell (shellsettle_test.go).
-		shellSettled: true, readyPoll: 20 * time.Millisecond, logger: log.New(io.Discard, "", 0)}
+		shellSettled: true, readyPoll: 20 * time.Millisecond}
 	t.Cleanup(n.resumeWait.Wait)
 	t.Cleanup(n.starts.close)
 	// A runner outlives the node that started it (that is how a conversation survives the node's restart), so a
 	// conversation a test leaves running would keep its runner going after the test, writing into home while it is
-	// removed, and after the test binary too. As the end of a connection does for a node with no resident keeper
-	// (reapAssistants), the cache runners close and every conversation stops, and waits, before home goes (it logs
-	// through n.logger, hence the discarding one above). Cleanups the test registers itself run before this one.
+	// removed, and after the test binary too. Before home goes, the cache runners close and every runner-hosted
+	// conversation stops, and is waited for. Cleanups the test registers itself run before this one.
 	t.Cleanup(func() {
 		n.cacheWarmPool().close()
-		n.stopAllAssistants()
+		n.stopHostedAssistants()
 	})
 	return n, home
+}
+
+// stopHostedAssistants stops every runner-hosted conversation n has, current, spare or retired, and waits until they
+// have exited (stopAndWait). Only those, and only through their runner: the process of a test's fake assistant can be
+// any process (one test gives it its parent's pid), and stopping it directly would signal that process's group.
+func (n *Node) stopHostedAssistants() {
+	seen := map[*assistantProc]bool{}
+	var procs []*assistantProc
+	add := func(p *assistantProc) {
+		if p != nil && !seen[p] && p.runner != nil && p.runner.client != nil {
+			seen[p] = true
+			procs = append(procs, p)
+		}
+	}
+	n.mu.Lock()
+	for _, p := range n.procs {
+		add(p)
+	}
+	add(n.spare)
+	n.mu.Unlock()
+	liveAssistants.Range(func(k, _ any) bool {
+		if p := k.(*assistantProc); p.owner.Load() == n {
+			add(p)
+		}
+		return true
+	})
+	if left := stopAndWait(procs); left > 0 {
+		n.logf("test teardown: %d runner-hosted conversations still running after SIGKILL", left)
+	}
 }
 
 // writeCodexToolLines writes n Codex tool calls: two items (call + result) on every line.
