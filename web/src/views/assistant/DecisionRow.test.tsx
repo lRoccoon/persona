@@ -573,6 +573,39 @@ describe("a decision in the Needs you tray", () => {
     expect(row().querySelector("[data-decision-done]")).toBeNull();
   });
 
+  it("shows a recorded choice while Agent delivery is still pending, without a failure toast", async () => {
+    status = 202;
+    refusal = { ok: true, delivered: "pending" };
+    const toast = vi.spyOn(atoms, "toast");
+    await mount();
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_pending_delivery"));
+    expect(optionButtons()).toEqual([]);
+    expect(toast).not.toHaveBeenCalled();
+    // The settled row cannot issue a second accept for the same round.
+    act(() => row().querySelector<HTMLButtonElement>("[data-decision-actions] button")?.click());
+    expect(posts).toHaveLength(1);
+    toast.mockRestore();
+  });
+
+  it("keeps a recorded answer and the terminal action when a new hub returns 423 after committing it", async () => {
+    setAgentOpenMode("page");
+    status = 423;
+    refusal = { code: "dialog_open", delivered: "pending", recorded: true, retryable: false, error: "a dialog is open", dialog: "Approaching rate limits", machine_id: "demo", session_id: "worker" };
+    const toast = vi.spyOn(atoms, "toast");
+    await mount();
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_pending_delivery"));
+    expect(row().querySelector("[data-decision-blocked]")?.textContent).toContain("Approaching rate limits");
+    expect(optionButtons()).toEqual([]);
+    expect(toast).not.toHaveBeenCalled();
+    toast.mockRestore();
+  });
+
   it("answers in own words directly inline, keeping an unrelated conversation draft route intact", async () => {
     await mount();
     history.replaceState(null, "", "/todos");

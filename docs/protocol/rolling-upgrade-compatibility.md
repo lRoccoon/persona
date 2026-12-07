@@ -560,6 +560,17 @@ changes in it, and polling needs no new route, capability or event.
 | Older client, new manager | Without `stream` the route answers `{text}` exactly as before. |
 | Any hub | Unchanged: the route was already forwarded to the manager, and each poll is an ordinary request. |
 
+### A Today card row's time (`at` on `done`, `pending_review`, `waiting`, #25119)
+
+An optional time on each task row of the Today card's body, the key `failed` rows already have. No route, column or
+capability.
+
+| Pair | What happens |
+| --- | --- |
+| New manager, older client | The client ignores `at` and shows the rows as before. |
+| New client, older manager | No `at`: the client shows the row without a time. |
+| New client, card made before the change | The day's card is kept as made: its rows have no `at` until the next day's card. |
+
 ### An activity's summary and the Agent's own words (`activity_summary`, `activity_original`, #24549)
 
 Two optional session fields the manager works out from the node's `activity` line, with words the hub already has in
@@ -570,6 +581,16 @@ each language; `activity` itself is unchanged. No route, capability or node chan
 | New manager, older client | The client ignores both fields and shows `activity` as before. |
 | New client, older manager | No summary: the client shows "Step n/m" from `plan`, or `activity` without a plan, as it decides. |
 | New manager, older or newer node | A line the manager does not know (another node version's wording) gets no summary and no original; `activity` passes as before. |
+
+Since #24758 the node also sends `activity_original` itself: the words its line quotes, the first line up to 400
+characters, where the 40-character line clips them. The manager keeps those words when the line quotes some.
+
+| Pair | What happens |
+| --- | --- |
+| New node, older manager | The manager sets `activity_original` from the line as before, over the node's: the words stay clipped. |
+| Older node, new manager | No words from the node: the manager takes the line's, clipped, as before. |
+| New node, hub older than #24549 | The hub's session type has no `activity_original` and drops it on the way to the manager: the line's words, clipped. |
+| New node, new manager | The opened row gets the whole words; a line that quotes none, or one the manager does not know, still gets no original. |
 
 ### A pending card's class and actions (`card`, #24104)
 
@@ -595,6 +616,19 @@ column or capability.
 | Any node or runtime, new manager | The manager discards a node-supplied attachment. A new node also strips it from runtime-originated interactions. |
 
 See [Decision questions and their evidence](../assistant/assistant-views.md#decision-questions-and-their-evidence) for the display subset and the boundary between `ask_user` and chat cards.
+
+### `ask_user` question bodies
+
+`questions[].body` and `questions[].body_format` are optional fields on the tool input and interaction. They use
+the existing saved interaction payload. The original `question` remains the answer-map key and the short
+headline on notifications and expired to-dos.
+
+| Pair | What happens |
+| --- | --- |
+| Older client, new manager | The client ignores the additive fields and keeps the ordinary headline and options. A new hub removes one-tap options from the notification. Channel cards and expired to-do notes can show a bounded plain-text excerpt. |
+| Older hub, new manager | A hub that decodes and re-encodes question cards may omit the new fields. Without `question_body_push`, a push for the same still-pending, unexpired question becomes the existing conversation reply reminder with no quick-answer options. This also applies after reconnect and when the hub advertises only `context_view_push`. |
+| New client, older manager or legacy question | With the fields absent, the existing question display and answer flow apply. Callers use the new fields when advertised by the current tool catalog. |
+| Older and newer nodes or runtimes, new manager | Only the manager's `ask_user` accepts previews. New nodes and the manager discard them at runtime and node ingress. |
 
 ### UI v15 negotiation
 

@@ -188,6 +188,9 @@ func (s *Service) resolveBatchDecisionItem(ctx context.Context, item batchDecisi
 }
 
 func (s *Service) answerBatchDecision(ctx context.Context, item batchDecisionItem, guard batchDecisionGuard) error {
+	// Every item in an owner-facing batch confirmation is an explicit answer, whether it chooses an option or writes
+	// a reply. Mark both branches here; the text path also marks itself for non-batch callers (#24559).
+	ctx = withOwnerDecisionAnswer(ctx)
 	id := item.TodoID
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)

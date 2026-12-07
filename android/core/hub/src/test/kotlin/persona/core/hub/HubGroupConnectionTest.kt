@@ -84,12 +84,13 @@ class HubGroupConnectionTest {
         }
     }
 
-    @Test fun theRecheckMovesBackToTheHubListedFirstOnceItAnswers() = runBlocking<Unit> {
+    @Test fun theRecheckMovesToAFasterHubUsingItsOwnCredential() = runBlocking<Unit> {
         LoopbackHub(healthy = false, hubId = "hub-a").use { home ->
             LoopbackHub(hubId = "hub-b").use { other ->
                 group(home.endpoint("lan"), home.hubId, member(other, "b-token"), recheckMillis = 300).use { connection ->
                     connection.updateNetwork(HubNetwork("network"))
                     connection.awaitRoute(other.url)
+                    other.answerMillis = 280
                     home.healthy = true
                     connection.awaitRoute(home.url)
                     eventually { home.opened.get() > 0 }
@@ -115,7 +116,7 @@ class HubGroupConnectionTest {
         }
     }
 
-    @Test fun whenConnectedToAMemberTheRecheckMovesBackToCenterOnceItAnswers() = runBlocking<Unit> {
+    @Test fun theRecheckReturnsToCenterWhenItBecomesMateriallyFaster() = runBlocking<Unit> {
         LoopbackHub(hubId = "hub-a").use { home ->
             LoopbackHub(healthy = false, hubId = "hub-b").use { centerHub ->
                 group(home.endpoint("lan"), home.hubId, member(centerHub, "b-token", center = true), recheckMillis = 300).use { connection ->
@@ -125,6 +126,7 @@ class HubGroupConnectionTest {
                     assertEquals(homeToken, connection.token)
                     assertTrue(connection.onMember())
 
+                    home.answerMillis = 280
                     centerHub.healthy = true
                     connection.awaitRoute(centerHub.url)
                     eventually { centerHub.opened.get() > 0 }
@@ -136,16 +138,16 @@ class HubGroupConnectionTest {
         }
     }
 
-    @Test fun whenCenterAnswersSlightlyLaterWithinGraceItIsPickedOverFastMember() = runBlocking<Unit> {
+    @Test fun fastMemberWinsWithoutWaitingForASlowCenter() = runBlocking<Unit> {
         LoopbackHub(hubId = "hub-a").use { home ->
             LoopbackHub(hubId = "hub-b").use { centerHub ->
-                centerHub.answerMillis = 100
+                centerHub.answerMillis = 600
                 group(home.endpoint("lan"), home.hubId, member(centerHub, "b-token", center = true)).use { connection ->
                     connection.updateNetwork(HubNetwork("network"))
-                    connection.awaitRoute(centerHub.url)
+                    connection.awaitRoute(home.url)
                     connection.awaitOnline()
-                    assertEquals("b-token", (connection.token).zhAny())
-                    assertFalse(connection.onMember())
+                    assertEquals(homeToken, connection.token)
+                    assertTrue(connection.onMember())
                 }
             }
         }

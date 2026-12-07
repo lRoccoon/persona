@@ -54,6 +54,6 @@ export default defineConfig({
   },
   build: {
     outDir: "../dist/public-share", emptyOutDir: true, target: "es2022", sourcemap: false,
-    rollupOptions: { output: { entryFileNames: "share-assets/[name]-[hash].js", chunkFileNames: "share-assets/[name]-[hash].js", assetFileNames: "share-assets/[name]-[hash][extname]" } },
+    rolldownOptions: { output: { entryFileNames: "share-assets/[name]-[hash].js", chunkFileNames: "share-assets/[name]-[hash].js", assetFileNames: "share-assets/[name]-[hash][extname]" } },
   },
 });

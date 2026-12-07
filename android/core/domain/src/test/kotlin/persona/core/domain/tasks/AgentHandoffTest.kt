@@ -81,6 +81,12 @@ class AgentHandoffTest {
         assertNull(cards.single().sessionId)
     }
 
+    @Test fun aTaskOutsideTheWindowStillHasAReachableDetail() {
+        val planned = PlannedHandoff("older", "Older task", todoId = "older")
+        val cards = taskHandoffs(null, planned, HandoffWake.Created, emptyMap(), hasOlderTodos = true)
+        assertEquals("older", cards.single().todoId)
+    }
+
     @Test fun aClosedTaskWithNoAgentSaysItEnded() {
         val cards = taskHandoffs(todo(doneAt = at), null, HandoffWake.Created, emptyMap())
         assertEquals(true, cards.single().ended)

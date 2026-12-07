@@ -1,5 +1,5 @@
 {
-  "extends": "../../tsconfig.json",
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "types": ["node"],
     "tsBuildInfoFile": "../../node_modules/.cache/tsc/web-e2e.tsbuildinfo"

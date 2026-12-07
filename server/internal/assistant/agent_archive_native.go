@@ -119,6 +119,22 @@ func (svc *Service) nativeArchiveWanted(s proto.Session, archived bool) {
 	svc.nativeArchiveKick(key)
 }
 
+// nativeArchiveAsked says whether the tool was last asked to archive key's session (whatever it answered); true
+// while the records are not read yet, since asking the tool to restore what it has not archived is harmless.
+func (svc *Service) nativeArchiveAsked(key string) bool {
+	b := &svc.agentNative
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rec, ok := b.intents[key]; ok {
+		return rec.Archived
+	}
+	if !b.loaded {
+		return true
+	}
+	rec, ok := b.records[key]
+	return ok && rec.Archived
+}
+
 // nativeArchiveAwaited waits a little for the tool (at most nativeArchiveAwait, within ctx) for the archive request's
 // answer; nil when nothing was asked.
 func (svc *Service) nativeArchiveAwaited(ctx context.Context, machine, session string) *proto.NativeArchive {
@@ -362,8 +378,10 @@ func (svc *Service) nativeArchivesListed(machine string) {
 			continue
 		}
 		if persona != nil {
-			if p, ok := (*persona)[key]; ok && p.Archived != rec.Archived {
-				svc.nativeArchiveWanted(p.Session, p.Archived) // Persona restored it after new activity
+			// Persona restored it after new activity. An automatic archive is Persona's alone: the tool keeps what
+			// it was last asked (#25036).
+			if p, ok := (*persona)[key]; ok && p.Archived != rec.Archived && !p.personaOnly() {
+				svc.nativeArchiveWanted(p.Session, p.Archived)
 				continue
 			}
 		}

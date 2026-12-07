@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -42,6 +44,29 @@ func TestExpiredAskUserBecomesATodo(t *testing.T) {
 	}
 	if got := e.told("c1x1x1"); len(got) != 0 {
 		t.Fatalf("the conversation was told something already: %q", got)
+	}
+}
+
+func TestExpiredAskUserKeepsBoundedBodyInNotes(t *testing.T) {
+	e := newAskTodoEnv(t, nil)
+	const card = `{"fallback":"Before\u0000after"}`
+	bodyJSON, err := json.Marshal("**Draft preview** [read more](https://example.com/hidden)\n\n" +
+		"```persona-view\n" + card + "\n```\n\n" + strings.Repeat("\U0001F4DD", 300) + " hidden-tail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expireWith(`{"why_owner":"priority","questions":[{"question":"Approve the draft?","body_format":"markdown","body":` +
+		string(bodyJSON) + `,"options":[{"label":"Approve"},{"label":"Wait"}]}]}`)
+	todo := e.onlyAskTodo()
+	if todo.Title != "Approve the draft?" {
+		t.Fatalf("to-do title = %q", todo.Title)
+	}
+	_, rest, found := strings.Cut(todo.Notes, "\n\n")
+	body, options, split := strings.Cut(rest, "\n\n")
+	if !found || !split || !strings.HasPrefix(body, "Draft preview read more\n") || !strings.HasSuffix(body, "…") ||
+		len(body) > 800 || !utf8.ValidString(body) || !strings.Contains(body, card) || strings.ContainsRune(body, 0) ||
+		strings.Contains(todo.Notes, "hidden") || !strings.Contains(options, "Approve") {
+		t.Fatalf("to-do notes did not place the bounded plain-text body before the options: %q", todo.Notes)
 	}
 }
 

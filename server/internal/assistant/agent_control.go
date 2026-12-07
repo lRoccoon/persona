@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -1170,7 +1171,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", fmt.Errorf("kind must be progress, question, blocked or done")
 	}
 	if a.Kind == upReportBlocked {
-		fillReportedWaitTime(a.Wait)
+		taskapp.FillReportedWaitTime(a.Wait)
 	}
 	// Only terminal wait reports infer a schedule; ordinary progress can quote dates.
 	if a.Wait == nil && (a.Phase == nil || *a.Phase == assistantwire.TaskPhaseWaiting) && (a.Kind == upReportBlocked || a.Kind == upReportDone) {
@@ -1203,7 +1204,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: source}, Reason: knowledge.ClipBytes(oneLine(waiting), 600)}
 		}
 	}
-	phase, err := readTaskRuntimeReport(a.Phase, a.Wait)
+	phase, err := taskapp.ReadTaskRuntimeReport(a.Phase, a.Wait)
 	if err != nil {
 		return "", err
 	}
@@ -1296,6 +1297,17 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		a.Kind, phase, a.Wait = upReportBlocked, assistantwire.TaskPhaseWorking, nil
 	}
+	signalText := fullReport
+	if a.Kind == upReportDone && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil &&
+		a.Wait.WaitingOn == assistantwire.WaitExternal {
+		ref, _ := runtimeWaitPR(a.Wait.Target.Ref)
+		if !sameReplyPR(a.PR, ref) && !isObservedRuntimeWait(t, a.Wait, false) {
+			signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
+			phase, a.Wait = assistantwire.TaskPhaseDone, nil
+		}
+	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) {
+		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
+	}
 	blocked := a.Kind == upReportBlocked && !supervisorWait && (phase == assistantwire.TaskPhaseWaiting || phase == "")
 	immediate := supervisorWait
 	var block *taskRuntimeBlock
@@ -1328,13 +1340,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		return "", err
 	}
-	// No observable wait or deadline: the supervisor is asked to own it. The ask goes to the supervisor only; the
-	// Progress row, the feed and the report line keep the Agent's own words.
-	signalText := fullReport
-	if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) {
-		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
-	}
-
 	receipt := ""
 	if a.PR != "" {
 		if store, ok := s.store().(todoRepositoryStore); ok {

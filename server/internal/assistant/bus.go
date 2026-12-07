@@ -637,6 +637,8 @@ func (b *BusHub) Broadcast(ctx context.Context, m Broadcast) {
 
 func (b *BusHub) Snapshot(ctx context.Context, s Snapshot) (SnapshotResult, error) {
 	b.keepFromSnapshot(s) // what the nodes keep listing is the manager's to tell them (devices.go)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	out, err := buswire.Call(ctx, b.client, assistantwire.SnapshotMethod, s)
 	return out, busError(err)
 }
@@ -831,7 +833,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return nil, err
 		}
 		return s.Rename(ctx, p)
-	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName, assistantwire.MethodAgentManualTitle:
+	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName, assistantwire.MethodAgentManualTitle, assistantwire.MethodAgentExternalOrigin:
 		return b.agentRequest(ctx, s, method, decode) // agents_bus.go
 	case assistantwire.MethodExecutionPoolResolve, assistantwire.MethodExecutionPoolReserve, assistantwire.MethodExecutionPoolRelease:
 		return s.handleExecPoolBus(ctx, method, decode)

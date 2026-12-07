@@ -125,6 +125,7 @@ struct ReadinessSheets: ViewModifier {
                     .navigationDestination(for: MachineDetailRoute.self) { MachineDetailView(ref: $0.ref) }
                     .navigationDestination(for: MachineUsageMapRoute.self) { UsageMapView(route: $0) }
                     .navigationDestination(for: TerminalsRoute.self) { TerminalsView(only: $0.machine) }
+                    .navigationDestination(for: HomeTerminalRoute.self) { HomeTerminalView(initialMachine: $0.machine, initialTerminal: $0.terminal) }
                     .toolbar { SheetClose { route = nil } }
             }
         case .providerWizard:

@@ -1188,20 +1188,6 @@ func (s *Service) stopContinuedTaskAgents(ctx context.Context, todo Todo) ([]Tod
 				sess = proto.Session{MachineID: a.MachineID, SessionID: a.SessionID}
 			}
 		}
-		if refused, why := sessionSafetyRefusal(sess); refused {
-			return nil, handoffBlockerError{
-				code: "safety_refusal",
-				msg:  fmt.Sprintf("continues: agent %s/%s on to-do %s is blocked by a provider safety refusal (%s); safety refusals remain recorded blockers", a.MachineID, short(a.SessionID), todo.ID, why),
-			}
-		}
-		if listed {
-			if refused, why := sessionSafetyRefusal(liveRow); refused {
-				return nil, handoffBlockerError{
-					code: "safety_refusal",
-					msg:  fmt.Sprintf("continues: agent %s/%s on to-do %s is blocked by a provider safety refusal (%s); safety refusals remain recorded blockers", a.MachineID, short(a.SessionID), todo.ID, why),
-				}
-			}
-		}
 		if s.sessionUnresolvedApproval(sess) || (listed && s.sessionUnresolvedApproval(liveRow)) {
 			return nil, handoffBlockerError{
 				code: "unresolved_approval",

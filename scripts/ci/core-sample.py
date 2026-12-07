@@ -147,6 +147,24 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def packed_package(sample_dir):
+    """The tarball `personad extension pack` writes for the sample: ``dist/<manifest id>-<manifest version>.tar.gz``.
+
+    The name is read from persona-extension.json because packExtension builds it from the manifest's id and version
+    (server/internal/extmgr/extension_build.go); hard-coding the version drifted when the Quick notes sample moved
+    from 0.1.0 to 0.2.0 and made this gate fail with "pack wrote no quicknotes-0.1.0.tar.gz" on every branch.
+    A single --platforms group adds no platform suffix; --split would add one per group, which this gate does not use.
+    """
+    sample = Path(sample_dir)
+    manifest = json.loads((sample / "persona-extension.json").read_text())
+    package_id, version = manifest.get("id"), manifest.get("version")
+    if not isinstance(package_id, str) or not package_id or not isinstance(version, str) or not version:
+        raise Failed(f"{sample / 'persona-extension.json'}: manifest id and version must be non-empty strings")
+    if "/" in package_id or "/" in version or ".." in package_id or ".." in version:
+        raise Failed(f"{sample / 'persona-extension.json'}: unsafe package id/version {package_id!r} {version!r}")
+    return sample / "dist" / f"{package_id}-{version}.tar.gz"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--keep", action="store_true", help="keep the temporary directory (logs, home)")
@@ -190,7 +208,7 @@ def main():
         personad(bindir, env, sample, "extension", "test")
         platform = "-".join(smoke.run(["go", "env", "GOOS", "GOARCH"], 30).stdout.split())
         personad(bindir, env, sample, "extension", "pack", "--platforms", platform)
-        package = sample / "dist" / f"{ID}-0.1.0.tar.gz"
+        package = packed_package(sample)
         check(package.exists(), f"pack wrote no {package.name}")
         before_list = confirm_target(bindir, env, sample, resolved)
         # The guard is the write's own: a deliberately wrong home must be refused before any request or write.

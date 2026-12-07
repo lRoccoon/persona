@@ -128,6 +128,15 @@ func personaTyped(words string) (source, why string, ok bool) {
 	return "", "", false
 }
 
+// ExtensionOpened says whether an assistant conversation with this origin and opened_by (proto.Session) was opened by
+// an extension: Lark's /agent (lark_agent), any other extension's (extension), or any conversation an extension's token
+// opened. Its user lines are the extension's: its opening prompt and the messages it relays, never the owner's words
+// (#24949: an on-call extension's event prompts were sorted as the owner's requests). The same origins the hub keeps
+// a person's private notes from (assistant/outward_reader.go).
+func ExtensionOpened(origin, openedBy string) bool {
+	return origin == "extension" || origin == "lark_agent" || openedBy != ""
+}
+
 // NotOwnerWords: words the chat search index keeps that are still not the owner's to read back: a command, or
 // Persona's words for the model that came with an app's id. The weekly review's OwnerWords leaves them out with it.
 func NotOwnerWords(text string) bool {

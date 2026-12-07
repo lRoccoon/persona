@@ -1,12 +1,15 @@
 package taskapp
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -50,6 +53,104 @@ func FindingsTakeoverSessionUnavailable(sessionListed, sessionLive, archivedRow,
 		return false
 	}
 	return inventoryReady
+}
+
+// ListedSideStatus returns "gone" when a listed session is deleted or no longer an assistant
+// conversation, "archived" when it is archived, or "" when it appears live.
+func ListedSideStatus(c proto.Session) string {
+	if c.IsDeleted() || !c.Assistant {
+		return "gone"
+	}
+	if c.Archived {
+		return "archived"
+	}
+	return ""
+}
+
+// LogicalSegmentRuntime resolves a logical segment's runtime name from its explicit route,
+// falling back to legacy launcher or engine hints when no route was stored.
+func LogicalSegmentRuntime(routeRuntime, launcher, engine string) string {
+	if routeRuntime != "" {
+		return routeRuntime
+	}
+	if launcher == "agy" || strings.HasPrefix(launcher, "agy-") || engine == "agy" {
+		return "agy"
+	}
+	return ""
+}
+
+// ResolveLogicalTakeoverTarget inspects a logical conversation lookup for main-chat findings
+// takeover. Deleted logical conversations allow takeover; store errors and in-flight switches fail
+// closed; active segments return their physical machine, segment session ID, and runtime so
+// callers can check zero-turn protection and physical inventory readiness on the right host.
+func ResolveLogicalTakeoverTarget(lc *db.LogicalConversation, lcErr error, machine, sup string) (decided, allowed, checkZeroTurn bool, invMachine, invID, invRuntime string) {
+	invMachine, invID = machine, sup
+	if errors.Is(lcErr, db.ErrConversationDeleted) || (lcErr == nil && lc != nil && lc.Deleted) {
+		return true, true, false, invMachine, invID, ""
+	}
+	if lcErr != nil {
+		return true, false, false, invMachine, invID, ""
+	}
+	if lc == nil {
+		return false, false, false, invMachine, invID, ""
+	}
+	if lc.Switch != nil && lc.Switch.Phase != "active" {
+		return true, false, false, invMachine, invID, ""
+	}
+	if seg, hasActive := lc.Active(); hasActive {
+		invMachine = cmp.Or(seg.MachineID, machine)
+		invID = cmp.Or(seg.SessionID, sup)
+		invRuntime = LogicalSegmentRuntime(lc.Route(seg.ID).Runtime, seg.Launcher, seg.Engine)
+		return false, false, true, invMachine, invID, invRuntime
+	}
+	return false, false, false, invMachine, invID, ""
+}
+
+// SideRuntimeInventoryReady reports whether list contains real (non-placeholder) local assistant
+// sessions complete enough to prove that absent conversation id (or explicit runtime) is gone.
+// File-backed Claude conversations are listed independently from the Antigravity runtime, so
+// seeing only Claude assistant sessions cannot prove an agy conversation is gone while zero real
+// agy assistant sessions are listed. Synthetic LogicalPlaceholder rows and remote-projected rows
+// never prove the local node's physical inventory is ready.
+func SideRuntimeInventoryReady(id, runtime string, list []proto.Session) bool {
+	if runtime == "agy" || strings.HasPrefix(id, "agy-") {
+		for _, c := range list {
+			if c.LogicalPlaceholder || !c.Assistant || c.ExecutionMachineID() != "" {
+				continue
+			}
+			if c.Agent == "agy" || strings.HasPrefix(c.SessionID, "agy-") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range list {
+		if !c.LogicalPlaceholder && c.Assistant && c.ExecutionMachineID() == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// FindingsTakeoverInventoryCheck inspects a machine's session list for sup (and optional active
+// logical segment invID / invRuntime), skipping live-looking LogicalPlaceholder rows so only real
+// physical sessions count toward liveness and runtime inventory readiness.
+func FindingsTakeoverInventoryCheck(sup, invID, invRuntime string, list []proto.Session) (listed, rowLive, ready bool) {
+	ready = SideRuntimeInventoryReady(invID, invRuntime, list)
+	for _, c := range list {
+		if c.SessionID != sup && (invID == "" || c.SessionID != invID) {
+			continue
+		}
+		status := ListedSideStatus(c)
+		if c.LogicalPlaceholder {
+			if status != "" {
+				return true, false, ready
+			}
+			continue
+		}
+		return true, status == "", ready
+	}
+	return false, false, ready
 }
 
 // ValidInvestigationFindingID reports whether id is a valid 1-48 ASCII identifier for a finding.

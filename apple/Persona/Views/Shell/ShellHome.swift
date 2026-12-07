@@ -537,6 +537,10 @@ struct ShellDestinations: ViewModifier {
                         TerminalsView(only: r.machine)
                             .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
                     }
+                    .navigationDestination(for: HomeTerminalRoute.self) { r in
+                        HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal)
+                            .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
+                    }
                     .navigationDestination(for: SessionKey.self) { key in
                         ChatView(key: key).id(key).modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
                     }
@@ -569,6 +573,7 @@ struct ShellDestinations: ViewModifier {
             TodosView(openDetail: { (route: TodoDetailRoute) in path.wrappedValue.append(route) })
             #endif
         case .machines: MachinesView()
+        case .terminal: HomeTerminalView()
         case .extensionPage(let r): ExtensionNavPage(route: r)
         case .profile: AssistantProfileView()
         case .routines: AssistantRoutinesView()
@@ -582,6 +587,7 @@ struct ShellDestinations: ViewModifier {
             #else
             KnowledgeView() // the Mac records nothing: its Knowledge lists the hub's recordings
             #endif
+        case .publishedPages: PublishedPagesView()
         }
     }
 }

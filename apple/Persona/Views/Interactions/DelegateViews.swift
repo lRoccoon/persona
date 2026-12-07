@@ -128,6 +128,9 @@ struct DelegatedBody: View {
                     Text(q.question)
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
+                    if let preview = QuestionBodyPreview(question: q) {
+                        preview
+                    }
                     Text(said.isEmpty ? String(localized: "(No answer)") : said)
                         .font(Theme.Font.secondaryStrong)
                     if changed, !first.isEmpty, !Delegated.sameAnswer(q, said, first) {
@@ -211,6 +214,9 @@ struct ReanswerSheet: View {
             Form {
                 ForEach(Array(questions.enumerated()), id: \.element.question) { i, q in
                     Section {
+                        if let preview = QuestionBodyPreview(question: q) {
+                            preview
+                        }
                         ForEach(q.options, id: \.label) { option(i, q, $0) }
                         TextField("Other answer…", text: customText(i), axis: .vertical)
                             .lineLimit(1...4)
@@ -355,7 +361,7 @@ struct DelegatedHistorySection: View {
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         if let at = row.at {
-                            Text(Fmt.relative(at))
+                            Text(WhenText.text(of: at))
                                 .font(Theme.Font.caption)
                                 .foregroundStyle(.secondary)
                         }

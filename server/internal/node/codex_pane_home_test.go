@@ -121,9 +121,9 @@ func TestHerdrRefreshIsolatesBlockedRolloutFromOtherAgents(t *testing.T) {
 		t.Fatal("expected the first host pass to see the slow pane while healthy")
 	}
 	lock := rolloutCacheFor(slow)
-	lock.mu.Lock()
+	lock.lock("test-block-pane-rollout")
 	var once sync.Once
-	release := func() { once.Do(lock.mu.Unlock) }
+	release := func() { once.Do(lock.unlock) }
 	defer func() {
 		release()
 		waitCodexIndexIdle(n)
@@ -223,9 +223,9 @@ func TestCodexPaneIdentitySupersedesTimedOutReadAfterCooldown(t *testing.T) {
 		n.codices.byPane = map[string]string{a.PaneID: slow}
 
 		slowLock := rolloutCacheFor(slow)
-		slowLock.mu.Lock()
+		slowLock.lock("test-block-pane-retry")
 		var once sync.Once
-		release := func() { once.Do(slowLock.mu.Unlock) }
+		release := func() { once.Do(slowLock.unlock) }
 		defer release()
 
 		// 1. First lookup blocks on slow home and times out.
@@ -288,9 +288,9 @@ func TestCodexPaneIdentitySupersedesTimedOutReadAfterCooldown(t *testing.T) {
 		n.codices.byPane = map[string]string{a.PaneID: slow, b.PaneID: fast}
 
 		slowLock := rolloutCacheFor(slow)
-		slowLock.mu.Lock()
+		slowLock.lock("test-block-pane-cap")
 		var once sync.Once
-		release := func() { once.Do(slowLock.mu.Unlock) }
+		release := func() { once.Do(slowLock.unlock) }
 		defer release()
 
 		for range 5 {

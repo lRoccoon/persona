@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { loadRoutedItem, resetInboxForTests, useInbox, type InboxItem } from "../../lib/inbox";
+import { inboxReturnTo } from "../../lib/inbox-nav";
 import type { Todo } from "../../lib/todos";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { setRoster } from "../../lib/managers";
@@ -12,7 +13,7 @@ import { inboxWorkRoster, publishInboxWorkRoster } from "../../test/inbox-work-f
 import { Toasts } from "../../ui/atoms";
 import { InboxDetail } from "./InboxDetail";
 import { closeInboxTaskDialogs, InboxTaskDialogsHost } from "./InboxTaskDialogsHost";
-import { InboxTaskLinks } from "./InboxTaskLinks";
+import { InboxTaskLinks, taskLeaderRoute } from "./InboxTaskLinks";
 
 let todos: Todo[] = [];
 vi.mock("../../lib/store", async (original) => {
@@ -683,4 +684,202 @@ it("omits governance buttons for via=entity without binding_id, treats entity li
   expect(weirdRow.textContent).toContain("持续跟进中");
   expect(weirdRow.textContent).not.toContain("可能相关");
   expect([...weirdRow.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["停止跟进"]);
+});
+
+it.each([
+  ["en", "Open leader session: Platform Lead", "Leader session", "Open leader session"],
+  ["zh-Hans", "打开负责人会话：Platform Lead", "负责人会话", "打开负责人会话"],
+  ["ja", "リーダーセッションを開く：Platform Lead", "リーダーセッション", "リーダーセッションを開く"],
+] as const)(
+  "renders read-time status_line, Leader badge, and non-nested Leader session deep-link in %s",
+  async (lang, expectedAriaLabel, expectedFallbackLabel, expectedUnnamedAriaLabel) => {
+    await initI18n(lang);
+    try {
+      publishInboxWorkRoster();
+      draw({
+        ...item,
+        agent: undefined,
+        linked_tasks: [
+          {
+            id: taskID("task-stage3"),
+            title: "Ship OAuth fix",
+            phase: "working",
+            via: "link",
+            link_state: "confirmed",
+            progress_state: "working",
+            progress_summary: "Running CI checks",
+            progress_on: "PR #42",
+            progress_at: "2026-12-07T01:00:00Z",
+            leader_name: "Platform Lead",
+            leader_machine_id: "box-1",
+            leader_session_id: "sess-leader-1",
+            status_line: "Running CI checks on PR #42",
+          },
+          {
+            id: taskID("task-review"),
+            title: "Review release notes",
+            phase: "pending_review",
+            via: "forward",
+            link_state: "confirmed",
+            progress_state: "done_for_review",
+            leader_machine_id: "box-2",
+            leader_session_id: "sess-leader-2",
+            status_line: "Ready for review",
+          },
+          {
+            id: taskID("task-stuck"),
+            title: "Unblock migration",
+            phase: "needs_you",
+            via: "link",
+            link_state: "confirmed",
+            progress_state: "stuck",
+            status_line: "Blocked on schema approval",
+          },
+          {
+            id: taskID("task-suggested-stage3"),
+            title: "Candidate task",
+            phase: "needs_you",
+            via: "link",
+            link_state: "suggested",
+            progress_state: "waiting_on_you",
+            leader_name: "Release Lead",
+            status_line: "Waiting on your approval",
+          },
+        ],
+      });
+
+      const confirmedRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-stage3"]')!;
+      const statusLine = confirmedRow.querySelector<HTMLElement>('[data-task-status-line="working"]')!;
+      expect(statusLine).not.toBeNull();
+      expect(statusLine.textContent).toBe("Running CI checks on PR #42");
+      expect(statusLine.getAttribute("title")).toBe("Running CI checks on PR #42");
+
+      const leaderLink = confirmedRow.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-stage3"]')!;
+      expect(leaderLink).not.toBeNull();
+      expect(leaderLink.textContent).toBe("Platform Lead");
+      expect(leaderLink.getAttribute("href")).toBe("/s/box-1/sess-leader-1");
+      expect(leaderLink.getAttribute("aria-label")).toBe(expectedAriaLabel);
+      expect(leaderLink.getAttribute("title")).toBe(expectedAriaLabel);
+      expect(leaderLink.className).toContain("focus-visible:rounded-full!");
+      expect(leaderLink.className).not.toContain("focus-visible:outline-2");
+      expect(leaderLink.className).not.toContain("focus-visible:outline-accent");
+      expect(leaderLink.closest(".truncate")).toBeNull();
+
+      // Verify zero nested <a> tags across all rendered task & leader links.
+      const allAnchors = [...host.querySelectorAll<HTMLAnchorElement>("[data-inbox-task-links] a")];
+      expect(allAnchors.length).toBe(6);
+      for (const anchor of allAnchors) {
+        expect(anchor.querySelector("a")).toBeNull();
+        expect(anchor.parentElement?.closest("a")).toBeNull();
+      }
+
+      // Leader with session IDs but no leader_name uses localized fallback label, action-oriented aria-label, and no redundant title.
+      const reviewRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-review"]')!;
+      expect(reviewRow.querySelector('[data-task-status-line="done_for_review"]')?.className).toContain("text-green");
+      const fallbackLeader = reviewRow.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-review"]')!;
+      expect(fallbackLeader.textContent).toBe(expectedFallbackLabel);
+      expect(fallbackLeader.getAttribute("aria-label")).toBe(expectedUnnamedAriaLabel);
+      expect(fallbackLeader.getAttribute("title")).toBeNull();
+      expect(fallbackLeader.getAttribute("href")).toBe("/s/box-2/sess-leader-2");
+
+      // Stuck progress uses danger text token.
+      const stuckRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-stuck"]')!;
+      expect(stuckRow.querySelector('[data-task-status-line="stuck"]')?.className).toContain("text-red");
+
+      // Suggested task renders muted status_line and static Leader badge (not a broken link) while keeping governance buttons.
+      const suggestedRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-suggested-stage3"]')!;
+      const suggestedStatus = suggestedRow.querySelector<HTMLElement>('[data-task-status-line="waiting_on_you"]')!;
+      expect(suggestedStatus.textContent).toBe("Waiting on your approval");
+      expect(suggestedStatus.className).toContain("text-ink-3");
+      const staticLeader = suggestedRow.querySelector<HTMLElement>('[data-task-leader="Release Lead"]')!;
+      expect(staticLeader.tagName).toBe("SPAN");
+      expect(suggestedRow.querySelector("[data-task-leader-link]")).toBeNull();
+      expect(suggestedRow.querySelectorAll("button")).toHaveLength(3);
+
+      // Modifier click keeps native new-tab behavior; plain click navigates to the Leader session route and records Inbox return state.
+      act(() => { leaderLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })); });
+      expect(location.pathname).toBe("/inbox/example%3Aevent");
+      act(() => leaderLink.click());
+      expect(location.pathname).toBe("/s/box-1/sess-leader-1");
+      expect(inboxReturnTo(history.state)).toEqual({ id: "example:event" });
+    } finally {
+      await initI18n("zh-Hans");
+    }
+  },
+);
+
+it("degrades silently on N-1 payloads without Stage 3 fields and unknown progress_state values", () => {
+  publishInboxWorkRoster();
+  draw({
+    ...item,
+    agent: undefined,
+    linked_tasks: [
+      { id: taskID("task-n1"), title: "Legacy projection task", phase: "working", via: "link", link_state: "confirmed" },
+      { id: taskID("task-blank"), title: "Blank projection task", phase: "idle", via: "link", status_line: "   ", leader_name: "  ", leader_machine_id: "m1", leader_session_id: "   " },
+      { id: taskID("task-future"), title: "Future state task", phase: "working", via: "link", progress_state: "future_v2", status_line: "Custom future status" },
+    ],
+  });
+
+  const n1Row = host.querySelector<HTMLElement>('[data-inbox-task-link="task-n1"]')!;
+  expect(n1Row.querySelector("[data-task-status-line]")).toBeNull();
+  expect(n1Row.querySelector("[data-task-leader]")).toBeNull();
+  expect(n1Row.querySelectorAll("a")).toHaveLength(1);
+  expect(n1Row.querySelectorAll("button")).toHaveLength(2);
+
+  const blankRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-blank"]')!;
+  expect(blankRow.querySelector("[data-task-status-line]")).toBeNull();
+  expect(blankRow.querySelector("[data-task-leader]")).toBeNull();
+  expect(blankRow.querySelector("[data-task-leader-link]")).toBeNull();
+
+  const futureRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-future"]')!;
+  const futureStatus = futureRow.querySelector<HTMLElement>('[data-task-status-line="future_v2"]')!;
+  expect(futureStatus.textContent).toBe("Custom future status");
+  expect(futureStatus.className).toContain("text-ink-3");
+});
+
+it("rejects traversal and control-character route segments in taskLeaderRoute while allowing slashes in session_id", () => {
+  const baseTask = { id: taskID("task-seg"), title: "Segment guard", phase: "working" as const, via: "link" as const };
+  for (const [mid, sid] of [
+    [".", "sess-1"],
+    ["..", "sess-1"],
+    ["box-1", "."],
+    ["box-1", ".."],
+    ["box\n1", "sess-1"],
+    ["box-1", "sess\u00001"],
+    ["box-1", "sess\u001f1"],
+    ["box-1", "sess\u007f1"],
+  ] as const) {
+    expect(taskLeaderRoute({ ...baseTask, leader_machine_id: mid, leader_session_id: sid })).toBeUndefined();
+  }
+
+  expect(taskLeaderRoute({ ...baseTask, leader_machine_id: "box-1", leader_session_id: "team/leader-1" })).toEqual({
+    name: "session",
+    mid: "box-1",
+    sid: "team/leader-1",
+  });
+
+  publishInboxWorkRoster();
+  draw({
+    ...item,
+    agent: undefined,
+    linked_tasks: [
+      { ...baseTask, id: taskID("task-dotdot"), leader_name: "Unsafe Lead", leader_machine_id: "..", leader_session_id: "admin" },
+      { ...baseTask, id: taskID("task-ctrl"), leader_machine_id: "box-1", leader_session_id: "bad\u0007id" },
+      { ...baseTask, id: taskID("task-slash"), leader_name: "Slash Lead", leader_machine_id: "box-1", leader_session_id: "team/leader-1" },
+    ],
+  });
+
+  // Invalid segments degrade to a static badge when leader_name exists, or nothing when unnamed.
+  const dotdotRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-dotdot"]')!;
+  expect(dotdotRow.querySelector('[data-task-leader="Unsafe Lead"]')?.tagName).toBe("SPAN");
+  expect(dotdotRow.querySelector("[data-task-leader-link]")).toBeNull();
+
+  const ctrlRow = host.querySelector<HTMLElement>('[data-inbox-task-link="task-ctrl"]')!;
+  expect(ctrlRow.querySelector("[data-task-leader]")).toBeNull();
+  expect(ctrlRow.querySelector("[data-task-leader-link]")).toBeNull();
+
+  // Slashes inside session_id remain valid and percent-encoded in the link href.
+  const slashLink = host.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-slash"]')!;
+  expect(slashLink).not.toBeNull();
+  expect(slashLink.getAttribute("href")).toBe("/s/box-1/team%2Fleader-1");
 });

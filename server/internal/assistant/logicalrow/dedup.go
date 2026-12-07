@@ -118,16 +118,33 @@ func DedupeConversations(rows []proto.Session, primaryHost string, explicitOwner
 // IsShadowedAssistant reports whether (machine, sid) is a non-authoritative cross-machine copy
 // superseded by another non-equivalent machine that strictly dominates its static ownership or
 // host authority (explicit owner, logical conversation on primary host, or primary host listing).
-func IsShadowedAssistant(machine, sid string, primaryHost string, explicitOwner func(string) string, sameMachine func(string, string) bool, logical []db.LogicalConversation, primaryHas func(string) bool) bool {
+//
+// Only a copy that exists can shadow another: the explicit owner and the primary host count only
+// while they carry sid, by listing it (lists) or holding a non-deleted logical root for it. A record
+// naming a machine that no longer carries the conversation (a direction recorded under a former
+// hub's machine id, kept across a migration without machine_aliases) must never hide the only
+// real copy: a hidden row leaves the apps without the conversation at all, a duplicate does not.
+func IsShadowedAssistant(machine, sid string, primaryHost string, explicitOwner func(string) string, sameMachine func(string, string) bool, logical []db.LogicalConversation, lists func(machine, sid string) bool) bool {
 	if machine == "" || sid == "" {
 		return false
 	}
 	if sameMachine == nil {
 		sameMachine = func(a, b string) bool { return a != "" && a == b }
 	}
+	carries := func(peer string) bool {
+		if lists != nil && lists(peer, sid) {
+			return true
+		}
+		for i := range logical {
+			if c := &logical[i]; !c.Deleted && c.SessionID == sid && sameMachine(peer, c.MachineID) {
+				return true
+			}
+		}
+		return false
+	}
 	selfStatic := authorityBits(machine, sid, false, primaryHost, explicitOwner, sameMachine, logical) & authorityStaticMask
 	if explicitOwner != nil {
-		if owner := explicitOwner(sid); owner != "" && !sameMachine(machine, owner) {
+		if owner := explicitOwner(sid); owner != "" && !sameMachine(machine, owner) && carries(owner) {
 			peerStatic := authorityBits(owner, sid, false, primaryHost, explicitOwner, sameMachine, logical) & authorityStaticMask
 			if peerStatic > selfStatic {
 				return true
@@ -144,7 +161,7 @@ func IsShadowedAssistant(machine, sid string, primaryHost string, explicitOwner 
 			return true
 		}
 	}
-	if primaryHost != "" && !sameMachine(machine, primaryHost) && primaryHas != nil && primaryHas(sid) {
+	if primaryHost != "" && !sameMachine(machine, primaryHost) && lists != nil && lists(primaryHost, sid) {
 		peerStatic := authorityBits(primaryHost, sid, false, primaryHost, explicitOwner, sameMachine, logical) & authorityStaticMask
 		if peerStatic > selfStatic {
 			return true
@@ -155,13 +172,13 @@ func IsShadowedAssistant(machine, sid string, primaryHost string, explicitOwner 
 
 // ShadowedAssistantKeys returns the (machine, session_id) keys of assistant rows in rows that
 // are shadowed by a strictly more authoritative projection on another machine.
-func ShadowedAssistantKeys(machine string, rows []proto.Session, primaryHost string, explicitOwner func(string) string, sameMachine func(string, string) bool, logical []db.LogicalConversation, primaryHas func(string) bool) map[[2]string]bool {
+func ShadowedAssistantKeys(machine string, rows []proto.Session, primaryHost string, explicitOwner func(string) string, sameMachine func(string, string) bool, logical []db.LogicalConversation, lists func(machine, sid string) bool) map[[2]string]bool {
 	var hidden map[[2]string]bool
 	for i := range rows {
 		if !rows[i].Assistant || rows[i].SessionID == "" {
 			continue
 		}
-		if IsShadowedAssistant(machine, rows[i].SessionID, primaryHost, explicitOwner, sameMachine, logical, primaryHas) {
+		if IsShadowedAssistant(machine, rows[i].SessionID, primaryHost, explicitOwner, sameMachine, logical, lists) {
 			if hidden == nil {
 				hidden = map[[2]string]bool{}
 			}

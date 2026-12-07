@@ -3,9 +3,11 @@
 // first moment, its module loaded or not: until the module is up its address shows how far it is (a restart under way,
 // one to do, or why it did not start, views/PersonalTodosStarting.tsx), never To-dos again. With the Task Kernel off,
 // To-dos stays as it was (docs/web/web.md "To-dos, Personal To-dos and Tasks").
+import { useSyncExternalStore } from "react";
 import { enabledNavItems, moduleById, useModuleStates, type ModuleNavItem } from "../core/module-host";
 import { api } from "./api";
-import { itemHeaders, useShownManager } from "./manager-choice";
+import { BASE } from "./base";
+import { itemHeaders, shownManager, useShownManager } from "./manager-choice";
 import { useRoster } from "./managers";
 import type { Route } from "./router";
 import { PERSONAL_TODOS_PAGE } from "./personal-todos-address";
@@ -13,6 +15,115 @@ import { useStore } from "./store";
 import { isAgentTask, type Todo } from "./todos";
 
 export { isPersonalTodosAddress, PERSONAL_TODOS_PAGE } from "./personal-todos-address";
+
+/** Per-manager record of assistants where Personal To-dos was explicitly saved as `disabled` and is not loaded
+ *  (#24955). Absent by default so older hubs and managers in the untouched `opt_in` state keep the #24893 placeholder. */
+export const PERSONAL_TODOS_DISABLED_KEY = `persona.personalTodosDisabled${BASE ? `:${BASE}` : ""}`;
+
+export interface PersonalTodosModuleView {
+  enabled: readonly string[];
+  disabled: readonly string[];
+  loaded: readonly string[];
+}
+
+const disabledListeners = new Set<() => void>();
+let cachedDisabledRaw: string | null | undefined;
+let cachedDisabledSet = new Set<string>();
+
+function readExplicitlyDisabledSet(): ReadonlySet<string> {
+  try {
+    const raw = localStorage.getItem(PERSONAL_TODOS_DISABLED_KEY);
+    if (raw === cachedDisabledRaw) return cachedDisabledSet;
+    cachedDisabledRaw = raw;
+    if (!raw) {
+      cachedDisabledSet = new Set();
+      return cachedDisabledSet;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    cachedDisabledSet = new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.length > 0) : []);
+    return cachedDisabledSet;
+  } catch {
+    return cachedDisabledSet;
+  }
+}
+
+function setPersonalTodosExplicitlyDisabled(manager: string, disabled: boolean): void {
+  const current = readExplicitlyDisabledSet();
+  if (current.has(manager) === disabled) return;
+  const next = new Set(current);
+  if (disabled) next.add(manager);
+  else next.delete(manager);
+  const list = [...next];
+  const raw = list.length ? JSON.stringify(list) : null;
+  cachedDisabledSet = next;
+  cachedDisabledRaw = raw;
+  try {
+    if (raw !== null) localStorage.setItem(PERSONAL_TODOS_DISABLED_KEY, raw);
+    else localStorage.removeItem(PERSONAL_TODOS_DISABLED_KEY);
+  } catch {
+    // Private browsing or missing DOM storage: keep the in-memory state for this page.
+  }
+  disabledListeners.forEach((l) => l());
+}
+
+function subscribePersonalTodosExplicitlyDisabled(listener: () => void): () => void {
+  disabledListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === PERSONAL_TODOS_DISABLED_KEY) {
+      cachedDisabledRaw = undefined;
+      listener();
+    }
+  };
+  const w = typeof window !== "undefined" ? window : undefined;
+  w?.addEventListener("storage", onStorage);
+  return () => {
+    disabledListeners.delete(listener);
+    w?.removeEventListener("storage", onStorage);
+  };
+}
+
+/** Syncs a Manager's `AssistantModulesView` into the per-manager explicitly-disabled cache (#24955). */
+export function syncPersonalTodosModuleView(manager: string | undefined, view: PersonalTodosModuleView): void {
+  const target = manager || shownManager();
+  if (!target) return;
+  const loaded = view.loaded.includes(PERSONAL_TODOS_PAGE);
+  const enabled = view.enabled.includes(PERSONAL_TODOS_PAGE);
+  const disabled = view.disabled.includes(PERSONAL_TODOS_PAGE);
+  if (disabled && !loaded) {
+    setPersonalTodosExplicitlyDisabled(target, true);
+  } else if (enabled || loaded || !disabled) {
+    setPersonalTodosExplicitlyDisabled(target, false);
+  }
+}
+
+/** Whether Personal To-dos is known to be explicitly disabled (and not loaded) on `manager` (defaults to shown). */
+export function isPersonalTodosExplicitlyDisabled(manager?: string): boolean {
+  const target = manager || shownManager();
+  return Boolean(target) && readExplicitlyDisabledSet().has(target);
+}
+
+/** Reactive per-manager explicitly-disabled flag for Personal To-dos (#24955). */
+export function usePersonalTodosExplicitlyDisabled(manager?: string): boolean {
+  const shown = useShownManager();
+  const target = manager || shown;
+  return useSyncExternalStore(
+    subscribePersonalTodosExplicitlyDisabled,
+    () => Boolean(target) && readExplicitlyDisabledSet().has(target),
+    () => false,
+  );
+}
+
+/** Clears cached per-manager disabled state in tests. */
+export function resetPersonalTodosExplicitlyDisabledForTest(): void {
+  cachedDisabledRaw = undefined;
+  cachedDisabledSet = new Set();
+  try {
+    localStorage.removeItem(PERSONAL_TODOS_DISABLED_KEY);
+  } catch {
+    // No DOM storage in pure node tests.
+  }
+  disabledListeners.forEach((l) => l());
+}
 
 /** Whether the Task Kernel reads are on for the assistant shown: its roster entry's flag, else the hub's. */
 export function useTasksKernelOn(): boolean {

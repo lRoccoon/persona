@@ -7,11 +7,14 @@ import { hubHas, putTodo, refreshTodos, useStore } from "../../lib/store";
 import { checklist } from "../../lib/supervision";
 import type { Todo } from "../../lib/todos";
 import { Button, Dialog, toast } from "../../ui/atoms";
+import { CardOption } from "../../ui/CardHead";
 import { todoWithDetail, useTodoDetail } from "../../features/todos/todo-reads";
 
 /** The card's single return action; choose the scope here instead of adding controls to each criterion. */
-export function CriterionReviewActions({ todo, disabled, admission, onBusyChange }: {
+export function CriterionReviewActions({ todo, disabled, admission, onBusyChange, option }: {
   todo: Todo; disabled?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void;
+  /** Drawn as one of the card's answer rows (an acceptance card, card audit P1), saying what follows from it. */
+  option?: { detail: string };
 }) {
   const [busy, setBusy] = useState(false);
   const ownAdmission = useRef(false);
@@ -48,13 +51,16 @@ export function CriterionReviewActions({ todo, disabled, admission, onBusyChange
       toast(conflict ? t("criterion-review.acceptance_changed") : t("criterion-review.acceptance_failed", { error: errorText(error) }), "error");
     } finally { admitted.current = false; setBusy(false); onBusyChange?.(false); }
   }
+  const openReturn = () => {
+    if (admitted.current) return;
+    setChanged(false);
+    setSelected(entries[0].criterion);
+    setTarget({ entries: entries.map((c) => ({ criterion: c.criterion, revision: c.review!.revision })), owner: credentialOwner(), todoId: todo.id, manager: todo.manager });
+  };
   return <>
-    <Button size="sm" tone="secondary" className="touch-hit font-normal!" disabled={disabled || busy} onClick={() => {
-      if (admitted.current) return;
-      setChanged(false);
-      setSelected(entries[0].criterion);
-      setTarget({ entries: entries.map((c) => ({ criterion: c.criterion, revision: c.review!.revision })), owner: credentialOwner(), todoId: todo.id, manager: todo.manager });
-    }}>{t("criterion-review.acceptance_return_short")}</Button>
+    {option
+      ? <CardOption label={t("criterion-review.acceptance_return_short")} detail={option.detail} disabled={disabled} busy={busy} onClick={openReturn} testId="accept-return" onFill />
+      : <Button size="sm" tone="secondary" className="touch-hit font-normal!" disabled={disabled || busy} onClick={openReturn}>{t("criterion-review.acceptance_return_short")}</Button>}
     <Dialog open={!!target} onClose={() => { if (!busy) setTarget(undefined); }} title={t("criterion-review.acceptance_return_title")} footer={<>
       <Button disabled={busy} onClick={() => setTarget(undefined)}>{t("common.cancel")}</Button>
       <Button tone="accent" busy={busy} disabled={!reason.trim() || changed} onClick={() => void submit()}>{t("criterion-review.acceptance_return_short")}</Button>

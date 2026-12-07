@@ -1293,6 +1293,10 @@ func TestResumedCodexInventoryCannotOverwriteNewerReport(t *testing.T) {
 
 // Deferred assistant profile saves cannot overwrite a newer post-resume profile.
 func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
+	saveProfile := func(ctx context.Context, h *Hub, p *assistantwire.Profile) {
+		h.queueAssistantProfile(p)
+		h.flushAssistantProfile(ctx)
+	}
 	t.Run("newer profile arrives while resumed write is in flight", func(t *testing.T) {
 		h := newTestHub(t)
 		store := &hookedSettingsStore{meshStore: newMeshStore()}
@@ -1301,7 +1305,7 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		if err := h.quiesce.pause(ctx); err != nil {
 			t.Fatal(err)
 		}
-		h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
+		saveProfile(ctx, h, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
 
 		inOldPut := make(chan struct{})
 		releaseOld := make(chan struct{})
@@ -1323,7 +1327,7 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		}
 		newerDone := make(chan struct{})
 		go func() {
-			h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
+			saveProfile(ctx, h, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
 			close(newerDone)
 		}()
 		waitFor(t, "newer assistant profile queued", func() bool {
@@ -1352,13 +1356,13 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		if err := h.quiesce.pause(ctx); err != nil {
 			t.Fatal(err)
 		}
-		h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
+		saveProfile(ctx, h, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
 
 		h.assistantProfileSave.writeMu.Lock()
 		h.resumeDevelopmentWriters()
 		newerDone := make(chan struct{})
 		go func() {
-			h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
+			saveProfile(ctx, h, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
 			close(newerDone)
 		}()
 		waitFor(t, "newer assistant profile queued", func() bool {

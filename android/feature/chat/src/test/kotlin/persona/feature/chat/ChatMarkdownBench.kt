@@ -11,8 +11,10 @@ import org.junit.Before
 import org.junit.Test
 import persona.core.contracts.Item
 import persona.core.designsystem.MathMarkdown
+import persona.core.designsystem.PersonaGfmFlavourDescriptor
 import java.io.File
 import java.lang.management.ManagementFactory
+import java.lang.ref.Reference
 import java.util.concurrent.atomic.AtomicInteger
 import com.mikepenz.markdown.model.State as MarkdownResult
 
@@ -159,15 +161,20 @@ class ChatMarkdownBench {
             repeat(4) { System.gc(); Thread.sleep(50) }
             return rt.totalMemory() - rt.freeMemory()
         }
-        for (size in listOf(2_048, 16_384, 65_536)) {
+        for (size in listOf(2_048, 16_384, 65_536, 98_304)) {
             val n = if (size > 20_000) 20 else 60
-            val texts = (0 until n).map { ChatMarkdownStreamTest.sample(it, size, definitions = false).take(size) }
-            val before = used()
-            val kept = texts.map { parseMarkdown(chatMarkdown(it)) }
-            val after = used()
-            println("BENCH retained size=$size entries=$n per_entry_kb=${"%.1f".format((after - before) / n / 1024.0)} " +
-                "per_source_byte=${"%.1f".format((after - before).toDouble() / n / size)} (the parse and its Markdown; not the item's text)")
-            check(kept.size == n)
+            val sources = (0 until n).map { chatMarkdown(ChatMarkdownStreamTest.sample(it, size, definitions = false).take(size)) }
+            val arms = mapOf<String, (String) -> Any>(
+                "parser_tree" to { source -> parseMarkdown(source, flavour = PersonaGfmFlavourDescriptor()) },
+                "compiled_blocks" to { source -> ChatMarkdownStreamTest.compileWhole(source) },
+            )
+            for ((arm, parse) in arms) {
+                val before = used()
+                val retained = sources.map(parse)
+                val after = used()
+                println("BENCH retained size=$size arm=$arm entries=$n per_entry_kb=${"%.1f".format((after - before) / n / 1024.0)}")
+                Reference.reachabilityFence(retained)
+            }
         }
         // A full cache: the prewarm's 80 replies kept and its budget of others.
         for (size in listOf(2_048, 16_384)) {
@@ -176,7 +183,7 @@ class ChatMarkdownBench {
             val cache = ChatMarkdownCache().apply { keep((0 until 80).map { "a$it" }) }
             runBlocking { texts.forEachIndexed { i, t -> cache.parse(if (i < 80) "a$i" else "o$i", t) } }
             val after = used()
-            val held = texts.indices.count { cache.cached(if (it < 80) "a$it" else "o$it", texts[it]) != null }
+            val held = texts.indices.count { cache.cachedRenderState(if (it < 80) "a$it" else "o$it", texts[it]) != null }
             println("BENCH retained_full_cache size=$size entries=$held mb=${"%.1f".format((after - before) / 1048576.0)}")
         }
     }

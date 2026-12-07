@@ -107,6 +107,7 @@ internal class AssistantSendState {
     /** The model and effort picked with it in the model panel (Glass, #5055); null: the launcher's defaults. */
     val model = mutableStateOf<String?>(null)
     val effort = mutableStateOf<String?>(null)
+    val serviceTier = mutableStateOf<String?>(null)
     val started = mutableStateOf<StarterStart?>(null)
     /** A new conversation's first message while it starts, or kept after its start failed (#4339 C18). */
     val first = mutableStateOf<FirstMessage?>(null)
@@ -183,6 +184,9 @@ fun AssistantScreen(
     /** A new conversation on the launcher, model and effort picked in the model panel (Glass, #5055, `{launcher, model, effort}`). */
     startConversationPicked: (suspend (persona.core.contracts.ModelPick) -> SessionKey)? =
         (repository as? persona.core.contracts.api.AssistantConversations)?.let { conversations -> { pick -> conversations.startConversation(pick) } },
+    /** A new conversation with an explicit Codex start `service_tier` (`assistant_start_service_tier`). */
+    startConversationWithServiceTier: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)? =
+        (repository as? persona.core.contracts.api.AssistantConversations)?.let { conversations -> { pick, tier -> conversations.startConversation(pick, tier) } },
     /** The hub's link: while it is not up, the title menu offers Connection details (iOS); null: never. */
     connection: persona.core.contracts.api.ConnectionState? = null,
     /** The sessions New chat's @ lists (every computer's, iOS `StarterComposer`); null: no @ on New chat's page. */
@@ -226,6 +230,7 @@ fun AssistantScreen(
             showTodos = showTodos,
             startConversationWith = startConversationWith,
             startConversationPicked = startConversationPicked,
+            startConversationWithServiceTier = startConversationWithServiceTier,
             connection = connection,
             mentionSessions = mentionSessions,
             mentionFiles = mentionFiles,
@@ -268,6 +273,7 @@ private class AssistantScreenInputs(
     val showTodos: Boolean,
     val startConversationWith: (suspend (String) -> SessionKey)?,
     val startConversationPicked: (suspend (persona.core.contracts.ModelPick) -> SessionKey)?,
+    val startConversationWithServiceTier: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)?,
     val connection: persona.core.contracts.api.ConnectionState?,
     val mentionSessions: StateFlow<List<Session>>?,
     val mentionFiles: persona.core.contracts.api.SessionFiles?,
@@ -426,6 +432,7 @@ private class AssistantPageContext(
     val needsRoom: NeedsRoom,
     val focusTarget: State<ChatComposerState>,
     val latestMain: State<SessionKey?>,
+    val hubFeatures: Set<String> = emptySet(),
 ) {
     val hasChat: Boolean get() = inputs.chatContent != null || inputs.assistantChatContent != null
     val active: SessionKey? get() = view.activeSession.value?.let { SessionKey(view.activeMachine.value.orEmpty(), it) }
@@ -614,6 +621,7 @@ private class AssistantPageContext(
         val starterLauncher by sendState.launcher
         val starterModel by sendState.model
         val starterEffort by sendState.effort
+        val starterServiceTier by sendState.serviceTier
         val currentActive = active
         val currentNewChat = view.newChat.value
         val currentQuotes = starterQuotes
@@ -665,17 +673,21 @@ private class AssistantPageContext(
         val operationId = requireNotNull(pendingClientId)
         val submittedChoice = managerChoice
         val inDomainSpace = startsOne && fresh?.space.let { it != null && it != persona.core.contracts.api.AssistantSpace.HEALTH }
+        val effectiveStarterTier = starterServiceTier?.takeIf {
+            persona.core.domain.models.PersonaModelPanel.START_SERVICE_TIER in hubFeatures
+        }
         scope.launch {
             sendAssistantPrepared(
                 AssistantPreparedSend(submitted, operationId, currentActive, fresh, launcher, startsOne,
                     forwards, sentDraft, sentQuotes, forManager, submittedManager, submittedChoice,
-                    shownSnapshot, page, starterModel, starterEffort),
+                    shownSnapshot, page, starterModel, starterEffort, effectiveStarterTier),
                 inputs.repository, conversationsOf, inputs.mainConversationSender, inputs.messageSender, sendState,
                 composer, draftEditor, starterMentions, failedStarts, resources, feedback, toast,
                 view.newChat, view.viewingMainQueue, view.healthKeys,
                 inputs.startConversation, inputs.startConversationWith, inputs.startConversationPicked,
                 onStartFailure = if (inDomainSpace) ::spaceStartRefused else ::newChatRefused,
                 onOpenConversation = ::openConversation, spaceKeys = view.spaceKeys,
+                startConversationWithServiceTier = inputs.startConversationWithServiceTier,
             )
         }
     }
@@ -776,7 +788,8 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
     val spacesEnabled = LocalSpaceConversationsEnabled.current?.collectAsStateWithLifecycle()?.value == true
     val spaces = rememberSpaces(managerChoice.hubId, inputs.management, enabled = spacesEnabled && conversationsOf != null && !inputs.demo)
     val spacesApi = AssistantSpacesApi(inputs.management, managerChoice.hubId)
-    val mainActions = if (pageManagement != null && !inputs.demo) MainActions.of(LocalHubFeatures.current) else MainActions(false, false)
+    val hubFeatures = LocalHubFeatures.current
+    val mainActions = if (pageManagement != null && !inputs.demo) MainActions.of(hubFeatures) else MainActions(false, false)
     val mainSession = snapshot.mainSession?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
     val readinessPreparation = rememberAssistantReadinessPreparation(
         pageManagement, inputs.demo, snapshot, active, inputs.machines, scope, inputs.navigator, mainSession,
@@ -844,7 +857,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         mainConversation = mainConversation, conversationPreparation = conversationPreparation,
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
-        onLatestItemChanged = onLatestItemChanged,
+        onLatestItemChanged = onLatestItemChanged, hubFeatures = hubFeatures,
     )
     latestPerformClearHolder.value = { onFailed -> ctx.performClearMain(onFailed) }
     SideEffect {
@@ -1332,6 +1345,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
     var starterLauncher by sendState.launcher
     var starterModel by sendState.model
     var starterEffort by sendState.effort
+    var starterServiceTier by sendState.serviceTier
     var starterStarted by sendState.started
     val active = ctx.active
     val blocking = ctx.readinessPreparation.blocking
@@ -1451,6 +1465,12 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
                     if (ctx.feedback?.notice(message) != true) ctx.toast.show(persona.core.designsystem.FeedbackNotice(message))
                 },
                 enabled = !sending,
+                pageServiceTier = starterServiceTier,
+                onPageServiceTier = { tier ->
+                    if (tier != starterServiceTier) starterStarted = null
+                    starterServiceTier = tier
+                },
+                startSpeedSupported = inputs.startConversationWithServiceTier != null,
             )
         }) else null,
         accessory = if (homeForwards.isNotEmpty() || starterQuotes.isNotEmpty() ||
@@ -1466,7 +1486,10 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
                     starterLauncher, view.defaultLauncher.value, view.launchers.value, view.launchersFailed.value,
                     enabled = !sending, onOpen = { ctx.scope.launch { ctx.loadStarterLaunchers() } },
                 ) { picked ->
-                    if (picked != starterLauncher) starterStarted = null
+                    if (picked != starterLauncher) {
+                        starterStarted = null
+                        starterServiceTier = null
+                    }
                     starterLauncher = picked
                 }
             } else if (starterQuotes.isNotEmpty()) StarterQuoteCards(ctx.starterMentions)

@@ -748,7 +748,7 @@ type codexListPass struct {
 	unavailable      map[string]bool             // previously observed rows whose filesystem is unavailable on this pass
 	unavailableHomes map[string]bool             // Codex homes whose index or filesystem reads were unavailable on this pass
 	refreshingHomes  map[string]bool             // homes where a rollout lookup may have used a completed snapshot
-	rolloutSnapshots map[string]*rolloutSnapshot // completed rollouts pinned while a home index scan is still running
+	rolloutSnapshots map[string]*rolloutSnapshot // completed rollouts pinned during a home index scan or cache contention
 	index            *codexHomeIndex
 	liveRows         map[string]proto.Session // healthy live Codex pane rows observed on this pass, for stall fallback
 	real             map[string]string        // directory → realPath
@@ -811,6 +811,14 @@ func (p *codexListPass) useRolloutRefresh(home string, refresh *rolloutRefresh) 
 	return codexHomeFailure{}
 }
 
+func (p *codexListPass) pinRolloutSnapshot(home string, snapshot *rolloutSnapshot, titles *threadTitleSnapshot) {
+	if p.rolloutSnapshots == nil {
+		p.rolloutSnapshots = make(map[string]*rolloutSnapshot)
+	}
+	p.rolloutSnapshots[home] = snapshot
+	p.markRefreshingRollouts(home, titles)
+}
+
 func (p *codexListPass) markRefreshingRollouts(home string, titles *threadTitleSnapshot) {
 	if p.refreshingHomes == nil {
 		p.refreshingHomes = make(map[string]bool)
@@ -836,9 +844,9 @@ func (p *codexListPass) rolloutReadReady(home string) bool {
 	if p.checkedRolloutPaths[home] {
 		return true
 	}
-	locked, snapshot := rolloutCacheFor(home).tryLockRolloutCache(home, p)
+	locked, snapshot := rolloutCacheFor(home).tryLockRolloutCache(home, p, "rolloutReadReady")
 	if locked != nil {
-		locked.mu.Unlock()
+		locked.unlock()
 	} else if snapshot == nil {
 		return false
 	}

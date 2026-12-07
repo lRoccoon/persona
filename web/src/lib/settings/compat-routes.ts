@@ -58,25 +58,37 @@ const ANCHORED_CATEGORIES = {
     "appearance", "theme", "text-size", "surface-style", "glass-translucency", "theme-color", "extension-theme",
     "typography", "font", "icons-nav", "agent-icon-backdrop", "agent-engine-badge", "sidebar-icons", "sidebar-pages",
     "phone-nav", "turn-loading", "turn-loading-icon", "turn-loading-surface", "conversation-topics-bar", "nav-rail-side",
+    "recent-chats", "sidebar-usage", "sidebar-usage-alert", "usage",
   ],
   notifications: ["messages-entry", "messages-sources", "messages-agents", "system", "notify-system", "notify-quiet", "done"],
   shortcuts: ["shortcuts-all", "shortcuts-terminal"],
-  assistant: ["avatar", "managers", "inbox-twin"],
+  assistant: ["avatar", "managers"],
   memory: ["knows", "memory-dreaming", "standing-memory", "direction-notes", "task-lessons"],
   knowledge: ["knowledge-topics", "knowledge-items", "knowledge-messages", "knowledge-docs"],
-  automation: ["proactive", "routines", "watches", "quiet-tasks", "dispatch-tasks", "advanced-automation", "orchestration-policy", "model-led-bundle"],
-  safety: ["default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "standing-authorizations"],
+  automation: [
+    "proactive", "routines", "watches", "inbox-twin", "quiet-tasks", "background-folded", "follow-up-behavior",
+    "relay-replies", "recent-task-chats", "next-suggestions", "dashboards", "main-auto-rotate",
+    "dispatch-tasks", "start-requested", "workspace-preference", "task-trust", "agents", "inbox-todo-forward",
+    "advanced-automation", "main-supervises", "auto-supervision-mode", "supervision-triage", "delivery-gate",
+    "orchestration-policy", "claude-interactive", "model-led-bundle", "triage", "triage-decide", "triage-auto-continue",
+    "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-reply-reminder",
+  ],
+  safety: [
+    "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "owner-reply-approval",
+    "standing-authorizations",
+  ],
   models: [
     "settings-providers", "settings-model-config", "settings-runtimes", "settings-execution-channels",
     "settings-model-groups", "model-profiles", "discovered-tools", "settings-discovered-tools", "execution-channels",
+    "main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release",
   ],
-  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok"],
+  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "agent-preferences", "agent-open", "agent-details"],
   repositories: ["repositories"],
   skills: ["skills", "cli-skills", "saved-prompts"],
-  integrations: ["inbox-todo-forward"],
+  integrations: ["integrations"],
   modules: ["optional-features"],
-  devices: ["devices"],
-  hub: ["hub-recovery", "hub-version", "hub-update"],
+  devices: ["devices", "this-browser", "hub-address", "computers", "install-app", "disconnect"],
+  hub: ["hub-recovery", "hub-version", "hub-update", "hubs", "about-persona"],
   labs: ["labs"],
 } satisfies Record<SettingsCategoryId, readonly string[]>;
 
@@ -101,7 +113,10 @@ function tabRoute(tab: string | null): SettingsV2Route | undefined {
 }
 
 /** Read a Settings address after removing the app's base path. The page still owns its detail query parameters. */
-export function resolveSettingsV2Route({ pathname, search, hash }: Pick<URL, "pathname" | "search" | "hash">): SettingsV2Route | null {
+export function resolveSettingsV2Route(
+  { pathname, search, hash }: Pick<URL, "pathname" | "search" | "hash">,
+  { taskWorkspace = false } = {},
+): SettingsV2Route | null {
   if (pathname !== "/settings" && !pathname.startsWith("/settings/")) return null;
   const query = new URLSearchParams(search);
   const [, , pathTab, pathSubpage] = pathname.split("/");
@@ -121,7 +136,11 @@ export function resolveSettingsV2Route({ pathname, search, hash }: Pick<URL, "pa
   if (selected.category === "modules" && selected.subpage) return { ...selected, anchor };
   if (selected.category === "integrations" && anchor === "lark") return { ...selected, anchor: "lark-display" };
   // An explicit detail page owns its fragments, including when it reuses a Settings section's name.
-  const anchored = ANCHORS.get(anchor);
+  const anchored: SettingsV2Route | undefined = anchor === "direction-notes" && taskWorkspace
+    ? TASK_WORKSPACE
+    : anchor.startsWith("configuration-features-")
+      ? { category: "modules" }
+      : ANCHORS.get(anchor);
   const canMove = !route || LEGACY_SECTION_TABS.has(tab ?? "") || (tab === "modules" && anchored?.category === "modules");
   return { ...((canMove && anchored) || selected), anchor };
 }

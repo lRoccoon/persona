@@ -337,3 +337,44 @@ func TestSendRefusedCompactingIsKeptWithAttachmentsAndFIFO(t *testing.T) {
 		t.Fatalf("kept[1] = %+v, want undelivered_ahead second message in FIFO order", kept[1])
 	}
 }
+
+// When the node refuses a send only because background tasks remain running (CodeConversationBusy with
+// reason="background_tasks"), the hub forwards the blocker and task details to assistant.keep_undelivered
+// and returns the kept message carrying the blocker reason.
+func TestSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t *testing.T) {
+	started := time.Now().UTC().Add(-12 * time.Minute).Truncate(time.Second)
+	rawData, err := json.Marshal(map[string]any{
+		"delivered":              "none",
+		"reason":                 assistantwire.BusyReasonBackgroundTasks,
+		"background_tasks_count": 1,
+		"background_tasks": []proto.BlockingBackgroundTask{
+			{Description: "sleep 4200", StartedAt: started},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, m, k := undeliveredHub(t, func(context.Context) error {
+		return &rpc.Error{
+			Code:    assistantwire.CodeConversationBusy,
+			Message: "This conversation's information categories changed, and 1 background task is still running (sleep 4200).",
+			Data:    rawData,
+		}
+	})
+	w := sendAs(h, m, `{"text":"ping","client_msg_id":"keep-bg"}`)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"delivered":"later"`) {
+		t.Fatalf("answer: %d %s, want 202 delivered:later", w.Code, w.Body)
+	}
+	kept := k.keeps()
+	if len(kept) != 1 {
+		t.Fatalf("kept %d messages, want 1", len(kept))
+	}
+	if kept[0].Code != assistantwire.CodeConversationBusy ||
+		kept[0].Blocker != proto.UndeliveredBlockerBackgroundTasks ||
+		kept[0].BackgroundTasksCount != 1 ||
+		len(kept[0].BackgroundTasks) != 1 ||
+		kept[0].BackgroundTasks[0].Description != "sleep 4200" ||
+		!kept[0].BackgroundTasks[0].StartedAt.Equal(started) {
+		t.Fatalf("kept[0] = %+v, want background_tasks blocker and task metadata", kept[0])
+	}
+}

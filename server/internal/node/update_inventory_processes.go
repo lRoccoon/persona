@@ -3,11 +3,8 @@ package node
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -23,24 +20,15 @@ type updateProcess struct {
 // lines. Failure to enumerate is not an empty source. Unowned known agent
 // processes are rejected by the collector, rather than inferred idle from files.
 func updateProcessCensus(ctx context.Context) ([]updateProcess, error) {
-	data, err := exec.CommandContext(ctx, "/bin/ps", "-ww", "-o", "pid=,command=", "-U", strconv.Itoa(os.Getuid())).Output()
+	argvByPID, err := ownerProcessArgv(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("complete owner process inventory unavailable")
+		return nil, err
 	}
 	out := []updateProcess{}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
+	for pid, args := range argvByPID {
+		if pid <= 0 || len(args) == 0 {
 			continue
 		}
-		if len(fields) < 2 {
-			return nil, fmt.Errorf("invalid owner process inventory row")
-		}
-		pid, err := strconv.Atoi(fields[0])
-		if err != nil || pid <= 0 {
-			return nil, fmt.Errorf("invalid owner process identity")
-		}
-		args := fields[1:]
 		agent := false
 		for i, arg := range args {
 			if i > 1 {

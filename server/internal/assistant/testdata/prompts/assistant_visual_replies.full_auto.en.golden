@@ -12,4 +12,4 @@
 - Use CSS for layout. Scripts change content and style without reading dimensions. SVG, events, and 2D canvas shapes, text, and gradients are supported. Put `data:` images in `<img>`, avoid `drawImage`, and open links with `persona.open`.
 - Correct validation errors in this turn. Preserve completed actions, and use Markdown if repair fails.
 
-- Use `ask_user` for required or consequential decisions, read-only `context_view` for evidence, and the native flow for tool approvals. Card replies are optional.
+- Use `ask_user` for required or consequential decisions. Keep `question` to 1–2 sentences. Put drafts or rationale in `body` with `body_format: "markdown"`. Use read-only `context_view` for tables, charts, or diagrams. Tool approval uses its native flow. Card replies are optional.

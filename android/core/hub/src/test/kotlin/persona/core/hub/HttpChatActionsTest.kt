@@ -4,8 +4,10 @@ import persona.core.contracts.*
 import persona.core.contracts.api.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 import org.junit.Assert.*
@@ -672,5 +674,37 @@ class HttpChatActionsTest {
             assertFalse(modesApplied(session.copy(serviceTier = "priority"), ChatAction.Modes(serviceTier = "ultrafast")))
             Unit
         }
+    }
+
+    @Test fun serviceTierUsesSlowClientAndRefusesCombinedFields() = runBlocking {
+        var fastCalls = 0
+        var slowCalls = 0
+        val okResponse = {
+            okhttp3.Response.Builder()
+                .request(Request.Builder().url("https://hub.invalid/api/v1/sessions/box/s/modes").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("{}".toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val actions = HttpChatActions(
+            slowRequest = { _, _, _ -> slowCalls++; okResponse() },
+            request = { _, _, _ -> fastCalls++; okResponse() },
+        )
+        val session = Session(machineId = "box", sessionId = "s", agent = "codex")
+        assertEquals(ChatActionResult.Done, actions.execute(session, ChatAction.Modes(serviceTier = "priority")))
+        assertEquals(0, fastCalls)
+        assertEquals(1, slowCalls)
+
+        val combined = actions.execute(session, ChatAction.Modes(effort = "high", serviceTier = "priority"))
+        assertTrue(combined is ChatActionResult.Failed)
+        assertTrue((combined as ChatActionResult.Failed).cause is IllegalArgumentException)
+        assertEquals(1, slowCalls)
+
+        val blank = actions.execute(session, ChatAction.Modes(serviceTier = "  "))
+        assertTrue(blank is ChatActionResult.Failed)
+        assertTrue((blank as ChatActionResult.Failed).cause is IllegalArgumentException)
+        assertEquals(1, slowCalls)
     }
 }

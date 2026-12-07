@@ -183,6 +183,8 @@ afterEach(() => {
 describe("TaskWorkspaceBoard", () => {
   it("requests include_open_children=true by default, renders v2 direction tree with indented parent/child expansion, bottom folded history, and filter popover", async () => {
     const boardRequests: { search: string; manager: string | null }[] = [];
+    const catalogRequests: { method: string; search: string; manager: string | null }[] = [];
+    const historyRepositories: (string | null)[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: string, init?: RequestInit) => {
@@ -209,7 +211,8 @@ describe("TaskWorkspaceBoard", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ manager: "team-mgr", directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
+          catalogRequests.push({ method: init?.method ?? "GET", search: url.search, manager: headers.get(MANAGER_HEADER) });
           return json({
             manager: "team-mgr",
             repositories: [
@@ -223,6 +226,9 @@ describe("TaskWorkspaceBoard", () => {
           return json({ conflicts: [] });
         }
         if (url.pathname === "/api/v1/modules/task-workspace/history") {
+          const repository = url.searchParams.get("repository");
+          historyRepositories.push(repository);
+          if (repository === "repo_api") return json({ items: [], total_count: 0 });
           return json({
             items: [
               {
@@ -313,9 +319,15 @@ describe("TaskWorkspaceBoard", () => {
     const apiRepoCheckbox = host.querySelector<HTMLInputElement>(
       '[data-testid="tw-filter-repo-option"][data-repo-id="repo_api"] input[type="checkbox"]',
     )!;
+    expect(catalogRequests).toEqual([{ method: "GET", search: "?include_references=true", manager: "team-mgr" }]);
+    expect(getCachedWorkspaceSnapshot(credentialOwner(), "team-mgr")?.repositories?.map((repo) => repo.id)).toEqual([
+      "repo_web", "repo_api",
+    ]);
     act(() => apiRepoCheckbox.click());
     await flush();
     expect(boardRequests.at(-1)?.search).toBe("?repository=repo_api&include_open_children=true");
+    expect(historyRepositories.at(-1)).toBe("repo_api");
+    expect(host.querySelector('[data-tw-task="todo_closed"]')).toBeNull();
     expect(host.querySelector('[data-tw-task="todo_verify"]')).not.toBeNull();
     expect(host.querySelector('[data-tw-task="todo_release"]')).toBeNull();
     expect(host.querySelector('[data-testid="tw-active-repo-chip"][data-repo-id="repo_api"]')).not.toBeNull();
@@ -408,7 +420,7 @@ describe("TaskWorkspaceBoard", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ directions: [{ id: "dir_ui", name: "Design System" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/history") {
           const status = url.searchParams.get("status") ?? "done";
@@ -625,20 +637,34 @@ describe("TaskWorkspaceBoard", () => {
 });
 
 describe("TaskWorkspaceDetailContext", () => {
-  it("renders direction, repositories, delivery links, clickable hierarchy links, and P4-7 anchor", async () => {
+  it("reads bound repository metadata from Core and renders direction and hierarchy", async () => {
+    const catalogReads = vi.fn();
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: string) => {
+      vi.fn((input: string, init?: RequestInit) => {
         const url = new URL(input, "http://hub.example.com");
-        if (url.pathname === "/api/v1/modules/task-workspace/board") return json(FULL_BOARD);
+        if (url.pathname === "/api/v1/modules/task-workspace/board") {
+          return json({
+            ...FULL_BOARD,
+            project_groups: [{ ...FULL_BOARD.project_groups[1], repositories: [{ repo_id: "repo_api", label: "" }] }],
+          });
+        }
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ manager: "team-mgr", directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
+          catalogReads(url.searchParams.get("include_references"), new Headers(init?.headers).get(MANAGER_HEADER));
           return json({
             manager: "team-mgr",
             repositories: [
-              { id: "repo_api", name: "example/api", provider_name: "GitHub", url: "https://github.com/example/api" },
+              {
+                id: "repo_api",
+                provider: "github",
+                provider_name: "GitHub",
+                instance_url: "https://github.com",
+                path: "example/api",
+                canonical_url: "https://github.com/example/api",
+              },
             ],
             catalog_revision: 1,
           });
@@ -714,7 +740,10 @@ describe("TaskWorkspaceDetailContext", () => {
     expect(host.querySelector('[data-testid="tw-detail-repos"]')).toBeNull();
     expect(host.querySelector('[data-testid="tw-detail-workspace-meta"]')).toBeNull();
     // Bound repositories are bridged to Tier 2 External Sources via TaskDetailHeaderContext.
-    expect(publishedRepos.at(-1)?.map((r) => r.label)).toEqual(["example/api"]);
+    expect(catalogReads).toHaveBeenCalledExactlyOnceWith("true", "team-mgr");
+    expect(publishedRepos.at(-1)).toEqual([
+      { id: "repo_api", label: "example/api", providerName: "GitHub", url: "https://github.com/example/api" },
+    ]);
     // Delivery links are owned exclusively by Core TaskDetailView's Links section (no duplicate row here).
     expect(host.querySelector('[data-testid="tw-detail-delivery"]')).toBeNull();
 
@@ -767,13 +796,13 @@ describe("TaskWorkspaceDetailContext", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ manager: "team-mgr", directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
           return json({
             manager: "team-mgr",
             repositories: [
-              { id: "repo_bad_js", name: "bad/js", url: "javascript:alert(1)" },
-              { id: "repo_bad_userinfo", name: "bad/userinfo", url: "https://user:pass@evil.example/repo" },
-              { id: "repo_ok", name: "example/safe", url: " https://github.com/example/safe " },
+              { id: "repo_bad_js", name: "bad/js", canonical_url: "javascript:alert(1)" },
+              { id: "repo_bad_userinfo", name: "bad/userinfo", canonical_url: "https://user:pass@evil.example/repo" },
+              { id: "repo_ok", name: "example/safe", canonical_url: " https://github.com/example/safe " },
             ],
             catalog_revision: 1,
           });
@@ -926,7 +955,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") {
           return json({
             conflicts: [
@@ -1116,7 +1145,7 @@ describe("TaskWorkspaceDetailContext", () => {
         }
         if (url.pathname === "/api/v1/modules/task-workspace/board") return json(FULL_BOARD);
         if (url.pathname === "/api/v1/modules/task-workspace/directions") return json({ directions: [] });
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         const match = /^\/api\/v1\/modules\/task-workspace\/hierarchy\/(.+)$/.exec(url.pathname);
         if (match) {
           const spec = cases[match[1]!];
@@ -1302,7 +1331,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { ids: string[]; direction_id?: string };
@@ -1503,7 +1532,7 @@ describe("TaskWorkspaceDetailContext", () => {
         const method = init?.method ?? "GET";
         if (url.pathname === "/api/v1/modules/task-workspace/board") return json(FULL_BOARD);
         if (url.pathname === "/api/v1/modules/task-workspace/directions") return json({ directions: [] });
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/tasks" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { title: string };
           createdTitles.push(body.title);
@@ -1714,7 +1743,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { ids: string[]; direction_id?: string; include_children?: boolean };
@@ -1950,7 +1979,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { ids: string[]; direction_id?: string; include_children?: boolean };
@@ -2198,7 +2227,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
           return json({
             repositories: REPOS.map((r) => ({ id: r.id, name: r.name, provider_name: "GitHub" })),
           });
@@ -2479,10 +2508,10 @@ describe("TaskWorkspaceDetailContext", () => {
             directions: [{ id: "dir_tasks_arch", name: "Tasks Architecture Evolution" }],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
           return json({
             manager: "team-mgr",
-            repositories: [{ id: "repo_main", name: "nwverse/persona", provider_name: "GitHub", url: "https://github.com/nwverse/persona" }],
+            repositories: [{ id: "repo_main", name: "nwverse/persona", provider_name: "GitHub", canonical_url: "https://github.com/nwverse/persona" }],
             catalog_revision: 1,
           });
         }
@@ -2593,7 +2622,7 @@ describe("TaskWorkspaceDetailContext", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/tasks") {
           return json({
@@ -2964,7 +2993,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -3335,7 +3364,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -3635,7 +3664,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/history") {
           const status = url.searchParams.get("status") ?? "done";
@@ -3889,7 +3918,7 @@ describe("TaskWorkspaceDetailContext", () => {
             directions: [{ id: "dir_channel", name: "Persona Integration & Channel Evolution" }],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname.startsWith("/api/v1/tasks/")) {
           detailCalls.push(url.pathname);
@@ -4293,7 +4322,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/history") {
           return json({ error: "not found" }, 404);
@@ -4441,7 +4470,7 @@ describe("TaskWorkspaceDetailContext", () => {
             ],
           });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/history") {
           if (historyMode === "404") return json({ error: "not found" }, 404);
@@ -4610,7 +4639,7 @@ describe("TaskWorkspaceDetailContext", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ manager: "team-mgr", directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
           return json({ manager: "team-mgr", repositories: [], catalog_revision: 1 });
         }
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") {

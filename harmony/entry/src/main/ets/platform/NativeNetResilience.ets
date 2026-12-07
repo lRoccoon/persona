@@ -240,9 +240,10 @@ export class NativeNetResilience {
     if (nextBearer !== 'none') this.online = true;
     this.bearer = nextBearer;
     const bearerChanged = previousBearer !== 'none' && nextBearer !== 'none' && previousBearer !== nextBearer;
+    const initialBearerKnown = previousBearer === 'none' && nextBearer !== 'none';
     const preferred = resolveRcpSessionPathPreference(this.scene, nextBearer, this.boostAvailable);
     this.preferredPath = preferred;
-    if (!bearerChanged && !wasOffline) return;
+    if (!bearerChanged && !wasOffline && !initialBearerKnown) return;
     this.enqueueEvent({
       kind: 'bearer_change',
       online: this.online,

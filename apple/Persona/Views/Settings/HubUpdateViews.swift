@@ -160,7 +160,7 @@ struct HubSettingsPage: View {
             Group {
                 info(String(localized: "Version"), s.version, code: true)
                 info(String(localized: "Channels"), s.channelTitle)
-                if let at = s.lastCheck { info(String(localized: "Last Checked"), Fmt.relative(at)) }
+                if let at = s.lastCheck { info(String(localized: "Last Checked"), WhenText.text(of: at)) }
                 Button {
                     Task { await model.check() }
                 } label: {
@@ -327,7 +327,7 @@ struct HubSettingsPage: View {
                             .lineLimit(1)
                         if r.auto { Chip(text: String(localized: "Auto"), look: .outline) }
                         Spacer(minLength: Theme.Space.s)
-                        if let at = r.ended ?? r.started { Text(Fmt.relative(at)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if let at = r.ended ?? r.started { Text(WhenText.text(of: at)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Text("\(r.fromVersion) → \(r.toVersion)").font(Theme.Font.code).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     if let why = r.reason, !why.isEmpty { Text(why).font(Theme.Font.caption).foregroundStyle(.secondary) }

@@ -70,6 +70,8 @@ data class Hello(
     @SerialName("message_send_state") val messageSendState: Int? = null,
     /** The pictures a message may carry; older hubs use the same documented defaults, not a four-picture cap. */
     @SerialName("image_limits") val imageLimits: ImageLimitsTable? = null,
+    /** True when the authenticated socket session is read-only (`wsHello.read_only`). */
+    @SerialName("read_only") val readOnly: Boolean = false,
 ) : ServerEvent {
     fun imageLimitsFor(agent: String? = null): ImageLimits =
         (imageLimits ?: ImageLimitsTable.Standard).forAgent(agent)

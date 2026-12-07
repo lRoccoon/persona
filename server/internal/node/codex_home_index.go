@@ -43,12 +43,14 @@ const (
 	codexHomeAbsent            = "home_absent"
 )
 
-// Keep the runs observed by the rejecting check even if they finish before the list logs it.
+// Keep the runs and lock hold time observed by the rejecting check for the eventual log.
 type codexHomeFailure struct {
 	reason  string
 	scan    *codexHomeRun
 	probe   *codexHomeRun
 	refresh *rolloutRefresh
+	holder  string
+	held    time.Duration
 }
 
 type codexHomeRun struct {
@@ -200,9 +202,17 @@ func (n *Node) codexListHomeStatus(home string, deadline time.Time, pass *codexL
 		return true, false, codexHomeFailure{}
 	}
 	c := rolloutCacheFor(home)
+	useRefresh := func(refresh *rolloutRefresh) codexHomeFailure {
+		holder, held := c.lockHolder()
+		refreshFailure := pass.useRolloutRefresh(home, refresh)
+		if refreshFailure.reason != "" {
+			refreshFailure.holder, refreshFailure.held = holder, held
+		}
+		return refreshFailure
+	}
 	if refresh := c.refresh.Load(); refresh != nil {
 		// A fresh index timestamp cannot clear a rollout refresh that has itself stalled.
-		failure = pass.useRolloutRefresh(home, refresh)
+		failure = useRefresh(refresh)
 		return failure.reason == "", false, failure
 	}
 	ok, absent, failure = n.codexHomeStatusWithFailure(home, deadline)
@@ -211,22 +221,22 @@ func (n *Node) codexListHomeStatus(home string, deadline time.Time, pass *codexL
 	}
 	// The bounded call can start a rollout refresh itself and return while it is still running.
 	if refresh := c.refresh.Load(); refresh != nil {
-		failure = pass.useRolloutRefresh(home, refresh)
+		failure = useRefresh(refresh)
 		return failure.reason == "", absent, failure
 	}
-	if failure.scan == nil || !c.mu.TryLock() {
+	if failure.scan == nil {
+		return false, absent, failure
+	}
+	if !c.tryLock("codexListHomeStatus") {
+		failure.holder, failure.held = c.lockHolder()
 		return false, absent, failure
 	}
 	snapshot, titles := c.completed, c.titles.published.Load()
-	c.mu.Unlock()
+	c.unlock()
 	if snapshot == nil || !n.codices.index.canUseRolloutSnapshotForScan(home, failure.scan) {
 		return false, absent, failure
 	}
-	if pass.rolloutSnapshots == nil {
-		pass.rolloutSnapshots = make(map[string]*rolloutSnapshot)
-	}
-	pass.rolloutSnapshots[home] = snapshot
-	pass.markRefreshingRollouts(home, titles)
+	pass.pinRolloutSnapshot(home, snapshot, titles)
 	return true, false, codexHomeFailure{}
 }
 
@@ -236,8 +246,25 @@ func (i *codexHomeIndex) canUseRolloutSnapshotForScan(home string, run *codexHom
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	s := i.homes[home]
-	return s != nil && s.run == run && s.ok && !s.absent && i.probes[home] == nil &&
+	return i.hasVerifiedRolloutHomeLocked(home, s) && s.run == run &&
 		time.Since(run.started) < i.refreshGraceLocked()
+}
+
+func (i *codexHomeIndex) canUseRolloutSnapshotForBusyCache(home string, held time.Duration) bool {
+	if i == nil {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	s := i.homes[home]
+	grace := i.refreshGraceLocked()
+	// Brief cache contention cannot mask a home index run that has already exceeded its own grace.
+	return i.hasVerifiedRolloutHomeLocked(home, s) && held < grace &&
+		(s.run == nil || time.Since(s.run.started) < grace)
+}
+
+func (i *codexHomeIndex) hasVerifiedRolloutHomeLocked(home string, s *codexHomeScan) bool {
+	return s != nil && s.ok && !s.absent && i.probes[home] == nil
 }
 
 func (i *codexHomeIndex) refreshGraceLocked() time.Duration {
@@ -308,7 +335,10 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 	}
 	i.mu.Unlock()
 	// The cache's data mutex may be held by the very I/O we are reporting.
-	rows := c.snapshotRows.Load()
+	var rows int
+	if snapshot := c.published.Load(); snapshot != nil {
+		rows = len(snapshot.rollouts)
+	}
 	if failure.refresh == nil {
 		failure.refresh = c.refresh.Load()
 	}
@@ -320,7 +350,7 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 		}
 		rows = 0
 		if refresh.previous != nil {
-			rows = int64(len(refresh.previous.rollouts))
+			rows = len(refresh.previous.rollouts)
 		}
 	}
 	var scanMS, probeMS int64
@@ -330,8 +360,8 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 	if failure.probe != nil {
 		probeMS = max(0, now.Sub(failure.probe.started).Milliseconds())
 	}
-	i.logf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=%d",
-		home, failure.reason, rows, scanMS, probeMS, refreshMS, suppressed)
+	i.logf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=%d holder=%s held_ms=%d",
+		home, failure.reason, rows, scanMS, probeMS, refreshMS, suppressed, firstNonEmpty(failure.holder, "-"), failure.held.Milliseconds())
 }
 
 // codexHomeStalled reports whether home already has a scan or probe that overran its wait
@@ -365,7 +395,7 @@ func (n *Node) codexHomeOf(id string) string {
 
 // A live pane is decorated before the history rows, sometimes between host refreshes.
 // Do not re-enter a filesystem read that is stalled or held by an unverified reader.
-// A rollout refresh within the grace period defers pane decoration without making history unavailable.
+// A usable rollout snapshot defers pane decoration while keeping history available.
 func (n *Node) liveCodexHomeReady(id string, deadline time.Time, pass *codexListPass) bool {
 	src, ok := n.codexSource(id)
 	if !ok {
@@ -381,17 +411,12 @@ func (n *Node) liveCodexHomeReady(id string, deadline time.Time, pass *codexList
 		return false
 	}
 	c := rolloutCacheFor(src.home)
-	busy := func() bool {
-		if failure := pass.useRolloutRefresh(src.home, c.refresh.Load()); failure.reason != "" {
-			pass.markHomeUnavailable(src.home, failure)
-		}
+	if !c.tryLock("liveCodexHomeReady.freshness") {
+		c.useRolloutSnapshotOnContention(src.home, pass)
 		return false
 	}
-	if !c.mu.TryLock() {
-		return busy()
-	}
 	fresh := src.path != "" && time.Since(c.at) < rolloutScanInterval
-	c.mu.Unlock()
+	c.unlock()
 	if fresh {
 		return true // the pane lookup just read this home; unrelated history work cannot take its slot
 	}
@@ -402,10 +427,11 @@ func (n *Node) liveCodexHomeReady(id string, deadline time.Time, pass *codexList
 	if pass != nil && pass.rolloutSnapshots[src.home] != nil {
 		return false
 	}
-	if !c.mu.TryLock() {
-		return busy()
+	if !c.tryLock("liveCodexHomeReady.recheck") {
+		c.useRolloutSnapshotOnContention(src.home, pass)
+		return false
 	}
-	c.mu.Unlock()
+	c.unlock()
 	return true
 }
 
@@ -416,15 +442,15 @@ func (n *Node) firstMessageRollouts(home string, deadline time.Time) []codexRoll
 		return rollouts(home)
 	}
 	c := rolloutCacheFor(home)
-	if !c.mu.TryLock() {
+	if !c.tryLock("firstMessageRollouts.freshness") {
 		return nil
 	}
 	if c.completed != nil && time.Since(c.at) < rolloutScanInterval {
 		list := c.completed.rollouts
-		c.mu.Unlock()
+		c.unlock()
 		return list
 	}
-	c.mu.Unlock()
+	c.unlock()
 	// The rollout cache may have been invalidated since the last catalog check.
 	// Reusing an older, incomplete list could turn two candidate threads into one.
 	i := &n.codices.index
@@ -436,10 +462,10 @@ func (n *Node) firstMessageRollouts(home string, deadline time.Time) []codexRoll
 	if !n.indexCodexHome(home, deadline) {
 		return nil
 	}
-	if !c.mu.TryLock() {
+	if !c.tryLock("firstMessageRollouts.recheck") {
 		return nil
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.completed == nil {
 		return nil
 	}

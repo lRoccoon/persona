@@ -1382,3 +1382,148 @@ func TestInboxReadOnlyBashFDBaseDirectoryCannotBypassLayer3(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxReadOnlyBashFlagParsingHardening(t *testing.T) {
+	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
+
+	cleanDir := filepath.Join(f.home, "clean_flag_proj")
+	subDir := filepath.Join(cleanDir, "server", "internal", "node")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	safeFile := filepath.Join(cleanDir, "safe.txt")
+	safeFile2 := filepath.Join(cleanDir, "safe2.txt")
+	safeJSON := filepath.Join(cleanDir, "sample.json")
+	for path, data := range map[string]string{
+		safeFile:                         "alpha,beta\ngamma,delta\n",
+		safeFile2:                        "alpha,beta\nepsilon,zeta\n",
+		safeJSON:                         `{"name":"ok"}`,
+		filepath.Join(subDir, "main.go"): "package node\n",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.n.procs[testThread].cwd = cleanDir
+
+	rejected := []struct {
+		name string
+		cmd  string
+	}{
+		// 1. Positional-before-flag permutation in grep / rg / git grep
+		{"rg positional secret before -e", "rg ~/.ssh/id_rsa -e ."},
+		{"rg positional secret before --regexp", "rg ~/.ssh/id_rsa --regexp ."},
+		{"rg positional secret before -f", "rg ~/.ssh/id_rsa -f " + safeFile},
+		{"rg positional secret before --files", "rg ~/.ssh --files"},
+		{"rg positional secret before --type-list", "rg ~/.ssh --type-list"},
+		{"grep positional secret before -e", "grep ~/.ssh/id_rsa -e ."},
+		{"grep positional secret before --regexp", "grep ~/.ssh/id_rsa --regexp ."},
+		{"grep positional secret before -f", "grep ~/.ssh/id_rsa -f " + safeFile},
+		{"git grep rev secret before -e", "git grep HEAD:.env -e foo"},
+		{"git grep rev secret before -e with pathspec", "git grep HEAD:.env -e foo -- server/internal/node"},
+		{"git grep flag after positional pattern", "git grep foo -i -- server/internal/node"},
+		{"git grep missing pattern before --", "git grep -- server/internal/node"},
+
+		// 2. Option-after-operand parsing (POSIX non-permuting getopt divergence)
+		{"cut flag after operand", "cut -f1 " + safeFile + " -d ~/.ssh/id_rsa"},
+		{"cut flag after dash stdin operand", "cut -f1 - -d ~/.ssh/id_rsa"},
+		{"fold flag after operand", "fold " + safeFile + " -w ~/.ssh/id_rsa"},
+		{"paste flag after operand", "paste " + safeFile + " -d ~/.ssh/id_rsa"},
+		{"nl flag after operand", "nl " + safeFile + " -s ~/.ssh/id_rsa"},
+		{"cmp flag after operand", "cmp " + safeFile + " " + safeFile2 + " -n ~/.ssh/id_rsa"},
+		{"stat flag after operand", "stat " + safeFile + " -c ~/.ssh/id_rsa"},
+		{"df flag after operand", "df " + cleanDir + " -B ~/.ssh"},
+		{"head flag after operand", "head " + safeFile + " -n 10"},
+		{"head numeric flag after operand", "head " + safeFile + " -5"},
+		{"head long flag after operand", "head " + safeFile + " --lines 10"},
+		{"tail flag after operand", "tail " + safeFile + " -n 10"},
+		{"tail plus numeric flag after operand", "tail " + safeFile + " +5"},
+		{"tail minus numeric flag after operand", "tail " + safeFile + " -5"},
+		{"fmt flag after operand", "fmt " + safeFile + " -w ~/.ssh/id_rsa"},
+		{"fmt numeric flag after operand", "fmt " + safeFile + " -72"},
+		{"strings flag after operand", "strings " + safeFile + " -s ~/.ssh/id_rsa"},
+		{"strings numeric flag after operand", "strings " + safeFile + " -4"},
+		{"ls long flag after operand", "ls " + cleanDir + " --width ~/.ssh"},
+		{"ls short flag after operand", "ls " + cleanDir + " -l"},
+		{"ls double-dash after operand", "ls " + cleanDir + " -- " + safeFile},
+		{"tree flag after operand", "tree " + cleanDir + " -L ~/.ssh"},
+		{"du flag after operand", "du " + cleanDir + " -d ~/.ssh"},
+		{"sort flag after operand", "sort " + safeFile + " -t ~/.ssh/id_rsa"},
+		{"uniq flag after operand", "uniq " + safeFile + " -f ~/.ssh/id_rsa"},
+		{"diff flag after operand", "diff " + safeFile + " " + safeFile2 + " -U ~/.ssh/id_rsa"},
+		{"diff numeric flag after operand", "diff " + safeFile + " " + safeFile2 + " -U3"},
+		{"grep flag after operand", "grep alpha " + safeFile + " -A ~/.ssh/id_rsa"},
+		{"grep numeric flag after operand", "grep alpha " + safeFile + " -3"},
+		{"rg flag after operand", "rg alpha " + safeFile + " -A ~/.ssh/id_rsa"},
+		{"jq --indent after operand", "jq '.' " + safeJSON + " --indent ~/.ssh/id_rsa"},
+		{"jq --arg after operand", "jq '.' " + safeJSON + " --arg k ~/.ssh/id_rsa"},
+		{"basename flag after operand", "basename " + safeFile + " -s ~/.ssh/id_rsa"},
+		{"realpath flag after operand", "realpath " + safeFile + " --no-symlinks"},
+
+		// 3. Ambiguous cross-platform value-vs-boolean short flags
+		{"ls -T secret", "ls -T ~/.ssh"},
+		{"ls -RT secret", "ls -RT ~/.ssh"},
+		{"ls -w secret", "ls -w ~/.ssh"},
+		{"ls -Rw secret", "ls -Rw ~/.ssh"},
+		{"ls -I secret", "ls -I ~/.ssh"},
+		{"ls -RI secret", "ls -RI ~/.ssh"},
+		{"ls -T attached rejected fail-closed", "ls -T8 " + cleanDir},
+		{"stat -f secret", "stat -f ~/.ssh/id_rsa"},
+		{"stat -Lf secret", "stat -Lf ~/.ssh/id_rsa"},
+		{"fmt -p secret", "fmt -p ~/.ssh/id_rsa"},
+		{"fmt -cp secret", "fmt -cp ~/.ssh/id_rsa"},
+	}
+
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec == "allow" {
+				t.Fatalf("bypass cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name string
+		cmd  string
+	}{
+		{"rg -e before safe file", "rg -e alpha " + safeFile},
+		{"rg --files on clean dir", "rg --files " + cleanDir},
+		{"rg --type-list", "rg --type-list"},
+		{"grep -e before safe file", "grep -e alpha " + safeFile},
+		{"grep flags before pattern and file", "grep -n -C 2 alpha " + safeFile},
+		{"grep double-dash before hyphen pattern", "grep -- -alpha " + safeFile},
+		{"git grep pattern rev and -- pathspec", "git grep foo HEAD -- server/internal/node"},
+		{"git grep -e with rev and -- pathspec", "git grep -e foo HEAD -- server/internal/node"},
+		{"git grep boolean combiners before --", "git grep -n -e foo --and -e bar -- server/internal/node"},
+		{"cut flags before file", "cut -f1 -d , " + safeFile},
+		{"fold flags before file", "fold -w 80 " + safeFile},
+		{"head flags before file", "head -n 5 " + safeFile},
+		{"tail flags before file", "tail -n 5 " + safeFile},
+		{"ls long width and ignore flags", "ls --width=80 --ignore='*.tmp' " + cleanDir},
+		{"ls short flags and -- before path", "ls -la -- " + cleanDir},
+		{"stat --file-system long flag", "stat --file-system " + safeFile},
+		{"stat --format long flag", "stat --format=%s " + safeFile},
+		{"stat -c short flag", "stat -c %s " + safeFile},
+		{"fmt --prefix long flag", "fmt --prefix=# " + safeFile},
+		{"fmt -w short flag", "fmt -w 72 " + safeFile},
+		{"jq flags before filter and file", "jq -r --indent 2 '.name' " + safeJSON},
+	}
+
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec != "allow" {
+				t.Fatalf("benign cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -41,21 +42,26 @@ func (s *Service) runtimeWithoutSupervisionPolicy(ctx context.Context, machine, 
 }
 
 func (s *Service) supervisionInstructions(ctx context.Context, machine, id string) (string, error) {
+	text, _, err := s.supervisionInstructionsWithRole(ctx, machine, id)
+	return text, err
+}
+
+func (s *Service) supervisionInstructionsWithRole(ctx context.Context, machine, id string) (string, assistantwire.SupervisionRole, error) {
 	cfg := s.settings(ctx)
 	if id == "" {
-		return "", nil
+		return "", assistantwire.SupervisionRoleNone, nil
 	}
 	main := id == cfg.Main
 	if main {
 		if machine != cfg.mainRouteMachine() {
-			return "", nil
+			return "", assistantwire.SupervisionRoleNone, nil
 		}
 	} else if machine != cfg.MachineID {
-		return "", nil
+		return "", assistantwire.SupervisionRoleNone, nil
 	}
 	c, known := s.session(ctx, machine, id)
 	if known && runtimeSessionLacksSupervisionPolicy(c) {
-		return "", nil
+		return "", assistantwire.SupervisionRoleNone, nil
 	}
 	background := (id == cfg.BackgroundSupervisor && cfg.BackgroundSupervisorMachineID == machine) || s.isBackgroundCallerOn(ctx, machine, id)
 	leader := s.isLeader(ctx, id)
@@ -63,10 +69,10 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 		// Side chats genuinely supervise their own open tasks (#4669). Sharing the
 		// directory, a scheduled purpose, or the ability to plan is not a role.
 		if known && !c.Assistant {
-			return "", nil
+			return "", assistantwire.SupervisionRoleNone, nil
 		}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
-			return "", err // unknown ownership must not silently demote a side supervisor
+			return "", assistantwire.SupervisionRoleNone, err // unknown ownership must not silently demote a side supervisor
 		}
 		owns := false
 		s.todos.mu.RLock()
@@ -78,15 +84,15 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 		}
 		s.todos.mu.RUnlock()
 		if !owns {
-			return "", nil
+			return "", assistantwire.SupervisionRoleNone, nil
 		}
 	}
 	// Only a candidate supervisor needs this fail-closed check. An unreadable guest
 	// registry must not stop ordinary chats that would receive no role policy anyway.
 	if _, guest, err := s.guestOf(ctx, machine, id); err != nil {
-		return "", err
+		return "", assistantwire.SupervisionRoleNone, err
 	} else if guest {
-		return "", nil
+		return "", assistantwire.SupervisionRoleNone, nil
 	}
 	role := supervisionrole.RoleSide()
 	switch {
@@ -103,7 +109,8 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 			// Role persistence must not add a new owner-send failure mode. Without a durable baseline, retain the legacy
 			// complete policy for this send and retry the compact selection on a later idle send.
 			policy := prompts.RenderSupervisionInstructions()
-			return s.leaderPolicy(ctx, id, policy, false, role, cfg)
+			text, lerr := s.leaderPolicy(ctx, id, policy, false, role, cfg)
+			return text, assistantwire.SupervisionRole(supervisionRoleWord(role)), lerr
 		}
 	}
 	policyRole := role
@@ -114,19 +121,21 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 			// A pre-role-filtering process has no baseline. Keep its complete legacy policy until an idle send instead of
 			// presenting a new fingerprint that the node must refuse as busy.
 			policy := prompts.RenderSupervisionInstructions()
-			return s.leaderPolicy(ctx, id, policy, false, role, cfg)
+			text, lerr := s.leaderPolicy(ctx, id, policy, false, role, cfg)
+			return text, assistantwire.SupervisionRole(supervisionRoleWord(role)), lerr
 		}
 	}
 	policy := cfg.supervisionPolicyFor(policyRole)
 	// A leader's own direction notes and leader/side role changes follow its role policy (direction_notes.go): both wait
 	// for an idle send and roll back together if that send is refused. Former leaders keep remaining tasks as side supervisors.
-	return s.leaderPolicy(ctx, id, policy, idle, role, cfg)
+	text, err := s.leaderPolicy(ctx, id, policy, idle, role, cfg)
+	return text, assistantwire.SupervisionRole(supervisionRoleWord(policyRole)), err
 }
 
 func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id string, p map[string]any) error {
 	// Always overwrite caller input, including empty roles, so demotion clears the node's
 	// process fingerprint instead of retaining an earlier conversation's policy.
-	text, err := s.supervisionInstructions(ctx, machine, id)
+	text, wireRole, err := s.supervisionInstructionsWithRole(ctx, machine, id)
 	if err != nil {
 		return err
 	}
@@ -137,8 +146,14 @@ func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id st
 				return fmt.Errorf("invalid supervision startup role %T", startup)
 			}
 			text = s.settings(ctx).supervisionPolicyFor(role)
+			wireRole = assistantwire.SupervisionRole(supervisionRoleWord(role))
 		}
 	}
 	p["supervision_instructions"] = text
+	if wireRole != assistantwire.SupervisionRoleNone {
+		p["supervision_role"] = string(wireRole)
+	} else {
+		delete(p, "supervision_role")
+	}
 	return nil
 }

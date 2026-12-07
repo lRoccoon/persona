@@ -17,5 +17,7 @@
   "gateway_deny_credential": "Blocked to protect your account credentials and secrets.",
   "gateway_deny_rule": "This action is not allowed by your current permission rules.",
   "gateway_deny_compound_write": "This write action was combined with other commands and blocked. Run it on its own so you can review and approve it.",
-  "gateway_approval_needed": "This action needs your approval before running."
+  "gateway_approval_needed": "This action needs your approval before running.",
+  "runtime_denied": "This Lark operation was denied.",
+  "shell_env_unavailable": "The session stopped because it could not set up Lark approval checks."
 }

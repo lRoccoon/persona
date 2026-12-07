@@ -66,7 +66,7 @@ func (h *Manager) Run(ctx context.Context) error {
 	h.startSpacesMigration(ctx) // existing users only; an installed/disabled choice wins
 	h.startSubscriptions(ctx)   // after the connectors it pulls from
 	go h.extensionUpgradeLoop(ctx)
-	go h.extensionMetricsLoop(ctx)
+	go h.extensionMetricsLoop(ctx, metricsFlushCheckEvery)
 	// The schedule loop is tracked with its dispatches so shutdown joins their fenced finishes
 	// before Run returns and the outer manager releases its store/lease (#13402 review).
 	if h.schedules != nil {
@@ -80,7 +80,8 @@ func (h *Manager) Run(ctx context.Context) error {
 	}
 	go h.pageLoop(ctx)
 	go h.sentLedgerLoop(ctx)
-	go h.larkSyncLoop(ctx) // the Lark user sync's daily runs (larksync_host.go)
+	go h.larkSyncLoop(ctx)     // the Lark user sync's daily runs (larksync_host.go)
+	go h.larkMeetingStart(ctx) // the Lark meeting service (larkmeeting_host.go)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
 	close(h.started)

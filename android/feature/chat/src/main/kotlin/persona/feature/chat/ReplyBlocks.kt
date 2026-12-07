@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -148,7 +147,7 @@ internal fun copyingCode(
  *  its top end (omitted in Brief). A long one (more than about four lines of [lineStyle]) is folded with its end faded:
  *  a tap opens it, its chevron folds it again. */
 @Composable
-internal fun ReplyQuote(lineStyle: TextStyle, content: @Composable () -> Unit) {
+internal fun ReplyQuote(lineStyle: TextStyle, disclosureKey: String? = null, content: @Composable () -> Unit) {
     val palette = PersonaTheme.palette
     val streaming = LocalReplyStreaming.current
     // about four lines: the style's line height, else its font size and the line spacing a paragraph has (1.25)
@@ -158,7 +157,8 @@ internal fun ReplyQuote(lineStyle: TextStyle, content: @Composable () -> Unit) {
     val fold = with(LocalDensity.current) { (line * 4).toDp() + Tokens.Space.m }
     val foldPx = with(LocalDensity.current) { fold.roundToPx() }
     var full by remember { mutableIntStateOf(0) }
-    var open by remember { mutableStateOf(false) }
+    val disclosure = rememberReplyDisclosure(disclosureKey)
+    val open = disclosure.open
     val folds = !streaming && full > foldPx + with(LocalDensity.current) { Tokens.Space.xl.roundToPx() }
     val folded = folds && !open
     val expand = stringResource(R.string.chat_content_quote_more)
@@ -179,7 +179,7 @@ internal fun ReplyQuote(lineStyle: TextStyle, content: @Composable () -> Unit) {
                 top = Tokens.Space.s,
                 bottom = Tokens.Space.s,
             )
-            .then(if (folded) Modifier.heightIn(max = fold).clipToBounds().fade(palette.ink).clickable(onClickLabel = expand) { open = true }
+            .then(if (folded) Modifier.heightIn(max = fold).clipToBounds().fade(palette.ink).clickable(onClickLabel = expand) { disclosure.setOpen(true) }
                 .semantics { contentDescription = expand } else Modifier)) {
             Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { full = it.height }) { content() }
         }
@@ -189,7 +189,7 @@ internal fun ReplyQuote(lineStyle: TextStyle, content: @Composable () -> Unit) {
         }
         if (folds) InterfaceContent {
             JIconButton(if (open) PhIcons.CaretUp else PhIcons.CaretDown, if (open) collapse else expand,
-                { open = !open }, Modifier.align(Alignment.BottomEnd))
+                { disclosure.setOpen(!open) }, Modifier.align(Alignment.BottomEnd))
         }
     }
 }

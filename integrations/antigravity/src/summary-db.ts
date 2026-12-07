@@ -24,7 +24,13 @@ const NON_INTERACTIVE = 2;
 export interface TranscriptHeadStep {
   type?: unknown;
   source?: unknown;
+  content?: unknown;
 }
+
+// ORCA_WORKER_PREAMBLE opens the first prompt of every worker an Orca coordinator dispatches (Orca's orchestration).
+// Such a conversation reports to its coordinator, so the row lists it as a subagent (docs/integrations/orca.md
+// "Mapping", #25242).
+export const ORCA_WORKER_PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
 
 export interface RawSummaryRow {
   conversation_id: string;
@@ -84,6 +90,18 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
       type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" ||
       (type === "USER_INPUT" && Boolean(source) && source !== "USER_EXPLICIT" && source !== "SYSTEM")
     );
+  }
+  return false;
+}
+
+// isOrcaWorkerHead: the conversation's first prompt is Orca's dispatch preamble.
+export function isOrcaWorkerHead(steps: readonly unknown[] | null | undefined): boolean {
+  if (!Array.isArray(steps)) return false;
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    const typed = step as TranscriptHeadStep;
+    if (String(typed.type || "").trim().toUpperCase() !== "USER_INPUT") continue;
+    return typeof typed.content === "string" && typed.content.trimStart().startsWith(ORCA_WORKER_PREAMBLE);
   }
   return false;
 }

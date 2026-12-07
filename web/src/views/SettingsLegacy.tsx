@@ -65,7 +65,7 @@ import { DevModeRows } from "./settings/DevModeSettings";
 import { ConnectDevice } from "./settings/ConnectDevice";
 import { isBrowserExtensionToken } from "./settings/browser-extension-credentials";
 import { settingsTarget } from "../lib/channels";
-import { otherManager, pinManagerAt, sameManager, useChosenManager, useShownManager } from "../lib/manager-choice";
+import { otherManager, pinManagerAt, useChosenManager, useShownManager } from "../lib/manager-choice";
 import { HubSettings } from "./settings/HubSettings";
 import { RecoverySettings } from "./settings/RecoverySettings";
 import { ManagersSettings } from "./settings/ManagersSettings";
@@ -85,10 +85,9 @@ import { AgentOpenRow } from "./settings/AgentOpenSetting";
 import { ADVANCED_HUB_TABS, AGENT_KINDS, categoryState, FROM_LIST, integrationChildState, integrationParent, isAdvancedHubTab, isAssistantGroupTab, isAssistantModuleTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, stepsToList, tabInfo, TAB_INFO, type AgentTab, type SettingsSection, type Tab } from "./settings/nav";
 import { integrationHref, integrationManager, integrationScope, isIntegrationDetailRoute, type IntegrationsRoute, type IntegrationView } from "../lib/settings-href";
 import { decodeIntegrationsRoute, readIntegrationsAddress, readIntegrationsLink } from "./settings/integrations/compat/legacy-routes";
-import { useOtherManagerTasksKernel } from "./settings/use-manager-tasks-kernel";
 import { clearLastSettingsPage, lastSettingsHref, readLastSettingsPage, writeLastSettingsPage } from "./settings/last-page";
 import { moduleFeaturesSource } from "../core/module-features";
-import { moduleOn, useModuleStates } from "../core/module-host";
+import { useModuleStates } from "../core/module-host";
 import { ModuleSettingsPage } from "../core/ModuleSettingsPage";
 import { searchSettings, type SearchGroup } from "./settings/search";
 import { SettingsOverview, type OverviewApi } from "./settings/SettingsOverview";
@@ -257,23 +256,6 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     || (tab === "persona" && (rawHashAnchor === "default-permissions" || rawHashAnchor === "inbox-twin"))
     || isAssistantModuleTab(tab)
       ? new URLSearchParams(canonical.search).get("manager") ?? undefined : undefined;
-  const taskWorkspaceOn = moduleOn("task-workspace");
-  const repoDeepLink = taskWorkspaceOn && !restoreHref && !redirect && !unavailable && at.tab === "persona" && at.section === "repositories";
-  const otherRepoManager = repoDeepLink && linkedManager && !sameManager(linkedManager, targetManager) ? linkedManager : undefined;
-  const currentTasksKernel = useStore((s) =>
-    s.assistant && sameManager(s.assistant.manager, targetManager) ? s.assistant.tasks_kernel === true : "loading",
-  );
-  const otherTasksKernel = useOtherManagerTasksKernel(otherRepoManager);
-  const repoTasksKernel = otherRepoManager ? otherTasksKernel : currentTasksKernel;
-  const repoRedirect = repoDeepLink && repoTasksKernel === true
-    ? `${settingsHref("task-workspace", null, phone, linkedManager)}#repositories`
-    : null;
-  const repoPending = repoDeepLink && repoTasksKernel === "loading";
-  useLayoutEffect(() => {
-    if (!repoRedirect) return;
-    history.replaceState(history.state, "", BASE + repoRedirect);
-    setAddress(readSettingsLocation());
-  }, [repoRedirect]);
   const manager = namedManager ?? linkedManager ?? otherManager(picked ?? undefined);
   const parent = integration ? integrationParent(address.state) : null;
   // one scroller shows the list and every page: each keeps its own spot, and Back to the list lands where it was (#5133).
@@ -292,7 +274,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     .filter((g) => g.tabs.length > 0);
   const overviewTabs = overviewGroups.flatMap((g) => g.tabs);
   const itemPageOpen = (Boolean(sub) && tab !== "models") || Boolean(integration && integration.view.kind !== "list" && integration.view.kind !== "data-flow");
-  const overview = !phone && !listed && !restoreHref && !repoPending && !repoRedirect && !unavailable && !itemPageOpen && overviewTabs.includes(tab);
+  const overview = !phone && !listed && !restoreHref && !unavailable && !itemPageOpen && overviewTabs.includes(tab);
   // the page of Models on show, kept while the address names another section of the long page
   const lastModelsPage = useRef<ModelsPage | null>(null);
   // Settings as one long page is one page whichever section is being read: Back to it lands where it was
@@ -329,7 +311,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     history.replaceState(categoryState(history.state), "", BASE + settingsHref(tab, null, phone));
     setAddress(readSettingsLocation());
   }, [tab, assistantTab, phone, picked]);
-  const settled = !restoreHref && !redirect && !repoRedirect && !repoPending && offered;
+  const settled = !restoreHref && !redirect && offered;
   useEffect(() => {
     if (!settled) return;
     const current = readSettingsLocation();
@@ -643,7 +625,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     </>
     );
   };
-  const tabBody = restoreHref || repoPending || repoRedirect ? <Loading /> : bodyFor(tab, true);
+  const tabBody = restoreHref ? <Loading /> : bodyFor(tab, true);
   const overviewApi = useRef<OverviewApi>(null);
   // the section being read names the address (no new history entry, no new draw of the page): a reload, a copied link and
   // the remembered page land there

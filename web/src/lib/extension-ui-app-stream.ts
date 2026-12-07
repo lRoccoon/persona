@@ -1,7 +1,7 @@
 // One owner-bound page on the existing authenticated app socket. No automatic write retries.
 import { credentialOwner } from "./api";
 import { safeWebURL } from "./format";
-import { composeText, extensionTrackRoute } from "./extension-ui";
+import { composeText, extensionTrackRoute, isPhoneSettingsURL } from "./extension-ui";
 import { appSocketReady, getState, onAppSocket, onPrivateUIStream, send } from "./store";
 import { decodeStreamEnvelope, ExtensionUIStreamSession, NATIVE_STREAM_COMPONENTS, STREAM_LIMITS, same, type StreamPageOptions } from "./extension-ui-stream";
 import type { Action, UIStreamActionResult, UIStreamEvent, UIStreamReceipt, UIStreamRequest } from "./extension-wire";
@@ -105,7 +105,7 @@ export class AppUIStreamPage {
         if (r.result?.open_url) {
           // The hub authorizes quick prompts and space-conversation navigation against the owner.
           // Apply the same narrow navigation parser as HTTP outcomes; other URLs stay credential-free https.
-          if (!composeText(r.result.open_url) && !extensionTrackRoute(r.result.open_url) && !safeWebURL(r.result.open_url, true)) {
+          if (!isPhoneSettingsURL(r.result.open_url) && !composeText(r.result.open_url) && !extensionTrackRoute(r.result.open_url) && !safeWebURL(r.result.open_url, true)) {
             throw new Error("Unsafe receipt URL");
           }
         }

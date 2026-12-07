@@ -658,6 +658,8 @@ test('NativeNetResilience reacts to Wi-Fi <-> 5G transitions, NetworkBoostKit ha
 
   assert.equal(classifyNetBearers([1]), 'wifi');
   assert.equal(classifyNetBearers([0]), 'cellular');
+  assert.equal(classifyNetBearers([3]), 'ethernet');
+  assert.equal(classifyNetBearers([2]), 'other');
   assert.equal(classifyNetBearers([]), 'none');
   assert.equal(resolveRcpSessionPathPreference('frequentHandover', 'wifi', true), 'mptcp');
   assert.equal(resolveRcpSessionPathPreference('weakSignal', 'wifi', true), 'cellular-if-could');
@@ -671,10 +673,12 @@ test('NativeNetResilience reacts to Wi-Fi <-> 5G transitions, NetworkBoostKit ha
   assert.equal(sdkState.netRegistered, 1);
   assert.equal(resilience.boostAvailable, true);
 
-  // Initial Wi-Fi capability + available
-  sdkState.netListeners.get('netCapabilitiesChange')({ netCap: { bearerTypes: [1] } });
+  // The initial capabilities event must publish the bearer even when availability arrived first.
   sdkState.netListeners.get('netAvailable')({ netId: 10 });
+  assert.equal(events.at(-1).bearer, 'none');
+  sdkState.netListeners.get('netCapabilitiesChange')({ netCap: { bearerTypes: [1] } });
   assert.equal(resilience.bearer, 'wifi');
+  assert.equal(events.at(-1).bearer, 'wifi');
   assert.equal(events.at(-1).shouldProbeDirect, true);
 
   // Wi-Fi -> 5G transition triggers immediate reconnect + direct-route probe

@@ -11,14 +11,17 @@ vi.hoisted(() => {
 });
 
 import { initI18n, t } from "../i18n";
+import { CODE_PROJECTS_LABS_KEY, CODE_PROJECTS_VIEW_KEY } from "../lib/code-projects-preferences";
 import { tagGroupFoldKey } from "../lib/conversation-tag-groups";
 import { resetDirectionNames } from "../lib/direction-names";
 import { resetDirectionTree } from "../lib/direction-tree";
 import { getFeedState, type TaskPlan } from "../lib/feed";
 import { setRecentCount } from "../lib/sidebar-recent";
-import { refresh, reset } from "../lib/store";
+import { getState, refresh, reset, upsertSession } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
+import { HOLD_MS } from "./assistant/hold-arrange";
+import { preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -117,11 +120,192 @@ afterEach(async () => {
   await initI18n("zh-Hans");
 });
 
-async function renderSidebar(route: Parameters<typeof Sidebar>[0]["route"] = { name: "home" }) {
-  await act(() => refresh());
+async function showSidebar(route: Parameters<typeof Sidebar>[0]["route"] = { name: "home" }) {
   act(() => root.render(<Sidebar route={route} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
 }
+
+async function renderSidebar(route?: Parameters<typeof Sidebar>[0]["route"]) {
+  await act(() => refresh());
+  await showSidebar(route);
+}
+
+describe("Sidebar Recent keeps the open conversation in view", () => {
+  const row = (id: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`);
+  const recentIds = () => [...(host.querySelector('a[href="/history"]')?.parentElement
+    ?.querySelectorAll<HTMLAnchorElement>('a[href^="/persona/"]') ?? [])].map((a) => a.pathname.split("/").at(-1));
+  const toggle = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+    .find((button) => button.textContent === label);
+  const top = ["recent-a", "recent-b", "recent-c", "recent-d", "recent-e"];
+  const overflow = () => {
+    assistantBody.conversation_tag_filters = ["trip"];
+    assistantBody.conversations = [
+      conv("main", "Persona"),
+      conv("lead-1", "Pinned direction"),
+      conv("tagged", "Tagged chat", { tags: ["trip"] }),
+      ...top.map((id) => conv(id, id)),
+      conv("older", "Older chat", { updated_at: "2026-11-01T10:00:00Z" }),
+    ];
+  };
+
+  it("opens both folds for each selected older chat and restores the five rows on departure", async () => {
+    overflow();
+    assistantBody.conversations.push(conv("older-2", "Another older chat", { updated_at: "2026-10-01T10:00:00Z" }));
+    plansBody = { review: { id: "review", conversation: "older", state: "open", created_at: AT, tasks: [] } };
+    localStorage.setItem("fold:persona", "1");
+    localStorage.setItem("fold:recent-chats", "1");
+    await renderSidebar();
+    expect(toggle(t("sidebar.persona_chats"))?.getAttribute("aria-expanded")).toBe("false");
+
+    await showSidebar({ name: "persona", sid: "older" });
+    expect(toggle(t("sidebar.persona_chats"))?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle(t("sidebar.recent_chats"))?.getAttribute("aria-expanded")).toBe("true");
+    expect(row("older")?.getAttribute("aria-current")).toBe("page");
+    expect(row("older")?.closest("[inert]")).toBeNull();
+    expect(recentIds()).toEqual(["older", ...top]);
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toBe(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(localStorage.getItem("fold:persona")).toBe("1");
+    expect(localStorage.getItem("fold:recent-chats")).toBe("1");
+
+    act(() => toggle(t("sidebar.recent_chats"))!.click());
+    expect(toggle(t("sidebar.recent_chats"))?.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle(t("sidebar.persona_chats"))!.click());
+    expect(toggle(t("sidebar.persona_chats"))?.getAttribute("aria-expanded")).toBe("false");
+    await showSidebar({ name: "persona", sid: "older-2" });
+    expect(toggle(t("sidebar.persona_chats"))?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle(t("sidebar.recent_chats"))?.getAttribute("aria-expanded")).toBe("true");
+    expect(row("older-2")?.getAttribute("aria-current")).toBe("page");
+    expect(recentIds()).toEqual(["older-2", ...top]);
+
+    await showSidebar({ name: "persona", sid: top[0] });
+    expect(recentIds()).toEqual(top);
+    expect(row("older")).toBeNull();
+    expect(row(top[0])?.getAttribute("aria-current")).toBe("page");
+    expect(host.querySelector("[data-direction-counts]")).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("leaves the main chat, compose, pinned directions, pinned tags, and the top five in their existing places", async () => {
+    overflow();
+    await renderSidebar();
+    for (const sid of ["main", "lead-1", "tagged", top[4]!]) {
+      await showSidebar({ name: "persona", sid });
+      expect(recentIds()).toEqual(top);
+      if (sid !== "main") expect(host.querySelectorAll(`a[href="/persona/${sid}"][aria-current="page"]`)).toHaveLength(1);
+    }
+    await showSidebar({ name: "persona-new" });
+    expect(recentIds()).toEqual(top);
+  });
+
+  it.each([
+    { id: "task", extra: { origin: "task" }, fromStore: false, withDirection: true },
+    { id: "background", extra: { origin: "task" }, fromStore: false, withDirection: false },
+    { id: "archived", extra: { archived: true }, fromStore: true, withDirection: true },
+    { id: "archived", extra: { archived: true }, fromStore: false, withDirection: false },
+  ])("shows the open $id chat with an empty Recent list (live only: $fromStore, grouped: $withDirection)", async ({ id, extra, fromStore, withDirection }) => {
+    const selected = conv(id, "Opened from history", extra);
+    if (!withDirection) assistantBody.leaders = [];
+    if (id === "background") assistantBody.background_supervisor = id;
+    assistantBody.conversations = [conv("main", "Persona"), ...(withDirection ? [conv("lead-1", "Pinned direction")] : [])];
+    if (!fromStore) assistantBody.conversations.push(selected);
+    await renderSidebar({ name: "persona", sid: id });
+    if (fromStore) {
+      expect(row(id)).toBeNull();
+      await act(async () => { upsertSession(selected); });
+    }
+    expect(recentIds()).toEqual([id]);
+    expect(row(id)?.getAttribute("aria-current")).toBe("page");
+    expect(row(id)?.hasAttribute("data-arrange-row")).toBe(false);
+    await showSidebar({ name: "persona" });
+    expect(row(id)).toBeNull();
+  });
+
+  it("reveals a folded Code projects row in Other and shows a filtered task in Recent", async () => {
+    overflow();
+    assistantBody.conversations.push(conv("task", "Scheduled task chat", { origin: "task" }));
+    localStorage.setItem(CODE_PROJECTS_LABS_KEY, "1");
+    localStorage.setItem(CODE_PROJECTS_VIEW_KEY, "1");
+    localStorage.setItem("fold:agents", "1");
+    localStorage.setItem("fold:code-projects-other", "1");
+    await renderSidebar({ name: "persona", sid: "older" });
+    expect(row("older")?.getAttribute("aria-current")).toBe("page");
+    expect(row("older")?.closest("[data-code-project-other]")).toBeTruthy();
+    expect(row("older")?.closest("[inert]")).toBeNull();
+    expect(toggle(t("sidebar.recent_chats"))).toBeUndefined();
+    expect(localStorage.getItem("fold:agents")).toBe("1");
+
+    await showSidebar({ name: "persona", sid: "task" });
+    expect(recentIds()).toEqual(["task"]);
+    expect(row("task")?.getAttribute("aria-current")).toBe("page");
+    expect(row("task")?.closest("[data-code-project-other]")).toBeNull();
+  });
+
+  it("keeps the open older chat's standard menu actions available", async () => {
+    overflow();
+    await renderSidebar({ name: "persona", sid: "older" });
+    const older = row("older")!;
+    expect(older.getAttribute("aria-current")).toBe("page");
+    act(() => { older.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
+    await flush();
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.textContent).toContain(t("conversation-menu.rename"));
+    expect(menu?.textContent).toContain(t("conversation-menu.archive"));
+    expect(menu?.textContent).toContain(t("conversation-menu.make_leader"));
+    expect(menu?.textContent).not.toContain(t("conversation-order.menu_move_up"));
+  });
+
+  it("keeps reorder gestures and order writes on the ordinary rows", async () => {
+    overflow();
+    assistantBody.conversation_tag_filters = null;
+    assistantBody.conversation_order = [...top];
+    await renderSidebar({ name: "persona", sid: "older" });
+    const older = row("older")!;
+    expect(older.getAttribute("aria-current")).toBe("page");
+    expect(older.hasAttribute("data-arrange-row")).toBe(false);
+    expect(row("recent-a")?.dataset.arrangeRow).toBe("recent-a");
+    preloadHoldArrange();
+    await flush();
+    const hit = vi.fn((): Element => older);
+    const point = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: hit });
+    const pointer = (target: EventTarget, type: string) => target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1,
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        pointer(older, "pointerdown");
+        vi.advanceTimersByTime(HOLD_MS);
+      });
+      expect(older.hasAttribute("data-arrange-lifted")).toBe(false);
+      act(() => pointer(window, "pointerup"));
+      act(() => {
+        pointer(row("recent-a")!, "pointerdown");
+        vi.advanceTimersByTime(HOLD_MS);
+        pointer(window, "pointermove");
+      });
+      expect(row("recent-a")?.hasAttribute("data-arrange-lifted")).toBe(true);
+      expect(older.hasAttribute("data-arrange-over")).toBe(false);
+      await act(async () => { pointer(window, "pointerup"); await vi.runOnlyPendingTimersAsync(); });
+      expect(writes).toEqual([]);
+      expect(getState().assistant?.conversation_order).toEqual(top);
+
+      hit.mockReturnValue(row("recent-c")!);
+      await act(async () => {
+        pointer(row("recent-a")!, "pointerdown");
+        vi.advanceTimersByTime(HOLD_MS);
+        pointer(window, "pointermove");
+        pointer(window, "pointerup");
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(writes).toEqual([{ conversation_order: ["recent-b", "recent-c", "recent-a", "recent-d", "recent-e", "tagged", "older"] }]);
+    } finally {
+      vi.useRealTimers();
+      if (point) Object.defineProperty(document, "elementFromPoint", point);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+});
 
 describe("Sidebar collapsible pinned tag groups", () => {
   it("keeps the history footer in Recent when tags group every recent chat", async () => {

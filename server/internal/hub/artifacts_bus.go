@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func init() {
@@ -24,6 +25,7 @@ func init() {
 	handleTypedBus(assistantwire.MethodArtifactsDraftSubmit, "artifacts draft submit: ", (*Hub).busArtifactsDraftSubmit)
 	handleTypedBus(assistantwire.MethodArtifactsDraftBindCard, "artifacts draft bind card: ", (*Hub).busArtifactsDraftBindCard)
 	handleTypedBus(assistantwire.MethodArtifactsDraftWithdraw, "artifacts draft withdraw: ", (*Hub).busArtifactsDraftWithdraw)
+	handleTypedBus(assistantwire.MethodArtifactsUnpublish, "artifacts unpublish: ", (*Hub).busArtifactsUnpublish)
 	handleTypedBus(assistantwire.MethodArtifactsConversationList, "artifacts conversation list: ", (*Hub).busArtifactsConversationList)
 }
 
@@ -162,6 +164,13 @@ func (h *Hub) busArtifactsBlobPut(ctx context.Context, c *busConn, p assistantwi
 	return assistantwire.ArtifactBlobPutResult{SHA256: p.SHA256, SizeBytes: int64(len(full)), Complete: true}, nil
 }
 
+func errArtifactManagerOwnerUnbound() error {
+	return &rpc.Error{
+		Code:    "manager_owner_unbound",
+		Message: "This assistant isn't bound to a sharing owner yet. Ask an administrator to bind it under Hub Admin › Sharing › Sharing owners › Assistants on the primary hub, then try again.",
+	}
+}
+
 func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assistantwire.ArtifactDraftSubmitParams) (assistantwire.ArtifactDraftSubmitResult, error) {
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactDraftSubmitResult{}, err
@@ -177,7 +186,7 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
 		if errors.Is(err, db.ErrOwnerAdmission) {
-			return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "bind this manager to a trusted owner in Hub Admin first"}
+			return assistantwire.ArtifactDraftSubmitResult{}, errArtifactManagerOwnerUnbound()
 		}
 		return assistantwire.ArtifactDraftSubmitResult{}, err
 	}
@@ -221,6 +230,14 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 		}
 	}
 
+	sourceKind := p.SourceKind
+	if sourceKind == "" {
+		sourceKind = assistantwire.ArtifactSourceAssistantTool
+	}
+	if sourceKind != assistantwire.ArtifactSourceAssistantTool && sourceKind != assistantwire.ArtifactSourceAgentSession {
+		return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "invalid_request", Message: "invalid source_kind"}
+	}
+
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
 		title = "Untitled page"
@@ -232,6 +249,13 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 	if len(summary) > 1000 {
 		summary = summary[:1000]
 	}
+	machineID := strings.TrimSpace(string(p.MachineID))
+	convID := strings.TrimSpace(string(p.ConversationID))
+	sourceMachineName := rowText(strings.TrimSpace(p.SourceMachineName), 128)
+	sourceSessionTitle := rowText(strings.TrimSpace(p.SourceSessionTitle), 200)
+	sourceMachineName, sourceSessionTitle = h.resolveArtifactOriginDisplay(machineID, convID, sourceMachineName, sourceSessionTitle)
+	sourceTodoID := rowText(strings.TrimSpace(string(p.SourceTodoID)), 128)
+	sourceTodoTitle := rowText(strings.TrimSpace(p.SourceTodoTitle), 200)
 
 	netLevel := strings.ToLower(strings.TrimSpace(p.NetworkLevel))
 	if netLevel == "" {
@@ -265,8 +289,6 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 
 	// Check whether updating an existing artifact is eligible for direct auto-update.
 	var fallbackReason string
-	machineID := string(p.MachineID)
-	convID := string(p.ConversationID)
 	targetID := string(p.TargetArtifactID)
 	if targetID != "" {
 		target, err := s.GetArtifactForOwner(ctx, issuer, ownerSubject, targetID)
@@ -294,7 +316,8 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 			fallbackReason = "artifact_inactive"
 		case !target.AutoUpdateEnabled:
 			fallbackReason = "auto_update_disabled"
-		case target.AutoUpdateManager != c.managerID() ||
+		case !db.ArtifactAutoUpdateSourceKindMatches(target.AutoUpdateSourceKind, string(sourceKind)) ||
+			target.AutoUpdateManager != c.managerID() ||
 			target.AutoUpdateMachine != machineID ||
 			target.AutoUpdateConversation != convID ||
 			convID == "":
@@ -310,9 +333,14 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 				ArtifactID:     target.ArtifactID,
 				Issuer:         issuer,
 				OwnerSubject:   ownerSubject,
+				SourceKind:     string(sourceKind),
 				Manager:        c.managerID(),
 				Machine:        machineID,
+				MachineName:    sourceMachineName,
 				Conversation:   convID,
+				SessionTitle:   sourceSessionTitle,
+				TodoID:         sourceTodoID,
+				TodoTitle:      sourceTodoTitle,
 				Title:          title,
 				Summary:        summary,
 				NetworkLevel:   netLevel,
@@ -363,10 +391,14 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 	draft, err := s.CreateArtifactDraft(ctx, db.ArtifactDraftInput{
 		Issuer:              issuer,
 		OwnerSubject:        ownerSubject,
-		SourceKind:          "assistant_tool",
+		SourceKind:          string(sourceKind),
 		SourceManager:       c.managerID(),
 		SourceMachine:       machineID,
+		SourceMachineName:   sourceMachineName,
 		SourceConversation:  convID,
+		SourceSessionTitle:  sourceSessionTitle,
+		SourceTodoID:        sourceTodoID,
+		SourceTodoTitle:     sourceTodoTitle,
 		AllowAutoUpdateOpt:  allowAutoOptIn,
 		TargetArtifactID:    targetID,
 		Title:               title,
@@ -472,9 +504,15 @@ func (h *Hub) busArtifactsDraftWithdraw(ctx context.Context, c *busConn, p assis
 	issuer := h.hubID()
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
-		return assistantwire.ArtifactDraftWithdrawResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "manager owner unbound"}
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactDraftWithdrawResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactDraftWithdrawResult{}, err
 	}
-	draft, err := s.WithdrawArtifactDraftByManager(ctx, issuer, ownerSubject, c.managerID(), string(p.DraftID), time.Now().UTC())
+	if p.SourceKind == assistantwire.ArtifactSourceAgentSession && (p.MachineID == "" || p.ConversationID == "") {
+		return assistantwire.ArtifactDraftWithdrawResult{}, &rpc.Error{Code: "invalid_request", Message: "machine_id and conversation_id are required for agent_session draft withdrawal"}
+	}
+	draft, err := s.WithdrawArtifactDraftByManager(ctx, issuer, ownerSubject, c.managerID(), string(p.DraftID), string(p.SourceKind), string(p.MachineID), string(p.ConversationID), time.Now().UTC())
 	if errors.Is(err, db.ErrArtifactNotFound) {
 		return assistantwire.ArtifactDraftWithdrawResult{}, &rpc.Error{Code: "not_found", Message: "draft not found"}
 	}
@@ -485,6 +523,48 @@ func (h *Hub) busArtifactsDraftWithdraw(ctx context.Context, c *busConn, p assis
 		DraftID:   assistantwire.ArtifactDraftID(draft.DraftID),
 		Status:    assistantwire.ArtifactDraftStatus(draft.Status),
 		Withdrawn: draft.Status == "withdrawn",
+	}, nil
+}
+
+func (h *Hub) busArtifactsUnpublish(ctx context.Context, c *busConn, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error) {
+	if err := h.requireArtifactManagerBus(c); err != nil {
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	if !p.Interactive {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "forbidden", Message: "only interactive owner conversations can unpublish a live page"}
+	}
+	if p.ArtifactID == "" || p.ConversationID == "" {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "invalid_request", Message: "artifact_id and conversation_id are required"}
+	}
+	s, ok := h.artifactStore()
+	if !ok {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "unavailable", Message: "artifact store unavailable"}
+	}
+	issuer := h.hubID()
+	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
+	if err != nil {
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactUnpublishResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	art, revokedNow, err := s.RevokeArtifactByAssistant(
+		ctx, issuer, ownerSubject, c.managerID(), string(p.MachineID), string(p.ConversationID),
+		string(p.ArtifactID), p.Reason, time.Now().UTC(),
+	)
+	if errors.Is(err, db.ErrArtifactNotFound) {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "not_found", Message: "published page not found"}
+	}
+	if errors.Is(err, db.ErrArtifactOriginMismatch) {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "origin_mismatch", Message: "only the conversation that published this page can take it down"}
+	}
+	if err != nil {
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	return assistantwire.ArtifactUnpublishResult{
+		ArtifactID:  assistantwire.ArtifactID(art.ArtifactID),
+		Status:      assistantwire.ArtifactStatus(art.Status),
+		Unpublished: revokedNow,
 	}, nil
 }
 
@@ -499,10 +579,17 @@ func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p as
 	issuer := h.hubID()
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
-		return assistantwire.ArtifactConversationListResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "manager owner unbound"}
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactConversationListResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactConversationListResult{}, err
 	}
 	now := time.Now().UTC()
 	arts, err := s.ListArtifactsForOwner(ctx, issuer, ownerSubject)
+	if err != nil {
+		return assistantwire.ArtifactConversationListResult{}, err
+	}
+	origins, err := s.ListArtifactOriginConversationsForOwner(ctx, issuer, ownerSubject)
 	if err != nil {
 		return assistantwire.ArtifactConversationListResult{}, err
 	}
@@ -510,45 +597,86 @@ func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p as
 	if err != nil {
 		return assistantwire.ArtifactConversationListResult{}, err
 	}
+	listSourceKind := p.SourceKind
+	if listSourceKind == "" {
+		listSourceKind = assistantwire.ArtifactSourceAssistantTool
+	}
 	artOut := make([]assistantwire.ArtifactSummaryItem, 0, len(arts))
 	for _, a := range arts {
 		sameConv := p.ConversationID != "" &&
+			db.ArtifactAutoUpdateSourceKindMatches(a.AutoUpdateSourceKind, string(listSourceKind)) &&
 			a.AutoUpdateManager == c.managerID() &&
 			a.AutoUpdateMachine == string(p.MachineID) &&
 			a.AutoUpdateConversation == string(p.ConversationID)
+		if !sameConv && p.ConversationID != "" {
+			if orig, ok := origins[a.ArtifactID]; ok &&
+				orig.SourceKind == string(listSourceKind) &&
+				orig.SourceManager == c.managerID() &&
+				orig.SourceConversation == string(p.ConversationID) &&
+				((listSourceKind == assistantwire.ArtifactSourceAgentSession && orig.SourceMachine != "" && orig.SourceMachine == string(p.MachineID)) ||
+					(listSourceKind != assistantwire.ArtifactSourceAgentSession && (orig.SourceMachine == "" || p.MachineID == "" || orig.SourceMachine == string(p.MachineID)))) {
+				sameConv = true
+			}
+		}
+		if listSourceKind == assistantwire.ArtifactSourceAgentSession && !sameConv {
+			continue
+		}
 		var expTime time.Time
 		if a.ExpiresAt != nil {
 			expTime = *a.ExpiresAt
 		}
+		machineName, sessionTitle := h.resolveArtifactOriginDisplay(a.SourceMachine, a.SourceSession, a.SourceMachineName, a.SourceSessionTitle)
 		artOut = append(artOut, assistantwire.ArtifactSummaryItem{
-			ArtifactID:        assistantwire.ArtifactID(a.ArtifactID),
-			Title:             a.Title,
-			Status:            assistantwire.ArtifactStatus(a.Status),
-			CurrentVersion:    a.CurrentVersion,
-			NetworkLevel:      a.NetworkLevel,
-			AllowDownloads:    a.AllowDownloads,
-			FileCount:         a.FileCount,
-			TotalBytes:        a.TotalBytes,
-			AutoUpdateEnabled: a.AutoUpdateEnabled,
-			SameConversation:  sameConv,
-			ExpiresAt:         expTime,
-			UpdatedAt:         a.UpdatedAt,
+			ArtifactID:         assistantwire.ArtifactID(a.ArtifactID),
+			Title:              a.Title,
+			Status:             assistantwire.ArtifactStatus(a.Status),
+			CurrentVersion:     a.CurrentVersion,
+			NetworkLevel:       a.NetworkLevel,
+			AllowDownloads:     a.AllowDownloads,
+			FileCount:          a.FileCount,
+			TotalBytes:         a.TotalBytes,
+			AutoUpdateEnabled:  a.AutoUpdateEnabled,
+			SameConversation:   sameConv,
+			SourceKind:         artifactSourceKindOf(a.SourceKind, a.AutoUpdateConversation),
+			SourceMachineID:    wireids.MachineID(a.SourceMachine),
+			SourceMachineName:  machineName,
+			SourceSessionID:    wireids.SessionID(a.SourceSession),
+			SourceSessionTitle: sessionTitle,
+			SourceTodoID:       wireids.TodoID(a.SourceTodoID),
+			SourceTodoTitle:    a.SourceTodoTitle,
+			ExpiresAt:          expTime,
+			UpdatedAt:          a.UpdatedAt,
 		})
 	}
 	draftOut := make([]assistantwire.ArtifactDraftSummaryItem, 0, len(drafts))
 	for _, d := range drafts {
+		if listSourceKind == assistantwire.ArtifactSourceAgentSession {
+			if d.SourceKind != string(assistantwire.ArtifactSourceAgentSession) ||
+				d.SourceMachine != string(p.MachineID) ||
+				d.SourceConversation != string(p.ConversationID) {
+				continue
+			}
+		}
+		machineName, sessionTitle := h.resolveArtifactOriginDisplay(d.SourceMachine, d.SourceConversation, d.SourceMachineName, d.SourceSessionTitle)
 		draftOut = append(draftOut, assistantwire.ArtifactDraftSummaryItem{
-			DraftID:        assistantwire.ArtifactDraftID(d.DraftID),
-			Title:          d.Title,
-			Status:         assistantwire.ArtifactDraftStatus(d.Status),
-			Revision:       d.Revision,
-			TargetArtifact: assistantwire.ArtifactID(d.TargetArtifactID),
-			NetworkLevel:   d.NetworkLevel,
-			AllowDownloads: d.AllowDownloads,
-			FileCount:      d.FileCount,
-			TotalBytes:     d.TotalBytes,
-			ExpiresAt:      d.ExpiresAt,
-			UpdatedAt:      d.UpdatedAt,
+			DraftID:            assistantwire.ArtifactDraftID(d.DraftID),
+			Title:              d.Title,
+			Status:             assistantwire.ArtifactDraftStatus(d.Status),
+			Revision:           d.Revision,
+			TargetArtifact:     assistantwire.ArtifactID(d.TargetArtifactID),
+			NetworkLevel:       d.NetworkLevel,
+			AllowDownloads:     d.AllowDownloads,
+			FileCount:          d.FileCount,
+			TotalBytes:         d.TotalBytes,
+			SourceKind:         assistantwire.ArtifactSourceKind(d.SourceKind),
+			SourceMachineID:    wireids.MachineID(d.SourceMachine),
+			SourceMachineName:  machineName,
+			SourceSessionID:    wireids.SessionID(d.SourceConversation),
+			SourceSessionTitle: sessionTitle,
+			SourceTodoID:       wireids.TodoID(d.SourceTodoID),
+			SourceTodoTitle:    d.SourceTodoTitle,
+			ExpiresAt:          d.ExpiresAt,
+			UpdatedAt:          d.UpdatedAt,
 		})
 	}
 	return assistantwire.ArtifactConversationListResult{

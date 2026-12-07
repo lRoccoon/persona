@@ -141,6 +141,9 @@ const (
 	OwnerUtteranceRuleChatSearch OwnerUtteranceRule = "chat_search_index"
 	// OwnerUtteranceRuleOwnerInput: a message the owner's app sent an Agent, as the owner-input record keeps it.
 	OwnerUtteranceRuleOwnerInput OwnerUtteranceRule = "owner_input"
+	// OwnerUtteranceRuleNodeReport: a line typed into an Agent's session at a computer, as its node reported it
+	// (assistantwire.MethodOwnerLines) and source.ReportedLine judged it typed by the owner.
+	OwnerUtteranceRuleNodeReport OwnerUtteranceRule = "node_report"
 )
 
 // OwnerUtteranceEvidence is what the source rule had when it judged a line the owner's.

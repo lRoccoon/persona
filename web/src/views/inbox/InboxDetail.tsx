@@ -10,7 +10,7 @@
 // from a chat the knowledge base has opens that chat's page too ("Knowledge page", InboxKBChat.tsx, #15356).
 // Along the bottom, Hand to AI's bar (InboxHandOff.tsx): one-tap asks and Draft reply, where it goes, one's own words. The
 // page's single keys (lib/inbox-keys.ts): E Done, T Add to to-dos, B Look into it, R Draft reply, A the bar's field.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ItemManager, useKnownDefault } from "../../lib/manager-choice";
 import { hasEvent, itemAtUid } from "../../lib/inbox-events";
 import { agentDraft, isDone, itemKey, kindLabel, muteItem, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
@@ -23,7 +23,7 @@ import { openFolderDialog, useFoldersShown } from "./InboxFolders";
 import { openPolicyDialog } from "./PolicyDialog";
 import { useInboxItemPlace } from "../../lib/extension-slots";
 import { PHONE, useMedia } from "../../lib/viewport";
-import { backToInboxList } from "../../lib/inbox-nav";
+import { backToInboxList, openFromInbox } from "../../lib/inbox-nav";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, useInboxWorkScope } from "../../lib/inbox-work";
 import { useCloseOnBack } from "../../lib/back-close";
 import { useInboxView } from "../../lib/inbox-view-memory";
@@ -47,7 +47,7 @@ import { useItemPage } from "./item-page";
 import { openInboxShortcuts } from "./InboxShortcuts";
 import { inboxKey } from "../../lib/inbox-keys";
 import { handOffPresets } from "../../lib/inbox-handoff";
-import { navigate } from "../../lib/router";
+import { navigate, type Route } from "../../lib/router";
 import { EventBody, type SourceAt } from "./InboxEvent";
 import { hideInboxChat, showInboxChat } from "./chat-panel";
 import { chatOfItem, LarkThread } from "./LarkThread";
@@ -57,6 +57,12 @@ import { lazyDialog } from "../LazyOverlay";
 import type { ExternalSourceBindingEditorProps } from "../../features/external-sources/ExternalSourceBindingEditor";
 
 const SameMatterDialog = lazyDialog(() => import("./InboxSameMatter").then((m) => m.InboxSameMatter));
+
+function openTaskLinkFromInbox(event: ReactMouseEvent, route: Route) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+  event.preventDefault();
+  openFromInbox(route);
+}
 
 export function InboxDetail({ item, loaded, keys = true }: { item?: InboxItem; loaded: boolean; /** its single keys listen (not while selecting) */ keys?: boolean }) {
   // Whether an item's requests name its manager goes by the roster's default (docs/assistant/managers.md "Clients"): the page
@@ -328,7 +334,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                 {moreMenu.anchor && <Menu anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" width={240} items={moreRows} />}
               </div>
             </div>
-            <InboxTaskLinks item={item} scope={workScope} />
+            <InboxTaskLinks item={item} scope={workScope} onRouteClick={openTaskLinkFromInbox} />
             {item.summary && !showEvent && (
               <p className="mt-3 text-[13px] leading-relaxed text-ink">
                 <Spark />

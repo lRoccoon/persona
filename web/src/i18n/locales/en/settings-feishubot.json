@@ -159,5 +159,14 @@
   "group_access_remove": "Remove {name}",
   "group_access_request_actions": "Actions for {name}",
   "group_access_allow": "Allow",
-  "group_access_block": "Block"
+  "group_access_block": "Block",
+  "feature_meetings_title": "Join online meetings",
+  "feature_meetings_detail": "Allow Persona to join online meetings when you invite it. Off by default; invitations from anyone else are declined.",
+  "meetings_configure_title": "Meeting permissions",
+  "meetings_configure_detail": "Add the meeting permissions and events to your paired app and submit a version for publishing.",
+  "meetings_configure_button": "Enable meeting permissions",
+  "meetings_configure_ok": "Meeting permissions updated and submitted for publishing",
+  "meetings_configure_failed": "Couldn't enable meeting permissions: {error}",
+  "meetings_configure_apply": "Request meeting permissions",
+  "meetings_configure_console": "Open developer console"
 }

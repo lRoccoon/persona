@@ -322,7 +322,15 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 	if itself {
 		command = commandInProfile("command claude", envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
 	}
-	argv := append([]string{shell, shellFlag(shell), `echo ` + assistantShellReady + `; ` + command + ` "$@"`, "persona"}, args...)
+	// Shell startup files can replace PATH after cmd.Env was applied. Restore the
+	// managed CLI directory before Claude starts; SessionStart also persists it
+	// for Bash tool calls after Claude restores its separate shell snapshot.
+	prefix := ""
+	if bin := envValue(env, "PERSONA_ASSISTANT_BIN"); bin != "" &&
+		envValue(env, "PERSONA_ASSISTANT") == "1" && envValue(env, "PERSONA_LARK_CLI_GATE") != "" {
+		prefix = "export PATH=" + scriptPath(bin) + `:"$PATH"; `
+	}
+	argv := append([]string{shell, shellFlag(shell), prefix + `echo ` + assistantShellReady + `; ` + command + ` "$@"`, "persona"}, args...)
 	if _, managed := n.managedLauncher(launcher); !managed {
 		base := env
 		argv, env, _ = wrapAgent("assistant", n.home, n.dir, cwd, settingsArgs(args),

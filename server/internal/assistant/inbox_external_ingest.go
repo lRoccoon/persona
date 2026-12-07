@@ -52,6 +52,22 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	}
 }
 
+func (b *inboxBook) captureTerminalExternalInbox(it *InboxItem, ref assistantwire.ExternalRef, state assistantwire.ExternalEntityState, cursor string) bool {
+	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !state.IsTerminal() ||
+		it.VisibilityExcluded || mutedBy(b.mutes, it) != nil || it.Kind == "bot_handoff" {
+		return false
+	}
+	ev := inboxExternalUpdate(it)
+	ev.EntityState = state
+	ev.WatchOnly = true
+	if captured := externalInboxEvents(it, ev, []string{terminalEventID(state, cursor, ref)}); len(captured) != 0 {
+		it.externalMoves = append(it.externalMoves, captured...)
+		it.externalChecking = true
+		return true
+	}
+	return false
+}
+
 func inboxExternalUpdate(it *InboxItem) assistantwire.ExternalInboxEvent {
 	event := assistantwire.ExternalInboxEvent{
 		Path: it.ExternalPath, InboxID: assistantwire.ExternalInboxItemID(it.ID), Cursor: it.Last,
@@ -61,6 +77,9 @@ func inboxExternalUpdate(it *InboxItem) assistantwire.ExternalInboxEvent {
 	}
 	if len(event.Path) > 0 {
 		event.Ref = event.Path[0]
+	}
+	if _, st, ok := extractItemTerminalState(it); ok {
+		event.EntityState = st
 	}
 	event.URL = taskapp.SourceURL(sourceLink(it).URL)
 	if it.Connector != nil {
@@ -90,36 +109,10 @@ func inboxExternalUpdate(it *InboxItem) assistantwire.ExternalInboxEvent {
 // Both forwarding paths claim the same provider event, even when it arrived in
 // a different Inbox row or was collected at a new cursor.
 func externalInboxEvents(it *InboxItem, event assistantwire.ExternalInboxEvent, ids []string) []assistantwire.ExternalInboxEvent {
-	if len(it.ExternalPath) == 0 {
-		return nil
-	}
 	if len(ids) == 0 {
 		ids = inboxExternalEventIDs(it)
 	}
-	var events []assistantwire.ExternalInboxEvent
-	event.SharedCursor = len(ids) > 1
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		event.Ref, event.EventID = it.ExternalPath[0], assistantwire.ExternalEventID(id)
-		if it.Mail != nil && strings.HasPrefix(id, "message:") {
-			// A Message-ID is stable across mailbox labels. IMAP UIDs are mailbox-local.
-			event.Ref.Container = assistantwire.ExternalRefNode{}
-		}
-		if len(id) > 512 || strings.ContainsRune(id, 0) {
-			event.EventID = assistantwire.ExternalEventID("cursor:" + namedClientID(id))
-		}
-		if taskapp.CodeActionSignal(event.Ref, it.Kind, event.EventID) {
-			event.Signal = assistantwire.ExternalInboxSignalAction
-		} else {
-			event.Signal = ""
-		}
-		ref, _ := json.Marshal(event.Ref)
-		event.Key = namedClientID("external inbox\n" + string(ref) + "\n" + string(event.EventID))
-		events = append(events, event)
-	}
-	return events
+	return taskapp.BuildExternalInboxEvents(it.ExternalPath, it.Mail != nil, it.Kind, event, ids, namedClientID)
 }
 
 func (s *Service) claimLegacyExternalInbox(ctx context.Context, snap InboxItem, todo string) (bool, error) {
@@ -216,7 +209,7 @@ func (s *Service) prepareExternalInbox(ctx context.Context, changed []*InboxItem
 			if !inScoped && !inWatched {
 				continue
 			}
-			event.WatchOnly = !inScoped
+			event.WatchOnly = event.WatchOnly || !inScoped
 			kept = append(kept, event)
 		}
 		it.externalMoves = kept
@@ -224,14 +217,24 @@ func (s *Service) prepareExternalInbox(ctx context.Context, changed []*InboxItem
 		if len(it.externalMoves) == 0 {
 			continue
 		}
+		if it.VisibilityExcluded || mutedBy(b.mutes, it) != nil || isSelfAuthoredInboxItem(it, owner, nil) {
+			it.externalMoves = nil
+			continue
+		}
+		if !it.open() {
+			it.externalMoves = slices.DeleteFunc(it.externalMoves, func(e assistantwire.ExternalInboxEvent) bool {
+				return !e.EntityState.IsTerminal() || !slices.ContainsFunc(e.Path, func(ref assistantwire.ExternalRef) bool { return watchedRefs[ref] })
+			})
+			for i := range it.externalMoves {
+				it.externalMoves[i].WatchOnly = true
+			}
+			continue
+		}
 		if slices.ContainsFunc(it.ExternalPath, func(ref assistantwire.ExternalRef) bool { return scopedRefs[ref] }) {
 			it.ExternalRouteOf = it.Last
 			if it.Tier == "" {
 				it.Tier = TierFYI
 			}
-		}
-		if !it.open() || it.VisibilityExcluded || isSelfAuthoredInboxItem(it, owner, nil) {
-			it.externalMoves = nil
 		}
 	}
 }

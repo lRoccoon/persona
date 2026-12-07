@@ -408,6 +408,9 @@
         <item quantity="other">エージェント%1$d個</item>
     </plurals>
     <string name="agents_todos_done">完了</string>
+    <string name="agents_todo_history_more">以前のToDoを読み込む</string>
+    <string name="agents_todo_history_loading">以前のToDoを読み込み中…</string>
+    <string name="agents_todo_history_failed">以前のToDoを読み込めませんでした。</string>
     <string name="agents_todo_reopen_failed">ToDoを再開できませんでした：%1$s</string>
     <string name="agents_todo_auto_done">自動完了</string>
     <string name="agents_todo_concern">関心事</string>
@@ -429,6 +432,8 @@
     <string name="agents_todo_detail">ToDoの詳細</string>
     <string name="agents_todo_gone">ToDoは存在しません</string>
     <string name="agents_todo_gone_hint">削除された可能性があります。</string>
+    <string name="agents_todo_detail_loading">ToDoを読み込み中…</string>
+    <string name="agents_todo_detail_load_failed">このToDoを読み込めませんでした。</string>
     <string name="agents_todo_delete_title">ToDoを削除</string>
     <string name="agents_todo_delete_text">ToDo「%1$s」を削除しますか？この操作は取り消せません。関連付けられたセッションは閉じられません。</string>
     <string name="agents_todo_delete_error">削除できませんでした：%1$s</string>

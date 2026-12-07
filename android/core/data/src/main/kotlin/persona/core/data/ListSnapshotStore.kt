@@ -18,6 +18,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.DecodeSequenceMode
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.decodeToSequence
 import kotlinx.serialization.json.encodeToStream
 
@@ -26,6 +28,7 @@ import kotlinx.serialization.json.encodeToStream
  * cold start or after every refresh. Lists above this cap fall back to open to-dos, or skip writing.
  */
 const val TODO_SNAPSHOT_MAX_BYTES: Long = 2L * 1024 * 1024
+internal const val INBOX_SNAPSHOT_MAX_BYTES: Long = 16L * 1024 * 1024
 
 private class SnapshotSizeExceeded : IOException()
 
@@ -76,6 +79,16 @@ class ListSnapshotStore(private val directory: File) {
             else file.inputStream().buffered().use { input ->
                 JsonCodec.decodeToSequence<persona.core.contracts.Todo>(input, DecodeSequenceMode.ARRAY_WRAPPED).toList()
             }
+        }
+    }
+
+    /** The Inbox uses the same JSON envelope as its old snapshot, without a full intermediate string. */
+    @OptIn(ExperimentalSerializationApi::class)
+    internal suspend fun readInbox(key: String): JsonObject? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val file = File(directory, snapshotHash(key))
+            if (!file.exists() || file.length() > INBOX_SNAPSHOT_MAX_BYTES) null
+            else file.inputStream().buffered().use { JsonCodec.decodeFromStream(JsonObject.serializer(), it) }
         }
     }
 

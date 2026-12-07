@@ -1186,11 +1186,14 @@ func TestMailAccountsReplace(t *testing.T) {
 func TestMarkInteractionResumableKeepsTheCardAcrossARestart(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	at := time.Now()
+	const title = "Start the pilot?"
+	body := "**Pilot**\n\n" + strings.Repeat("\U0001F680", 4093) + "!" // A full 16 KiB of UTF-8.
 	for _, id := range []string{"ixheld", "ixended", "ixkept"} {
 		ix := proto.Interaction{ID: id, MachineID: "server", SessionID: "s", Kind: proto.IxQuestion,
 			ToolName: "ask_user", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}
 		if id == "ixheld" {
 			ix.ContextView = wire.ContextViewJSON(`{"fallback":"The pilot covers one region.","sections":[{"items":[{"type":"text","text":"One region"}]}]}`)
+			ix.Questions = []proto.Question{{Question: title, Body: body, BodyFormat: "markdown"}}
 		}
 		if err := d.InsertInteraction(ctx, ix); err != nil {
 			t.Fatal(err)
@@ -1204,16 +1207,39 @@ func TestMarkInteractionResumableKeepsTheCardAcrossARestart(t *testing.T) {
 			t.Fatalf("mark %s: %v, %v; want %v", id, ok, err, want)
 		}
 	}
+	d.Close()
+	d = connectTestDB(t)
 	kept, cancelled, err := d.ExpireStaleInteractions(ctx)
-	if err != nil || len(kept) != 1 || kept[0].ID != "ixheld" || !kept[0].Resumable || kept[0].ToolName != "ask_user" ||
-		len(kept[0].Questions) != 0 {
+	if err != nil || len(kept) != 1 || kept[0].ID != "ixheld" || !kept[0].Resumable || kept[0].ToolName != "ask_user" {
 		t.Fatalf("kept %+v, %v", kept, err)
 	}
+	checkQuestion := func(questions []proto.Question) {
+		t.Helper()
+		if len(questions) != 1 {
+			t.Fatalf("restored %d questions, want one", len(questions))
+		}
+		q := questions[0]
+		if q.Question != title || q.Body != body || q.BodyFormat != "markdown" {
+			t.Fatalf("restored question %q has %d bytes of body in format %q", q.Question, len(q.Body), q.BodyFormat)
+		}
+	}
+	checkQuestion(kept[0].Questions)
 	if view, _, err := wire.ParseContextView(kept[0].ContextView); err != nil || view.Fallback != "The pilot covers one region." {
 		t.Fatalf("restored context_view = %s, %v", kept[0].ContextView, err)
 	}
 	if len(cancelled) != 1 || cancelled[0].ID != "ixkept" || !cancelled[0].CreatedAt.Equal(at) {
 		t.Fatalf("cancelled %v: only the one never marked, with its occurrence", cancelled)
+	}
+	if err := d.FinishInteraction(ctx, "ixheld", "resolved", &proto.Resolution{Answers: map[string]string{title: "Yes"}}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := d.InteractionRecord(ctx, "ixheld")
+	if err != nil || history == nil {
+		t.Fatalf("read resolved question history: %v", err)
+	}
+	checkQuestion(history.Interaction.Questions)
+	if history.Status != "resolved" || history.Resolution == nil || len(history.Resolution.Answers) != 1 || history.Resolution.Answers[title] != "Yes" {
+		t.Fatalf("history status %q, resolution %+v", history.Status, history.Resolution)
 	}
 }
 

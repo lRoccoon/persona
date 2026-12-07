@@ -51,10 +51,12 @@ describe("Put in terminal in a code block's bar", () => {
     const last = seen.filter((p) => p.lang === "bash").at(-1)!;
     expect(last.text).toBe("git status\n");
     expect(last.chat).toBe(chat);
-    // the element under the bar it speaks in, between the bar and the code
+    // the element under the bar it speaks in, between the bar and the code: in the block's head with the bar, so it
+    // shows by the bar while the head is stuck over a long block (#25133)
     const notice = bars[0].nextElementSibling as HTMLElement;
     expect(notice.hasAttribute("data-code-notice")).toBe(true);
-    expect(notice.nextElementSibling?.tagName).toBe("PRE");
+    expect(notice.parentElement?.hasAttribute("data-code-head")).toBe(true);
+    expect(notice.parentElement?.nextElementSibling?.tagName).toBe("PRE");
     expect(last.notice).toBe(notice);
   });
 

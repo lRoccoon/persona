@@ -14,5 +14,22 @@
   "switch_pending": "この会話が別のエンジンに切り替わるのを待っています。切り替えが終わると送られます",
   "queued": "順番待ち。まもなく送られます",
   "receipt_expired": "時間内に確認が届かなかったため送信キューから外し、後のメッセージは続けて送りました。届いている可能性があります。会話を確認してから再送するか削除してください",
-  "not_expired": "このメッセージはまだ送信中か、すでに処理済みです。何も変更していません"
+  "not_expired": "このメッセージはまだ送信中か、すでに処理済みです。何も変更していません",
+  "background_tasks_one": "バックグラウンドタスク {count} 件が実行中（{tasks}）— 終了すると自動で送信されます",
+  "background_tasks_other": "バックグラウンドタスク {count} 件が実行中（{tasks}）— 終了すると自動で送信されます",
+  "background_tasks_no_desc_one": "バックグラウンドタスク {count} 件が実行中 — 終了すると自動で送信されます",
+  "background_tasks_no_desc_other": "バックグラウンドタスク {count} 件が実行中 — 終了すると自動で送信されます",
+  "background_task_running": "{task}、{duration}実行中",
+  "background_task_unnamed": "バックグラウンドタスク",
+  "background_tasks_sep": "・",
+  "background_tasks_more_one": "ほか {count} 件",
+  "background_tasks_more_other": "ほか {count} 件",
+  "duration_under_minute": "1分未満",
+  "duration_minutes_one": "{count}分",
+  "duration_minutes_other": "{count}分",
+  "duration_hours_one": "{count}時間",
+  "duration_hours_other": "{count}時間",
+  "duration_hours_minutes": "{hours}時間{minutes}分",
+  "not_background_blocked": "このメッセージはもうバックグラウンドタスク待ちではありません。",
+  "stop_background_unsupported": "ここからバックグラウンドタスクを停止するには、このコンピューターの Persona Link を更新してください。"
 }

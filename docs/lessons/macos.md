@@ -2,6 +2,10 @@
 
 Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLAUDE.md`; see `docs/lessons/README.md` for the index). Add new lessons to the relevant section, or create one if none fits.
 
+- Keep Loom screen compilation on `MainActor` (#25254). After the XCTest method became `async`, Loom's recursive
+  `Codegen.emit` exhausted a cooperative worker thread's stack and the test exited with `SIGBUS`.
+  Profile and screen source reads belong in `PersonaProfile.load`, which runs on the global executor in the Mac package.
+
 - A profile-free ad-hoc Mac test app still has its sandbox (#2092). `macSnapshot` can exit normally but report failure
   when its output points to an external temporary directory. Keep the sandbox, render into that synthetic app's own
   container temporary directory, then copy the PNG out. Inspect both appearances: an opened audit input under glass

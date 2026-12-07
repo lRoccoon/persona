@@ -29,6 +29,8 @@
   "sharing_note_body": "只有登记之后从 App 新开的 Claude 或 Codex 会话会自动归属到这台设备；之前的旧会话需要单独认领。",
   "sharing_enrolled_named": "可分享 · {owner}",
   "sharing_enrolled": "已登记分享",
+  "sharing_auto_enrolled": "自动登记",
+  "sharing_auto_enrolled_by": "由「{device}」扫码批准",
   "sharing_not_enrolled": "未登记分享",
   "sharing_ineligible": "不支持分享",
   "sharing_allow": "允许分享",

@@ -8,13 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // The inbox of a connector a plugin took over from the hub (the hub's connectors_migrate.go): its things carry the
@@ -34,29 +33,18 @@ func migratedThread(it *InboxItem) string {
 }
 
 func appendMigratedThread(b []byte, it *InboxItem) []byte {
-	switch {
-	case it.Lark != nil:
-		b = append(b, "chat:"...)
-		if it.Lark.AccountID > 1 {
-			b = append(strconv.AppendInt(b, int64(it.Lark.AccountID), 10), ':')
-		}
-		return append(b, it.Lark.FeedID...)
-	case it.Doc != nil:
-		account := it.Doc.AccountID
-		if account == 0 {
-			account = migratedDocumentIDAccount(it)
-		}
-		if account > 0 {
-			b = append(b, "doc:"...)
-			b = strconv.AppendInt(b, int64(account), 10)
-			b = append(b, ':')
-			return append(b, it.Doc.NoticeID...)
-		}
-		return append(append(b, "doc:"...), it.Doc.NoticeID...)
-	case it.Moment != nil:
-		return append(append(b, "moment:"...), it.Moment.PostID...)
+	var larkAcc, docAcc int
+	var larkFeed, docNotice, momentPost string
+	if it.Lark != nil {
+		larkAcc, larkFeed = it.Lark.AccountID, it.Lark.FeedID
 	}
-	return b
+	if it.Doc != nil {
+		docAcc, docNotice = it.Doc.AccountID, it.Doc.NoticeID
+	}
+	if it.Moment != nil {
+		momentPost = it.Moment.PostID
+	}
+	return inboxview.AppendMigratedThread(b, it.Lark != nil, larkAcc, larkFeed, it.Doc != nil, docAcc, docNotice, it.ID, it.Moment != nil, momentPost)
 }
 
 // migratedKey is "<source>\x00<migratedThread>", what applyMigrated finds an item's thread by, built as one string: a
@@ -70,19 +58,11 @@ func appendMigratedKey(b []byte, it *InboxItem) []byte {
 	return appendMigratedThread(append(append(b, it.Source...), 0), it)
 }
 
-// migratedDocumentIDAccount recovers the account key already present in an old doc:<account>:<notice>:<last> id.
-// Unqualified legacy ids and manager-generated hashes return zero; the latter are adopted by applyMigrated's exact
-// fallback-id lookup instead.
 func migratedDocumentIDAccount(it *InboxItem) int {
-	parts := strings.Split(it.ID, ":")
-	if len(parts) != 4 || parts[0] != "doc" || it.Doc == nil || parts[2] != it.Doc.NoticeID {
+	if it.Doc == nil {
 		return 0
 	}
-	account, err := strconv.Atoi(parts[1])
-	if err != nil || account <= 0 {
-		return 0
-	}
-	return account
+	return inboxview.MigratedDocumentIDAccount(it.ID, it.Doc.NoticeID)
 }
 
 // adoptMigratedDocumentAccount upgrades rows written before document blocks retained their account key. An old
@@ -257,10 +237,16 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 				}
 			}
 			if open != nil && b.settleThing(open, t, now) {
+				if len(open.ExternalPath) == 0 {
+					b.setConnectorExternalPath(open, t)
+				}
 				index.note(open)
 				if !containsItem(changed, open) {
 					changed = append(changed, open)
 				}
+			}
+			if b.batch == nil || b.batch.only == nil {
+				changed = b.applyConnectorTerminalEntityLocked(source, open, done, t, now, changed)
 			}
 			continue
 		}
@@ -342,6 +328,9 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 		b.roundNew(it)
 		index.note(it)
 		changed = append(changed, it)
+	}
+	if b.batch == nil || b.batch.only == nil {
+		changed = b.reconcileExternalEntityStateItemsLocked(changed, nil, now, true, b.roundEntityRecon())
 	}
 	return changed
 }

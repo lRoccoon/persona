@@ -80,6 +80,7 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 		}
 		s.logicalChanged()
 		s.publish(ctx)
+		s.resumeSetupRelays(ctx, "", session, true)
 		return true, nil
 	}
 	return false, nil

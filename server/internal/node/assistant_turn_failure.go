@@ -63,7 +63,8 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 	case len(tail) > 0:
 		rawTail := redactCheck(strings.Join(tail, " | "))
 		text = "Assistant process exited unexpectedly: " + rawTail
-		if assistantwire.AuthErrorText(rawTail) || assistantwire.ImageLimitErrorText(rawTail) {
+		if assistantwire.AuthErrorText(rawTail) || assistantwire.ImageLimitErrorText(rawTail) ||
+			assistantwire.ContextTooLongErrorText(rawTail) {
 			kind = proto.TurnErrorUser
 		}
 	case waitErr != nil:
@@ -164,7 +165,8 @@ func classifyTaskTurnFailure(s *proto.Session) {
 // words in it, or when its whole answer is a model-service error line (assistantwire.ErrorOnlyText: "Invalid API key ·
 // Fix external API key" can come as an ordinary result). An interrupt the user asked for is no failure, nor is an
 // is_error result with no words (nothing to say what went wrong). kinds is what the transcript said of the turn
-// (claudeResultKinds); its kind wins, else an auth error is the user's to fix.
+// (claudeResultKinds); its kind wins, else an auth, image-limit or context-overflow error is the user's to fix
+// (TurnErrorUser, no automatic Continue or retry; #13045, #24951).
 func claudeTurnFailure(isError bool, result string, kinds []string) (text, kind string) {
 	r := strings.TrimSpace(result)
 	if r == "" || interruptedResult(r) {
@@ -177,7 +179,7 @@ func claudeTurnFailure(isError bool, result string, kinds []string) (text, kind 
 	if len(kinds) > 0 && kinds[0] != "" {
 		return text, kinds[0]
 	}
-	if assistantwire.AuthErrorText(r) || assistantwire.ImageLimitErrorText(r) {
+	if assistantwire.AuthErrorText(r) || assistantwire.ImageLimitErrorText(r) || assistantwire.ContextTooLongErrorText(r) {
 		return text, proto.TurnErrorUser
 	}
 	return text, ""

@@ -274,14 +274,18 @@ struct ShellPageSlide: ViewModifier {
     func body(content: Content) -> some View {
         let pager = shell.pager
         let p = pager.position
-        let delta: CGFloat = CGFloat(index) - p
+        // Where this page lies on the strip: the bar's order in the Tab Bar layout, the switch's in the Separate one
+        // (`ShellState.slot(for:)`). The strip is measured in slots throughout, so the slide goes the way the
+        // navigation reads.
+        let slot = shell.slot(for: index)
+        let delta: CGFloat = CGFloat(slot) - p
         let distance: CGFloat = abs(delta)
         // More covers the strip (#24480): its page is over them, so they take no taps and VoiceOver does not read
         // them. Without this a hidden page's rows still took the taps aimed at More's cards.
         let covered = shell.moreShown
-        let shown = !covered && (pager.moving ? distance < 1 : index == pager.page)
-        let inReach = !covered && ((!pager.moving && index == pager.page && index == shell.page)
-            || (pager.restoresPageInput && index == pager.recoveryPage))
+        let shown = !covered && (pager.moving ? distance < 1 : slot == pager.page)
+        let inReach = !covered && ((!pager.moving && slot == pager.page && index == shell.page)
+            || (pager.restoresPageInput && slot == pager.recoveryPage))
         let offset: CGFloat = pager.moving && railEdge == nil ? delta * pager.width : 0
         let opacity: CGFloat = covered ? 0 : (railEdge != nil && pager.moving
             ? max(CGFloat(0), CGFloat(1) - distance)
@@ -295,7 +299,7 @@ struct ShellPageSlide: ViewModifier {
             .opacity(opacity)
             .allowsHitTesting(inReach)
             .accessibilityHidden(!inReach)
-            .zIndex(index == pager.page ? 1 : 0)
+            .zIndex(slot == pager.page ? 1 : 0)
     }
 }
 
@@ -306,6 +310,8 @@ struct ShellPageSlide: ViewModifier {
 /// buttons are glass, all UIKit, and after a page pushed on Assistant was swiped back Agents' bar was in the accessibility
 /// tree again over Assistant's, invisible and "hittable" — VoiceOver could land on it, and a tap on the switch the tree
 /// offered first hit neither segment (`ShellSwitchTests`). It comes back, transparent, as soon as a slide starts.
+///
+/// None of that applies to the Tab Bar layout (#24480), where nothing stands in: each page slides with its own bar.
 struct ShellBarAtRest: ViewModifier {
     @Environment(\.shell) private var shell
     @Environment(\.shellRailEdge) private var railEdge
@@ -313,15 +319,24 @@ struct ShellBarAtRest: ViewModifier {
     let page: Int
 
     func body(content: Content) -> some View {
-        if let pager = shell?.pager {
-            let standIn = pager.standsIn(rail: railEdge != nil)
+        if let shell {
+            let pager = shell.pager
+            let slot = shell.slot(for: page)
+            // In the Tab Bar layout nothing stands in: there is no switch over the pages to keep still, so each page
+            // slides with its own bar and both are on screen while the strip moves, as a tab bar's pages do. The bar
+            // that stood in for them was the old Assistant | Agents switch, and a real phone showed it next to the tab
+            // bar for the length of every slide: two navigations at once (beta 343, `ShellView.pages`).
+            let standIn = !shell.tabBar && pager.standsIn(rail: railEdge != nil)
+            // Any page the strip has on screen shows its bar; at rest only the one it rests on (a neighbour sits a
+            // whole slot away).
+            let shows = shell.tabBar ? abs(CGFloat(slot) - pager.position) < 0.999 : (standIn || pager.page == slot)
             // The bar comes and goes with `pager.page`, which a slide changes in its animated transaction, and a page pushed
             // over it (now or before the spring ends) takes it out of the window, where that transition never runs: the
             // slide waited for it (`ShellPager.settle`). Opening an agent from the inbox, pushed on Assistant, left the strip
             // moving, both pages out of reach and the moving bar's switch over the chat (2026-11-03,
             // `ShellInboxAgentTests`). It is transparent while the strip moves (`ShellMovingBar` stands in): no animation.
             Group {
-                if standIn || pager.page == page {
+                if shows {
                     content.opacity(standIn ? 0 : 1)
                 }
             }

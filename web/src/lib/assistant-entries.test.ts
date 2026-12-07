@@ -324,6 +324,60 @@ describe("the Assistant's Needs you and In progress entries (spec/fixtures/entri
   }
 });
 
+describe("the In progress capsule count", () => {
+  const at = "2026-12-03T07:00:00Z";
+  const task = (id: string, patch: Partial<Todo> = {}): Todo => ({
+    id, title: id, origin: "main", created_at: at, updated_at: at, ...patch,
+  });
+  const session = (id: string): Session => ({
+    machine_id: "box", session_id: id, title: id, cwd: "/demo", status: "working", state: "working", updated_at: at,
+  });
+  const working = (id: string, parent?: string) => task(id, {
+    part_of: parent, agents: [{ machine_id: "box", session_id: id, linked_at: at }],
+  });
+  const run = (todos: Todo[], sessions: Session[]) => assistantEntries({
+    conversation: "main", main: "main", todos, sessions, interactions: [], plans: {}, feed: [], now: Date.parse(at),
+  });
+
+  it("counts a rolled up parent once, including queued descendants, and counts an independent Agent separately", () => {
+    const root = task("root", { item_type: "personal" });
+    const direct = working("direct", root.id);
+    const nested = task("nested", { part_of: direct.id, after: [direct.id] });
+    const personal = task("personal", { item_type: "personal" });
+    const got = run([root, direct, nested, personal], [session(direct.id), session("free")]);
+
+    expect(got.running.find((item) => item.key === `task:${root.id}`)).toMatchObject({ status: "working" });
+    expect(got.runningCount).toBe(2);
+    expect(run([root, personal], []).runningCount).toBe(0);
+  });
+
+  it("keeps a count for each active group when its ancestors are missing, closed, parked or waiting for the owner", () => {
+    const closed = task("closed", { done_at: at });
+    const parked = task("parked", { supervision: {
+      state: "parked", supervisor: "main", parked: { reason: "Vendor reply", waiting_on: "someone_else", until: at, count: 1 },
+    } });
+    const decision = task("decision", { ask: { verdict: "Pick a time", outcome: "decide", asked_at: at } });
+    const children = [working("missing-child", "missing"), working("closed-child", closed.id),
+      working("parked-child", parked.id), working("decision-child", decision.id)];
+    const got = run([closed, parked, decision, ...children], children.map(({ id }) => session(id)));
+
+    expect(got.runningCount).toBe(4);
+    expect(got.parked.map((item) => item.key)).toEqual(["task:parked"]);
+    expect(got.needsYou.map((item) => item.key)).toEqual(["task:decision"]);
+    expect(got.finished.map((item) => item.key)).toEqual(["task:closed"]);
+  });
+
+  it("counts a resting root once when live work is folded through a closed intermediate", () => {
+    const root = task("root", { item_type: "personal" });
+    const between = task("between", { part_of: root.id, done_at: at });
+    const child = working("child", between.id);
+    const sibling = working("sibling", between.id);
+    const got = run([root, between, child, sibling], [session(child.id), session(sibling.id)]);
+
+    expect(got.runningCount).toBe(1);
+  });
+});
+
 // An explicit external wait has its own Parked group: not Needs you, active work, shelved or finished unseen.
 describe("a parked task in the Assistant's entries", () => {
   const now = Date.parse("2026-11-10T09:00:00Z");

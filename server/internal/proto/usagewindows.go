@@ -1,7 +1,10 @@
 package proto
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -95,6 +98,10 @@ type UsageAccount struct {
 	// Unlike Machines (display names) and Origin (which keeps only one origin after merging), MachineIDs preserves every
 	// reporting machine so per-machine quota headroom can scope local subscriptions accurately.
 	MachineIDs []wireids.MachineID `json:"-"`
+	// LocalReadings are the machine's own source readings behind this merged row. The
+	// scheduler needs their original windows and freshness even when two sources
+	// were folded for display. A keyed reading uses <machine>/source/<node source key>.
+	LocalReadings []UsageAccount `json:"-"`
 	// Problem: "error" when the gateway could not read the account's numbers just now (it kept the stored ones). When
 	// the gateway's own last read failed and this is its last answer, why: "rejected" (it turned the key away, 401 /
 	// 403), "unreachable" (it could not be asked: no connection, a timeout) or "failed" (it answered, but not with
@@ -166,4 +173,52 @@ func WindowLabel(minutes int) string {
 		return fmt.Sprintf("%dh", minutes/60)
 	}
 	return fmt.Sprintf("%dm", minutes)
+}
+
+// RuntimeQuotaScope identifies one runtime's launcher on its node.
+func RuntimeQuotaScope(runtime, launcher string) string {
+	return fmt.Sprintf("runtime:%x", sha256.Sum256([]byte(runtime+"\x00"+launcher)))
+}
+
+// AgyLauncherUsageSource identifies the usage command run through a local wrapper.
+func AgyLauncherUsageSource(launcher string) string {
+	digest := sha256.Sum256([]byte(launcher))
+	return fmt.Sprintf("agy-launcher:%x", digest[:8])
+}
+
+// The companion sends model groups in one account. An external source can send the same groups as separate
+// accounts whose plan windows have no Model field.
+func (a UsageAccount) AntigravityQuotaScope(w UsageWindow) string {
+	if w.Model != "" {
+		return AntigravityModelScope(w.Model)
+	}
+	_, suffix, _ := strings.Cut(a.Name, "·")
+	// The merged list numbers same-name accounts before the display response is assembled.
+	suffix = strings.TrimSpace(suffix)
+	if i := strings.LastIndexByte(suffix, ' '); i >= 0 {
+		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n > 1 {
+			suffix = suffix[:i]
+		}
+	}
+	for _, name := range []string{w.Group, suffix} {
+		if scope := AntigravityModelScope(name); scope == "gemini" || scope == "claude/gpt" {
+			return scope
+		}
+	}
+	return ""
+}
+
+// AntigravityModelScope normalizes the names used for the same model allowance.
+func AntigravityModelScope(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if left, right, ok := strings.Cut(name, "/"); ok && strings.TrimSpace(left) == "claude" && strings.TrimSpace(right) == "gpt" {
+		return "claude/gpt"
+	}
+	switch name {
+	case "gemini models":
+		return "gemini"
+	case "claude and gpt models", "claude gpt", "claude_gpt", "third party", "third-party":
+		return "claude/gpt"
+	}
+	return name
 }

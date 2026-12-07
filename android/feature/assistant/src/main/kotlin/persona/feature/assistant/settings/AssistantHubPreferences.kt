@@ -1,9 +1,11 @@
 package persona.feature.assistant.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import persona.core.contracts.api.AutoSupervisionMode
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
@@ -19,7 +22,9 @@ import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
+import persona.core.designsystem.JButton
 import persona.core.designsystem.JSheet
+import persona.core.designsystem.JTextField
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.feature.assistant.R
@@ -179,6 +184,54 @@ internal fun AssistantSupervisionModeRow(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** One 0–1440 minute window of the opt-in routine supervision digest (#24025). */
+@Composable
+internal fun AssistantDigestMinutesRow(
+    field: SupervisionDigestMinutesField,
+    value: Int,
+    enabled: Boolean,
+    onSave: (Int) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember(value, editing) { mutableStateOf(value.toString()) }
+    val title = stringResource(when (field) {
+        SupervisionDigestMinutesField.Batch -> R.string.assistant_settings_supervision_digest_batch
+        SupervisionDigestMinutesField.TodoInterval -> R.string.assistant_settings_supervision_digest_todo_interval
+        SupervisionDigestMinutesField.DedupWindow -> R.string.assistant_settings_supervision_digest_dedup_window
+    })
+    val parsed = draft.toIntOrNull()
+    val valid = parsed != null && parsed in 0..1440
+    JRow(
+        title = title,
+        modifier = Modifier.testTag("assistant-digest-${field.name.lowercase()}"),
+        value = stringResource(R.string.assistant_settings_supervision_digest_value, value),
+        enabled = enabled,
+        onClick = { editing = true },
+    )
+    if (editing && enabled) {
+        JSheet(onDismiss = { editing = false }, title = title) {
+            Column(Modifier.padding(Tokens.Space.l)) {
+                JTextField(
+                    value = draft,
+                    onValueChange = { draft = it.filter(Char::isDigit).take(4) },
+                    label = title,
+                    supportingText = stringResource(R.string.assistant_settings_supervision_digest_range),
+                    isError = !valid,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("assistant-digest-minutes-input"),
+                )
+                JButton(
+                    stringResource(R.string.assistant_settings_save),
+                    { if (valid) { editing = false; onSave(parsed!!) } },
+                    Modifier.fillMaxWidth().padding(top = Tokens.Space.m).testTag("assistant-digest-minutes-save"),
+                    enabled = valid,
+                )
             }
         }
     }

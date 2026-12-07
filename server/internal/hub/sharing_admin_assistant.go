@@ -72,6 +72,7 @@ func (h *Hub) adminOverviewManagers(ctx context.Context, issuer string, labelByS
 			row.OwnerLabel = labelBySub[sub]
 			row.BindingRevision = b.Revision
 			row.BoundAt = &boundAt
+			row.AutoBound = b.BoundBy == db.ManagerBindingActorAuto
 		}
 		out = append(out, row)
 	}

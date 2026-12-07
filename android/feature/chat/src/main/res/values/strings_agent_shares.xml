@@ -59,7 +59,9 @@
     <string name="chat_agent_share_lost">The link may have been created, but cannot be retrieved. Refresh existing links, revoke any uncertain creation, then create a new link. Do not retry creation.</string>
     <string name="chat_agent_share_conflict">This share changed. Refresh existing links and reopen it before editing. Your old preview is no longer valid.</string>
     <string name="chat_agent_share_authority">The connection or sharing authority changed. Close this sheet and reopen it on the current connection.</string>
-    <string name="chat_agent_share_ownership">Sharing requires an enrolled owner and a session explicitly bound to that owner. Ask your hub administrator to verify ownership.</string>
+    <string name="chat_agent_share_unbound">This conversation has no verified owner yet. It may have started before your device was enrolled for sharing, or been started on your behalf. Ask an administrator to review and claim it on the primary hub under Hub Admin › Sharing › Claim sessions, then refresh.</string>
+    <string name="chat_agent_share_enrollment">This device is not enrolled for sharing yet. Ask an administrator to enroll it on the primary hub under Hub Admin › Devices, then refresh.</string>
+    <string name="chat_agent_share_not_owner">Only the verified owner of this conversation can share it.</string>
     <string name="chat_agent_share_source">This source cannot currently provide complete, verified sharing history. Existing links can still be inspected or revoked.</string>
     <string name="chat_agent_share_preview_required">Prepare and review a fresh preview, then acknowledge it.</string>
     <string name="chat_agent_share_origin">Your hub needs a configured independent public sharing origin before creating links.</string>

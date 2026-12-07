@@ -1136,6 +1136,13 @@ func (f *fakeHub) forget(id string) {
 }
 
 // setSessions replaces the sessions machine has.
+// setFailStart makes every session.start fail with err; nil lets them start again.
+func (f *fakeHub) setFailStart(err error) {
+	f.mu.Lock()
+	f.failStart = err
+	f.mu.Unlock()
+}
+
 func (f *fakeHub) setSessions(machine string, list ...proto.Session) {
 	f.mu.Lock()
 	f.sessions[machine] = slices.Clone(list)
@@ -1770,6 +1777,8 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		}
 		f.mu.Lock()
 		reply, fail, down, delay, stop := "", false, false, time.Duration(0), "end_turn"
+		var judgeBy func(string) string
+		var judgeFails bool
 		var tabModelGate <-chan struct{}
 		var tabModelEntered chan struct{}
 		switch {
@@ -1811,14 +1820,10 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		case strings.HasSuffix(strings.TrimSpace(in.System), jsonOnly):
 			f.judged++
 			f.judgeAsked = append(f.judgeAsked, user)
-			reply, fail, delay = f.judge, f.judge == "", f.judgeDelay
-			if f.judgeBy != nil {
-				reply = f.judgeBy(user)
-				fail = reply == ""
-			}
+			reply, fail, delay, judgeBy = f.judge, f.judge == "", f.judgeDelay, f.judgeBy
 			if f.judgeFails > 0 {
 				f.judgeFails--
-				fail = true
+				judgeFails = true
 			}
 		case f.noModel:
 			fail = true
@@ -1834,6 +1839,13 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 			down = f.modelDown
 		}
 		f.mu.Unlock()
+		if judgeBy != nil {
+			reply = judgeBy(user)
+			fail = reply == ""
+		}
+		if judgeFails {
+			fail = true
+		}
 		if tabModelEntered != nil {
 			close(tabModelEntered)
 		}

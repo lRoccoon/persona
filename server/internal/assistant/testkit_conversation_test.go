@@ -2575,9 +2575,7 @@ func remedyingTaskAs(t *testing.T, s *Service, f *fakeHub, failure error, superv
 func remedyingTaskFrom(t *testing.T, s *Service, f *fakeHub, failure error, origin, supervisor, planID string) (Todo, *TaskPlan) {
 	t.Helper()
 	ctx := context.Background()
-	f.mu.Lock()
-	f.failStart = failure
-	f.mu.Unlock()
+	f.setFailStart(failure)
 	todo, err := s.createTodo(ctx, "修登录", "修登录", origin, planID)
 	if err != nil {
 		t.Fatal(err)
@@ -2645,21 +2643,25 @@ func launcherRetryHub(t *testing.T) (*Service, *fakeHub) {
 }
 
 // failOnWork plans a read-only task on box with launcher work and a model of its own, which the terminal cannot run:
-// the task fails to start, and its plan keeps why.
-func failOnWork(t *testing.T, s *Service, f *fakeHub, failure error) (Todo, *TaskPlan) {
+// the task fails to start, and its plan keeps why. writable plans writable work the owner starts instead (#24899).
+func failOnWork(t *testing.T, s *Service, f *fakeHub, failure error, writable ...bool) (Todo, *TaskPlan) {
 	t.Helper()
-	f.mu.Lock()
-	f.failStart = failure
-	f.mu.Unlock()
-	args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Inspect", "prompt": "Inspect the logs", "machine": "box",
-		"cwd": "/code/app", "launcher": "work", "model": "glm-4.6", "readonly": true, "why": "the logs are on box"}}})
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", args); err != nil {
+	f.setFailStart(failure)
+	task := map[string]any{"title": "Inspect", "prompt": "Inspect the logs", "machine": "box",
+		"cwd": "/code/app", "launcher": "work", "model": "glm-4.6", "readonly": true, "why": "the logs are on box"}
+	if len(writable) > 0 && writable[0] {
+		task["readonly"], task["permission"] = false, "bypassPermissions"
+	}
+	args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+	res, err := s.toolTaskPlan(context.Background(), "conv1", args)
+	if err == nil && task["readonly"] == false {
+		_, err = s.startPlan(ownerStart(context.Background()), planID(t, res), nil, false)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the start to fail", func() bool { return onlyTodo(s).StartError != "" && s.taskStarting.Load() == 0 })
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	todo := onlyTodo(s)
 	_, p, _, err := s.remedyOf(context.Background(), todo.ID)
 	if err != nil {

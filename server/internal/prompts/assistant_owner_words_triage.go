@@ -14,9 +14,11 @@ func RenderOwnerWordsTriage(d OwnerWordsTriage) string {
 }
 
 // OwnerWordsTriageInput is one batch as the triage model reads it: the user message, JSON data and never instructions.
-// Lines are the owner's messages, oldest first; Tasks their open tasks; Projects and Lanes what a new task may name;
+// SortedAt is when it is sorted; Lines are the owner's messages, oldest first; Tasks the tasks open while they were written;
+// Projects and Lanes what a new task may name;
 // Corrections the owner's latest re-sortings, newest first.
 type OwnerWordsTriageInput struct {
+	SortedAt    string                       `json:"sorted_at"` // when the batch is sorted (RFC 3339): how old each line is
 	Lines       []OwnerWordsTriageLine       `json:"lines"`
 	Tasks       []OwnerWordsTriageTask       `json:"tasks"`
 	Projects    []string                     `json:"projects"`
@@ -37,6 +39,7 @@ type OwnerWordsTriageLine struct {
 	Text         string                 `json:"text"`
 	Before       []OwnerWordsTriageTurn `json:"before,omitempty"`
 	After        []OwnerWordsTriageTurn `json:"after,omitempty"`
+	Later        []OwnerWordsTriageTurn `json:"later,omitempty"` // how the conversation went on after "after" (#25154)
 	Lane         string                 `json:"lane,omitempty"`
 	SessionHint  *OwnerWordsTriageHint  `json:"session_hint,omitempty"`
 }
@@ -56,12 +59,14 @@ type OwnerWordsTriageHint struct {
 // OwnerWordsTriageTask is one of the owner's open tasks: its id, title, notes (cut short), project, the owner's latest
 // messages already on it (newest first) and the Agents' sessions working on it.
 type OwnerWordsTriageTask struct {
-	ID       string                    `json:"id"`
-	Title    string                    `json:"title"`
-	Notes    string                    `json:"notes,omitempty"`
-	Project  string                    `json:"project,omitempty"`
-	Latest   []string                  `json:"latest,omitempty"`
-	Sessions []OwnerWordsTriageSession `json:"sessions,omitempty"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Notes   string   `json:"notes,omitempty"`
+	Project string   `json:"project,omitempty"`
+	Latest  []string `json:"latest,omitempty"`
+	// Suggested: an earlier sort suggested this task and the owner has not confirmed it yet; it is not on their list.
+	Suggested bool                      `json:"suggested,omitempty"`
+	Sessions  []OwnerWordsTriageSession `json:"sessions,omitempty"`
 }
 
 // OwnerWordsTriageSession is an Agent's session working on a task: its title and directory.

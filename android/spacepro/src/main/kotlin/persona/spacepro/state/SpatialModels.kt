@@ -201,6 +201,12 @@ data class InboxItemSummary(
     val unread: Boolean = false,
     val done: Boolean = false,
     val manager: String? = null,
+    val now: String? = null,
+    val doneBy: String? = null,
+    val threadState: String? = null,
+    val linkedStatusLine: String? = null,
+    val linkedLeaderName: String? = null,
+    val linkedProgressState: String? = null,
 )
 
 data class DirectionSummary(

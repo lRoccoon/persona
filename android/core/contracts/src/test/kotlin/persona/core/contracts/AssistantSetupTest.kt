@@ -171,6 +171,33 @@ class AssistantSetupTest {
         assertFalse("auto_supervision_messages" in emptyUpdate)
     }
 
+    @Test fun supervisionDigestFieldsDecodeOnlyWhenPresentAndWriteSparseUpdates() {
+        val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { })
+        assertNull(older.supervisionDigestEnabled)
+        assertNull(older.supervisionBatchMinutes)
+        assertNull(older.supervisionTodoIntervalMinutes)
+        assertNull(older.supervisionDedupWindowMinutes)
+
+        val read = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("supervision_digest_enabled", true)
+            put("supervision_batch_minutes", 15)
+            put("supervision_todo_interval_minutes", 7)
+            put("supervision_dedup_window_minutes", 9)
+        })
+        assertEquals(true, read.supervisionDigestEnabled)
+        assertEquals(15, read.supervisionBatchMinutes)
+        assertEquals(7, read.supervisionTodoIntervalMinutes)
+        assertEquals(9, read.supervisionDedupWindowMinutes)
+
+        val update = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(supervisionDigestEnabled = true, supervisionBatchMinutes = 15),
+        ).jsonObject
+        assertEquals(setOf("supervision_digest_enabled", "supervision_batch_minutes"), update.keys)
+        assertEquals(true, update.getValue("supervision_digest_enabled").jsonPrimitive.boolean)
+        assertEquals(15, update.getValue("supervision_batch_minutes").jsonPrimitive.int)
+        assertFalse("supervision_todo_interval_minutes" in update)
+    }
+
     @Test fun standingMemoryBytesDecodesKnownUnknownAbsentAndWritesExactBytes() {
         val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { })
         assertNull(older.memoryExtensionStandingBytes)

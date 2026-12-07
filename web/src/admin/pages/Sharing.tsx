@@ -26,11 +26,13 @@ import { useShared } from "../store";
 import type {
   AdminMachine,
   AdminOwnerDevice,
+  AdminOwnerEnrollmentAudit,
   AdminOwnerManager,
   AdminOwnerOverviewResponse,
   AdminOwnerSession,
   AdminOwnerShare,
   AdminOwnerSubjectDetail,
+  AdminSessionAttributionAudit,
   AdminSessionRow,
   AdminSessionsResponse,
   MachinesView,
@@ -75,6 +77,13 @@ function publicationLabel(pub: string): string {
 
 function sessionDisplayTitle(title: string): string {
   return title.trim() || t("admin-pages-sharing.session_untitled");
+}
+
+function attributionTagLabel(actorKind?: string): string {
+  if (actorKind === "owner_self_claim") return t("admin-pages-sharing.attribution_self_claimed");
+  if (actorKind === "candidate_device") return t("admin-pages-sharing.attribution_candidate_confirmed");
+  if (actorKind === "admin") return t("admin-pages-sharing.attribution_admin");
+  return "";
 }
 
 export function Sharing() {
@@ -318,6 +327,8 @@ function OwnersTab({
     return loading ? <Loader /> : <ErrorBox error={error} onRetry={onRetry} />;
   }
   const managers = data.managers ?? [];
+  const enrollmentAudits = data.enrollment_audits ?? [];
+  const attributionAudits = data.attribution_audits ?? [];
   return (
     <>
       {data.inventory_partial && (
@@ -364,6 +375,9 @@ function OwnersTab({
           ))}
         </>
       )}
+      {(enrollmentAudits.length > 0 || attributionAudits.length > 0) && (
+        <AuditActivityCard enrollmentAudits={enrollmentAudits} attributionAudits={attributionAudits} />
+      )}
       <p className="px-1 text-submeta leading-relaxed text-ink-3">{t("admin-pages-sharing.owners_footer")}</p>
     </>
   );
@@ -396,10 +410,15 @@ function ManagerBindingRow({
                 : t("admin-pages-sharing.owner_status_owned_unknown")
               : t("admin-pages-sharing.owner_status_unbound")}
           </Tag>
+          {bound && manager.auto_bound && (
+            <Tag tone="gray">{t("admin-pages-sharing.manager_auto_bound")}</Tag>
+          )}
         </div>
         {bound && manager.bound_at && (
           <div className="mt-0.5 text-submeta text-ink-3">
-            {t("admin-pages-sharing.manager_bound_at", { time: dateTime(manager.bound_at) })}
+            {t(manager.auto_bound ? "admin-pages-sharing.manager_bound_auto_at" : "admin-pages-sharing.manager_bound_at", {
+              time: dateTime(manager.bound_at),
+            })}
           </div>
         )}
       </div>
@@ -537,7 +556,16 @@ function OwnerDeviceRow({ dev }: { dev: AdminOwnerDevice }) {
       <Tag tone={active ? "green" : "gray"}>
         {active ? t("admin-pages-sharing.device_active") : t("admin-pages-sharing.device_revoked")}
       </Tag>
+      {dev.auto_enrolled && <Tag tone="gray">{t("admin-pages-sharing.device_auto_enrolled")}</Tag>}
       <span className="text-submeta text-ink-3">{deviceKindLabel(dev.kind)}</span>
+      {dev.auto_enrolled && dev.approved_by_device_name && (
+        <>
+          <span className="text-submeta text-ink-3">·</span>
+          <span className="text-submeta text-ink-3">
+            {t("admin-pages-sharing.device_auto_enrolled_by", { device: dev.approved_by_device_name })}
+          </span>
+        </>
+      )}
       <span className="text-submeta text-ink-3">·</span>
       <span className="text-submeta text-ink-3">
         {!active && dev.revoked_at
@@ -551,10 +579,12 @@ function OwnerDeviceRow({ dev }: { dev: AdminOwnerDevice }) {
 }
 
 function OwnerSessionRow({ sess }: { sess: AdminOwnerSession }) {
+  const attrLabel = attributionTagLabel(sess.attribution_actor_kind);
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-control bg-inset px-3 py-2 shadow-hairline">
       <AdminIcon name="machine" size={14} className="shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1 truncate text-meta text-ink">{sessionDisplayTitle(sess.title)}</span>
+      {attrLabel && <Tag tone="gray">{attrLabel}</Tag>}
       <Tag tone="gray">{sess.machine_name}</Tag>
       <span className="text-submeta text-ink-3">
         {sess.updated_at
@@ -564,6 +594,147 @@ function OwnerSessionRow({ sess }: { sess: AdminOwnerSession }) {
             : ""}
       </span>
     </div>
+  );
+}
+
+type MergedAuditItem =
+  | { kind: "enrollment"; id: string; createdAt: string; entry: AdminOwnerEnrollmentAudit }
+  | { kind: "attribution"; id: string; createdAt: string; entry: AdminSessionAttributionAudit };
+
+function enrollmentAuditTag(action: string): { label: string; tone: "green" | "orange" | "gray" | "accent" } {
+  switch (action) {
+    case "auto_enrolled":
+      return { label: t("admin-pages-sharing.audit_action_auto_enrolled"), tone: "accent" };
+    case "enrolled":
+      return { label: t("admin-pages-sharing.audit_action_enrolled"), tone: "green" };
+    case "enrollment_confirmed":
+      return { label: t("admin-pages-sharing.audit_action_enrollment_confirmed"), tone: "gray" };
+    case "credential_revoked":
+      return { label: t("admin-pages-sharing.audit_action_credential_revoked"), tone: "orange" };
+    case "subject_created":
+      return { label: t("admin-pages-sharing.audit_action_subject_created"), tone: "gray" };
+    case "subject_renamed":
+      return { label: t("admin-pages-sharing.audit_action_subject_renamed"), tone: "gray" };
+    default:
+      return { label: action, tone: "gray" };
+  }
+}
+
+function enrollmentAuditSummary(entry: AdminOwnerEnrollmentAudit): string {
+  const owner = entry.owner_label || t("admin-pages-sharing.owner_status_owned_unknown");
+  const device = entry.device_name || t("admin-pages-sharing.audit_unknown_device");
+  switch (entry.action) {
+    case "auto_enrolled":
+      return entry.approving_device_name
+        ? t("admin-pages-sharing.audit_summary_auto_enrolled_by", {
+            device,
+            owner,
+            approver: entry.approving_device_name,
+          })
+        : t("admin-pages-sharing.audit_summary_auto_enrolled", { device, owner });
+    case "enrolled":
+      return t("admin-pages-sharing.audit_summary_enrolled", { device, owner });
+    case "enrollment_confirmed":
+      return t("admin-pages-sharing.audit_summary_enrollment_confirmed", { device, owner });
+    case "credential_revoked":
+      return t("admin-pages-sharing.audit_summary_credential_revoked", { device, owner });
+    case "subject_created":
+      return t("admin-pages-sharing.audit_summary_subject_created", { owner });
+    case "subject_renamed":
+      return t("admin-pages-sharing.audit_summary_subject_renamed", { owner });
+    default:
+      return entry.reason;
+  }
+}
+
+function attributionAuditSummary(entry: AdminSessionAttributionAudit): string {
+  const title = sessionDisplayTitle(entry.session_title ?? "");
+  const owner = entry.owner_label || t("admin-pages-sharing.owner_status_owned_unknown");
+  if (entry.actor_kind === "owner_self_claim") {
+    return entry.device_name
+      ? t("admin-pages-sharing.audit_summary_self_claimed_on", { title, owner, device: entry.device_name })
+      : t("admin-pages-sharing.audit_summary_self_claimed", { title, owner });
+  }
+  if (entry.actor_kind === "candidate_device") {
+    return entry.device_name
+      ? t("admin-pages-sharing.audit_summary_candidate_confirmed_on", { title, owner, device: entry.device_name })
+      : t("admin-pages-sharing.audit_summary_candidate_confirmed", { title, owner });
+  }
+  return t("admin-pages-sharing.audit_summary_admin_attributed", { title, owner });
+}
+
+function AuditActivityCard({
+  enrollmentAudits,
+  attributionAudits,
+}: {
+  enrollmentAudits: AdminOwnerEnrollmentAudit[];
+  attributionAudits: AdminSessionAttributionAudit[];
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const items = useMemo<MergedAuditItem[]>(() => {
+    const merged: MergedAuditItem[] = [
+      ...enrollmentAudits.map((entry) => ({
+        kind: "enrollment" as const,
+        id: `enroll:${entry.audit_id}`,
+        createdAt: entry.created_at,
+        entry,
+      })),
+      ...attributionAudits.map((entry) => ({
+        kind: "attribution" as const,
+        id: `attr:${entry.audit_id}`,
+        createdAt: entry.created_at,
+        entry,
+      })),
+    ];
+    merged.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return merged;
+  }, [enrollmentAudits, attributionAudits]);
+
+  const visible = showAll ? items : items.slice(0, COLLAPSE_LIMIT);
+  return (
+    <Card title={t("admin-pages-sharing.section_audit")} footer={t("admin-pages-sharing.audit_footer")}>
+      <div className="space-y-1.5 px-4 py-3" data-sharing-audit-log>
+        {visible.map((item) => {
+          if (item.kind === "enrollment") {
+            const tag = enrollmentAuditTag(item.entry.action);
+            return (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-control bg-inset px-3 py-2 shadow-hairline"
+              >
+                <AdminIcon name="shield" size={14} className="shrink-0 text-ink-3" />
+                <Tag tone={tag.tone}>{tag.label}</Tag>
+                <span className="min-w-0 flex-1 text-meta text-ink">{enrollmentAuditSummary(item.entry)}</span>
+                <span className="text-submeta text-ink-3">{dateTime(item.entry.created_at)}</span>
+              </div>
+            );
+          }
+          const tagLabel = attributionTagLabel(item.entry.actor_kind) || t("admin-pages-sharing.attribution_admin");
+          const tone = item.entry.actor_kind === "owner_self_claim" ? "accent" : "gray";
+          return (
+            <div
+              key={item.id}
+              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-control bg-inset px-3 py-2 shadow-hairline"
+            >
+              <AdminIcon name="machine" size={14} className="shrink-0 text-ink-3" />
+              <Tag tone={tone}>{tagLabel}</Tag>
+              <span className="min-w-0 flex-1 text-meta text-ink">{attributionAuditSummary(item.entry)}</span>
+              {item.entry.machine_name && <Tag tone="gray">{item.entry.machine_name}</Tag>}
+              <span className="text-submeta text-ink-3">{dateTime(item.entry.created_at)}</span>
+            </div>
+          );
+        })}
+        {items.length > COLLAPSE_LIMIT && (
+          <div className="pt-1">
+            <Button size="sm" tone="quiet" onClick={() => setShowAll((v) => !v)}>
+              {showAll
+                ? t("admin-pages-sharing.show_fewer")
+                : t("admin-pages-sharing.show_all", { count: items.length })}
+            </Button>
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -1256,6 +1427,7 @@ function ClaimSessionRow({ row, onInspect }: { row: AdminSessionRow; onInspect: 
   const owned = Boolean(row.owner_subject);
   const pendingCandidate = !owned && Boolean(row.claim_candidate_subject);
   const agentName = row.agent_label || row.agent;
+  const attrLabel = owned ? attributionTagLabel(row.attribution_actor_kind) : "";
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
       <div className="min-w-[200px] flex-1">
@@ -1263,11 +1435,14 @@ function ClaimSessionRow({ row, onInspect }: { row: AdminSessionRow; onInspect: 
           <span className="truncate text-meta font-medium text-ink">{sessionDisplayTitle(row.title)}</span>
           {agentName && <Tag tone="gray">{agentName}</Tag>}
           {owned ? (
-            <Tag tone="green">
-              {row.owner_label
-                ? t("admin-pages-sharing.owner_status_owned", { owner: row.owner_label })
-                : t("admin-pages-sharing.owner_status_owned_unknown")}
-            </Tag>
+            <>
+              <Tag tone="green">
+                {row.owner_label
+                  ? t("admin-pages-sharing.owner_status_owned", { owner: row.owner_label })
+                  : t("admin-pages-sharing.owner_status_owned_unknown")}
+              </Tag>
+              {attrLabel && <Tag tone="gray">{attrLabel}</Tag>}
+            </>
           ) : pendingCandidate ? (
             <Tag tone="accent">
               {row.claim_candidate_label
@@ -1309,6 +1484,49 @@ function ClaimSessionRow({ row, onInspect }: { row: AdminSessionRow; onInspect: 
   );
 }
 
+const CLAIM_ERROR_CODES = new Set([
+  "node_outdated",
+  "source_unsupported",
+  "source_incomplete",
+  "source_limit",
+  "source_changed",
+  "inspection_changed",
+  "ownership_conflict",
+  "machine_offline",
+  "mesh_machine_unsupported",
+  "authority_unavailable",
+  "manager_unsupported",
+  "member_hub",
+  "enrollment_conflict",
+  "invalid_request",
+  "not_found",
+]);
+
+interface ClaimErrorState {
+  code: string;
+  message: string;
+}
+
+function toClaimError(e: unknown): ClaimErrorState {
+  return {
+    code: e instanceof AdminError ? e.code : "",
+    message: errorText(e),
+  };
+}
+
+function claimErrorNotice(err: ClaimErrorState): { title: string; next: string } {
+  if (CLAIM_ERROR_CODES.has(err.code)) {
+    return {
+      title: t(`admin-pages-sharing.claim_err_${err.code}_title`),
+      next: t(`admin-pages-sharing.claim_err_${err.code}_next`),
+    };
+  }
+  return {
+    title: err.message,
+    next: t("admin-pages-sharing.claim_err_fallback_next"),
+  };
+}
+
 function InspectAndClaimDialog({
   session,
   subjects,
@@ -1326,7 +1544,7 @@ function InspectAndClaimDialog({
 }) {
   const [inspection, setInspection] = useState<OwnershipInspection | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ClaimErrorState | null>(null);
   const [selection, setSelection] = useState(NEW_SUBJECT_OPTION);
   const [newLabel, setNewLabel] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -1337,14 +1555,14 @@ function InspectAndClaimDialog({
 
   const runInspection = useCallback(async (target: AdminSessionRow) => {
     setLoading(true);
-    setError("");
+    setError(null);
     setInspection(null);
     setConfirming(false);
     try {
       const res = await inspectSessionOwnership(target.machine_id, target.session_id);
       setInspection(res);
     } catch (e) {
-      setError(errorText(e));
+      setError(toClaimError(e));
     } finally {
       setLoading(false);
     }
@@ -1353,7 +1571,7 @@ function InspectAndClaimDialog({
   useEffect(() => {
     if (!session) {
       setInspection(null);
-      setError("");
+      setError(null);
       setConfirming(false);
       setSubmitting(false);
       setDevConfirmOpened(false);
@@ -1407,7 +1625,7 @@ function InspectAndClaimDialog({
   const submitClaim = async () => {
     if (!session || !inspection || !canContinue) return;
     setSubmitting(true);
-    setError("");
+    setError(null);
     try {
       let targetOwner: OwnerSubject;
       if (creating) {
@@ -1442,10 +1660,10 @@ function InspectAndClaimDialog({
       setConfirming(false);
       onClaimed(session, targetOwner);
     } catch (e) {
-      const msg = errorText(e);
+      const nextErr = toClaimError(e);
       setConfirming(false);
-      setError(msg);
-      toast(msg, "error");
+      setError(nextErr);
+      toast(claimErrorNotice(nextErr).title, "error");
       if (e instanceof AdminError && e.code === "ownership_conflict") {
         onConflictRefresh();
       }
@@ -1507,9 +1725,14 @@ function InspectAndClaimDialog({
 
             {loading && <Loader label={t("admin-pages-sharing.inspect_loading")} />}
 
-            {error && (
-              <Notice tone="red" icon="alert" title={error} />
-            )}
+            {error && (() => {
+              const detail = claimErrorNotice(error);
+              return (
+                <Notice tone="red" icon="alert" title={detail.title}>
+                  <div data-claim-error={error.code || "unknown"}>{detail.next}</div>
+                </Notice>
+              );
+            })()}
 
             {inspection && (
               <>

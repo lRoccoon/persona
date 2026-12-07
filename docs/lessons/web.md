@@ -288,6 +288,13 @@ with Vite's `normalizePath` before comparing allowlisted module IDs or removing 
 Keep the isolation rules strict: verify the actual public viewer build on Windows, its relative graph paths, and
 the rejection of an injected module outside the allowed graph.
 
+The Vite 8 chunk plan repeated it (#25293): `vite.config.ts` `src()` gave `web/src/chunk-groups.ts` backslash roots,
+so on Windows App's group matched nothing and the idle pages' groups took App's code. Only the Windows desktop build
+saw it: the palette, the extension chart and Files find on the first screen (en 534 KB against 446 KB elsewhere), which
+startup-preload reported as unlisted first-screen keys. Listing those namespaces (#25235) hid the symptom. A plan root
+the graph does not hold now stops the build. When a Windows-only build reports first-screen keys that macOS and Linux
+builds do not, compare the module ids before adding keys: simulate by making `src()` return backslashes.
+
 ## Translate the full item, not the page's preview (#8650)
 
 A hub-paged answer's `text` is only a prefix until `useFullText` loads its full item. Passing that prefix to a
@@ -808,6 +815,7 @@ The supervision feed's `body.evidence` is a separate array, not part of `body.te
 
 - A flex child with `overflow-hidden` has a `min-height:auto` of 0, so flex squeezes it below its content when the box above the input is full. The card's footer (the answer buttons) then sits below the fold, and a receipt can be squeezed to a fraction of its content. Give every card in that box `shrink-0`, not only the one that was reported (`Card`, `AnsweredCard`, `DelegatedCard`).
 - An `overflow-hidden` ancestor is the scroll container a sticky footer sticks to; clip with `overflow-clip` instead (`scripts/ci/web_token_ratchet.py` refuses both in one class list). The sticky offset also has to cancel the scroller's padding (`-bottom-1` for the dock's `p-1`), or the body shows under the footer.
+- The same holds for a box's own child: a code block that hid its overflow for its rounded corners (`.prose-j .code-block` in `styles.css`) was the scroll container of its sticky title bar, so the bar never left the block's top while a long block scrolled (#25133). `overflow: clip` keeps the corners; a sticky child with an opaque fill (`background: inherit` from the block) keeps the code from showing through it.
 - jsdom has no layout; check it in a browser with `scripts/test/web_card_actions_e2e.py`, which asserts the button row's box is inside the viewport and the dock's visible area.
 - The assistant's Pending tray is itself the scroller, so cards inside it must not open a second scroll box (`PendingCards narrow`): the sticky answer row then sticks to the inner box and sits below the tray's fold. The action bar holding the tray also has to `shrink` with the dock (`min-h-0`), or on a short window it stands taller than the dock and the card's answer row ends up under the composer (#3083). Check with `web/e2e/ask-card-dock.mjs`.
 

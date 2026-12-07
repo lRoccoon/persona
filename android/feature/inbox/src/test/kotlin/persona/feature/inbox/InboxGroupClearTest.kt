@@ -373,8 +373,8 @@ class InboxGroupClearTest {
         rule.onNodeWithText("Only two").assertExists()
     }
 
-    @Test fun undoReopensOnlyChangedItemsAndItemsWithNewMessagesStay() {
-        val inbox = RecordingInbox(fyi)
+    @Test fun undoReopensOnlyChangedItemsUnderTheirOriginalManager() {
+        val inbox = RecordingInbox(fyi.map { if (it.item.id == "f1") it.copy(manager = "assistant") else it })
         inbox.respond = { items, action ->
             if (action == InboxBulkAction.Done) InboxBulkResult(changed = listOf("f1"), changedSince = listOf("f2"))
             else InboxBulkResult(changed = items.map { it.id })
@@ -384,6 +384,7 @@ class InboxGroupClearTest {
         openGroup()
         choice("Mark all 2 in “Lark” seen")
         rule.waitUntil(timeoutMillis = 5_000) { inbox.asked.size == 1 }
+        assertEquals(InboxDoneTarget("f1", "v-f1", "assistant"), inbox.asked.single().first.first { it.id == "f1" })
         rule.onAllNodesWithText("Lark report one").assertCountEquals(0)
         rule.onNodeWithText("Lark report two").assertExists()
         val undo = feedback.notices.last().action
@@ -391,7 +392,7 @@ class InboxGroupClearTest {
         assertEquals("Undo", undo!!.label)
         rule.runOnIdle { undo.run() }
         rule.waitUntil(timeoutMillis = 5_000) { inbox.asked.size == 2 }
-        assertEquals(listOf(InboxDoneTarget("f1")) to InboxBulkAction.Reopen, inbox.asked[1])
+        assertEquals(listOf(InboxDoneTarget("f1", manager = "assistant")) to InboxBulkAction.Reopen, inbox.asked[1])
         rule.onNodeWithText("Lark report one").assertExists()
         rule.onNodeWithText("Lark report two").assertExists()
     }

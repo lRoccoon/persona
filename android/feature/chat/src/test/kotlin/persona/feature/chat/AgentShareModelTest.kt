@@ -244,16 +244,24 @@ class AgentShareModelTest {
     }
 
     @Test fun deniedCatalogKeepsItsReasonAndNeverPreviewsOrCreates() = runTest {
-        val api = object : ShareModelApi() {
-            override suspend fun catalog(snapshotId: String?, cursor: String?) = ShareCatalog(false, "ownership_unbound")
+        val cases = mapOf(
+            "ownership_unbound" to R.string.chat_agent_share_unbound,
+            "owner_enrollment_required" to R.string.chat_agent_share_enrollment,
+            "not_owner" to R.string.chat_agent_share_not_owner,
+        )
+        for ((code, message) in cases) {
+            val api = object : ShareModelApi() {
+                override suspend fun catalog(snapshotId: String?, cursor: String?) = ShareCatalog(false, code)
+            }
+            val model = AgentShareModel(api, SessionKey("machine", "session"), this)
+            model.newShare(); runCurrent()
+            assertFalse(model.catalog!!.canShare)
+            assertEquals(code, model.catalog!!.reason)
+            assertEquals(persona.core.designsystem.UiText.Res(message), failureText(model.catalog!!.reason))
+            model.preparePreview(); runCurrent(); model.acknowledge(true); model.create(); runCurrent()
+            assertTrue(api.previewRequests.isEmpty()); assertEquals(0, api.createCount); assertNull(model.preview)
+            model.close()
         }
-        val model = AgentShareModel(api, SessionKey("machine", "session"), this)
-        model.newShare(); runCurrent()
-        assertFalse(model.catalog!!.canShare); assertEquals("ownership_unbound", model.catalog!!.reason)
-        assertEquals(failureText("ownership_unbound"), persona.core.designsystem.UiText.Res(R.string.chat_agent_share_ownership))
-        model.preparePreview(); runCurrent(); model.acknowledge(true); model.create(); runCurrent()
-        assertTrue(api.previewRequests.isEmpty()); assertEquals(0, api.createCount); assertNull(model.preview)
-        model.close()
     }
 
     @Test fun revokeUsesTheCurrentRevisionAndRevisionConflictAsksForARefresh() = runTest {

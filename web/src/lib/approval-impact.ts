@@ -1,4 +1,4 @@
-// The web approval card describes the requested action. Only recognized local operations skip its extra step.
+// The web approval card describes the requested action. Recognized local operations and trusted owner-only server decisions skip its extra step.
 import { isCommandPrompt } from "./command-prompt";
 import type { Interaction } from "./types";
 
@@ -103,6 +103,27 @@ function shellImpact(source: string): Impact {
   return normalized !== source && source.includes("$") ? "unknown" : null;
 }
 
+const LOCAL_FILE_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "Grep", "Glob"]);
+const SHELL_TOOLS = new Set(["Bash", "exec_command", "shell"]);
+
+function decisionClassImpact(ix: Interaction): Impact {
+  if (ix.fields?.length) return "unknown";
+  if (typeof ix.decision_class !== "string" || !ix.decision_class) return "unknown";
+  switch (ix.decision_class) {
+    case "direction":
+    case "owner_knows":
+      return null;
+    case "outward":
+      return "external";
+    case "money":
+    case "irreversible":
+    case "in_person":
+      return ix.decision_class;
+    default:
+      return "unknown";
+  }
+}
+
 export function approvalImpact(ix: Interaction): Impact {
   if (ix.kind === "screen" && isCommandPrompt(ix.dialog)) {
     // The node reconstructs wrapped rows for display. They can explain a known effect, never prove locality.
@@ -115,41 +136,25 @@ export function approvalImpact(ix: Interaction): Impact {
   if (ix.gated_command && ix.gated_command.risk !== "read" && ix.gated_command.risk !== "write") return "unknown";
   if (ix.outward_write) return "external";
   const tool = ix.tool_name ?? "";
-  if (tool === "persona_settings") {
-    if (ix.fields?.length) return "unknown";
-    switch (ix.decision_class) {
-      case "direction":
-      case "owner_knows":
-        return null;
-      case "outward":
-        return "external";
-      case "money":
-      case "irreversible":
-      case "in_person":
-        return ix.decision_class;
-      default:
-        return "unknown";
+  if (LOCAL_FILE_TOOLS.has(tool) || SHELL_TOOLS.has(tool)) {
+    const input = ix.tool_input;
+    if (input?.workdir !== undefined && !localPath(input.workdir)) return "unknown";
+    if (input?.cwd !== undefined && !localPath(input.cwd)) return "unknown";
+    const cwd = input?.workdir ?? input?.cwd;
+    if (cwd === undefined && ix.cwd && !localPath(ix.cwd)) return "unknown";
+    if (tool === "Edit") {
+      // Codex sends just its first file in tool_input. The hub's remembered scopes can identify an external
+      // destination, but they aren't the edit payload and may be absent (or omit a move destination).
+      for (const key of ix.always_keys ?? []) {
+        const target = /^codex-(?:edit|root):(.+)$/.exec(key)?.[1];
+        if (target && !localPath(target)) return "external";
+      }
+      if (typeof input?.old_string !== "string" || typeof input.new_string !== "string") return "unknown";
     }
-  }
-  const input = ix.tool_input;
-  if (input?.workdir !== undefined && !localPath(input.workdir)) return "unknown";
-  if (input?.cwd !== undefined && !localPath(input.cwd)) return "unknown";
-  const cwd = input?.workdir ?? input?.cwd;
-  if (cwd === undefined && ix.cwd && !localPath(ix.cwd)) return "unknown";
-  if (tool === "Edit") {
-    // Codex sends just its first file in tool_input. The hub's remembered scopes can identify an external
-    // destination, but they aren't the edit payload and may be absent (or omit a move destination).
-    for (const key of ix.always_keys ?? []) {
-      const target = /^codex-(?:edit|root):(.+)$/.exec(key)?.[1];
-      if (target && !localPath(target)) return "external";
-    }
-    if (typeof input?.old_string !== "string" || typeof input.new_string !== "string") return "unknown";
-  }
-  if (["Read", "Write", "Edit", "MultiEdit"].includes(tool)) return localTarget(input?.file_path, cwd) ? null : "unknown";
-  if (tool === "NotebookEdit") return localTarget(input?.notebook_path, cwd) ? null : "unknown";
-  if (tool === "apply_patch") return patchImpact(input?.input, cwd);
-  if (tool === "Grep" || tool === "Glob") return localTarget(input?.path ?? ".", cwd) ? null : "unknown";
-  if (["Bash", "exec_command", "shell"].includes(tool)) {
+    if (["Read", "Write", "Edit", "MultiEdit"].includes(tool)) return localTarget(input?.file_path, cwd) ? null : "unknown";
+    if (tool === "NotebookEdit") return localTarget(input?.notebook_path, cwd) ? null : "unknown";
+    if (tool === "apply_patch") return patchImpact(input?.input, cwd);
+    if (tool === "Grep" || tool === "Glob") return localTarget(input?.path ?? ".", cwd) ? null : "unknown";
     if (input?.shell || input?.env) return "unknown";
     if (input?.cmd !== undefined && input.command !== undefined) return "unknown";
     const cmd = input?.command ?? input?.cmd;
@@ -165,7 +170,9 @@ export function approvalImpact(ix: Interaction): Impact {
   if (/(^|_)deploy($|_)/.test(name)) return "deploy";
   if (/(^|_)publish($|_)/.test(name)) return "publish";
   if (/(^|_)(send|reply|forward|comment|post_message)($|_)/.test(name)) return "send";
-  return "unknown";
+  if (ix.gated_command) return "unknown";
+  // Trusted server-stamped decision classes classify built-in approvals; node and runtime ingress strips this field.
+  return decisionClassImpact(ix);
 }
 
 /** The negative answer in a command prompt read from the terminal (its own option key must be sent verbatim). */

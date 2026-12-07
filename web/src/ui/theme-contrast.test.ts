@@ -52,6 +52,22 @@ describe("default palette contrast", () => {
       })).filter(Boolean);
       expect(short).toEqual([]);
     });
+    it(`${scheme}: file links stay readable on the user's accent bubble`, () => {
+      const bubble = [...css.matchAll(/--user-bubble:\s*(#[0-9a-f]{6})/gi)][scheme === "light" ? 0 : 1][1];
+      const choices = [
+        { ink: t["accent-ink"], bubble },
+        ...ACCENT_PRESETS.map((preset) => {
+          const { accent, bubble: presetBubble } = PRESET_COLORS[preset];
+          const tokens = accentTokens(accent, presetBubble)[scheme];
+          const tint = mix(t.surface, tokens["--accent"], scheme === "light" ? 0.14 : 0.24);
+          return { ink: tokens["--accent-ink"], bubble: presetBubble?.[scheme] ?? tint };
+        }),
+      ];
+      expect(css).toContain(".bg-user-bubble a.path-link { color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink)); }");
+      for (const choice of choices) {
+        expect(contrast(mix(choice.ink, t.ink, 0.25), choice.bubble), `${choice.ink} on ${choice.bubble}`).toBeGreaterThanOrEqual(4.5);
+      }
+    });
     it(`${scheme}: semantic tints are pale while error and selection fills stay neutral`, () => {
       const expected = scheme === "light"
         ? { green: "#e8f5ed", orange: "#fdf1e5", ai: "#efedfb" }

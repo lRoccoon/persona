@@ -149,9 +149,39 @@ func (e *engine) putMeetingFields(id string, u *RecordingUpload, now time.Time) 
 		p := *u.Private
 		m.Private = &p
 	}
+	if u.Capture != nil && u.Kind == RecordingMeeting {
+		if m.Capture == nil {
+			c := *u.Capture
+			if !c.JoinedAt.IsZero() {
+				c.JoinedAt = c.JoinedAt.UTC()
+			}
+			m.Capture = &c
+		} else {
+			c := *m.Capture
+			if u.Capture.Kind != "" {
+				c.Kind = u.Capture.Kind
+			}
+			if u.Capture.MeetingID != "" {
+				c.MeetingID = u.Capture.MeetingID
+			}
+			if u.Capture.MeetingNo != "" {
+				c.MeetingNo = u.Capture.MeetingNo
+			}
+			if u.Capture.BotOpenID != "" {
+				c.BotOpenID = u.Capture.BotOpenID
+			}
+			if u.Capture.PageToken != "" {
+				c.PageToken = u.Capture.PageToken
+			}
+			if !u.Capture.JoinedAt.IsZero() {
+				c.JoinedAt = u.Capture.JoinedAt.UTC()
+			}
+			m.Capture = &c
+		}
+	}
 	e.putTranscriptionFields(id, &m, u, now)
 	if meetingSame(before, m) {
-		if m.Room == nil && m.Private == nil && m.Followup == nil && m.Transcription == nil && m.Speakers == nil {
+		if m.Room == nil && m.Private == nil && m.Followup == nil && m.Transcription == nil && m.Speakers == nil && m.Capture == nil {
 			return nil, nil, nil
 		}
 		return &m, nil, nil
@@ -184,6 +214,71 @@ func (e *engine) RoomMeetings() []Recording {
 		}
 	}
 	slices.SortFunc(out, func(a, b Recording) int {
+		if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	return out
+}
+
+// UpdateCapturePageToken updates capture.page_token in recording rawID's meeting.json.
+// Errors: ErrRecordingDeleted, ErrNotFound, ErrReadOnly, recordingwire.ErrNoCapture.
+func (e *engine) UpdateCapturePageToken(rawID, pageToken string) error {
+	_, err := e.MeetingUpdate(rawID, func(m *Meeting, _ Recording) error {
+		if m.Capture == nil {
+			return recordingwire.ErrNoCapture
+		}
+		m.Capture.PageToken = strings.TrimSpace(pageToken)
+		return nil
+	})
+	return err
+}
+
+// ActiveCaptures lists recordings whose capture.kind matches kind (or any capture kind when kind is "")
+// and that have not yet completed, ended, stopped, or been trimmed, oldest first.
+func (e *engine) ActiveCaptures(kind recordingwire.CaptureKind) []recordingwire.ActiveCapture {
+	out := []recordingwire.ActiveCapture{}
+	for _, r := range e.Store.Recordings() {
+		if r.Complete || r.EndedAt != nil || r.Stopped() || r.Trimmed() {
+			continue
+		}
+		if r.Conv == nil || r.Conv.Capture == nil {
+			continue
+		}
+		if kind != "" && r.Conv.Capture.Kind != kind {
+			continue
+		}
+		var cal *recordingwire.RecordingCalendar
+		if r.Calendar != nil {
+			c := *r.Calendar
+			c.Attendees = slices.Clone(c.Attendees)
+			cal = &c
+		}
+		mode := ""
+		if r.Conv.Transcription != nil {
+			mode = r.Conv.Transcription.Mode
+		}
+		var segs []RecordingSegment
+		if raw, err := e.Store.recordingRead(string(r.ID), "segments.json"); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &segs)
+		}
+		out = append(out, recordingwire.ActiveCapture{
+			ID:            r.ID,
+			Revision:      r.Revision,
+			StartedAt:     r.StartedAt,
+			Duration:      r.Duration,
+			Title:         r.Title,
+			Language:      r.Language,
+			Device:        r.Device,
+			Calendar:      cal,
+			Attendance:    r.AttendanceRole(),
+			Transcription: mode,
+			Capture:       *r.Conv.Capture,
+			Segments:      segs,
+		})
+	}
+	slices.SortFunc(out, func(a, b recordingwire.ActiveCapture) int {
 		if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
 			return c
 		}

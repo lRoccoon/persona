@@ -54,6 +54,8 @@ final class ConnectionStatus {
     /// The network is up on another path (Wi-Fi, cellular, a VPN on or off): sockets on a fallback address try the
     /// preferred one again (AppModel.recheckRoutes).
     @ObservationIgnored var onPathChange: (() -> Void)?
+    @ObservationIgnored private(set) var routeTransport: HubRoute.Transport = .other
+    @ObservationIgnored private(set) var pathGeneration = 0
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var due: Task<Void, Never>?
     /// What each group is still fetching after its reconnect.
@@ -102,7 +104,14 @@ final class ConnectionStatus {
         #endif
         monitor.pathUpdateHandler = { [weak self] path in
             let up = path.status == .satisfied
-            Task { @MainActor in self?.pathChanged(up) }
+            let interface = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) })?.type
+            let transport: HubRoute.Transport = switch interface {
+            case .wifi: .wifi
+            case .cellular: .cellular
+            case .wiredEthernet: .wired
+            default: .other
+            }
+            Task { @MainActor in self?.pathChanged(up, transport: transport) }
         }
         monitor.start(queue: .main)
     }
@@ -179,20 +188,22 @@ final class ConnectionStatus {
         }
     }
 
-    private func pathChanged(_ up: Bool) {
+    private func pathChanged(_ up: Bool, transport: HubRoute.Transport) {
         #if DEBUG
         if offline { return }
         #endif
         let was = networkUp
+        routeTransport = transport
+        pathGeneration += 1
         networkUp = up
         for live in lives() {
-            if up && !was {
+            if up && (!was || (live.route != nil && live.state == .connecting && pathGeneration > 1)) {
                 live.reconnectNow() // the backoff may be at 20 s: Telegram reconnects the moment the network is back
             } else if up {
                 live.probe() // another interface: the old socket may be dead without knowing it
             }
         }
-        if up && was { onPathChange?() }
+        onPathChange?()
         update()
     }
 

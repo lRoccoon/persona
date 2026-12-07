@@ -175,3 +175,123 @@ extension InboxStoreCacheTests {
         #expect(unowned.forHub(group: "", registry: .init(hubs: [first]), demo: false).items.isEmpty)
     }
 }
+
+extension InboxStoreCacheTests {
+    private func emptyDelta(_ cursor: String) -> Data {
+        Data(#"{"items":[],"removed":[],"delta":true,"cursor":"\#(cursor)"}"#.utf8)
+    }
+
+    @Test func twoLaunchTriggersShareOneRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hub = FakeHub()
+        let held = HeldInboxReply()
+        hub.onAsync("GET", "/api/v1/inbox") { _ in try await held.hold() }
+        let store = InboxStore(saved: .init(items: [try item("saved", at: 100)], cursor: "m1.saved", hub: hub.url),
+                               cacheFolder: folder)
+
+        let first = store.reload(from: hub.client)
+        let second = store.reload(from: hub.client)
+        try await held.waitUntilRequested()
+        #expect(hub.sent("GET", "/api/v1/inbox").count == 1)
+        #expect(hub.sent("GET", "/api/v1/inbox")[0].query["since"] == "m1.saved")
+        held.reply?.resume(returning: emptyDelta("m1.next"))
+        await first.value
+        await second.value
+        #expect(hub.sent("GET", "/api/v1/inbox").count == 1)
+    }
+
+    @Test func aRestoredStoreSendsItsHeldCursor() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/inbox") { _ in Data(#"{"items":[],"removed":[],"delta":true,"cursor":"m1.next"}"#.utf8) }
+        let store = InboxStore(saved: .init(items: [try item("saved", at: 100)], cursor: "m1.saved", hub: hub.url),
+                               cacheFolder: folder)
+        await store.reload(from: hub.client).value
+        let sent = hub.sent("GET", "/api/v1/inbox")
+        #expect(sent.count == 1)
+        #expect(sent.first?.query["since"] == "m1.saved")
+    }
+
+    @Test func aRouteChangeKeepsTheSavedAndReturnedCursors() async throws {
+        let fallback = try #require(URL(string: "https://fallback.example"))
+        let selected = try #require(URL(string: "https://selected.example"))
+        let hub = FakeHub(url: fallback.absoluteString)
+        let savedItem = try item("saved", at: 100)
+        let items = String(decoding: try JSON.encoder.encode([savedItem]), as: UTF8.self)
+        hub.on("GET", "/api/v1/inbox") { request in
+            let since = request.query["since"] ?? ""
+            let next = since == "m1.saved" ? "m1.next" : "m1.last"
+            if since == InboxListing.noCursor {
+                return Data(#"{"items":\#(items),"cursor":"\#(next)"}"#.utf8)
+            }
+            return Data(#"{"items":[],"removed":[],"delta":true,"cursor":"\#(next)"}"#.utf8)
+        }
+        var early = hub.client
+        early.requestRoute = { ServerConfig(url: selected, token: "t") }
+        var current = hub.client
+        current.config = ServerConfig(url: selected, token: "t")
+        let store = InboxStore(saved: .init(items: [savedItem], cursor: "m1.saved", hub: selected),
+                               cacheFolder: nil)
+
+        await store.reload(from: early).value
+        await store.reload(from: current).value
+        #expect(hub.sent("GET", "/api/v1/inbox").map { $0.query["since"] } == ["m1.saved", "m1.next"])
+    }
+
+    @Test func aRouteChangeToAnotherURLReadsWholeAgain() async throws {
+        let oneURL = try #require(URL(string: "https://one.example"))
+        let twoURL = try #require(URL(string: "https://two.example"))
+        let hub = FakeHub(url: oneURL.absoluteString)
+        let savedItem = try item("saved", at: 100)
+        let items = String(decoding: try JSON.encoder.encode([savedItem]), as: UTF8.self)
+        hub.on("GET", "/api/v1/inbox") { _ in
+            Data(#"{"items":\#(items),"cursor":"m1.other"}"#.utf8)
+        }
+        var early = hub.client
+        early.requestRoute = { ServerConfig(url: twoURL, token: "t") }
+        var current = hub.client
+        current.config = ServerConfig(url: oneURL, token: "t")
+        let store = InboxStore(saved: .init(items: [savedItem], cursor: "m1.one", hub: oneURL),
+                               cacheFolder: nil)
+
+        await store.reload(from: early).value
+        await store.reload(from: current).value
+        #expect(hub.sent("GET", "/api/v1/inbox").map { $0.query["since"] } == ["0", "0"])
+    }
+
+    @Test(arguments: [false, true])
+    func inboxHintsAroundAReadShareOneFollowUpWithItsNewCursor(beforeRequest: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hub = FakeHub()
+        let held = HeldInboxReply()
+        hub.onAsync("GET", "/api/v1/inbox") { _ in try await held.hold() }
+        let store = InboxStore(saved: .init(items: [try item("saved", at: 100)], cursor: "m1.saved", hub: hub.url),
+                               cacheFolder: folder)
+        let first = store.reload(from: hub.client)
+        if beforeRequest {
+            store.pushed(from: hub.client)
+            store.pushed(from: hub.client)
+        }
+        try await held.waitUntilRequested()
+
+        if !beforeRequest {
+            store.pushed(from: hub.client)
+            store.pushed(from: hub.client)
+        }
+        #expect(hub.sent("GET", "/api/v1/inbox").count == 1)
+        let firstReply = try #require(held.reply)
+        held.reply = nil
+        firstReply.resume(returning: emptyDelta("m1.next"))
+        try await held.waitUntilRequested()
+        #expect(hub.sent("GET", "/api/v1/inbox").map { $0.query["since"] } == ["m1.saved", "m1.next"])
+
+        let secondReply = try #require(held.reply)
+        held.reply = nil
+        secondReply.resume(returning: emptyDelta("m1.last"))
+        await first.value
+        #expect(hub.sent("GET", "/api/v1/inbox").count == 2)
+    }
+}

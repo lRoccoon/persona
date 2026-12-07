@@ -3,23 +3,23 @@ package persona.core.hub
 import persona.core.contracts.Endpoint
 import persona.core.contracts.Health
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select as selectEvent
 import kotlinx.coroutines.withTimeoutOrNull
 
 private sealed interface PickAnswer {
     data class Reached(val candidate: HubRoute.Candidate) : PickAnswer
     data class Missed(val candidate: HubRoute.Candidate) : PickAnswer
     data object GraceOver : PickAnswer
-}
-
-private sealed interface SelectOutcome {
-    data class Finished(val endpoint: Endpoint, val result: Result<HubRoute>) : SelectOutcome
-    data object GraceOver : SelectOutcome
 }
 
 data class HubRoute(val endpoint: Endpoint, val health: Health) {
@@ -35,8 +35,6 @@ data class HubRoute(val endpoint: Endpoint, val health: Health) {
     companion object {
         /** How long a member that answered first waits for the center to answer too. */
         const val CENTER_GRACE_MILLIS = 1500L
-        /** How often a socket on a member asks whether the center answers again. */
-        const val CENTER_RECHECK_MILLIS = 300_000L
 
         fun centerId(config: HubConnectionConfig, members: List<HubMember>): String? =
             config.centerHubId ?: if (config.center) config.hubId else members.firstOrNull { it.center }?.hubId
@@ -122,137 +120,115 @@ class HubRouteSelector internal constructor(
     constructor(http: HubHttpClient, clockMillis: () -> Long = { System.nanoTime() / 1_000_000 }) :
         this(clockMillis, { http.health(it) })
 
+    internal data class Measurement(val endpoint: Endpoint, val elapsedMillis: Long, val result: Result<HubRoute>)
+
     /**
-     * Races pinned health probes strictly in the order given (the order settings lists; nothing is re-sorted here).
-     * Each candidate starts once the one before it has failed or [STEP_MILLIS] after that one started, whichever is
-     * first, so every candidate has had that long on its own before the next one can overtake it. The first to pass
-     * the identity check wins. [probeTimeoutMillis] gives up on a probe that has not passed by then (a Timeout failure).
-     *
-     * When [centerEndpoints] is provided, candidate probes run concurrently with center preference: the center wins
-     * when it answers; a member that answers first is taken once all center probes fail, or after [graceMillis].
+     * Starts pinned health probes in order, advancing after a failure or [staggerMillis] without an answer.
+     * The first verified answer stops new probes. An overlapping probe can still win with a faster measured
+     * RTT, within a bounded comparison window. Manual ordering keeps the first verified answer.
+     * [probeTimeoutMillis] bounds each probe independently.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun select(
         ordered: List<Endpoint>,
         probeTimeoutMillis: Long? = null,
-        centerEndpoints: Set<String> = emptySet(),
-        graceMillis: Long = HubRoute.CENTER_GRACE_MILLIS,
+        staggerMillis: Long = STEP_MILLIS,
+        compareOverlappingRtt: Boolean = true,
         onProbeMeasured: (Endpoint, Long, Result<HubRoute>) -> Unit = { _, _, _ -> },
         onProbe: (Endpoint, Result<HubRoute>) -> Unit = { _, _ -> },
     ): HubRoute = coroutineScope {
         val candidates = ordered.distinctBy { endpointKey(it.url) }
         if (candidates.isEmpty()) throw HubFailure(HubError.Unreachable)
 
-        if (centerEndpoints.isEmpty()) {
-            val started = List(candidates.size) { CompletableDeferred<Unit>() }
-            val failed = List(candidates.size) { CompletableDeferred<Unit>() }
-            val results = Channel<Pair<Endpoint, Result<HubRoute>>>(Channel.UNLIMITED)
-            val probes = candidates.mapIndexed { index, endpoint ->
-                launch {
-                    if (index > 0) {
-                        started[index - 1].await()
-                        withTimeoutOrNull(STEP_MILLIS) { failed[index - 1].await() }
-                    }
-                    started[index].complete(Unit)
-                    val begin = clockMillis()
-                    val result = try {
-                        val health = if (probeTimeoutMillis == null) probe(endpoint)
-                            else withTimeoutOrNull(probeTimeoutMillis) { probe(endpoint) } ?: throw HubFailure(HubError.Timeout)
-                        Result.success(HubRoute(endpoint, health))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        Result.failure(HubFailure.from(error))
-                    }
-                    if (result.isFailure) failed[index].complete(Unit)
-                    onProbeMeasured(endpoint, (clockMillis() - begin).coerceAtLeast(0), result)
-                    onProbe(endpoint, result)
-                    results.send(endpoint to result)
-                }
-            }
-            try {
-                val failures = mutableListOf<Pair<Endpoint, HubFailure>>()
-                repeat(candidates.size) {
-                    val (endpoint, result) = results.receive()
-                    result.getOrNull()?.let { winner -> return@coroutineScope winner }
-                    failures += endpoint to HubFailure.from(result.exceptionOrNull()!!)
-                }
-                throw worst(failures) ?: HubFailure(HubError.Unreachable)
-            } finally {
-                probes.forEach { it.cancel() }
-                results.close()
-            }
-        } else {
-            val channel = Channel<SelectOutcome>(Channel.UNLIMITED)
-            var centersLeft = candidates.count { endpointKey(it.url) in centerEndpoints }
-            var memberWinner: HubRoute? = null
-            var graceJob: Job? = null
+        val pending = candidates.iterator()
+        val inFlight = mutableMapOf<Endpoint, Long>()
+        val failures = mutableMapOf<Endpoint, HubFailure>()
+        val results = Channel<Measurement>(Channel.UNLIMITED)
+        val probes = mutableListOf<Job>()
+        var lastStarted: Endpoint? = null
+        var nextStart = 0L
+        var winner: Measurement? = null
+        var compareUntil = 0L
 
-            val probes = candidates.map { endpoint ->
-                launch {
-                    val begin = clockMillis()
-                    val result = try {
-                        val health = if (probeTimeoutMillis == null) probe(endpoint)
-                            else withTimeoutOrNull(probeTimeoutMillis) { probe(endpoint) } ?: throw HubFailure(HubError.Timeout)
-                        Result.success(HubRoute(endpoint, health))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        Result.failure(HubFailure.from(error))
-                    }
-                    onProbeMeasured(endpoint, (clockMillis() - begin).coerceAtLeast(0), result)
-                    onProbe(endpoint, result)
-                    channel.send(SelectOutcome.Finished(endpoint, result))
+        fun startNext() {
+            val endpoint = pending.next()
+            val started = clockMillis()
+            lastStarted = endpoint
+            nextStart = started + staggerMillis
+            inFlight[endpoint] = started
+            probes += launch(start = CoroutineStart.UNDISPATCHED) {
+                results.send(measure(endpoint, probeTimeoutMillis, started))
+            }
+        }
+
+        try {
+            while (inFlight.isNotEmpty() || winner == null && pending.hasNext()) {
+                if (inFlight.isEmpty()) {
+                    startNext()
+                    continue
+                }
+                val best = winner
+                val deadline = if (best == null) nextStart.takeIf { pending.hasNext() } else {
+                    // Even the most recently started probe cannot beat the best RTT after this deadline.
+                    minOf(compareUntil, inFlight.values.max() + best.elapsedMillis)
+                }
+                val measurement = selectEvent<Measurement?> {
+                    results.onReceive { it }
+                    if (deadline != null) onTimeout((deadline - clockMillis()).coerceAtLeast(0)) { null }
+                }
+                if (measurement == null) {
+                    if (winner != null) break
+                    startNext()
+                    continue
+                }
+                val (endpoint, elapsed, result) = measurement
+                inFlight.remove(endpoint)
+                onProbeMeasured(endpoint, elapsed, result)
+                onProbe(endpoint, result)
+                val error = result.exceptionOrNull()
+                if (error == null) {
+                    if (!compareOverlappingRtt) return@coroutineScope result.getOrThrow()
+                    if (best == null) compareUntil = clockMillis() + STEP_MILLIS
+                    if (best == null || elapsed < best.elapsedMillis) winner = measurement
+                } else {
+                    failures[endpoint] = HubFailure.from(error)
+                    if (endpoint == lastStarted) nextStart = clockMillis()
                 }
             }
-
-            try {
-                val failures = mutableListOf<Pair<Endpoint, HubFailure>>()
-                var completedCount = 0
-                while (completedCount < candidates.size) {
-                    val outcome = channel.receive()
-                    if (outcome is SelectOutcome.GraceOver) {
-                        if (memberWinner != null) return@coroutineScope memberWinner
-                        continue
-                    }
-                    completedCount++
-                    val (endpoint, result) = (outcome as SelectOutcome.Finished)
-                    val isCenter = endpointKey(endpoint.url) in centerEndpoints
-
-                    if (result.isSuccess) {
-                        val winner = result.getOrNull()!!
-                        if (isCenter || centersLeft == 0) {
-                            return@coroutineScope winner
-                        }
-                        if (memberWinner == null) {
-                            memberWinner = winner
-                            graceJob = launch {
-                                delay(graceMillis)
-                                channel.send(SelectOutcome.GraceOver)
-                            }
-                        }
-                    } else {
-                        failures += endpoint to HubFailure.from(result.exceptionOrNull()!!)
-                        if (isCenter) {
-                            centersLeft--
-                            if (centersLeft == 0 && memberWinner != null) {
-                                return@coroutineScope memberWinner
-                            }
-                        }
-                    }
-                }
-                memberWinner?.let { return@coroutineScope it }
-                throw worst(failures) ?: HubFailure(HubError.Unreachable)
-            } finally {
-                graceJob?.cancel()
-                probes.forEach { it.cancel() }
-                channel.close()
-            }
+            winner?.result?.getOrThrow()
+                ?: throw (worst(candidates.mapNotNull { endpoint -> failures[endpoint]?.let { endpoint to it } })
+                    ?: HubFailure(HubError.Unreachable))
+        } finally {
+            probes.forEach { it.cancel() }
+            results.cancel()
         }
     }
 
+    /** Measures every candidate concurrently for comparable samples on the current network. */
+    internal suspend fun measure(ordered: List<Endpoint>, probeTimeoutMillis: Long): List<Measurement> = coroutineScope {
+        ordered.distinctBy { endpointKey(it.url) }.map { endpoint ->
+            async { measure(endpoint, probeTimeoutMillis, clockMillis()) }
+        }.awaitAll()
+    }
+
+    private suspend fun measure(endpoint: Endpoint, timeoutMillis: Long?, started: Long): Measurement {
+        val result = try {
+            val health = if (timeoutMillis == null) probe(endpoint)
+                else withTimeoutOrNull(timeoutMillis) { probe(endpoint) } ?: throw HubFailure(HubError.Timeout)
+            Result.success(HubRoute(endpoint, health))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(HubFailure.from(error))
+        }
+        return Measurement(endpoint, (clockMillis() - started).coerceAtLeast(0), result)
+    }
+
     companion object {
-        /** How long a candidate has on its own before the next one starts; a configured value, not measured. */
-        const val STEP_MILLIS = 1000L
+        /** Head start for each automatic candidate, also the maximum wait to compare overlapping probes. */
+        const val STEP_MILLIS = 200L
+        /** An explicitly ordered candidate gets the same head start as before. */
+        internal const val MANUAL_STEP_MILLIS = 1000L
 
         /**
          * The failure that says the most about why no candidate passed: a pinned endpoint's mismatch, then another hub

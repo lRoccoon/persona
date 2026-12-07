@@ -7,8 +7,8 @@ import { getState } from "../../lib/store";
 import { setTodoSeen, todoSeenOn } from "../../lib/todo-seen";
 import { t } from "../../i18n";
 import { toast } from "../../ui/atoms";
-import { Icon } from "../../ui/icons";
 import { ProgressTaskRow } from "./TaskRows";
+import { ROW_END_GROUP, RowEndRemove } from "./TaskRowFrame";
 
 /** Opening a Finished row the owner has not seen counts as seeing it (#5707), where the hub keeps seen marks: it stays in
  *  Finished without its Just finished mark (#10922); a failure leaves the mark. */
@@ -47,22 +47,16 @@ export function FinishedTaskRows({ items, conversation }: { items: readonly Fini
   return (
     <>
       {items.map((item, index) => (
-        <div key={item.key} data-finished-row={item.todo.id} className="group/finished relative flex min-w-0 items-center hover:bg-hover">
+        <div key={item.key} data-finished-row={item.todo.id} className={ROW_END_GROUP}>
           <div className="min-w-0 flex-1">
             <ProgressTaskRow card={item.card} conversation={conversation} countsOpen={false} inFinished fresh={item.fresh} onOpen={() => seeFinished(item)} endSlotTaken />
           </div>
-          {/* over the row's own end slot, so › and × are one column: the × takes it while the row is hovered or it has
-              the focus, and always where nothing hovers */}
-          <button
-            type="button"
+          {/* over the row's own end slot, so › and × are one column */}
+          <RowEndRemove
             data-finished-remove={item.todo.id}
-            aria-label={t("assistant-finishedtaskrows.remove", { title: item.todo.title })}
-            title={t("assistant-finishedtaskrows.remove", { title: item.todo.title })}
+            label={t("assistant-finishedtaskrows.remove", { title: item.todo.title })}
             onClick={(e) => remove(e.currentTarget, item, index)}
-            className="touch-hit absolute right-3 flex size-7 shrink-0 translate-x-1.5 items-center justify-center rounded-control bg-surface text-ink-3 opacity-0 transition-[opacity,background-color,color,transform] duration-150 group-hover/finished:bg-hover group-hover/finished:opacity-100 hover:bg-hover-2! hover:text-ink focus-visible:opacity-100 active:scale-[0.94] [@media(hover:none)]:opacity-100"
-          >
-            <Icon name="x" size={14} />
-          </button>
+          />
         </div>
       ))}
     </>

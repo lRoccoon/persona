@@ -19,7 +19,7 @@ import (
 // card's preview, a task's start, agent_start and conversation_new all take the same one:
 //
 //   - the tier is found by its name, else by an alias (strong still finds core);
-//   - one candidate is returned as it is: nothing is read, and the start runs exactly as it did before candidates;
+//   - one candidate keeps its preset; a task dispatch still checks its quota;
 //   - with several, a candidate whose launcher this computer lacks or whose latest health check failed is passed over,
 //     and the first usable one in the user's order is taken; with none usable, the first, so the start's own refusal
 //     or health detour says why as it always did.
@@ -85,7 +85,7 @@ type TierCandidateCheck struct {
 	Reason        string `json:"reason,omitempty"`
 	agent         string
 	label         string
-	quotaScope    string
+	headroom      candidateHeadroom
 	QuotaReset    time.Time `json:"-"`
 }
 
@@ -162,8 +162,9 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 			list[i].Model = facts.Model
 		}
 	}
-	if !s.keepTierCandidate(ctx, p, facts.Machine, facts.Keep, &pick, list) && len(t.List()) > 1 {
-		usable := s.chooseTierCandidate(ctx, facts.Machine, &pick, list, -1)
+	avail := s.dispatchAvailability(ctx, facts.Machine, facts.TaskDispatch)
+	if !s.keepTierCandidate(ctx, p, avail, facts.Keep, &pick, list) && len(t.List()) > 1 {
+		usable := s.chooseTierCandidate(ctx, avail, &pick, list, -1)
 		if !usable && allTierModelsRejected(pick.Checks) {
 			return TierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
 		}
@@ -171,15 +172,20 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 	if pick.Candidate < 0 || pick.Candidate >= len(list) {
 		return TierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
 	}
-	if facts.TaskDispatch && facts.Machine != "" && len(list) == 1 {
+	if avail.taskDispatch && len(list) == 1 {
 		candidate := list[0]
-		status := s.AvailabilityOn(facts.Machine).CheckQuota(ctx, candidate.Launcher, candidate.Model)
-		if !status.Reset.IsZero() {
-			pick.Checks = []TierCandidateCheck{{Launcher: candidate.Launcher, Available: status.Available, Reason: status.reason,
-				label: status.label, quotaScope: status.scope, QuotaReset: status.Reset}}
+		check := avail.candidateCheck(ctx, candidate, avail.CheckQuota(ctx, candidate.Launcher, candidate.Model), pick.Policy)
+		if !check.QuotaReset.IsZero() {
+			pick.Checks = []TierCandidateCheck{check}
 		}
 	}
-	pick.QuotaNote, pick.QuotaBlocked = pick.QuotaExplanation(s.host.Lang(ctx), time.Now())
+	pick.QuotaNote, pick.QuotaBlocked = pick.QuotaExplanation(s.host.Lang(ctx), avail.now)
+	if pick.QuotaBlocked {
+		if pick.Args == nil {
+			pick.Args = map[string]any{}
+		}
+		pick.Args["recovers_at"] = pick.quotaRecovery(avail.now).UTC().Format(time.RFC3339)
+	}
 	c := list[pick.Candidate]
 	if proto.IsExternalLauncher(c.Launcher) {
 		return TierPick{}, i18n.Err("external-adapter.purpose_unsupported")
@@ -196,8 +202,8 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 // order (the scorer, or tierRank when set, may take another usable one); with none usable, the first one no catalog
 // refused, so a health detour can explain it. exclude (-1: none) is a candidate a continuation switched away from,
 // judged unusable for this pick.
-func (s *Component) chooseTierCandidate(ctx context.Context, machine string, pick *TierPick, list []TierCandidate, exclude int) bool {
-	avail := s.AvailabilityOn(machine)
+func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvailability, pick *TierPick, list []TierCandidate, exclude int) bool {
+	machine := avail.machine
 	usable := -1
 	for i, c := range list {
 		check := TierCandidateCheck{Index: i, Launcher: c.Launcher, Model: c.Model}
@@ -207,17 +213,19 @@ func (s *Component) chooseTierCandidate(ctx context.Context, machine string, pic
 			check.Reason = "the previous Agent's candidate, switched away from"
 		} else {
 			status := avail.CheckQuota(ctx, c.Launcher, c.Model)
-			check.Available, check.Reason = status.Available, status.reason
-			check.agent, check.label, check.quotaScope, check.QuotaReset = status.agent, status.label, status.scope, status.Reset
-			if check.Available && strings.TrimSpace(c.Model) != "" {
+			if status.Available && strings.TrimSpace(c.Model) != "" {
 				resolved, offered := s.ResolveCandidateModel(ctx, machine, c.Launcher, c.Model)
 				if offered {
-					list[i].Model, check.Model = resolved, resolved
+					list[i].Model = resolved
 				} else {
 					check.Available, check.ModelRejected = false, true
 					check.Reason = i18n.T(s.host.Lang(ctx), "assistant-model_profiles.err_tier_model_not_listed",
 						i18n.Args{"launcher": i18n.Verbatim(c.Launcher), "model": i18n.Verbatim(c.Model)})
 				}
+			}
+			if !check.ModelRejected {
+				check = avail.candidateCheck(ctx, list[i], status, pick.Policy)
+				check.Index = i
 			}
 		}
 		pick.Checks = append(pick.Checks, check)

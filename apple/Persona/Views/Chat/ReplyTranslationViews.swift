@@ -244,7 +244,7 @@ struct ReplyTranslationControl: View {
                     .scaledFrame(width: Theme.Size.wellS, height: Theme.Size.wellS)
                     .background(running ? Theme.Fill.chip : .clear, in: .circle)
                     .frame(minHeight: Theme.Size.tapTarget)
-                    .contentShape(.rect)
+                    .contentShape(TranslateTouchArea())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(running ? String(localized: "Stop Translating [Reply]")
@@ -258,6 +258,19 @@ struct ReplyTranslationControl: View {
         #if DEBUG
         .onAppear { ReplyTranslations.shared.showForScreenshots(row: row.key, text: text, group: group) }
         #endif
+    }
+}
+
+/// The translate button's touch area: a finger's worth (`Theme.Size.tapTarget`) from the icon's top down, and a little
+/// to each side, never up over the words above it (#24011). Its row is as tall as a touch target with the icon in the
+/// middle, so a plain `.rect` reached about a half-icon above the icon, into the reply's last line, where a long press
+/// lifts the message: the press hit this button instead and nothing came up.
+private struct TranslateTouchArea: Shape {
+    nonisolated func path(in rect: CGRect) -> Path {
+        let top = max(rect.minY, rect.midY - Theme.Size.wellS / 2)
+        return Path(CGRect(x: rect.minX - Theme.Space.s, y: top,
+                           width: rect.width + 2 * Theme.Space.s,
+                           height: max(Theme.Size.tapTarget, rect.maxY - top)))
     }
 }
 
@@ -279,7 +292,7 @@ private struct ReplyTranslationModeMenu: View {
                 .foregroundStyle(Theme.accent)
                 .scaledFrame(width: Theme.Size.iconS, height: Theme.Size.wellS)
                 .frame(minHeight: Theme.Size.tapTarget)
-                .contentShape(.rect)
+                .contentShape(TranslateTouchArea())
         }
         .menuOrder(.fixed)
         .accessibilityLabel(title)

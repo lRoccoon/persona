@@ -172,3 +172,48 @@ func TestFetcherFitWaitsForADecodeSlot(t *testing.T) {
 		t.Fatalf("Fit kept its slot: %d of %d taken", len(f.decodes), cap(f.decodes))
 	}
 }
+
+// Check decodes a picture whole under Pictures within the decode slots and gives its slot back: a whole PNG passes; one
+// cut short, one over Pictures.MaxPixels and a type the hub does not take do not (#14462).
+func TestCheckDecodesWhole(t *testing.T) {
+	f := New(Options{})
+	whole := noisePNG(t, 64, 64)
+	for name, c := range map[string]struct {
+		src  []byte
+		want string
+	}{
+		"whole": {whole, ""}, "cut": {whole[:len(whole)/2], CodeBadImage}, "huge": {hugePNG(t, 20000, 20000), CodeTooLarge},
+		"svg": {[]byte("<svg xmlns='http://www.w3.org/2000/svg'/>"), CodeUnsupported},
+	} {
+		if got := code(f.Check(t.Context(), c.src)); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	if len(f.decodes) != 0 {
+		t.Fatalf("Check kept its slot: %d taken", len(f.decodes))
+	}
+}
+
+// With every decode slot taken, Check given a context that has ended returns its error at once instead of waiting.
+func TestCheckEndsWithItsContext(t *testing.T) {
+	f := New(Options{})
+	for range cap(f.decodes) {
+		f.decodes <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	src := noisePNG(t, 8, 8)
+	done := make(chan error, 1)
+	go func() { done <- f.Check(ctx, src) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Check: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Check waited for a decode slot after its context ended")
+	}
+	if len(f.decodes) != cap(f.decodes) {
+		t.Fatalf("Check changed the slots: %d of %d taken", len(f.decodes), cap(f.decodes))
+	}
+}

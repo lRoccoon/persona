@@ -431,6 +431,9 @@
         <item quantity="other">%1$d agents</item>
     </plurals>
     <string name="agents_todos_done">Done</string>
+    <string name="agents_todo_history_more">Load older to-dos</string>
+    <string name="agents_todo_history_loading">Loading older to-dos…</string>
+    <string name="agents_todo_history_failed">Couldn\'t load older to-dos.</string>
     <string name="agents_todo_reopen_failed">Couldn\'t reopen the to-do: %1$s</string>
     <string name="agents_todo_auto_done">Auto-completed</string>
     <string name="agents_todo_concern">Concern</string>
@@ -452,6 +455,8 @@
     <string name="agents_todo_detail">To-do</string>
     <string name="agents_todo_gone">To-do no longer exists</string>
     <string name="agents_todo_gone_hint">It may have been deleted.</string>
+    <string name="agents_todo_detail_loading">Loading to-do…</string>
+    <string name="agents_todo_detail_load_failed">Couldn\'t load this to-do.</string>
     <string name="agents_todo_delete_title">Delete to-do</string>
     <string name="agents_todo_delete_text">Delete the to-do “%1$s”? This can\'t be undone. Linked sessions stay open.</string>
     <string name="agents_todo_delete_error">Couldn\'t delete: %1$s</string>

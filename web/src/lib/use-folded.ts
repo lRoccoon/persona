@@ -7,8 +7,8 @@ import { onFoldAll } from "./sidebar-api";
 
 // follow: until the user folds or opens it, the section takes its default as it is now, not as it was on the first
 // render ("Unassigned" is folded only once the todos above it have loaded, #2249); other sections keep their first default.
-// holds: the section has the open conversation's row (#2283); it opens when it comes to hold it (opening the
-// conversation from anywhere shows its row), without storing that, and can still be folded by hand after.
+// holds: the section has the open conversation's row (#2283); it opens when it comes to hold it, without storing that.
+// Pass a row key to reopen for a different row after the user has folded the section by hand.
 // all: "Collapse / expand all" moves it too; off for the blocks that hold the groups (Pages, Agents, #2524), so folding every
 // group still leaves their titles to read.
 // scope: the block the group is in, so the block's own "Collapse all" / "Expand all" moves only its groups (#3027); taken from the
@@ -17,7 +17,7 @@ import { onFoldAll } from "./sidebar-api";
 // takes the "Collapse / expand all" it missed meanwhile (lib/fold-all.ts, #7440).
 export const FoldScope = createContext<string | undefined>(undefined);
 
-export function useFolded(key: string, initial = false, { follow = false, holds = false, all = true, scope }: { follow?: boolean; holds?: boolean; all?: boolean; scope?: string } = {}): [boolean, () => void] {
+export function useFolded(key: string, initial = false, { follow = false, holds = false, all = true, scope }: { follow?: boolean; holds?: boolean | string; all?: boolean; scope?: string } = {}): [boolean, () => void] {
   const around = useContext(FoldScope);
   const within = scope ?? around;
   const region = useContext(FoldMissed);
@@ -37,7 +37,7 @@ export function useFolded(key: string, initial = false, { follow = false, holds 
   };
   const [stored, setStored] = useState(() => read(key));
   const [first, setFirst] = useState(initial);
-  const [opened, setOpened] = useState(holds);
+  const [opened, setOpened] = useState(Boolean(holds));
   const [held, setHeld] = useState(holds);
   const [seen, setSeen] = useState(key);
   if (seen !== key) {
@@ -45,7 +45,7 @@ export function useFolded(key: string, initial = false, { follow = false, holds 
     setSeen(key);
     setStored(read(key));
     setFirst(initial);
-    setOpened(holds);
+    setOpened(Boolean(holds));
     setHeld(holds);
   } else if (held !== holds) {
     // adjusted while rendering, so the row is laid out (and scrolled to) in the same frame

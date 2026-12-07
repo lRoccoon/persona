@@ -321,7 +321,8 @@ enum SpeechAuthorization {
     /// Shows the speech recognition prompt and returns when it is answered.
     nonisolated static func request() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            SFSpeechRecognizer.requestAuthorization { _ in done.resume() }
+            // The system calls this on a background queue: @Sendable, so it never takes the caller's actor (#24779).
+            SFSpeechRecognizer.requestAuthorization { @Sendable _ in done.resume() }
         }
     }
 }

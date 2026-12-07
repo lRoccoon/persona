@@ -53,6 +53,7 @@
 /server/internal/orcart/
 /server/internal/protectedapps/
 /server/internal/modules/briefing/
+/server/internal/modules/cache-monitor/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
 /server/internal/modules/github/
@@ -70,6 +71,7 @@
 /server/internal/modules/task-workspace/
 /server/internal/modules/voice/
 /server/internal/modules/volc/
+/server/internal/modules/web-publishing/
 /server/internal/modules/weekly-review/
 /server/scripts/transcribelive/
 /web/eslint.modules.config.mjs @chyroc @szupzj18

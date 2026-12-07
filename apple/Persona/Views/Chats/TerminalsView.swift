@@ -109,9 +109,16 @@ struct TerminalsView: View {
         case .late(let request):
             problem(TerminalsLoad.withRequest(String(localized: "This computer hasn't answered yet."), request), ref)
         case .rows(let list):
-            let rows = TerminalsList.rows(list)
-            if rows.isEmpty { empty(list, ref) }
-            ForEach(rows) { r in row(r, on: ref, in: list).themedRow() }
+            let sections = TerminalsList.sections(list)
+            let showsHome = (sections.canOpenHome && model.supportsHomeTerminal(group: ref.group))
+                || !sections.homeShells.isEmpty || !sections.homeRows.isEmpty
+            if showsHome {
+                myTerminalsGroup(sections, list: list, ref: ref)
+            }
+            if !showsHome && sections.otherRows.isEmpty {
+                empty(list, ref)
+            }
+            ForEach(sections.otherRows) { r in row(r, on: ref, in: list).themedRow() }
         case .waiting:
             // Its panes are on their way; no answer within `patience` says so, with Retry (#6153). The row's own task
             // times it, so the page on screen can't sit on a bare spinner even if no load of its own ran.
@@ -121,6 +128,91 @@ struct TerminalsView: View {
                     if !Task.isCancelled { loads[ref.path, default: TerminalsLoad()].expire(load.request) }
                 }
         }
+    }
+
+    /// Dedicated **My terminals** group/strip for the computer's home space (`role == .home`), kept apart from
+    /// ordinary repository workspaces (including ordinary `~` workspaces).
+    @ViewBuilder private func myTerminalsGroup(_ sections: TerminalsList.MachineSections, list: TerminalPanes, ref: MachineRef) -> some View {
+        let title = sections.homeTitle ?? String(localized: "My terminals", comment: "Name of the computer's space for personal shell terminals")
+        let canHome = sections.canOpenHome && model.supportsHomeTerminal(group: ref.group)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.s) {
+                ThemedIcon(Theme.Icon.terminal)
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(Theme.accent)
+                Text(title)
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: Theme.Space.xs)
+                if canHome {
+                    Button {
+                        Haptics.tap()
+                        newHomeTerminal(on: ref, listing: list, reuse: false)
+                    } label: {
+                        ThemedIcon(Theme.Icon.add)
+                            .font(Theme.Font.secondaryStrong)
+                            .foregroundStyle(Theme.accent)
+                            .scaledFrame(width: Theme.Size.wellS, height: Theme.Size.wellS)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "homeTerminal.new", defaultValue: "New terminal",
+                                               comment: "Button to open a new shell tab in My terminals"))
+                    .accessibilityIdentifier("terminals.myTerminals.new")
+                    NavigationLink(value: HomeTerminalRoute(machine: ref)) {
+                        Text(String(localized: "Open"))
+                            .font(Theme.Font.labelStrong)
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("terminals.myTerminals.open")
+                }
+            }
+            if !sections.homeShells.isEmpty {
+                MyTerminalsStrip(
+                    shells: sections.homeShells,
+                    onSelect: { shell in
+                        Haptics.tap()
+                        showHomeShell(shell, on: ref, in: list)
+                    },
+                    onRename: sections.homeSpace.flatMap { (space) -> ((HomeTerminal.Shell) -> Void)? in
+                        guard space.host.abilities.rename else { return nil }
+                        return { shell in
+                            guard !shell.tabID.isEmpty else { return }
+                            renaming = TabRename.Target(machine: ref, tabID: shell.tabID, host: space.host.kind, name: shell.label)
+                        }
+                    },
+                    onClose: { shell in
+                        if let pane = sections.homeRows.first(where: { $0.pane.terminal == shell.id })?.pane {
+                            closing = CloseTarget(machine: ref, pane: pane, title: HomeTerminal.shellDisplayLabel(shell))
+                        }
+                    }
+                )
+            } else if canHome {
+                HStack(spacing: Theme.Space.m) {
+                    Text(String(localized: "homeTerminal.stripEmpty", defaultValue: "No personal shells open yet.",
+                                comment: "Hint inside the My terminals group when no plain shell is open"))
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: Theme.Space.flush)
+                    Button(String(localized: "homeTerminal.new", defaultValue: "New terminal",
+                                  comment: "Button to open a new shell tab in My terminals")) {
+                        Haptics.tap()
+                        newHomeTerminal(on: ref, listing: list, reuse: false)
+                    }
+                    .font(Theme.Font.labelStrong)
+                    .foregroundStyle(Theme.accent)
+                    .lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, Theme.Space.xs)
+        .themedRow()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("terminals.myTerminals")
+        ForEach(sections.homeNonPlainRows) { r in row(r, on: ref, in: list).themedRow() }
     }
 
     /// A computer with no terminals: New Terminal when its engine can open one (in its home folder when it has no
@@ -270,7 +362,35 @@ struct TerminalsView: View {
         case .finished: session = r.pane.agentSession ?? r.pane.terminal // its session's terminal: the shell it left, Resume
         case .plain: session = r.pane.terminal
         }
+        if HomeTerminal.space(in: list)?.containsTerminal(session) == true {
+            Task { await HomeTerminalRecents.shared.noteShown(machine: ref, terminal: session) }
+        }
         open = TerminalTarget(key: SessionKey(group: ref.group, machineID: ref.id, sessionID: session), rename: TabRename.target(r, in: list, on: ref))
+    }
+
+    private func showHomeShell(_ shell: HomeTerminal.Shell, on ref: MachineRef, in list: TerminalPanes) {
+        Task { await HomeTerminalRecents.shared.noteShown(machine: ref, terminal: shell.id) }
+        let target: TabRename.Target? = HomeTerminal.space(in: list).flatMap { space in
+            guard space.host.abilities.rename, !shell.tabID.isEmpty else { return nil }
+            return TabRename.Target(machine: ref, tabID: shell.tabID, host: space.host.kind, name: shell.label)
+        }
+        open = TerminalTarget(key: SessionKey(group: ref.group, machineID: ref.id, sessionID: shell.id), rename: target)
+    }
+
+    private func newHomeTerminal(on ref: MachineRef, listing: TerminalPanes, reuse: Bool) {
+        Task {
+            do {
+                let opened = try await model.openHomeTerminal(on: ref, listing: listing, reuse: reuse)
+                await HomeTerminalRecents.shared.noteShown(machine: ref, terminal: opened.sessionID)
+                await load([ref.path])
+                let updated = loads[ref.path]?.list
+                let row = updated.flatMap { l in TerminalsList.rows(l).first { $0.pane.terminal == opened.sessionID } }
+                let tab = updated.flatMap { l in row.flatMap { TabRename.target($0, in: l, on: ref) } }
+                open = TerminalTarget(key: opened, rename: tab)
+            } catch {
+                NodeActions.shared.fail(String(localized: "Couldn't open a terminal"), error)
+            }
+        }
     }
 
     /// The terminal page's Rename… (a plain terminal's), saved as the row's is.
@@ -361,6 +481,10 @@ struct TerminalsView: View {
     }
 
     private func newTerminal(on ref: MachineRef, space: TerminalsList.Space) {
+        if space.isHome, let list = loads[ref.path]?.list, model.supportsHomeTerminal(group: ref.group) {
+            newHomeTerminal(on: ref, listing: list, reuse: false)
+            return
+        }
         guard let api = model.api(ref.group) else { return }
         Task {
             do {
@@ -386,6 +510,7 @@ struct TerminalsView: View {
         Task {
             do {
                 try await api.nodeAction(machine: c.machine.id, "panes/close", ["pane": c.pane.pane])
+                await HomeTerminalRecents.shared.forgetTerminal(c.pane.terminal, on: c.machine)
                 model.toast = Toast(String(localized: "Terminal closed"), style: .success)
                 await load()
             } catch {
@@ -450,9 +575,9 @@ nonisolated struct NewShell: Decodable, Sendable {
 
 /// The rows of the Terminals page from a computer's panes: pure, so it is tested without a hub.
 nonisolated enum TerminalsList {
-    enum Kind: Equatable { case agent, finished, plain }
+    enum Kind: Equatable, Sendable { case agent, finished, plain }
 
-    struct Row: Identifiable, Equatable {
+    struct Row: Identifiable, Equatable, Sendable {
         var pane: TerminalPanes.Pane
         var kind: Kind
         /// The terminal engine it runs in, as the hub names it ("herdr", "tern"…; "" from a node that does not say).
@@ -460,10 +585,56 @@ nonisolated enum TerminalsList {
         var id: String { pane.pane }
     }
 
-    struct Space: Equatable {
+    struct Space: Equatable, Sendable {
         var id: String
         var label: String
         var kind: String
+        var isHome: Bool = false
+    }
+
+    struct MachineSections: Equatable, Sendable {
+        var homeTitle: String?
+        var homeShells: [HomeTerminal.Shell]
+        var homeRows: [Row]
+        var otherRows: [Row]
+        var canOpenHome: Bool
+        var homeSpace: HomeTerminal.Space?
+
+        /// Agents or stopped-Agent terminals running inside My terminals, shown below the plain-shell strip.
+        var homeNonPlainRows: [Row] { homeRows.filter { $0.kind != .plain } }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.homeTitle == rhs.homeTitle && lhs.homeShells == rhs.homeShells
+                && lhs.homeRows == rhs.homeRows && lhs.otherRows == rhs.otherRows
+                && lhs.canOpenHome == rhs.canOpenHome
+        }
+    }
+
+    /// Splits a computer's panes into the dedicated **My terminals** home space (`role == .home`) and ordinary
+    /// workspace rows, leaving ordinary `~` workspaces untouched.
+    static func sections(_ list: TerminalPanes) -> MachineSections {
+        let allRows = rows(list)
+        let canOpenHome = list.hosts.contains { $0.reported?.homeSpace == true }
+        guard let home = HomeTerminal.space(in: list) else {
+            return MachineSections(homeTitle: nil, homeShells: [], homeRows: [], otherRows: allRows, canOpenHome: canOpenHome, homeSpace: nil)
+        }
+        var homeRows: [Row] = []
+        var otherRows: [Row] = []
+        for row in allRows {
+            if row.host == home.host.kind && row.pane.workspaceID == home.workspace.id {
+                homeRows.append(row)
+            } else {
+                otherRows.append(row)
+            }
+        }
+        return MachineSections(
+            homeTitle: home.workspace.displayName,
+            homeShells: home.shells,
+            homeRows: homeRows,
+            otherRows: otherRows,
+            canOpenHome: canOpenHome,
+            homeSpace: home
+        )
     }
 
     /// Every pane of every host, Agents' first within a tab, in the hosts' order of workspaces and tabs.
@@ -479,11 +650,11 @@ nonisolated enum TerminalsList {
 
     /// The workspaces a new terminal can open in: those of hosts that open tabs. A host that opens tabs but has no
     /// workspace yet offers its home folder (id "") when the hub has `pane_new_space` (`newSpace`): the node opens a new
-    /// workspace there.
+    /// workspace there. A workspace marked `role: "home"` uses the localized My terminals name instead of raw `~`.
     static func spaces(_ list: TerminalPanes, newSpace: Bool) -> [Space] {
         list.hosts.filter(\.newTab).flatMap { h in
             h.workspaces.isEmpty ? (newSpace ? [Space(id: "", label: String(localized: "Home Folder"), kind: h.kind)] : [])
-                : h.workspaces.map { Space(id: $0.id, label: $0.label.isEmpty ? $0.id : $0.label, kind: h.kind) }
+                : h.workspaces.map { Space(id: $0.id, label: $0.displayName, kind: h.kind, isHome: $0.role == .home) }
         }
     }
 

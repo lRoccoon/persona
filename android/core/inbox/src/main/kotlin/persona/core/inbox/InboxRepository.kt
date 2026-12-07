@@ -1,5 +1,6 @@
 package persona.core.inbox
 
+import kotlinx.coroutines.CancellationException
 import persona.core.domain.inbox.InboxInteraction
 import persona.core.domain.inbox.InboxItem
 import persona.core.domain.sort.AgentPreferences
@@ -9,9 +10,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.SessionKey
 import persona.core.contracts.LarkReaction
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.InboxBulkAction
+import persona.core.contracts.api.InboxDoneTarget
 import persona.core.contracts.api.LarkMember
 import persona.core.contracts.api.LarkMention
 import persona.core.contracts.api.MailTransport
@@ -22,6 +26,11 @@ import kotlinx.coroutines.flow.flowOf
 
 private val disconnectedMail: StateFlow<MailTransport?> = MutableStateFlow(null)
 private val emptyPersonaOutbox: StateFlow<List<OutboxMessage>> = MutableStateFlow(emptyList())
+private val unknownViewerRole: StateFlow<String?> = MutableStateFlow(null)
+private val emptyTaskLinkInFlight: StateFlow<Set<InboxTaskLinkKey>> = MutableStateFlow(emptySet())
+
+/** Fine-grained concurrency key for per-link governance actions (`(inboxId, taskId)`). */
+data class InboxTaskLinkKey(val inboxId: String, val taskId: String)
 
 /**
  * The Inbox's data contract (#13433 item 2): what :core:data implements and every Inbox page reads. What only the pages
@@ -42,6 +51,12 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     val inboxSourcesShown: Flow<Boolean> get() = flowOf(false)
     suspend fun savePreferences(value: InboxPreferences) = Unit
     suspend fun refreshNow() = refresh()
+    /** Load the full list when Folded is opened or an action needs those items. */
+    suspend fun loadFolded() = Unit
+    suspend fun loadFolded(source: LarkContentSource?) {
+        if (snapshot.value.contentSource !== source) throw CancellationException("Pairing changed")
+        loadFolded()
+    }
     suspend fun askPersona(itemId: String, action: InboxAiAction) {
         error("Persona entry is not connected")
     }
@@ -100,6 +115,30 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun setInboxParent(item: InboxRecord, parent: persona.core.contracts.api.InboxParentRef?): Unit =
         error("Inbox parent route unavailable")
 
+    /**
+     * Authoritative viewer role for the active pairing (`"full"` when verified full-access and not read-only;
+     * null or `"readonly"` otherwise, fail-closed).
+     */
+    val viewerRole: StateFlow<String?> get() = unknownViewerRole
+
+    /** In-flight task-link governance operations keyed by `(inboxAppId, taskId)` so concurrent rows stay independent. */
+    val taskLinkInFlight: StateFlow<Set<InboxTaskLinkKey>> get() = emptyTaskLinkInFlight
+
+    /** Confirms a suggested linked task and refreshes the item projection on non-401 outcomes. */
+    suspend fun confirmTaskLink(itemId: String, task: InboxLinkedTask): Unit =
+        throw UnsupportedOperationException("Task inbox governance unavailable")
+
+    /**
+     * Unlinks a task (or dismisses a suggested link, or stops following an entity binding after deleting its binding
+     * idempotently on 404) and refreshes the item projection on non-401 outcomes.
+     */
+    suspend fun unlinkTaskLink(itemId: String, task: InboxLinkedTask): Unit =
+        throw UnsupportedOperationException("Task inbox governance unavailable")
+
+    /** Rebinds a task link to [toTaskId] and refreshes the item projection on non-401 outcomes. */
+    suspend fun rebindTaskLink(itemId: String, task: InboxLinkedTask, toTaskId: String): Unit =
+        throw UnsupportedOperationException("Task inbox governance unavailable")
+
     /** "Hand to AI": the item as context with what to do, queued for Persona's main conversation or a running Agent. */
     suspend fun handOff(request: InboxHandOffRequest): SessionKey? = error("交给 AI 尚未接入") // i18n-ignore: developer error for a repository without the hub
     fun replyUpdates(target: ReplyTarget): Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
@@ -134,6 +173,12 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun doneDays(manager: String?, zone: java.time.ZoneId): List<InboxDoneDay>? = null
     suspend fun bulk(items: List<persona.core.contracts.api.InboxDoneTarget>, action: persona.core.contracts.api.InboxBulkAction): InboxBulkResult =
         error("批量处理尚未接入") // i18n-ignore: developer error for a repository without the hub
+
+    /** Submit targets from a particular pairing's snapshot, including when confirmation was delayed. */
+    suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction, source: LarkContentSource?): InboxBulkResult {
+        if (snapshot.value.contentSource !== source) throw CancellationException("Pairing changed")
+        return bulk(items, action)
+    }
     suspend fun readDraft(target: ReplyTarget): ReplyDraft?
     suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft)
 
@@ -185,6 +230,8 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun removePolicy(id: String, manager: String? = null): Unit = error("Inbox policies unavailable")
 }
 
+enum class InboxFoldedState { Omitted, Loading, Loaded, Failed }
+
 data class InboxSnapshot(
     val records: List<InboxRecord> = emptyList(),
     val interactions: List<InboxInteraction> = emptyList(),
@@ -203,6 +250,8 @@ data class InboxSnapshot(
     val storedSources: InboxStoredSources? = null,
     /** How many refreshes have succeeded. A new count says the records are the hub's whole list, even when it is empty. */
     val refreshes: Int = 0,
+    /** Whether the current pairing has loaded the Folded section's entries. */
+    val folded: InboxFoldedState = InboxFoldedState.Loaded,
 )
 
 data class InboxRecord(
@@ -323,6 +372,8 @@ data class InboxConnectorRef(
     /** The source page; for the assistant's own row, its conversation in the web app. */
     val url: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    /** Terminal or open thread state from the connector (e.g. `merged`, `closed`, `open`). */
+    @SerialName("thread_state") val threadState: String? = null,
 )
 
 /** A Moments post reference on an inbox item. */

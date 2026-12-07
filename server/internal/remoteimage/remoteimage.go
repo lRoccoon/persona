@@ -294,6 +294,21 @@ func (f *Fetcher) Fit(ctx context.Context, src []byte, most int) (*Image, error)
 	return fit(src, most)
 }
 
+// Check reports whether src is a picture Pictures takes and decodes whole (a picture a channel sends as it is, #14462),
+// within the decode slots the fetches and Fit use. A wait ends with ctx. An error is ctx's or an *Error: a type the hub
+// does not take, one that does not decode whole, or more than Pictures.MaxPixels. A HEIC or AVIF Pictures passes is not
+// decoded.
+func (f *Fetcher) Check(ctx context.Context, src []byte) error {
+	select {
+	case f.decodes <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-f.decodes }()
+	_, _, err := Pictures.decode(src)
+	return err
+}
+
 // make fetches (or finds) the source, draws the size and keeps it.
 func (f *Fetcher) make(ctx context.Context, caller, sub, id string, size int, out string, fetch func(context.Context) ([]byte, error)) (*Image, error) {
 	src, err := f.source(ctx, caller, sub, id, fetch)

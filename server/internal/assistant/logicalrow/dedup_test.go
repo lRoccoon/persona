@@ -139,12 +139,13 @@ func TestIsShadowedAssistantIsAsymmetricAndProtectsAuthoritativeOwner(t *testing
 	explicit := func(sid string) string {
 		return ExplicitOwner(sid, "agy-main", "MacMiniWork1", "agy-bg", "", "mini3", "")
 	}
-	primaryHas := func(sid string) bool {
-		return sid == "agy-plain-primary"
+	// mini3 (the primary host) lists the main conversation, the background supervisor and its own plain chat.
+	lists := func(machine, sid string) bool {
+		return same(machine, "mini3") && slices.Contains([]string{"agy-main", "agy-bg", "agy-plain-primary"}, sid)
 	}
 
 	for _, sid := range []string{"agy-main", "agy-bg", "agy-migrated", "agy-plain-primary"} {
-		if !IsShadowedAssistant("mini1", sid, "mini3", explicit, same, logical, primaryHas) {
+		if !IsShadowedAssistant("mini1", sid, "mini3", explicit, same, logical, lists) {
 			t.Errorf("expected mini1/%s to be shadowed", sid)
 		}
 	}
@@ -157,7 +158,7 @@ func TestIsShadowedAssistantIsAsymmetricAndProtectsAuthoritativeOwner(t *testing
 		{"remote-a", "agy-peer-tie"},
 		{"remote-b", "agy-peer-tie"},
 	} {
-		if IsShadowedAssistant(tc[0], tc[1], "mini3", explicit, same, logical, primaryHas) {
+		if IsShadowedAssistant(tc[0], tc[1], "mini3", explicit, same, logical, lists) {
 			t.Errorf("expected %s/%s NOT to be shadowed", tc[0], tc[1])
 		}
 	}
@@ -166,9 +167,49 @@ func TestIsShadowedAssistantIsAsymmetricAndProtectsAuthoritativeOwner(t *testing
 		{SessionID: "agy-migrated", Assistant: true},
 		{SessionID: "agy-main", Assistant: false},
 		{SessionID: "agy-mini1-only", Assistant: true},
-	}, "mini3", explicit, same, logical, primaryHas)
+	}, "mini3", explicit, same, logical, lists)
 	if len(hidden) != 1 || !hidden[[2]string{"mini1", "agy-migrated"}] {
 		t.Fatalf("ShadowedAssistantKeys = %+v, want only mini1/agy-migrated", hidden)
+	}
+}
+
+// A direction recorded under a former hub's machine id (kept across a migration without machine_aliases) names a
+// machine that carries no copy of the conversation: it must not hide the only real copy on the primary host, which
+// left the apps with no row for the direction at all (exact lookup empty, the composer "unavailable").
+func TestIsShadowedAssistantIgnoresExplicitOwnerWithoutCopy(t *testing.T) {
+	same := aliasSame(nil)
+	logical := []db.LogicalConversation{
+		{MachineID: "host-new", SessionID: "dir-moved", Segments: []conversationlog.Segment{activeSegment("s1", "host-new", "dir-moved")}},
+		// a legacy root on a reconnected former host: managed, but neither primary nor the recorded owner
+		{MachineID: "devbox", SessionID: "dir-moved", Segments: []conversationlog.Segment{activeSegment("s2", "devbox", "dir-moved")}},
+		{MachineID: "host-new", SessionID: "dir-owned", Segments: []conversationlog.Segment{activeSegment("s3", "host-new", "dir-owned")}},
+	}
+	explicit := func(sid string) string {
+		// both directions were recorded under the former hub's own id
+		return ExplicitOwner(sid, "agy-main", "host-new", "", "", "host-new", "old-hub")
+	}
+	lists := func(machine, sid string) bool {
+		switch machine {
+		case "host-new":
+			return sid == "dir-moved" || sid == "dir-owned" || sid == "agy-main"
+		case "old-hub":
+			return sid == "dir-owned" // old-hub still runs dir-owned
+		}
+		return false
+	}
+	if IsShadowedAssistant("host-new", "dir-moved", "host-new", explicit, same, logical, lists) {
+		t.Fatal("host-new/dir-moved hidden by a recorded owner that carries no copy")
+	}
+	if hidden := ShadowedAssistantKeys("host-new", []proto.Session{{SessionID: "dir-moved", Assistant: true}}, "host-new", explicit, same, logical, lists); len(hidden) != 0 {
+		t.Fatalf("ShadowedAssistantKeys = %+v, want none", hidden)
+	}
+	// the legacy copy on the former host still yields to the primary host's
+	if !IsShadowedAssistant("devbox", "dir-moved", "host-new", explicit, same, logical, lists) {
+		t.Fatal("devbox/dir-moved should stay shadowed by the primary host's copy")
+	}
+	// an owner that does carry its conversation keeps its authority
+	if !IsShadowedAssistant("host-new", "dir-owned", "host-new", explicit, same, logical, lists) {
+		t.Fatal("host-new/dir-owned should be shadowed by the recorded owner that lists it")
 	}
 }
 

@@ -23,6 +23,7 @@ export const FEATURES: { key: keyof BotFeatures; icon: IconName; title: string; 
   { key: "workbench", icon: "home", title: t("settings-feishubot.feature_workbench_title"), detail: t("settings-feishubot.feature_workbench_detail") },
   { key: "only_conclusions", icon: "check", title: t("settings-feishubot.feature_only_conclusions_title"), detail: t("settings-feishubot.feature_only_conclusions_detail") },
   { key: "report_steps", icon: "list", title: t("settings-feishubot.feature_report_steps_title"), detail: t("settings-feishubot.feature_report_steps_detail") },
+  { key: "meetings", icon: "video", title: t("settings-feishubot.feature_meetings_title"), detail: t("settings-feishubot.feature_meetings_detail") },
   { key: "agents", icon: "agent", title: t("settings-feishubot.feature_agents_title"), detail: t("settings-feishubot.feature_agents_detail") },
 ];
 

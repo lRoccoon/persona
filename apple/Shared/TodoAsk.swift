@@ -38,8 +38,53 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         case explainFirst = "explain_first"
     }
 
+    /// Sanitized client-ready visual acceptance evidence attached to an ask (`ask.visual_evidence`).
+    nonisolated struct VisualEvidence: Codable, Hashable, Sendable {
+        nonisolated struct Screenshot: Codable, Hashable, Sendable {
+            var label: String?
+            var caption: String?
+            var imgKey: String?
+            var previewURL: String?
+
+            enum CodingKeys: String, CodingKey {
+                case label, caption
+                case imgKey = "img_key", previewURL = "preview_url"
+            }
+
+            init(label: String? = nil, caption: String? = nil, imgKey: String? = nil, previewURL: String? = nil) {
+                self.label = label
+                self.caption = caption
+                self.imgKey = imgKey
+                self.previewURL = previewURL
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                label = try? c.decodeIfPresent(String.self, forKey: .label)
+                caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+                imgKey = try? c.decodeIfPresent(String.self, forKey: .imgKey)
+                previewURL = try? c.decodeIfPresent(String.self, forKey: .previewURL)
+            }
+        }
+
+        var screenshots: [Screenshot]
+        var links: [TodoCardLink]
+
+        init(screenshots: [Screenshot] = [], links: [TodoCardLink] = []) {
+            self.screenshots = screenshots
+            self.links = links
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            screenshots = (try? c.decodeIfPresent([Screenshot].self, forKey: .screenshots)) ?? []
+            links = (try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)) ?? []
+        }
+    }
+
     var link: String?
     var links: [TodoCardLink]?
+    var visualEvidence: VisualEvidence?
 
     var outcome: String?
     var verdict: String?
@@ -78,16 +123,18 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case outcome, verdict, recommend, question, headline, detail, options, background, deadline, responses, response, suggestion, link, links, card
         case askedAt = "asked_at", whyOwner = "why_owner", costOfWaiting = "cost_of_waiting", defaultAction = "default"
-        case forBriefing = "for_briefing"
+        case forBriefing = "for_briefing", visualEvidence = "visual_evidence"
     }
 
     init(outcome: String? = nil, verdict: String? = nil, recommend: String? = nil, askedAt: String,
          question: String? = nil, whyOwner: String? = nil, options: [Option]? = nil, costOfWaiting: String? = nil,
          background: String? = nil, deadline: String? = nil, defaultAction: String? = nil, responses: [String]? = nil,
          response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil,
-         link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil) {
+         link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil,
+         visualEvidence: VisualEvidence? = nil) {
         self.link = link
         self.links = links
+        self.visualEvidence = visualEvidence
         self.outcome = outcome
         self.verdict = verdict
         self.recommend = recommend
@@ -112,6 +159,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         link = try? c.decodeIfPresent(String.self, forKey: .link)
         links = try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)
+        visualEvidence = (try? c.decodeIfPresent(VisualEvidence.self, forKey: .visualEvidence)) ?? nil
         // As before #3804: an ask without its round, or with one of these in another shape, is no ask.
         outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
         verdict = try c.decodeIfPresent(String.self, forKey: .verdict)

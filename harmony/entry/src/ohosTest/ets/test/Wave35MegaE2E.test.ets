@@ -18,13 +18,12 @@ import type { HarmonyAssistantWatch } from '../../../main/ets/core/AssistantWatc
 import {
   buildMeshRouteCandidates,
   candidateTlsPin,
-  compareMeshCandidateRank,
   parsePairingLink,
-  preferredMeshCandidates,
-  rankReachableCandidate,
   verifyMemberOrPrimaryHealth
 } from '../../../main/ets/core/MeshPairing';
 import type { MeshRouteCandidate } from '../../../main/ets/core/MeshPairing';
+import { measureHubRoutes, raceHubRoutes } from '../../../main/ets/core/HubRouteSelection';
+import type { RouteClock } from '../../../main/ets/core/HubRouteSelection';
 import {
   blockReasonToStringKey,
   countLaterTurns,
@@ -370,8 +369,6 @@ export default function wave35MegaE2ETests(): void {
       expect(candidates[2].pin).assertEqual('');
       expect(candidateTlsPin('sha256-center-pin', true)).assertEqual('');
       expect(candidateTlsPin('sha256-center-pin', false)).assertEqual('sha256-center-pin');
-      expect(compareMeshCandidateRank(candidates[0], candidates[1]) < 0).assertTrue();
-      expect(preferredMeshCandidates(candidates, candidates[1].url).length).assertEqual(1);
 
       const memberCenter: Record<string, Object> = {
         'hub_id': 'hub-center-1',
@@ -387,17 +384,74 @@ export default function wave35MegaE2ETests(): void {
       expect(healthVerify.matchedViaCenter).assertTrue();
       expect(healthVerify.hubId).assertEqual('hub-center-1');
 
-      const ranked = await rankReachableCandidate(
-        candidates,
-        async (cand: MeshRouteCandidate): Promise<string> => {
-          if (!cand.isVia) {
-            throw new Error('primary_unreachable');
-          }
-          return cand.url;
+      let elapsed = 0;
+      let latestTimer = 0;
+      let delayMs = -1;
+      const timers = new Map<number, () => void>();
+      const clock: RouteClock = {
+        now: (): number => elapsed,
+        setTimer: (callback: () => void, delay: number): number => {
+          delayMs = delay;
+          latestTimer++;
+          timers.set(latestTimer, callback);
+          return latestTimer;
         },
-        { graceMs: 10 }
+        clearTimer: (id: number): void => { timers.delete(id); }
+      };
+      const starts: string[] = [];
+      const completions = new Map<string, (value: string) => void>();
+      const pendingRace = raceHubRoutes<string>(
+        candidates,
+        (candidate: MeshRouteCandidate): Promise<string> => {
+          starts.push(candidate.url);
+          return new Promise<string>((resolve): void => { completions.set(candidate.url, resolve); });
+        },
+        (): boolean => true,
+        clock
       );
-      expect(ranked.winner !== undefined && ranked.winner.isVia).assertTrue();
+      expect(starts.length).assertEqual(1);
+      expect(starts[0]).assertEqual(candidates[0].url);
+      expect(delayMs).assertEqual(200);
+      const stagger = timers.get(latestTimer);
+      if (!stagger) throw new Error('missing_stagger_timer');
+      elapsed = delayMs;
+      stagger();
+      expect(starts.length).assertEqual(2);
+      expect(starts[1]).assertEqual(candidates[1].url);
+
+      const primaryComplete = completions.get(candidates[0].url);
+      const memberComplete = completions.get(candidates[1].url);
+      if (!primaryComplete || !memberComplete) throw new Error('missing_route_probe');
+      elapsed = 260;
+      primaryComplete(candidates[0].url);
+      await Promise.resolve();
+      await Promise.resolve();
+      elapsed = 300;
+      memberComplete(candidates[1].url);
+      const raced = await pendingRace;
+      expect(raced.winner?.url).assertEqual(candidates[1].url);
+      expect(raced.attempts[0].rttMs).assertEqual(260);
+      expect(raced.attempts[1].rttMs).assertEqual(100);
+      expect(starts.length).assertEqual(2);
+
+      const recheckStarts: string[] = [];
+      const pendingMeasurements = measureHubRoutes<string>(
+        candidates,
+        async (candidate: MeshRouteCandidate): Promise<string> => {
+          recheckStarts.push(candidate.url);
+          if (candidate.url === candidates[2].url) throw new Error('hub_identity_mismatch');
+          return candidate.url;
+        },
+        (): boolean => true,
+        clock
+      );
+      expect(recheckStarts.length).assertEqual(candidates.length);
+      const measurements = await pendingMeasurements;
+      expect(measurements.length).assertEqual(candidates.length);
+      expect(measurements[0].ok).assertTrue();
+      expect(measurements[1].ok).assertTrue();
+      expect(measurements[2].ok).assertFalse();
+      expect(measurements[2].error?.message).assertEqual('hub_identity_mismatch');
 
       // 3. RewindEdit
       const assistantSession: RewindEligibilitySession = {

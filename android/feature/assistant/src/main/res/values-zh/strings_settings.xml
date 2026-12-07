@@ -196,6 +196,14 @@
     <string name="assistant_settings_auto_supervision_mode_outcomes">仅发送结果与待决定</string>
     <string name="assistant_settings_auto_supervision_mode_off">关闭</string>
     <string name="assistant_settings_auto_supervision_mode_unconfirmed">助手未能确认自动督办消息设置，请重新加载后再试。</string>
+    <string name="assistant_settings_supervision_digest">合并例行督办提醒</string>
+    <string name="assistant_settings_supervision_digest_hint">默认关闭。只有例行进展会攒成一条消息；做完、待验收、Agent 回复齐全、挂起到期、需要拍板、失败以及判不出紧急程度的提醒，仍会立即叫醒督办者。</string>
+    <string name="assistant_settings_supervision_digest_unconfirmed">助手未能确认督办合并设置，请重新加载后再试。</string>
+    <string name="assistant_settings_supervision_digest_value">%1$d 分钟</string>
+    <string name="assistant_settings_supervision_digest_range">请输入 0 至 1440 的整数分钟。</string>
+    <string name="assistant_settings_supervision_digest_batch">合并窗口</string>
+    <string name="assistant_settings_supervision_digest_todo_interval">同一待办的最短唤醒间隔</string>
+    <string name="assistant_settings_supervision_digest_dedup_window">相似提醒去重窗口</string>
     <string name="assistant_settings_standing_memory">每个对话都带上的记忆</string>
     <string name="assistant_settings_standing_memory_hint">Persona 在每个对话里带上多少记忆扩展的常驻记忆。</string>
     <string name="assistant_settings_standing_memory_4kb">4 KB（默认）</string>

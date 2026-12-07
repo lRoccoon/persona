@@ -36,7 +36,7 @@ registerHooks({
         '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch',
         '../core/SidebarNavigation', '../core/LabsSettings', '../core/TodoSubtasks',
         '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover',
-        '../core/MeshPairing', '../core/AssistantWatches', '../core/SupervisionFleet',
+        '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue',
         '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder',
         '../platform/NativeFormSync'

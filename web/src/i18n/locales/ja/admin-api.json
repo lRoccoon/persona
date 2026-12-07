@@ -45,7 +45,7 @@
   "err_authority_unavailable": "このコンピューターの担当アシスタントが現在利用できません",
   "err_manager_unsupported": "担当アシスタントは共有の所有権管理にまだ対応していません",
   "err_revision_conflict": "この共有リンクは別の場所で変更されました。更新してからやり直してください",
-  "err_manager_owner_unbound": "このアシスタントはまだ共有所有者に紐付けられていません",
+  "err_manager_owner_unbound": "このアシスタントはまだ共有所有者に紐付けられていません。管理画面「会話共有 › 共有所有者 › アシスタントの帰属」で紐付けてください。",
   "rate_limited_seconds_other": "試行回数が多すぎます。{count}秒後にやり直してください",
   "rate_limited": "試行回数が多すぎます。しばらくしてからやり直してください",
   "hub_unreachable": "ハブに接続できません"

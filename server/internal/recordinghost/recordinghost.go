@@ -35,6 +35,8 @@ type Layer interface {
 	Routes(engine func(http.ResponseWriter, *http.Request) *kb.Engine)
 	// AudioSocket serves GET /api/v1/recordings/{id}/audio, the phone's audio socket.
 	AudioSocket(w http.ResponseWriter, r *http.Request)
+	// Capture returns the server-internal meeting capture port implemented by the recording module.
+	Capture() Capture
 	// Hook gives knowledge base e the module's callbacks (minutes written, live changes, day recaps) and its write
 	// side; core is e as the storage port, which the module's writers reach the store through.
 	Hook(e *kb.Engine, core recordingwire.Core)
@@ -78,6 +80,28 @@ type Layer interface {
 
 // Origin is a conversation's origin as the core keeps it.
 type Origin = struct{ Origin, Ref, Machine, Session, Ext string }
+
+// Capture is the server-internal meeting capture port implemented by the recording module (aliased from
+// recordingwire so both core packages and modules can reference the same port without importing each other).
+type Capture = recordingwire.Capture
+
+// CaptureFeed is the in-process audio feed opened through Capture.OpenFeed.
+type CaptureFeed = recordingwire.CaptureFeed
+
+// CaptureCallbacks receives server-to-recorder events from an in-process CaptureFeed.
+type CaptureCallbacks = recordingwire.CaptureCallbacks
+
+// CaptureReady is the payload of a CaptureFeed's ready callback.
+type CaptureReady = recordingwire.CaptureReady
+
+// CaptureLine is the payload of a CaptureFeed's line callback.
+type CaptureLine = recordingwire.CaptureLine
+
+// CaptureStopState is what Capture.Stop did.
+type CaptureStopState = recordingwire.CaptureStopState
+
+// CaptureFeedError reports an audio feed refusal or termination with the audio socket's wire code.
+type CaptureFeedError = recordingwire.CaptureFeedError
 
 // Host is what the recording module asks of the core: the same methods as the module's own Host.
 type Host interface {
@@ -188,4 +212,12 @@ func New(s moduleswitch.Set, h Host) (Layer, bool) {
 		return nil, false
 	}
 	return newLayer(h), true
+}
+
+// CaptureOf returns l's server-internal capture port, or nil when l is nil.
+func CaptureOf(l Layer) Capture {
+	if l == nil {
+		return nil
+	}
+	return l.Capture()
 }

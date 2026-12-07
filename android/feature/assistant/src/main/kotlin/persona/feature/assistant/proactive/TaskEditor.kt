@@ -9,13 +9,16 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ScheduledTask
 import persona.core.contracts.parseTime
 import persona.core.designsystem.*
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.feature.assistant.R
 import kotlinx.coroutines.launch
@@ -66,6 +69,7 @@ internal fun TaskEditorPage(
     /** Starts a run on the screen's scope: it carries on, and opens the conversation, even if this page is left. */
     onRunNow: (String) -> Unit,
     onModelConfiguration: ((String) -> Unit)? = null,
+    machines: List<Machine> = emptyList(),
 ) {
     val isNew = id == null
     val features = LocalHubFeatures.current
@@ -88,12 +92,16 @@ internal fun TaskEditorPage(
     var askDelete by remember { mutableStateOf(false) }
     var askBypass by remember { mutableStateOf(false) }
     var choosingMode by remember { mutableStateOf(false) }
+    var cronHubError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(draft.repeat) {
+        if (draft.repeat != TaskRepeat.Cron) cronHubError = null
+    }
     val scope = rememberCoroutineScope()
     val running = id != null && state.running(id)
     val busy = saving || running
     // A one-off has to be in the future (the hub refuses one that is already due); one left from before stays savable.
     val inTime = draft.repeat != TaskRepeat.Once || draft.at?.isAfter(now) == true || (task != null && draft.at == baseline.at)
-    val canSave = draft.valid && inTime
+    val canSave = draft.valid && inTime && (draft.repeat != TaskRepeat.Cron || cronHubError == null)
     fun edit(next: TaskDraft) {
         if (edited == null) editedFrom = baseline
         edited = next
@@ -158,6 +166,7 @@ internal fun TaskEditorPage(
                             !inTime -> stringResource(R.string.assistant_proactive_pick_time)
                             !draft.timed && draft.repeat == TaskRepeat.Daily -> stringResource(R.string.assistant_proactive_time_format)
                             !draft.timed && draft.repeat == TaskRepeat.Cron -> stringResource(cronValidationMessage(validateCronExpression(draft.cron)))
+                            draft.repeat == TaskRepeat.Cron && cronHubError != null -> cronHubError.orEmpty()
                             !draft.timed -> stringResource(R.string.assistant_proactive_pick_time)
                             draft.repeat == TaskRepeat.Once -> stringResource(R.string.assistant_proactive_fill_in_prompt)
                             else -> stringResource(R.string.assistant_proactive_fill_in)
@@ -220,7 +229,16 @@ internal fun TaskEditorPage(
                         WeekdayPicker(draft.weekdays, { edit(draft.copy(weekdays = it)) })
                     }
                     TaskRepeat.Interval -> IntervalPicker(draft.everyMinutes, { edit(draft.copy(everyMinutes = it)) })
-                    TaskRepeat.Cron -> CronScheduleSection(draft.cron, enabled = !busy, say = say, onCronChange = { edit(draft.copy(cron = it)) })
+                    TaskRepeat.Cron -> CronScheduleSection(
+                        cron = draft.cron,
+                        enabled = !busy,
+                        say = say,
+                        onCronChange = { edit(draft.copy(cron = it)) },
+                        zone = zone,
+                        hubTimezone = state.hubTimezone,
+                        previewCron = store::previewCron,
+                        onHubValidationError = { cronHubError = it },
+                    )
                 }
             }
             val next = parseTime(task?.nextRun)?.takeIf { !dirty && draft.enabled && task?.enabled == true }
@@ -229,7 +247,9 @@ internal fun TaskEditorPage(
                     TaskRepeat.Once -> stringResource(R.string.assistant_proactive_once_note)
                     TaskRepeat.Daily -> stringResource(R.string.assistant_proactive_rule_note, say.sentence(draft.time, draft.weekdays))
                     TaskRepeat.Interval -> stringResource(R.string.assistant_proactive_interval_note, say.every(draft.everyMinutes))
-                    TaskRepeat.Cron -> stringResource(R.string.assistant_proactive_cron_note)
+                    TaskRepeat.Cron -> state.hubTimezone?.let { tz ->
+                        stringResource(R.string.assistant_proactive_cron_note_named, tz)
+                    } ?: stringResource(R.string.assistant_proactive_cron_note)
                 })
         }
         item("prompt-header") { JSectionHeader(stringResource(R.string.assistant_proactive_what)) }
@@ -239,6 +259,19 @@ internal fun TaskEditorPage(
                 supportingText = stringResource(R.string.assistant_proactive_prompt_note))
         }
         runsWithSection(draft, isNew, task, busy, onModelConfiguration, onChooseMode = { choosingMode = true })
+        if (task != null) {
+            val grants = parseStartGrantKinds(task.startGrant?.kinds.orEmpty())
+            if (grants.isNotEmpty()) {
+                startGrantSection(
+                    taskId = task.id,
+                    grants = grants,
+                    machines = machines,
+                    busy = busy,
+                    state = state,
+                    onRevoke = { rawKind -> scope.launch { val _ = store.revokeStartGrant(task.id, rawKind) } },
+                )
+            }
+        }
         // A hub without "Push when done" would not keep it; one already set on the task still shows, to be turned back.
         if (ScheduledTask.PUSH_FEATURE in features || task?.pushesOnlyAsked == true) {
             pushSection(draft, busy, onPush = { pushTouched = true; edit(draft.pushing(it)) })
@@ -458,4 +491,48 @@ private fun repeatLabel(repeat: TaskRepeat): Int = when (repeat) {
     TaskRepeat.Daily -> R.string.assistant_proactive_every_day
     TaskRepeat.Interval -> R.string.assistant_proactive_repeat_interval
     TaskRepeat.Cron -> R.string.assistant_proactive_repeat_cron
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.startGrantSection(
+    taskId: String,
+    grants: List<ParsedStartGrant>,
+    machines: List<Machine>,
+    busy: Boolean,
+    state: ProactiveState,
+    onRevoke: (String) -> Unit,
+) {
+    item("start-grant-header") { JSectionHeader(stringResource(R.string.assistant_proactive_start_grant_title)) }
+    grants.forEachIndexed { index, grant ->
+        item("start-grant-$index-${grant.raw}") {
+            val revoking = state.revokingGrant(taskId, grant.raw)
+            JGroupItem(GroupPosition.of(index, grants.size)) {
+                JRow(
+                    title = grantPlace(grant, machines),
+                    subtitle = stringResource(
+                        if (grant.readonly) R.string.assistant_proactive_start_grant_readonly
+                        else R.string.assistant_proactive_start_grant_edit,
+                    ),
+                    leadingIcon = PersonaIcons.folder,
+                    chevron = false,
+                    trailing = {
+                        if (revoking) {
+                            JSpinner(Modifier.size(Tokens.Space.Standard.xl))
+                        } else {
+                            JButton(
+                                text = stringResource(R.string.assistant_proactive_start_grant_remove),
+                                onClick = { onRevoke(grant.raw) },
+                                modifier = Modifier.testTag("start-grant-revoke-$index"),
+                                kind = JButtonKind.Destructive,
+                                size = JButtonSize.Small,
+                                enabled = !busy,
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+    item("start-grant-note") {
+        SectionNote(stringResource(R.string.assistant_proactive_start_grant_note))
+    }
 }

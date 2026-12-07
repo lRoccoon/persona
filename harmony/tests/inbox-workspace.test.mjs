@@ -26,6 +26,8 @@ registerHooks({
       return { url: new URL('../core/InboxFolders.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === '../core/OutboundSenders')
       return { url: new URL('../core/OutboundSenders.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier === '../core/TasksKernel')
+      return { url: new URL('../core/TasksKernel.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
@@ -38,15 +40,16 @@ registerHooks({
       };`, shortCircuit: true };
     if (url === 'persona-inbox:transport') return { format: 'module', source: `
       export class HttpFailure extends Error {
-        constructor(status, code, resultUnknown = false, resultPending = false) {
+        constructor(status, code, resultUnknown = false, resultPending = false, userMessage = '', requestId = '', todoId = '', todoTitle = '', todoUrl = '', rawBody = '') {
           super(code); this.status = status; this.code = code; this.resultUnknown = resultUnknown; this.resultPending = resultPending;
+          this.userMessage = userMessage; this.requestId = requestId; this.todoId = todoId; this.todoTitle = todoTitle; this.todoUrl = todoUrl; this.rawBody = rawBody;
         }
       }
       export class EndpointConfig { constructor(baseUrl = '', hubId = 'test-hub', token = '', pin = '', managerId = '') { Object.assign(this, {baseUrl, hubId, token, pin, managerId}); } }
       export class HubTransport {
         constructor(config) { this.config = config; }
-        async request(path, method = 'GET', body = '', op = '') {
-          const result = await globalThis.__inboxRequest({path, method, body: body ? JSON.parse(body) : {}, op, manager: this.config.managerId, transport: this});
+        async request(path, method = 'GET', body = '', op = '', _limit, _timeout, extraHeaders) {
+          const result = await globalThis.__inboxRequest({path, method, body: body ? JSON.parse(body) : {}, rawBody: body, op, extraHeaders, manager: this.config.managerId, transport: this});
           return JSON.stringify(result ?? {});
         }
         async requestBytes(path, method = 'GET', data = new ArrayBuffer(0), mime = '', op = '') {
@@ -1162,4 +1165,506 @@ test('both compact Inbox list routes select the phone presentation and keep sour
       }
     }
   }
+});
+
+test('InboxWorkspace decodes Stage 1/2/3 linked_tasks, follow targets, now states, and connector thread_state with suggested excluded from list status_line', async () => {
+  const detailRecord = {
+    ...item('inb-1', {
+      now: 'done_superseded',
+      connector: { thread: 'gh-42', thread_state: 'merged', label: 'PR #42' },
+      follow: {
+        target_kind: 'task',
+        task_id: 'task-c1',
+        check_at: '2026-12-08T09:00:00Z',
+        note: 'Verify deploy'
+      },
+      linked_tasks: [
+        {
+          id: 'task-s1',
+          title: 'Suggested candidate',
+          phase: 'working',
+          via: 'link',
+          link_id: 'lnk-s1',
+          link_state: 'suggested',
+          source_kind: 'judge',
+          confidence: 'medium',
+          progress_state: 'working',
+          status_line: 'MUST NEVER LEAK TO LIST ROW'
+        },
+        {
+          id: 'task-c1',
+          title: 'Ship auth fix',
+          phase: 'working',
+          via: 'link',
+          link_id: 'lnk-c1',
+          link_state: 'confirmed',
+          source_kind: 'manual',
+          confidence: 'high',
+          progress_state: 'working',
+          progress_summary: 'Running integration tests',
+          progress_on: 'CI suite',
+          progress_at: '2026-12-07T08:30:00Z',
+          leader_name: 'Auth Leader',
+          leader_machine_id: 'mac-1',
+          leader_session_id: 'sess-9',
+          status_line: 'Auth Leader · Running integration tests'
+        }
+      ]
+    })
+  };
+  const f = makeHarness({
+    rows: [detailRecord],
+    details: { 'inb-1': detailRecord },
+    features: ['messaging', 'tasks_inbox_v1']
+  });
+  const workspace = createInboxWorkspace();
+  await workspace.open(f.client);
+  assert.equal(workspace.items.length, 1);
+  const row = workspace.items[0];
+  const primary = workspace.rowPrimaryConfirmedTask(row);
+  assert.ok(primary);
+  assert.equal(primary.id, 'task-c1');
+  assert.equal(primary.status_line, 'Auth Leader · Running integration tests');
+  assert.equal(workspace.rowNowState(row), 'done_superseded');
+  assert.equal(workspace.rowConnectorThreadState(row), 'merged');
+  const rowTarget = workspace.rowFollowTarget(row);
+  assert.deepEqual(rowTarget, {
+    kind: 'task',
+    taskId: 'task-c1',
+    externalRef: '',
+    label: 'Ship auth fix',
+    checkAt: '2026-12-08T09:00:00Z',
+    note: 'Verify deploy'
+  });
+
+  await workspace.openRow(row);
+  assert.equal(workspace.detailLinkedTasks.length, 2);
+  assert.equal(workspace.detailNowState, 'done_superseded');
+  assert.equal(workspace.detailConnectorThreadState, 'merged');
+  assert.equal(workspace.detailFollow?.target_kind, 'task');
+  assert.equal(workspace.detailFollowTarget()?.label, 'Ship auth fix');
+});
+
+test('InboxWorkspace TaskInboxRoutes governance covers confirm, dismiss, unlink, rebind, stop-following, header preservation, role gating, concurrency, 401 reportError, and admit guards', async () => {
+  const reportedErrors = [];
+  let currentTasks = [
+    { id: 't-sug', title: 'Candidate', phase: 'idle', via: 'link', link_state: 'suggested', link_id: 'l-1' },
+    { id: 't-conf', title: 'Confirmed', phase: 'working', via: 'link', link_state: 'confirmed', link_id: 'l-2', status_line: 'Working' },
+    { id: 't-ent', title: 'Followed PR', phase: 'working', via: 'entity', binding_id: 'bind-7', following: true, link_state: 'confirmed' }
+  ];
+  let failMode = '';
+  let holdConfirm;
+
+  const f = makeHarness({
+    manager: 'work',
+    features: ['messaging', 'tasks_inbox_v1'],
+    handle: async (call) => {
+      const p = pathOnly(call.path);
+      if (p === '/api/v1/inbox/inb-gov' && call.method === 'GET') {
+        return { ...item('inb-gov', { manager: 'work', linked_tasks: currentTasks }) };
+      }
+      if (p === '/api/v1/tasks/t-sug/inbox-items/inb-gov/confirm' && call.method === 'POST') {
+        if (failMode === '401') throw new HttpFailure(401, 'unauthorized');
+        if (failMode === '500') throw new HttpFailure(500, 'internal_error');
+        if (holdConfirm) await holdConfirm;
+        currentTasks = currentTasks.map((t) => (t.id === 't-sug' ? { ...t, link_state: 'confirmed' } : t));
+        return { link: { id: 'l-1', state: 'confirmed' } };
+      }
+      if (p === '/api/v1/tasks/t-conf/inbox-items/inb-gov/rebind' && call.method === 'POST') {
+        currentTasks = currentTasks.map((t) => (t.id === 't-conf' ? { ...t, id: call.body.to_task_id, title: 'Rebound' } : t));
+        return { link: { id: 'l-2', state: 'confirmed' } };
+      }
+      if (p === '/api/v1/assistant/external-source-bindings/bind-7' && call.method === 'DELETE') {
+        return {};
+      }
+      if (/^\/api\/v1\/tasks\/[^/]+\/inbox-items\/inb-gov$/.test(p) && call.method === 'DELETE') {
+        const tid = decodeURIComponent(p.split('/')[4]);
+        currentTasks = currentTasks.filter((t) => t.id !== tid);
+        return {};
+      }
+      return undefined;
+    }
+  });
+  f.client.viewerRole = 'full';
+  f.client.rosterDefaultId = 'main';
+  f.client.managers = [
+    ResourceRow.from({ id: 'main', online: true, tasks_inbox_v1: true }, 'manager'),
+    ResourceRow.from({ id: 'work', online: true, tasks_inbox_v1: true }, 'manager')
+  ];
+  f.client.reportError = (err) => { reportedErrors.push(err); };
+
+  const workspace = createInboxWorkspace();
+  const row = rowFor(item('inb-gov', { manager: 'work', linked_tasks: currentTasks }));
+  await workspace.open(f.client, row);
+  assert.equal(workspace.canGovernLinkedTasks(), true);
+
+  // Read-only viewerRole blocks governance
+  f.client.viewerRole = 'read_only';
+  assert.equal(workspace.canGovernLinkedTasks(), false);
+  assert.equal(await workspace.confirmLinkedTask('t-sug'), false);
+  f.client.viewerRole = 'answer_only';
+  assert.equal(workspace.canGovernLinkedTasks(), false);
+  f.client.viewerRole = 'full';
+  assert.equal(workspace.canGovernLinkedTasks(), true);
+
+  // Concurrency guard: second call while in-flight is ignored
+  let releaseConfirm;
+  holdConfirm = new Promise((resolve) => { releaseConfirm = resolve; });
+  const firstConfirm = workspace.confirmLinkedTask('t-sug');
+  assert.equal(workspace.taskLinkActionBusy, true);
+  const secondConfirm = await workspace.confirmLinkedTask('t-sug');
+  assert.equal(secondConfirm, false);
+  releaseConfirm();
+  holdConfirm = undefined;
+  assert.equal(await firstConfirm, true);
+  assert.equal(workspace.taskLinkActionBusy, false);
+
+  const confirmCalls = f.calls.filter((c) => pathOnly(c.path) === '/api/v1/tasks/t-sug/inbox-items/inb-gov/confirm');
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].method, 'POST');
+  assert.equal(confirmCalls[0].rawBody, '');
+  assert.equal(confirmCalls[0].extraHeaders['X-Persona-Manager'], 'work');
+  assert.equal(workspace.detailLinkedTasks.find((t) => t.id === 't-sug')?.link_state, 'confirmed');
+
+  // Rebind confirmed link
+  assert.equal(await workspace.rebindLinkedTask('t-conf', 't-new'), true);
+  const rebindCall = f.calls.find((c) => pathOnly(c.path) === '/api/v1/tasks/t-conf/inbox-items/inb-gov/rebind');
+  assert.ok(rebindCall);
+  assert.equal(rebindCall.method, 'POST');
+  assert.deepEqual(rebindCall.body, { to_task_id: 't-new' });
+  assert.equal(rebindCall.extraHeaders['X-Persona-Manager'], 'work');
+
+  // Stop following entity-bound link deletes external binding THEN unlinks inbox item
+  const entityTask = workspace.detailLinkedTasks.find((t) => t.id === 't-ent');
+  assert.ok(entityTask);
+  const beforeIdx = f.calls.length;
+  assert.equal(await workspace.unlinkLinkedTask(entityTask), true);
+  const entitySeq = f.calls.slice(beforeIdx).map((c) => c.method + ' ' + pathOnly(c.path));
+  assert.equal(entitySeq[0], 'DELETE /api/v1/assistant/external-source-bindings/bind-7');
+  assert.equal(entitySeq[1], 'DELETE /api/v1/tasks/t-ent/inbox-items/inb-gov');
+
+  // Failure unlocks busy, preserves server error text, and HTTP 401 surfaces to client.reportError
+  failMode = '500';
+  assert.equal(await workspace.confirmLinkedTask('t-sug'), false);
+  assert.equal(workspace.taskLinkActionBusy, false);
+  assert.equal(workspace.isTaskLinkBusy('t-sug'), false);
+  assert.equal(workspace.taskLinkError, 'failed');
+
+  failMode = '401';
+  const callsBefore401 = f.calls.length;
+  assert.equal(await workspace.confirmLinkedTask('t-sug'), false);
+  assert.equal(workspace.taskLinkActionBusy, false);
+  assert.equal(workspace.taskLinkError, 'permission_denied');
+  assert.equal(reportedErrors.length, 1);
+  assert.equal(reportedErrors[0].status, 401);
+  // HTTP 401 must NOT trigger a follow-up projection refresh
+  assert.equal(
+    f.calls.slice(callsBefore401).filter((c) => c.method === 'GET' && pathOnly(c.path) === '/api/v1/inbox/inb-gov').length,
+    0
+  );
+
+  // HubRepository.taskInboxHeaders 4-path matrix (P2-2)
+  failMode = '';
+  const secondaryRepo = new HubRepository(
+    new EndpointConfig('https://hub.example.test', 'hub-1', '', '', 'active-profile'),
+    f.local,
+    () => {},
+    'main'
+  );
+  // 1) Empty manager -> undefined (preserves active HubTransport profile)
+  let beforeHdr = f.calls.length;
+  await secondaryRepo.unlinkInboxTaskLink('t-sug', 'inb-gov', '');
+  assert.equal(f.calls[beforeHdr].method, 'DELETE');
+  assert.equal(f.calls[beforeHdr].rawBody, '');
+  assert.equal(f.calls[beforeHdr].extraHeaders, undefined);
+  // 2) Explicit defaultOwner -> { 'X-Persona-Manager': '' } (suppresses secondary profile header)
+  beforeHdr = f.calls.length;
+  await secondaryRepo.unlinkInboxTaskLink('t-sug', 'inb-gov', 'main');
+  assert.deepEqual(f.calls[beforeHdr].extraHeaders, { 'X-Persona-Manager': '' });
+  // 3) Explicit non-default manager -> { 'X-Persona-Manager': 'work' }
+  beforeHdr = f.calls.length;
+  await secondaryRepo.unlinkInboxTaskLink('t-sug', 'inb-gov', 'work');
+  assert.deepEqual(f.calls[beforeHdr].extraHeaders, { 'X-Persona-Manager': 'work' });
+  // 4) Explicit manager when defaultOwner is empty -> { 'X-Persona-Manager': 'work' }
+  const noDefaultRepo = new HubRepository(
+    new EndpointConfig('https://hub.example.test', 'hub-1', '', '', ''),
+    f.local,
+    () => {},
+    ''
+  );
+  beforeHdr = f.calls.length;
+  await noDefaultRepo.unlinkInboxTaskLink('t-sug', 'inb-gov', 'work');
+  assert.deepEqual(f.calls[beforeHdr].extraHeaders, { 'X-Persona-Manager': 'work' });
+
+  // Ownership / admit guard: switching rows mid-flight cancels stale mutation writeback
+  let releaseSecond;
+  holdConfirm = new Promise((resolve) => { releaseSecond = resolve; });
+  const staleConfirm = workspace.confirmLinkedTask('t-sug');
+  await workspace.openRow(rowFor(item('inb-other', { manager: 'work' })));
+  releaseSecond();
+  holdConfirm = undefined;
+  assert.equal(await staleConfirm, false);
+  assert.equal(workspace.selected.id, 'inb-other');
+  assert.equal(workspace.taskLinkActionBusy, false);
+});
+
+test('InboxWorkspace Pass 1 regressions: P0 deep-link routing, P1 errors/404 idempotency/conflict refresh/per-task A-B-A busy/waiting gating/fail-closed role & online', async () => {
+  // ── P0-1: Leader session & task deep-link routing + cross-Manager & cross-group isolation ──
+  const detailA = item('inb-a', {
+    manager: 'work',
+    now: 'needs_you',
+    follow: { target_kind: 'task', task_id: 't-1', note: 'stale follow' },
+    linked_tasks: [
+      { id: 't-1', title: 'Task One', phase: 'working', via: 'link', link_state: 'suggested' },
+      { id: 't-2', title: 'Task Two', phase: 'working', via: 'link', link_state: 'suggested' },
+      { id: 't-ent-empty', title: 'Entity without binding', phase: 'working', via: 'entity', binding_id: '', link_state: 'confirmed' },
+      { id: 't-ent-gone', title: 'Entity 404 binding', phase: 'working', via: 'entity', binding_id: 'bind-404', following: true, link_state: 'confirmed' }
+    ]
+  });
+  const detailB = item('inb-b', {
+    manager: 'work',
+    now: 'waiting',
+    follow: { target_kind: 'task', task_id: 't-b', note: 'active follow' },
+    linked_tasks: [{ id: 't-b', title: 'Task B', phase: 'working', via: 'link', link_state: 'confirmed' }]
+  });
+
+  let refreshCountA = 0;
+  let holdT1;
+  let confirmError = null;
+  let deleteBindingCalls = 0;
+  let unlinkEntGoneCalls = 0;
+
+  const f = makeHarness({
+    manager: 'work',
+    features: ['messaging', 'tasks_inbox_v1'],
+    handle: async (call) => {
+      const p = pathOnly(call.path);
+      if (p === '/api/v1/inbox/inb-a' && call.method === 'GET') {
+        refreshCountA++;
+        return { ...detailA };
+      }
+      if (p === '/api/v1/inbox/inb-b' && call.method === 'GET') {
+        return { ...detailB };
+      }
+      if (p === '/api/v1/tasks/t-1/inbox-items/inb-a/confirm' && call.method === 'POST') {
+        if (confirmError) { const e = confirmError; confirmError = null; throw e; }
+        if (holdT1) await holdT1;
+        return { link: { state: 'confirmed' } };
+      }
+      if (p === '/api/v1/tasks/t-2/inbox-items/inb-a/confirm' && call.method === 'POST') {
+        return { link: { state: 'confirmed' } };
+      }
+      if (p === '/api/v1/assistant/external-source-bindings/bind-404' && call.method === 'DELETE') {
+        deleteBindingCalls++;
+        throw new HttpFailure(404, 'binding_not_found');
+      }
+      if (p === '/api/v1/tasks/t-ent-gone/inbox-items/inb-a' && call.method === 'DELETE') {
+        unlinkEntGoneCalls++;
+        return {};
+      }
+      return undefined;
+    }
+  });
+  f.client.rosterDefaultId = 'main';
+  f.client.managers = [
+    ResourceRow.from({ id: 'main', state: 'online', online: true, tasks_inbox_v1: true }, 'manager'),
+    ResourceRow.from({ id: 'work', state: 'online', online: true, tasks_inbox_v1: true }, 'manager')
+  ];
+
+  // Fail-closed viewerRole (P1-6): undefined / blank must NOT pass governance
+  f.client.viewerRole = '';
+  const workspace = createInboxWorkspace();
+  const rowA = rowFor(detailA);
+  rowA.group = 'hub-1';
+  await workspace.open(f.client, rowA);
+  assert.equal(workspace.canGovernLinkedTasks(), false);
+
+  // Fail-closed roster online (P1-6): omitted `online` with offline state must NOT pass
+  f.client.viewerRole = 'full';
+  const offlineMgr = ResourceRow.from({ id: 'work', tasks_inbox_v1: true }, 'manager');
+  offlineMgr.state = 'offline';
+  f.client.managers = [offlineMgr];
+  assert.equal(workspace.canGovernLinkedTasks(), false);
+  const onlineMgr = ResourceRow.from({ id: 'work', tasks_inbox_v1: true }, 'manager');
+  onlineMgr.state = 'online';
+  f.client.managers = [onlineMgr];
+  assert.equal(workspace.canGovernLinkedTasks(), true);
+
+  // P1-4: waiting gating & done_superseded without done_at
+  assert.equal(workspace.isRowWaiting(rowA), false, 'now=needs_you must not render stale follow');
+  assert.equal(workspace.isDetailWaiting(), false);
+  const rowB = rowFor(detailB);
+  rowB.group = 'hub-1';
+  assert.equal(workspace.isRowWaiting(rowB), true);
+  const rowSuperseded = rowFor(item('inb-sup', { manager: 'work', now: 'done_superseded', follow: { target_kind: 'task', task_id: 't-1' } }));
+  assert.equal(workspace.isHandled(rowSuperseded), true, 'now=done_superseded without done_at must be handled');
+  assert.equal(workspace.isRowWaiting(rowSuperseded), false);
+  const rowLegacyWaiting = rowFor(item('inb-leg', { manager: 'work', handling: { state: 'waiting' }, follow: { who: 'Bob' } }));
+  assert.equal(workspace.isRowWaiting(rowLegacyWaiting), true);
+  const rowLegacySug = rowFor(item('inb-legsug', { manager: 'work', handling: { state: 'waiting' }, suggestion: { action: 'reply' } }));
+  assert.equal(workspace.isRowWaiting(rowLegacySug), false);
+
+  // P1-1: Server error verbatim preservation + 404 never becomes 'unsupported' + P1-2 conflict refresh
+  const refreshBefore404 = refreshCountA;
+  confirmError = new HttpFailure(404, 'task_not_found', false, false, '', '', '', '', '', '{"error":"task_not_found"}');
+  assert.equal(await workspace.confirmLinkedTask('t-1'), false);
+  assert.equal(workspace.taskLinkError, 'inbox_linked_task_error_not_found');
+  assert.equal(refreshCountA, refreshBefore404 + 1, '404 refreshes latest projection');
+
+  const refreshBefore409 = refreshCountA;
+  confirmError = new HttpFailure(409, 'conflict', false, false, '', '', '', '', '', '{"error":"conflict","message":"Already confirmed by Leader"}');
+  assert.equal(await workspace.confirmLinkedTask('t-1'), false);
+  assert.equal(workspace.taskLinkError, 'Already confirmed by Leader');
+  assert.equal(refreshCountA, refreshBefore409 + 1, '409 conflict refreshes latest projection');
+
+  confirmError = new HttpFailure(400, 'invalid_request', false, false, '', '', '', '', '', '{"user_message":"Cannot link archived task"}');
+  assert.equal(await workspace.confirmLinkedTask('t-1'), false);
+  assert.equal(workspace.taskLinkError, 'Cannot link archived task');
+
+  confirmError = new HttpFailure(400, 'request_failed', false, false, '', '', '', '', '', 'invalid target task');
+  assert.equal(await workspace.confirmLinkedTask('t-1'), false);
+  assert.equal(workspace.taskLinkError, 'invalid target task');
+
+  // P1-2: entity without binding_id rejected; entity binding 404 is idempotent and proceeds to unlink
+  const emptyEntity = workspace.detailLinkedTasks.find((t) => t.id === 't-ent-empty');
+  assert.ok(emptyEntity);
+  assert.equal(await workspace.unlinkLinkedTask(emptyEntity), false);
+  assert.equal(deleteBindingCalls, 0);
+
+  const goneEntity = workspace.detailLinkedTasks.find((t) => t.id === 't-ent-gone');
+  assert.ok(goneEntity);
+  assert.equal(await workspace.unlinkLinkedTask(goneEntity), true);
+  assert.equal(deleteBindingCalls, 1);
+  assert.equal(unlinkEntGoneCalls, 1);
+
+  // P1-3: Per-task lock allows parallel t-2 while t-1 is in flight, AND A -> B -> A preserves busy until finally
+  let releaseT1;
+  holdT1 = new Promise((resolve) => { releaseT1 = resolve; });
+  const pT1 = workspace.confirmLinkedTask('t-1');
+  assert.equal(workspace.isTaskLinkBusy('t-1'), true);
+  assert.equal(workspace.isTaskLinkBusy('t-2'), false);
+  assert.equal(await workspace.confirmLinkedTask('t-2'), true, 'different task on same item is not blocked');
+
+  // Switch A -> B -> A while t-1 on A is still in flight
+  await workspace.openRow(rowB);
+  assert.equal(workspace.isTaskLinkBusy('t-1'), false, 'item B is not busy');
+  await workspace.openRow(rowA);
+  assert.equal(workspace.isTaskLinkBusy('t-1'), true, 'returning to A still reflects in-flight t-1');
+  assert.equal(workspace.taskLinkActionBusy, true);
+  const revBeforeDone = workspace.taskLinkBusyRevision;
+  releaseT1();
+  holdT1 = undefined;
+  await pT1;
+  assert.equal(workspace.isTaskLinkBusy('t-1'), false, 'finally unlocks A even after A->B->A revision bump');
+  assert.equal(workspace.taskLinkActionBusy, false);
+  assert.ok(workspace.taskLinkBusyRevision > revBeforeDone);
+
+  // P0-1: Leader conversation lookup, cross-Manager/group isolation, and viewFor + resolveSessionByIds
+  const hubId = f.client.profile.id;
+  rowA.group = hubId;
+  await workspace.openRow(rowA);
+  const leaderConv = ResourceRow.from({ id: 'sess-leader', session_id: 'sess-leader', machine_id: 'mac-1', title: 'Direction Leader', assistant: true }, 'conversation');
+  leaderConv.group = hubId;
+  leaderConv.manager = 'work';
+  const wrongMgrSess = ResourceRow.from({ id: 'sess-leader', session_id: 'sess-leader', machine_id: 'mac-1', title: 'Wrong Mgr' }, 'session');
+  wrongMgrSess.group = hubId;
+  wrongMgrSess.manager = 'other';
+  const wrongGroupConv = ResourceRow.from({ id: 'sess-other-hub', session_id: 'sess-other-hub', machine_id: 'mac-1', title: 'Other Hub' }, 'conversation');
+  wrongGroupConv.group = 'hub-2';
+  wrongGroupConv.manager = 'work';
+
+  f.client.conversations = [leaderConv, wrongGroupConv];
+  f.client.sessions = [wrongMgrSess];
+  f.client.directorySessions = [];
+  f.client.todos = [
+    Object.assign(new ResourceRow('t-1', 'Wrong Mgr Todo', 'todo'), { group: hubId, manager: 'other' }),
+    Object.assign(new ResourceRow('t-1', 'Work Todo', 'todo'), { group: hubId, manager: 'work' })
+  ];
+
+  // Exact todo scope match skips other-manager todo
+  const resolvedTodo = workspace.resolveLinkedTask('t-1', 'Fallback', rowA);
+  assert.equal(resolvedTodo?.title, 'Work Todo');
+  assert.equal(resolvedTodo?.manager, 'work');
+
+  // Local conversation hit wins with kind='conversation'
+  const taskObj = workspace.detailLinkedTasks[0];
+  const resolvedLocal = await workspace.resolveLinkedLeaderSession(taskObj, {
+    machineId: 'mac-1',
+    sessionId: 'sess-leader',
+    leaderName: 'Direction Leader'
+  }, rowA);
+  assert.equal(resolvedLocal?.kind, 'conversation');
+  assert.equal(resolvedLocal?.title, 'Direction Leader');
+
+  // Cross-manager item must NOT falsely match active client's empty-manager session; uses viewFor + resolveSessionByIds
+  const secInboxRow = rowFor(item('inb-sec', { manager: 'secondary' }));
+  secInboxRow.group = hubId;
+  await workspace.openRow(secInboxRow);
+  const blankMgrSession = ResourceRow.from({ id: 'sess-sec', session_id: 'sess-sec', machine_id: 'mac-2', title: 'Work Active Session' }, 'session');
+  blankMgrSession.group = hubId;
+  blankMgrSession.manager = '';
+  f.client.sessions = [blankMgrSession];
+
+  let viewForCalled = false;
+  let resolveByIdsCalled = false;
+  const secondaryResolved = ResourceRow.from({ id: 'sess-sec', session_id: 'sess-sec', machine_id: 'mac-2', title: 'Secondary Leader', assistant: true }, 'conversation');
+  secondaryResolved.group = hubId;
+  secondaryResolved.manager = 'secondary';
+  f.client.viewFor = async (probe) => {
+    viewForCalled = true;
+    assert.equal(probe.manager, 'secondary');
+    return {
+      profile: { id: hubId, manager: 'secondary' },
+      connected: true,
+      conversations: [],
+      sessions: [],
+      resolveSessionByIds: async (mid, sid) => {
+        resolveByIdsCalled = true;
+        assert.equal(mid, 'mac-2');
+        assert.equal(sid, 'sess-sec');
+        return secondaryResolved;
+      }
+    };
+  };
+  const resolvedSecondary = await workspace.resolveLinkedLeaderSession(taskObj, {
+    machineId: 'mac-2',
+    sessionId: 'sess-sec',
+    leaderName: 'Secondary Leader'
+  });
+  assert.equal(viewForCalled, true);
+  assert.equal(resolveByIdsCalled, true);
+  assert.equal(resolvedSecondary?.kind, 'conversation');
+  assert.equal(resolvedSecondary?.manager, 'secondary');
+  assert.equal(resolvedSecondary?.title, 'Secondary Leader');
+
+  // Mid-flight row switch during viewFor cancels stale deep-link navigation
+  let releaseViewFor;
+  f.client.viewFor = async () => {
+    await new Promise((resolve) => { releaseViewFor = resolve; });
+    return {
+      profile: { id: hubId, manager: 'secondary' },
+      connected: true,
+      conversations: [secondaryResolved],
+      sessions: []
+    };
+  };
+  const staleNav = workspace.resolveLinkedLeaderSession(taskObj, {
+    machineId: 'mac-2',
+    sessionId: 'sess-sec',
+    leaderName: 'Secondary Leader'
+  });
+  await workspace.openRow(rowA);
+  releaseViewFor();
+  assert.equal(await staleNav, undefined, 'switching rows mid-flight cancels stale leader navigation');
+
+  // Cross-group conversation must NOT match hubId inbox item
+  f.client.resolveSessionByIds = async () => undefined;
+  const resolvedCrossGroup = await workspace.resolveLinkedLeaderSession(taskObj, {
+    machineId: 'mac-1',
+    sessionId: 'sess-other-hub',
+    leaderName: 'Hub1 Leader'
+  });
+  assert.equal(resolvedCrossGroup?.group, hubId);
+  assert.equal(resolvedCrossGroup?.kind, 'conversation');
+  assert.equal(resolvedCrossGroup?.title, 'Hub1 Leader');
 });

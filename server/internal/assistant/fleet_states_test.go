@@ -461,15 +461,17 @@ func TestRedactedContent(t *testing.T) {
 	}
 }
 
-// The snapshot says which conversations are the AI twin's (no finished push for them), which agents work for a quiet
-// task or a task (its cards name it), and which turns a channel answers; a snapshot that could not read a part keeps
-// the last of it.
 func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
 	ref := func(sid string) SessionRef { return SessionRef{MachineID: "mac", SessionID: sid} }
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "provisional"}}})
+	if _, ok := s.fleet.rep.sessions["provisional"]; !ok || s.fleet.rep.got {
+		t.Fatal("first partial snapshot did not provide provisional session views")
+	}
 	s.fleetTakeSnapshot(Snapshot{
-		Inbox: &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
+		Sessions: []SessionView{{MachineID: "mac", SessionID: "t1", Title: "Saved title", OpenedBy: "example"}},
+		Inbox:    &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
 		Todos: &TodoReport{Links: []TodoLink{{MachineID: "mac", SessionID: "t1", TodoID: "td1", Title: "发版", Task: true}},
 			Quiet: []SessionRef{ref("q1")}},
 		Channels: &ChannelsReport{Turns: []ChannelTurn{{MachineID: "mac", SessionID: "c1"}}},
@@ -486,12 +488,15 @@ func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	if !s.channelAnsweredPush("c1") || s.channelAnsweredPush("t1") {
 		t.Fatal("channelAnsweredPush")
 	}
-	s.fleetTakeSnapshot(Snapshot{})
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "t1"}}})
+	if got := s.fleet.rep.sessions["t1"]; got.Title != "Saved title" || got.OpenedBy != "example" {
+		t.Fatalf("partial snapshot lost the previous view: %+v", got)
+	}
 	if !s.isInboxAgent("in1") || !s.quietSession("mac", "q1") {
 		t.Fatal("a snapshot without the parts forgot them")
 	}
 	s.fleetTakeSnapshot(Snapshot{Inbox: &assistantwire.InboxReport{}, Todos: &TodoReport{}})
-	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") {
+	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") || len(s.fleet.rep.sessions) != 0 {
 		t.Fatal("what the snapshot no longer has")
 	}
 }

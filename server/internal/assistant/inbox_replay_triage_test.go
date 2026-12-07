@@ -166,11 +166,13 @@ func TestRecoveredReplayIncompleteTriageBlocksPreexistingAction(t *testing.T) {
 	ai.SetBusyPauseForTest(t, 50*time.Millisecond)
 	for _, tc := range []struct {
 		name, mode, reply, source string
+		orphan                    bool
 	}{
-		{"Lark busy", "busy", `{}`, "larkcli"},
-		{"Lark quota", "quota", `{}`, "larkcli"},
-		{"unruled model error", "fail", `{}`, "example"},
-		{"unruled empty verdict", "ok", `{}`, "example"},
+		{"Lark busy", "busy", `{}`, "larkcli", false},
+		{"Lark quota", "quota", `{}`, "larkcli", false},
+		{"unruled model error", "fail", `{}`, "example", false},
+		{"unruled empty verdict", "ok", `{}`, "example", false},
+		{"orphaned suggestion", "ok", `{}`, "example", true},
 	} {
 		for _, twin := range []string{TwinFirst, TwinNever} {
 			t.Run(tc.name+"/"+twin, func(t *testing.T) {
@@ -184,6 +186,9 @@ func TestRecoveredReplayIncompleteTriageBlocksPreexistingAction(t *testing.T) {
 				at := time.Now().Add(-4 * 24 * time.Hour)
 				target := replayScopeItem("untriaged-action", tc.source, "thread:untriaged", "om_untriaged", "Example", at)
 				target.Kind, target.Context = KindDM, "Synthetic request awaiting a normal triage verdict"
+				if tc.orphan {
+					target.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "An earlier draft"}
+				}
 				sentinel := replayScopeItem("triaged-sentinel", "example", "thread:sentinel", "om_sentinel", "Example", at)
 				sentinel.Context, sentinel.TriagedAt = "Already triaged selected request", sentinel.Last
 				h.Service.inbox.mu.Lock()
@@ -224,7 +229,7 @@ func TestRecoveredReplayIncompleteTriageBlocksPreexistingAction(t *testing.T) {
 				})
 				h.Service.inbox.mu.Lock()
 				defer h.Service.inbox.mu.Unlock()
-				if twin == TwinNever && target.Agent != nil || !target.UpdatedAt.Equal(at) {
+				if twin == TwinNever && target.Agent != nil || !target.UpdatedAt.Equal(at) || target.Summary != "Ready after recovery" {
 					t.Fatalf("successful retry ignored policy or changed source time: %+v", target)
 				}
 			})

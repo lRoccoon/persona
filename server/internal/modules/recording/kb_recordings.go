@@ -69,14 +69,7 @@ func (s *Recordings) recordingRoutes(engine func(http.ResponseWriter, *http.Requ
 		if e == nil {
 			return
 		}
-		meeting := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(recordingwire.RecordingMeeting))
-		if meeting {
-			// Whether hub transcription is ready is read under the knowledge base's locks (the first upload naming the
-			// hub), as it stands: probed here first, and waited for while no answer stands (the choice just changed),
-			// so a probe in flight never makes a ready hub look unavailable.
-			s.transcriptionReadyAwait()
-		}
-		put, err := writersOf(e).PutRecording(r.PathValue("id"), u, time.Now())
+		put, err := s.putKBRecording(e, r.PathValue("id"), u)
 		status := put.Status
 		var full recordingwire.DayFullError
 		switch {
@@ -97,11 +90,8 @@ func (s *Recordings) recordingRoutes(engine func(http.ResponseWriter, *http.Requ
 			return
 		}
 		id, _ := recordingwire.RecordingID(r.PathValue("id"))
+		meeting := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(recordingwire.RecordingMeeting))
 		day := dayUpload(u)
-		if status == recordingwire.RecordingStored && (u.Complete || day || put.TitleDue) {
-			// its summary and minutes now, not at the next round; a day's recap repaired or final; its live title (#8873)
-			s.kbWake()
-		}
 		// The role in effect, always (an older manager leaves it out, so the phone stops attending), and what was
 		// wrong with the upload's attendance fields, which never fail it.
 		out := map[string]any{"id": id, "revision": u.Revision, "status": status, "attendance": put.Attendance}
@@ -124,9 +114,6 @@ func (s *Recordings) recordingRoutes(engine func(http.ResponseWriter, *http.Requ
 			if put.TranscriptionProblem != "" {
 				out["transcription_problem"] = put.TranscriptionProblem
 			}
-		}
-		if status == recordingwire.RecordingStored && put.Transcription == recordingwire.TranscriptionHub {
-			s.hubUploaded(e, id, put.Segments, u.Complete) // the timeline, the phone's text (as stored), the fallback
 		}
 		if put.Room { // a room meeting (meeting_room.go): its room's state, at least none; only an older manager leaves it out
 			room := &recordingwire.RoomView{State: recordingwire.RoomNone}

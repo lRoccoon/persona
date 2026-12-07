@@ -25,4 +25,25 @@ describe("FileGlyph", () => {
     expect(file).toContain("text-ink-3");
     expect(file).not.toContain("text-accent");
   });
+
+  it("uses distinct inline glyphs and reuses each glyph across its extensions", () => {
+    const groups = [
+      ["app.py", "app.PY"], ["main.go"], ["app.ts", "app.tsx"], ["app.js", "app.jsx"],
+      ["README.md", "README.markdown"], ["script.sh", "script.bash", "script.zsh"], ["seed.sql"],
+      ["data.json", "data.jsonl", "data.yml", "data.yaml", "data.toml", "data.xml"],
+      ["Package.swift", "index.html"], ["notes.txt", "notes.docx"], ["table.csv", "table.xlsx"],
+      ["photo.png", "photo.jpeg"], ["Makefile", "backup.zip", "paper.pdf"],
+    ];
+    const glyph = (name: string) => renderToStaticMarkup(<FileGlyph name={name} inline />);
+    const variants = groups.map(([first, ...aliases]) => {
+      const html = glyph(first);
+      expect(html).toContain('stroke="currentColor"');
+      expect(html).toContain('aria-hidden="true"');
+      for (const alias of aliases) expect(glyph(alias)).toBe(html);
+      return html;
+    });
+    expect(new Set(variants).size).toBe(groups.length);
+    const folder = renderToStaticMarkup(<FileGlyph name="folder.py" dir inline />);
+    expect(variants).not.toContain(folder);
+  });
 });

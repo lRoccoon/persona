@@ -22,7 +22,7 @@ func listKeyFmt(list []proto.Session) string {
 			fmt.Fprintf(&b, "aliases:%q\n", a)
 		}
 		if s.Activity != "" {
-			fmt.Fprintf(&b, "activity:%s/%d\n", s.Activity, unixOf(s.ActivityAt))
+			fmt.Fprintf(&b, "activity:%s/%s/%d\n", s.Activity, s.ActivityOriginal(), unixOf(s.ActivityAt))
 		}
 		if s.SourceKind == "runtime" {
 			fmt.Fprintf(&b, "runtime-state:%q/%q/%v/%q\n", s.Cwd, s.Launcher, s.StartedByPersona, s.WorkspaceID)
@@ -241,6 +241,7 @@ func listKeyVariants() (proto.Session, map[string]proto.Session) {
 		"activity_none":           func(s *proto.Session) { s.Activity = "" },
 		"activity_at":             func(s *proto.Session) { later := act.Add(3 * time.Second); s.ActivityAt = &later },
 		"activity_nil":            func(s *proto.Session) { s.ActivityAt = nil },
+		"activity_words":          func(s *proto.Session) { s.SetActivityParts("", "Send the group message") },
 		"attention":               func(s *proto.Session) { s.AttentionReason = "等你\"确认\"" },
 		"failure":                 func(s *proto.Session) { s.FailureReason = "" },
 		"external_url":            func(s *proto.Session) { s.ExternalURL = "https://example.com/u" },

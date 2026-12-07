@@ -108,6 +108,7 @@ export interface InboxTodoForward {
 export type TaskLinkState = "suggested" | "confirmed";
 export type TaskLinkSourceKind = "manual" | "url" | "judge" | "forward" | "handoff" | "plan" | "binding";
 export type TaskLinkConfidence = "high" | "medium" | "low";
+export type TaskProgressState = "working" | "waiting_on_you" | "done_for_review" | "stuck";
 
 export interface InboxLinkedTask {
   id: TaskID;
@@ -120,6 +121,15 @@ export interface InboxLinkedTask {
   link_state?: TaskLinkState | (string & {});
   source_kind?: TaskLinkSourceKind | (string & {});
   confidence?: TaskLinkConfidence | (string & {});
+  /** Read-time task progress projection (absent on older hubs). */
+  progress_state?: TaskProgressState | (string & {});
+  progress_summary?: string;
+  progress_on?: string;
+  progress_at?: string;
+  leader_name?: string;
+  leader_machine_id?: string;
+  leader_session_id?: string;
+  status_line?: string;
 }
 
 export interface InboxLinkedPersonalTodo {
@@ -293,6 +303,8 @@ export interface InboxConnector {
   label?: string;
   /** The thread on the web. */
   url?: string;
+  /** Observed external thread lifecycle (e.g. GitHub PR "open" | "closed" | "merged"), independent of Inbox filing. */
+  thread_state?: "open" | "closed" | "merged" | (string & {});
   /** A link the system opens instead (sms:…, tg://…): where the user answers it. */
   open_url?: string;
   /** Where a reply goes and who sees it. */

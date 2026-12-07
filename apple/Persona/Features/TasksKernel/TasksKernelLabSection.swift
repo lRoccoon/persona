@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import PersonaWire
+import PersonalTodos
 import SwiftUI
 import TasksKernel
 
@@ -25,6 +26,14 @@ final class TasksKernelLabModel {
     private(set) var saving = false
     private(set) var savedNotice = false
     private(set) var errorMessage: String? = nil
+    /// Turning the switch on splits To-dos (#24893, K1): Personal To-dos turns on with it and the assistant restarts,
+    /// here, this saying how it goes.
+    private(set) var split: SplitPhase = .idle
+
+    enum SplitPhase: Equatable {
+        case idle, starting, ready
+        case failed(String)
+    }
 
     @ObservationIgnored private var deps: Deps? = nil
     @ObservationIgnored private var loadGeneration = 0
@@ -85,11 +94,54 @@ final class TasksKernelLabModel {
             experiment = updated.experiment
             errorMessage = nil
             savedNotice = true
+            if enabled, updated.experiment == .enabled {
+                await startSplit(PersonalTodosModuleSwitch(transport: transport, manager: manager))
+            } else {
+                split = .idle
+            }
         } catch {
             experiment = previous
             let text = TasksKernelFormat.errorMessage(error)
             deps.toast(Toast(String(localized: "Couldn't save: \(text) [Tasks Kernel]"), style: .error))
         }
+    }
+}
+
+extension TasksKernelLabModel {
+    /// Personal To-dos on, the assistant restarted, waited for (`PersonalTodosStartingView`'s steps): one the owner turned
+    /// off stays off (#24980), one already running needs nothing.
+    func startSplit(_ moduleSwitch: PersonalTodosModuleSwitch) async {
+        split = .starting
+        do {
+            var state = try await moduleSwitch.state()
+            if state.isLoaded { return split = .ready }
+            if state.disabled.contains(PersonalTodosModuleSwitch.moduleID) { return split = .idle }
+            if !state.isOn { state = try await moduleSwitch.turnOn() }
+            guard try await moduleSwitch.restart() else {
+                return split = .failed(String(localized: "This assistant can't be restarted from here. [To-dos Split]"))
+            }
+            let until = ContinuousClock.now + PersonalTodosStartingView.startTimeout
+            while ContinuousClock.now < until {
+                try? await Task.sleep(for: PersonalTodosStartingView.startPoll)
+                if Task.isCancelled { return }
+                do {
+                    if try await moduleSwitch.state().isLoaded { return split = .ready }
+                } catch let offline where PersonalTodosStartingView.isOffline(offline) {
+                    continue
+                }
+            }
+            split = .failed(String(localized: "The assistant restarted, but Personal To-dos still isn't running. You can try again. [To-dos Split]"))
+        } catch {
+            split = PersonalTodosStartingView.isUnsupported(error)
+                ? .failed(String(localized: "This assistant's version doesn't support Personal To-dos yet. Update the assistant, then try again. [To-dos Split]"))
+                : .failed(TasksKernelFormat.errorMessage(error))
+        }
+    }
+
+    /// Try Again after a failed start.
+    func retrySplit() async {
+        guard let deps, let manager = deps.managerID(), let transport = deps.makeTransport() else { return }
+        await startSplit(PersonalTodosModuleSwitch(transport: transport, manager: manager))
     }
 }
 
@@ -117,8 +169,8 @@ struct TasksKernelLabSection: View {
                     }
                 )
                 SettingsSwitchRow(
-                    title: String(localized: "Tasks Kernel & Personal To-dos [Tasks Kernel]"),
-                    detail: String(localized: "Off by default. Splits Core Tasks and Personal To-dos into separate views using server-authoritative lists and capability discovery. [Tasks Kernel]"),
+                    title: String(localized: "New To-dos: Personal To-dos and Tasks [To-dos Split]"),
+                    detail: String(localized: "Off by default. Splits To-dos into Personal To-dos and Tasks, turns Personal To-dos on and restarts the assistant once (about a minute). [To-dos Split]"),
                     symbol: Theme.Icon.todo,
                     accessibilityID: "settings.labs.tasksKernel",
                     isOn: binding
@@ -135,16 +187,7 @@ struct TasksKernelLabSection: View {
                         .accessibilityIdentifier("settings.labs.tasksKernel.unsupported")
                 }
 
-                if model.savedNotice {
-                    NoticeBanner(
-                        text: String(localized: "Saved. Built-in module changes take effect after the assistant restarts. [Tasks Kernel]"),
-                        tone: .neutral,
-                        symbol: Theme.Icon.info
-                    )
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("settings.labs.tasksKernel.saved")
-                }
+                splitStatus
 
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     detailLine(
@@ -153,7 +196,7 @@ struct TasksKernelLabSection: View {
                     )
                     detailLine(
                         label: String(localized: "Takes effect [Tasks Kernel]"),
-                        value: String(localized: "Preference saves right away. New routes activate once the assistant advertises Tasks Kernel capabilities. [Tasks Kernel]")
+                        value: String(localized: "When turned on: Personal To-dos turns on with it and the assistant restarts once, here. [To-dos Split]")
                     )
                     detailLine(
                         label: String(localized: "Going back [Tasks Kernel]"),
@@ -168,6 +211,40 @@ struct TasksKernelLabSection: View {
         .task(id: scopeToken) {
             configureLiveDeps()
             await model.load()
+            #if DEBUG
+            // `-turnOnTasksKernel YES`: the switch turned on once loaded, as a tap would (screenshots of the split's start)
+            if UserDefaults.standard.bool(forKey: "turnOnTasksKernel"), !model.isEnabled { await model.setEnabled(true) }
+            #endif
+        }
+    }
+
+    /// How the split goes after the switch turned on: restarting, done, or why not with Try Again.
+    @ViewBuilder private var splitStatus: some View {
+        switch model.split {
+        case .idle:
+            EmptyView()
+        case .starting:
+            HStack(spacing: Theme.Space.s) {
+                RowProgress()
+                Text("Restarting the assistant. Personal To-dos will be ready in a moment… [To-dos Split]")
+                    .font(Theme.Font.secondary)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("settings.labs.tasksKernel.starting")
+        case .ready:
+            Label(String(localized: "Personal To-dos and Tasks are ready in the sidebar. [To-dos Split]"), systemImage: Theme.Icon.successFilled)
+                .font(Theme.Font.secondary)
+                .foregroundStyle(Theme.positive)
+                .accessibilityIdentifier("settings.labs.tasksKernel.ready")
+        case .failed(let why):
+            NoticeBanner(text: why, tone: .danger, symbol: Theme.Icon.error) {
+                Button(String(localized: "Try Again [To-dos Split]")) {
+                    Task { await model.retrySplit() }
+                }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .accessibilityIdentifier("settings.labs.tasksKernel.failed")
         }
     }
 

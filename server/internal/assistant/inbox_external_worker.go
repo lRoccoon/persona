@@ -76,6 +76,8 @@ func (s *Service) sweepExternalInbox(ctx context.Context, now time.Time) error {
 	return s.routeReadyExternalInbox(ctx, store, lease, now)
 }
 
+const tierTerminalWatchOnly = "terminal_watch_only"
+
 func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInboxStore, lease *db.ManagerBackgroundLease, now time.Time) error {
 	work, err := store.ReadyExternalInboxEvents(ctx, now, 64)
 	if err != nil || len(work) == 0 {
@@ -111,19 +113,24 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, now, nil, true))
 			continue
 		}
-		selection, err := s.externalSelection(ctx, store, ev)
+		watchOnly := ev.WatchOnly || tier == tierTerminalWatchOnly
+		selWork := ev
+		if watchOnly {
+			selWork.WatchOnly = true
+		}
+		selection, err := s.externalSelection(ctx, store, selWork)
 		if err != nil {
 			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, now.Add(externalInboxRetry), ev.Plan, false))
 			continue
 		}
 		ready.selection = selection
-		if len(selection.watches) > 0 && (ev.WatchOnly || tier == TierAction) {
-			if err := s.deliverExternalWatches(ctx, store, now, ev, selection.watches); err != nil {
+		if len(selection.Watches()) > 0 && (watchOnly || tier == TierAction || ev.EntityState.IsTerminal()) {
+			if err := s.deliverExternalWatches(ctx, store, now, ev, selection.Watches()); err != nil {
 				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, now.Add(externalInboxRetry), ev.Plan, false))
 				continue
 			}
 		}
-		if ev.WatchOnly {
+		if watchOnly {
 			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, now, nil, true))
 			continue
 		}
@@ -135,8 +142,8 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 			failures = append(failures, s.deliverExternalPlan(ctx, store, now, ready))
 			continue
 		}
-		if selection.readyAt.After(now) {
-			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, selection.readyAt, nil, false))
+		if selection.ReadyAt().After(now) {
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, selection.ReadyAt(), nil, false))
 			continue
 		}
 		if plan, ok := deterministicExternalPlan(ev, selection, tier); ok {
@@ -147,12 +154,12 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 		// A digest groups events with the same candidates at the selected scope.
 		// Realtime ambiguity is resolved independently as soon as it arrives.
 		key := ev.Key
-		if selection.readyAt.After(ev.ReceivedAt) {
+		if selection.ReadyAt().After(ev.ReceivedAt) {
 			raw, _ := json.Marshal(struct {
 				Scope      w.ExternalRef
 				At         time.Time
 				Candidates []externalCandidateBrief
-			}{selection.scope, selection.readyAt, externalBriefs(selection)})
+			}{selection.Scope(), selection.ReadyAt(), externalBriefs(selection)})
 			key = string(raw)
 		}
 		if len(groups[key]) == 0 {
@@ -191,7 +198,7 @@ func (s *Service) externalSelection(ctx context.Context, store externalInboxStor
 			return externalSelection{}, nil
 		}
 		target := externalTarget{ID: w.ExternalTargetID(work.ManualTask), Kind: w.ExternalTargetTodo}
-		selection := externalCandidate{externalCandidateBrief: externalCandidateBrief{externalTarget: target}, owner: true, at: work.ReceivedAt}
+		var policy w.ExternalPolicy
 		if len(work.Path) > 0 {
 			config, err := store.ExternalRoutingConfiguration(ctx, work.Path)
 			if err != nil {
@@ -202,9 +209,10 @@ func (s *Service) externalSelection(ctx context.Context, store externalInboxStor
 			if err != nil {
 				return externalSelection{}, err
 			}
-			selection.policy = effective.Policy
+			policy = effective.Policy
 		}
-		return externalSelection{candidates: []externalCandidate{selection}, readyAt: work.ReceivedAt}, nil
+		cand := taskapp.NewExternalCandidate(target, "", "", "", policy, true, false, work.ReceivedAt)
+		return taskapp.NewExternalSelection(w.ExternalRef{}, []taskapp.ExternalCandidate{cand}, nil, work.ReceivedAt, false), nil
 	}
 	config, err := store.ExternalRoutingConfiguration(ctx, work.Path)
 	if err != nil {
@@ -299,7 +307,13 @@ func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStor
 	if manual { // The owner explicitly asked to forward the selected snapshot.
 		return TierAction, nil
 	}
-	if !it.open() || !slices.Equal(it.ExternalPath, work.Path) || mutedBy(b.mutes, it) != nil {
+	if !slices.Equal(it.ExternalPath, work.Path) || mutedBy(b.mutes, it) != nil {
+		return TierNoise, nil
+	}
+	if !it.open() {
+		if work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
 		return TierNoise, nil
 	}
 	if work.WatchOnly { // Standalone watches apply the owner's own filter, with no task follow-up.
@@ -307,9 +321,15 @@ func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStor
 	}
 	// A configured noise/FYI policy holds even before the worker's model pass.
 	if p := b.policyOf(it); p != nil && (p.Tier == TierNoise || p.Tier == TierFYI) {
+		if p.Tier == TierNoise && work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
 		return p.Tier, nil
 	}
 	if it.Last == work.Cursor && it.TriagedAt == work.Cursor && it.Tier == TierNoise {
+		if work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
 		return TierNoise, nil
 	}
 	// The legacy reservation stamped the cursor with no triage revision. Grouping fallbacks
@@ -326,9 +346,10 @@ func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStor
 }
 
 func externalBriefs(selection externalSelection) []externalCandidateBrief {
-	briefs := make([]externalCandidateBrief, 0, len(selection.candidates))
-	for _, c := range selection.candidates {
-		briefs = append(briefs, c.externalCandidateBrief)
+	cands := selection.Candidates()
+	briefs := make([]externalCandidateBrief, 0, len(cands))
+	for _, c := range cands {
+		briefs = append(briefs, externalCandidateBrief{externalTarget: c.Target(), Title: c.Title(), Scope: c.Scope(), Status: c.Status()})
 	}
 	return briefs
 }
@@ -377,6 +398,23 @@ func (s *Service) triageExternalInboxBatch(ctx context.Context, store externalIn
 			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, now, nil, true))
 			continue
 		}
+		if tier == tierTerminalWatchOnly {
+			selWork := ev.work
+			selWork.WatchOnly = true
+			sel, err := s.externalSelection(ctx, store, selWork)
+			if err != nil {
+				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), ev.work.Plan, false))
+				continue
+			}
+			if len(sel.Watches()) > 0 {
+				if err := s.deliverExternalWatches(ctx, store, now, ev.work, sel.Watches()); err != nil {
+					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), ev.work.Plan, false))
+					continue
+				}
+			}
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, now, nil, true))
+			continue
+		}
 		plan, err := externalPlanFromVerdict(ev.work, ev.selection, verdicts[i])
 		if err != nil {
 			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), nil, false))
@@ -402,8 +440,8 @@ func (s *Service) triageExternalInboxBatch(ctx context.Context, store externalIn
 			failures = append(failures, err)
 			continue
 		}
-		if tier == TierAction && len(ev.selection.watches) > 0 {
-			if err := s.deliverExternalWatches(ctx, store, now, ev.work, ev.selection.watches); err != nil {
+		if (tier == TierAction || ev.work.EntityState.IsTerminal()) && len(ev.selection.Watches()) > 0 {
+			if err := s.deliverExternalWatches(ctx, store, now, ev.work, ev.selection.Watches()); err != nil {
 				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), nil, false))
 				continue
 			}

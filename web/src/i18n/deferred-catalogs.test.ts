@@ -28,11 +28,18 @@ afterEach(() => {
   vi.doUnmock("./locales/en/_meta.json?catalog=client-rest");
 });
 
-// Execute the wrapper Rollup gets, replacing the native import with a probe for when module evaluation can begin.
+// Execute the import as hold-lazy-imports renders it into App's chunk (renderChunk, the build's last step before
+// minifying), replacing the native import with a probe for when module evaluation can begin.
 function lazyImport(targetModuleId: string, load: () => string): Promise<string> {
-  const wrapper = holdLazyImports.renderDynamicImport({ moduleId: "/src/App.tsx", targetModuleId });
-  if (!wrapper) return Promise.resolve(load());
-  return new Function("globalThis", "load", `return ${wrapper.left.replace(/import\($/, "load(")}""${wrapper.right}`)(globalThis, load);
+  const code = 'import("./Target-!~{001}~.js")';
+  const app = { fileName: "assets/App-!~{000}~.js", facadeModuleId: "/web/src/App.tsx", moduleIds: ["/web/src/App.tsx"], modules: { "/web/src/App.tsx": { code } } };
+  const target = { fileName: "assets/Target-!~{001}~.js", facadeModuleId: targetModuleId, moduleIds: [targetModuleId], modules: {} };
+  const meta = { chunks: { [app.fileName]: app, [target.fileName]: target } };
+  const context = { error: (message: string): never => { throw new Error(message); } };
+  const render = holdLazyImports.renderChunk as unknown as (this: typeof context, ...args: unknown[]) => string | null;
+  const rendered = render.call(context, code, app, {}, meta);
+  const expression = (rendered ?? code).replace('import("./Target-!~{001}~.js")', "load()");
+  return new Function("globalThis", "load", `return ${expression}`)(globalThis, load);
 }
 
 it("runs an early entry with its strings while an ordinary lazy entry still waits for rest", async () => {

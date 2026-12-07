@@ -264,9 +264,7 @@ func failedSignalled(s *Service, id string) bool {
 func passGateThenFail(t *testing.T, s *Service, f *fakeHub, d *resourceDevs, p *TaskPlan, todoID string) {
 	t.Helper()
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	if err := s.patchPlanTask(context.Background(), p.ID, 0, func(pt *PlanTask) { pt.Queue.NextAt = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
@@ -316,17 +314,13 @@ func TestAdmissionQueueRetryThatFailsPastTheGateIsTold(t *testing.T) {
 func TestAdmissionQueueRetriedStartThatFailsPastTheGateKeepsOneReceipt(t *testing.T) {
 	s, f, d := admissionHub(t)
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	p, todo := queuedStart(t, s, "busy") // the gate is open; the launcher fails: a failed first start, told
 	if todo.DoneAt == nil || strings.Count(feedKinds(s, "conv1"), feedReceipt) != 1 {
 		t.Fatalf("precondition: a failed first start with its receipt: %+v, feed = %q", todo, feedKinds(s, "conv1"))
 	}
 	busyOverloaded(d)
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1666,9 +1660,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		s, f, d := admissionHubWithStore(t, st)
 		p, _, handoff := queuedHandoffStart(t, s, d, "plan_handoff_unconfirmed", nil)
 
-		f.mu.Lock()
-		f.failStart = context.DeadlineExceeded
-		f.mu.Unlock()
+		f.setFailStart(context.DeadlineExceeded)
 		busyHealthy(d)
 
 		s.sweepAdmissionQueue(ctx)
@@ -1687,9 +1679,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		}
 
 		// Even after clearing the failure, subsequent sweeps must never replay the unconfirmed handoff.
-		f.mu.Lock()
-		f.failStart = nil
-		f.mu.Unlock()
+		f.setFailStart(nil)
 		s.sweepAdmissionQueue(ctx)
 		queueSettle(t, s)
 

@@ -7,6 +7,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
+import persona.core.contracts.api.InboxFolded
 import persona.core.contracts.api.LarkMention
 import persona.core.contracts.api.LarkThreadTransport
 import persona.core.contracts.api.MailReplyTarget
@@ -20,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,6 +30,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import java.util.concurrent.TimeUnit
 
 private fun JsonObjectBuilder.putLarkMentions(mentions: List<LarkMention>) {
@@ -43,6 +46,7 @@ private fun JsonObjectBuilder.putLarkMentions(mentions: List<LarkMention>) {
 class HttpInboxAssistantTransport private constructor(
     override val scope: String,
     private val request: suspend (String, String, RequestBody?, Boolean, Long?) -> Response,
+    private val consume: suspend (String, String, RequestBody?, (Response) -> JsonObject) -> JsonObject,
     private val mediaOrigin: () -> HttpUrl,
     private val publicImages: PublicImageReader,
     private val isCurrent: () -> Boolean,
@@ -55,6 +59,7 @@ class HttpInboxAssistantTransport private constructor(
         scope, { path, method, body, buffered, readTimeoutSeconds ->
             connection.request(path, method, body, buffered = buffered, readTimeoutSeconds = readTimeoutSeconds)
         },
+        { path, method, body, read -> connection.consumeStream(path, emptyMap(), method, body, read) },
         { connection.activeRoute().endpoint.baseUrl() }, publicImages, isCurrent, HubReplyImages(connection, isCurrent),
     )
 
@@ -62,7 +67,11 @@ class HttpInboxAssistantTransport private constructor(
     internal constructor(
         scope: String, baseUrl: String, token: String, client: OkHttpClient,
         publicImages: PublicImageReader = PublicImageReader.shared, isCurrent: () -> Boolean = { true },
-    ) : this(scope, fixedRequest(baseUrl, token, client), { baseUrl.toHttpUrl() }, publicImages, isCurrent)
+    ) : this(scope, FixedRequests(baseUrl.toHttpUrl(), token, client), publicImages, isCurrent)
+
+    private constructor(
+        scope: String, fixed: FixedRequests, publicImages: PublicImageReader, isCurrent: () -> Boolean,
+    ) : this(scope, fixed::request, fixed::consume, { fixed.base }, publicImages, isCurrent)
 
     private fun url(vararg segments: String): HttpUrl = HttpUrl.Builder().scheme("https").host("example.com").apply {
         segments.forEach(::addPathSegment)
@@ -75,17 +84,22 @@ class HttpInboxAssistantTransport private constructor(
         body: JsonElement? = null,
         method: String = if (body == null) "GET" else "POST",
         readTimeoutSeconds: Long? = null,
+        decode: ((ResponseBody?, () -> Unit) -> JsonObject)? = null,
     ): JsonObject {
         return withContext(Dispatchers.IO) {
             // Acquire before requesting: queued responses must not occupy the heap either.
             jsonDecodeGate.withPermit {
                 val context = currentCoroutineContext()
-                context.ensureActive()
-                checkScope()
-                request(url.apiPath(), method,
-                    body?.toString()?.toRequestBody(JsonMediaType), false, readTimeoutSeconds).use { response ->
-                    BoundedInboxJson.read(response.body) { context.ensureActive(); checkScope() }
-                        .also { context.ensureActive(); checkScope() }
+                fun checkActive() {
+                    context.ensureActive()
+                    checkScope()
+                }
+                checkActive()
+                val payload = body?.toString()?.toRequestBody(JsonMediaType)
+                if (decode != null) consume(url.apiPath(), method, payload) { response ->
+                    decode(response.body, ::checkActive).also { checkActive() }
+                } else request(url.apiPath(), method, payload, false, readTimeoutSeconds).use { response ->
+                    BoundedInboxJson.read(response.body, ::checkActive).also { checkActive() }
                 }
             }
         }
@@ -93,9 +107,18 @@ class HttpInboxAssistantTransport private constructor(
 
     // Connectors' items too (`sources=all`): each opens as its connector's thread (#2726); without it the hub lists
     // Feishu and mail only.
-    override suspend fun inbox() = json(url("api", "v1", "inbox").newBuilder().addQueryParameter("sources", "all").build())
-    override suspend fun inbox(since: String) =
-        json(url("api", "v1", "inbox").newBuilder().addQueryParameter("sources", "all").addQueryParameter("since", since).build())
+    override suspend fun inbox() = inboxList(null, InboxFolded.Omit)
+    override suspend fun inbox(since: String) = inbox(since, InboxFolded.Omit)
+    override suspend fun inbox(since: String, folded: InboxFolded) = inboxList(since, folded)
+
+    private suspend fun inboxList(since: String?, folded: InboxFolded) = json(
+        url("api", "v1", "inbox").newBuilder().apply {
+            addQueryParameter("sources", "all")
+            if (folded == InboxFolded.Omit) addQueryParameter("folded", "omit")
+            if (since != null) addQueryParameter("since", since)
+        }.build(),
+        decode = BoundedInboxJson::readList,
+    )
     // As the hub's listManagers (server/internal/hub/ownership_lists.go) picks whom the merged list asks.
     override suspend fun inboxManagers(): List<String> {
         val roster = JsonCodec.decodeFromJsonElement(ManagerRoster.serializer(), json(url("api", "v1", "managers")))
@@ -105,7 +128,7 @@ class HttpInboxAssistantTransport private constructor(
     override suspend fun doneHistory(manager: String?, before: String?, beforeId: String?, limit: Int) =
         json(url("api", "v1", "inbox", "done").newBuilder().addQueryParameter("sources", "all").addQueryParameter("limit", limit.toString())
             .apply { if (before != null) { addQueryParameter("before", before); beforeId?.let { addQueryParameter("before_id", it) } } }
-            .build().pinned(manager))
+            .build().pinned(manager), decode = BoundedInboxJson::readList)
     override suspend fun doneDays(manager: String?, tz: String) =
         json(url("api", "v1", "inbox", "done", "days").newBuilder().addQueryParameter("tz", tz).addQueryParameter("sources", "all")
             .build().pinned(manager))
@@ -141,14 +164,14 @@ class HttpInboxAssistantTransport private constructor(
             put("items", buildJsonArray {
                 items.forEach { t -> add(buildJsonObject { put("id", t.id); t.version?.let { put("version", it) } }) }
             })
-        })
+        }, decode = BoundedInboxJson::readBulk)
     override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction): JsonObject = try {
         json(url("api", "v1", "inbox", "bulk"), buildJsonObject {
             put("action", action.wire)
             put("items", buildJsonArray {
                 items.forEach { t -> add(buildJsonObject { put("id", t.id); t.version?.let { put("version", it) } }) }
             })
-        })
+        }, decode = BoundedInboxJson::readBulk)
     } catch (e: HubFailure) {
         // A hub from before /inbox/bulk: the old way, "Dismiss" as "Done" (like the web and Apple).
         if (e.status != 404 && e.status != 405) throw e
@@ -358,10 +381,13 @@ class HttpInboxAssistantTransport private constructor(
             put("prompt", ""); put("main", main); launcher?.let { put("launcher", it) }; via?.let { put("via", it) }
         }, readTimeoutSeconds = CREATE_CONVERSATION_TIMEOUT_SECONDS)
     override suspend fun createConversationOf(manager: String?, main: Boolean, pick: persona.core.contracts.ModelPick) =
+        createConversationOf(manager, main, pick, null)
+    override suspend fun createConversationOf(manager: String?, main: Boolean, pick: persona.core.contracts.ModelPick, serviceTier: String?) =
         json(url("api", "v1", "assistant", "conversations").pinned(manager), buildJsonObject {
             put("prompt", ""); put("main", main); put("launcher", pick.launcher)
             pick.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
             pick.effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
+            serviceTier?.takeIf(String::isNotBlank)?.let { put("service_tier", it) }
         }, readTimeoutSeconds = CREATE_CONVERSATION_TIMEOUT_SECONDS)
     private fun HttpUrl.pinned(manager: String?) = newBuilder().addQueryParameter(ManagerQuery, manager.orEmpty()).build()
     override suspend fun pins() = json(url("api", "v1", "pins"))
@@ -537,27 +563,31 @@ class HttpInboxAssistantTransport private constructor(
         // Different repositories and pairing scopes can refresh at the same time.
         internal val jsonDecodeGate = Semaphore(1)
 
-        private fun fixedRequest(baseUrl: String, token: String, client: OkHttpClient):
-            suspend (String, String, RequestBody?, Boolean, Long?) -> Response {
-            val base = baseUrl.toHttpUrl()
+        private class FixedRequests(val base: HttpUrl, private val token: String, client: OkHttpClient) {
             // Never forward pairing credentials to redirected media or repeat ambiguous writes.
-            val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
+            private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false).build()
-            val timeoutClients = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
-            return { path, method, body, buffered, readTimeoutSeconds ->
+            private val timeoutClients = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
+
+            private suspend fun call(path: String, method: String, body: RequestBody?, readTimeoutSeconds: Long?): Call {
                 val target = base.hubUrl(path).withRequestManager()
-                val caller = if (readTimeoutSeconds != null) {
-                    timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
-                        http.newBuilder().readTimeout(seconds, TimeUnit.SECONDS).build()
-                    }
-                } else {
-                    http
-                }
-                caller.newCall(Request.Builder().url(target).header("Authorization", "Bearer $token")
-                    .method(method, body).build()).awaitResponse(buffered = buffered).also { response ->
+                val caller = if (readTimeoutSeconds != null) timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
+                    http.newBuilder().readTimeout(seconds, TimeUnit.SECONDS).build()
+                } else http
+                return caller.newCall(Request.Builder().url(target).header("Authorization", "Bearer $token")
+                    .method(method, body).build())
+            }
+
+            suspend fun request(path: String, method: String, body: RequestBody?, buffered: Boolean, timeout: Long?) =
+                call(path, method, body, timeout).awaitResponse(buffered = buffered).also { response ->
                     if (!response.isSuccessful) throw response.use { HubFailure.from(it) }
                 }
-            }
+
+            suspend fun consume(path: String, method: String, body: RequestBody?, read: (Response) -> JsonObject) =
+                call(path, method, body, null).awaitConsumedResponse { response ->
+                    if (!response.isSuccessful) throw HubFailure.from(response, requireReadableBody = true)
+                    read(response)
+                }
         }
     }
 }

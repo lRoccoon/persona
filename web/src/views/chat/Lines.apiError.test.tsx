@@ -376,3 +376,129 @@ describe("image-limit turn failures (#13045)", () => {
     expect(html).not.toContain(">重试</button>");
   });
 });
+
+describe("context-too-long turn failures (#24951)", () => {
+  const title = "这个对话已经超出模型的上下文长度上限。";
+  const hint = "Persona 可以压缩较早的消息，然后重新发送你刚才的消息。";
+  const samples = [
+    "API Error: 400 prompt length 1202961 exceeds max length 1040384",
+    "API Error: 400 context_length_exceeded",
+    "API Error: maximum context length 200000 tokens exceeded",
+    "API Error: prompt is too long",
+  ];
+
+  it("shows the localized title and explanation in both Persona and Agent chats, keeps raw text under Details › Original, and suppresses Retry and Fix it", () => {
+    for (const raw of samples) {
+      for (const assistant of [true, false]) {
+        const host = document.createElement("div");
+        document.body.append(host);
+        const root = createRoot(host);
+        const onCompactAndResend = vi.fn();
+        act(() => root.render(
+          <ErrorBanner
+            line={line(raw)}
+            assistant={assistant}
+            onRetry={() => {}}
+            onCompactAndResend={onCompactAndResend}
+            onDismiss={() => {}}
+          />,
+        ));
+        expect(host.textContent).toContain(title);
+        expect(host.textContent).toContain(hint);
+        // distinct copy from the images card
+        expect(host.textContent).not.toContain("图片数量过多");
+        expect(host.textContent).not.toContain("需要你手动处理，重试无法解决。");
+        expect(host.textContent).not.toContain(raw);
+        const buttons = [...host.querySelectorAll("button")];
+        expect(buttons.some((b) => b.textContent === "重试")).toBe(false);
+        expect(buttons.some((b) => b.textContent === "修复")).toBe(false);
+        const compactBtn = host.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+        expect(compactBtn?.textContent).toBe("压缩并重发");
+        act(() => compactBtn!.click());
+        expect(onCompactAndResend).toHaveBeenCalledTimes(1);
+        // Raw error text is kept under Details › Original.
+        act(() => buttons.find((b) => b.textContent === "详情")!.click());
+        act(() => [...host.querySelectorAll<HTMLButtonElement>("[data-error-details] button")].find((b) => b.textContent === "原文")!.click());
+        expect(host.querySelector("[data-error-details] pre")!.textContent).toBe(raw);
+        act(() => root.unmount());
+        host.remove();
+      }
+    }
+  });
+
+  it("omits Compact and send again when compaction is unsupported and on inline history records", () => {
+    const html = banner(samples[0], false);
+    expect(html).toContain(title);
+    expect(html).toContain(hint);
+    expect(html).not.toContain("压缩并重发");
+    expect(html).not.toContain(">重试</button>");
+    expect(html).not.toContain("修复");
+    const record = inline(samples[0], true);
+    expect(record).toContain(title);
+    expect(record).toContain(hint);
+    expect(record).not.toContain("压缩并重发");
+    expect(record).not.toContain(">重试</button>");
+  });
+
+  it("recognizes hub turnErrorCode=context_too_long even on generic API Error wording", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onCompactAndResend = vi.fn();
+    act(() => root.render(
+      <ErrorBanner
+        line={line("API Error: 400 Bad Request")}
+        assistant={false}
+        onRetry={() => {}}
+        turnErrorCode="context_too_long"
+        onCompactAndResend={onCompactAndResend}
+        onDismiss={() => {}}
+      />,
+    ));
+    expect(host.textContent).toContain(title);
+    expect(host.textContent).toContain(hint);
+    const compactBtn = host.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(compactBtn?.textContent).toBe("压缩并重发");
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "重试")).toBe(false);
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "修复")).toBe(false);
+    act(() => compactBtn!.click());
+    expect(onCompactAndResend).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it("renders the bare canonical Prompt is too long lines from older hubs/history as the same card", () => {
+    for (const raw of ["Prompt is too long", "Prompt is too long · automatic compaction failed"]) {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      const onCompactAndResend = vi.fn();
+      act(() => root.render(
+        <ErrorBanner
+          line={line(raw)}
+          assistant
+          onRetry={() => {}}
+          onCompactAndResend={onCompactAndResend}
+          onDismiss={() => {}}
+        />,
+      ));
+      expect(host.textContent).toContain(title);
+      expect(host.textContent).toContain(hint);
+      expect(host.textContent).not.toContain(raw);
+      const buttons = [...host.querySelectorAll("button")];
+      expect(buttons.some((b) => b.textContent === "重试")).toBe(false);
+      expect(buttons.some((b) => b.textContent === "修复")).toBe(false);
+      const compactBtn = host.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+      expect(compactBtn?.textContent).toBe("压缩并重发");
+      act(() => compactBtn!.click());
+      expect(onCompactAndResend).toHaveBeenCalledTimes(1);
+      // The same bare line as a historical inline record draws the localized card without action buttons.
+      const record = inline(raw, true);
+      expect(record).toContain(title);
+      expect(record).not.toContain("压缩并重发");
+      expect(record).not.toContain(">重试</button>");
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});

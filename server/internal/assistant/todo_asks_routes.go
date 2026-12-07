@@ -206,6 +206,26 @@ func (s *Service) expectedDecisionRound(ctx context.Context, todo, askID, askedA
 // answerDecision answers a decision ask (a decision, or a conclusion that says the work cannot be done) with in,
 // filling out's outcome, delivery and receipt. errAskStale when its round no longer waits.
 func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwire.TodoAskAnswer, out *assistantwire.TodoAskAnswered) error {
+	if in.Option != "" || in.Text != "" {
+		choice := in.Option
+		if choice == "" {
+			choice = in.Text
+		}
+		if result, found, err := s.replayDecisionAnswer(ctx, ask.todo, ask.round, choice); found {
+			if err != nil {
+				return err
+			}
+			if !result.taken {
+				return errAskStale
+			}
+			if result.delivery == "pending" || result.delivery == "blocked" {
+				out.Delivered = "pending"
+			} else if result.undelivered != nil || result.supervisorHandled {
+				out.Delivered = "none"
+			}
+			return nil
+		}
+	}
 	a, err := s.openOwnAsk(ctx, ask.todo, ask.round)
 	if err != nil {
 		return err
@@ -233,11 +253,11 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	case !decision && (in.Option != "" || in.Response != "" || in.Text != ""):
 		return errAnswerNotForThis // a conclusion that says it cannot be done is acknowledged, or declined
 	case in.Option != "":
-		result, err = s.chooseOption(ctx, ask.todo, ask.round, in.Option)
+		result, err = s.chooseOption(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Option)
 	case in.Response != "":
 		result.taken, err = s.ownerCannotAnswer(ctx, ask.todo, ask.round, in.Response)
 	case in.Text != "":
-		result, err = s.answerDecisionText(ctx, ask.todo, ask.round, in.Text)
+		result, err = s.answerDecisionText(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Text)
 	case decision:
 		return errAnswerNeeded // a decision has no one action: its recommendation is an option like the others
 	default:
@@ -252,7 +272,9 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	if !result.taken {
 		return errAskStale
 	}
-	if result.undelivered != nil || result.supervisorHandled {
+	if result.delivery == "pending" || result.delivery == "blocked" {
+		out.Delivered = "pending"
+	} else if result.undelivered != nil || result.supervisorHandled {
 		out.Delivered = "none"
 	}
 	return nil

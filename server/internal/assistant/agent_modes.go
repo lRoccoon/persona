@@ -21,7 +21,7 @@ import (
 // capabilities and Persona's safety boundaries:
 //   - launcher switches stay on agent_switch (unknown fields such as launcher or ultracode are rejected);
 //   - targets are resolved inside the caller's privacy space and re-checked after any confirmation wait;
-//   - assistant conversations, stopped/offline sessions, unmanaged external runtime sessions, provider safety refusals,
+//   - assistant conversations, stopped/offline sessions, unmanaged external runtime sessions,
 //     read-only tasks (for permission_mode), and sessions with unresolved approvals (for permission_mode) are refused;
 //   - any effective permission_mode change requires an explicit owner-only phone confirmation card (OwnerProposal on
 //     cardSecretForm verified with validInternalAnswer); model/effort-only changes still honor confirmOutbound for
@@ -192,9 +192,6 @@ func (s *Service) validateAgentModesTarget(ctx context.Context, self string, am 
 	}
 	if err := s.externalSessionRefusal(ctx, self, am, c); err != nil {
 		return "", false, err
-	}
-	if refused, why := sessionSafetyRefusal(c); refused {
-		return "", false, fmt.Errorf("%s is blocked by a provider safety refusal (%s): a safety refusal remains a recorded blocker and cannot be bypassed with mode changes. Nothing changed", label, why)
 	}
 	effPerm = a.PermissionMode
 	if effPerm != "" && c.PermissionMode != "" && c.PermissionMode == effPerm {
