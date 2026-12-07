@@ -42,13 +42,18 @@ func jobSession(t *testing.T) (*exec.Cmd, int) {
 	return cmd, job
 }
 
+// gone polls until pid is no more, or within has passed.
 func gone(pid int, within time.Duration) bool {
-	deadline := time.Now().Add(within)
+	deadline := time.NewTimer(within)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
 	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
 			return false
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	return true
 }
