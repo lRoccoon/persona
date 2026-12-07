@@ -756,14 +756,36 @@ button:disabled { cursor: default; }
 .prose-j ul, .prose-j ol { margin: .5em 0; padding-left: 1.35em; }
 .prose-j ul { list-style: disc; } .prose-j ol { list-style: decimal; }
 .prose-j li { margin: .2em 0; } .prose-j li::marker { color: var(--ink-3); }
-/* Detected paths in user bubbles share the reply link style. Both stay inline so text can wrap. */
+/* File links follow the text flow in prose, tables and user bubbles. */
 .prose-j a, .path-link { color: var(--accent-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
-.prose-j a:hover, .path-link:hover { text-decoration-color: currentColor; }
+a.path-link { text-decoration-color: transparent; }
+.prose-j a:hover, a.path-link:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+.bg-user-bubble a.path-link { color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink)); }
+.path-link-start { white-space: nowrap; }
+.path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }
 .prose-j strong { font-weight: 600; }
-/* A quote as Telegram draws it (#2984, ui/ReplyBlocks.tsx ReplyQuote): the accent bar on a faint accent card, room on the right for its mark. */
+/* A quote as Telegram draws it (#2984, ui/ReplyBlocks.tsx ReplyQuote): the accent bar on a faint accent card, with its
+   right gutter clear of the copy button's focus ring and touch target. */
 .prose-j blockquote { margin: .7em 0; padding: .45em 2em .45em .85em; border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--ink-2); }
+.prose-j [data-reply-quote] { padding-right: max(2em, --spacing(8)); }
 .prose-j blockquote > div > :first-child { margin-top: 0; }
 .prose-j blockquote > div > :last-child { margin-bottom: 0; }
+[data-quote-copy], .quote-mark { transition: opacity 150ms; }
+[data-quote-copy] { position: absolute; opacity: 0; pointer-events: none; }
+[data-reply-quote]:hover > [data-quote-copy],
+[data-quote-copy]:is(:focus-visible, [data-copied]) { opacity: 1; pointer-events: auto; }
+[data-reply-quote]:hover > .quote-mark,
+[data-quote-copy]:is(:focus-visible, [data-copied]) + .quote-mark { opacity: 0; }
+@media (hover: none) {
+  [data-quote-copy] { opacity: 1; pointer-events: auto; }
+  .quote-mark { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .prose-j [data-reply-quote] { padding-right: max(2em, --spacing(11)); }
+}
+[data-export-sheet] .prose-j [data-reply-quote] { padding-right: 2em; }
+[data-export-sheet] [data-quote-copy] { display: none; }
+[data-export-sheet] [data-reply-quote] > .quote-mark { opacity: 1; }
 .prose-j hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 /* Inline code's face (#9477): the system's monospaced one, then the body's CJK faces before the generic one, which would
    draw Chinese in a serif (NSimSun on Windows; Linux falls back to Noto CJK on its own). The monospaced faces come first:

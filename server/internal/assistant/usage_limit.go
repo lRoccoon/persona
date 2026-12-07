@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -111,8 +112,9 @@ func providerRecoveryEligible(sess proto.Session, text string) bool {
 	if proto.UnrecoverableTurnErrorCode(text) != "" {
 		return false
 	}
-	if code := sessionTurnErrorCode(sess); code == proto.TurnErrorModelFallbackUnavailable ||
-		code == proto.TurnErrorImagesTooLarge || (userTurnError(code) && !transientError(text)) {
+	if code := sessionTurnErrorCode(sess); safetyrefusal.BlocksAutoRetry(sess, code) || safetyrefusal.Text(text) ||
+		code == proto.TurnErrorImagesTooLarge || code == proto.TurnErrorContextTooLong ||
+		(userTurnError(code) && !transientError(text)) {
 		return false
 	}
 	if sess.TurnErrorKind == "" {

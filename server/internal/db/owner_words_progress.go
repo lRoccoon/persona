@@ -200,6 +200,14 @@ func (d *DB) UnsureOwnerUtterances(ctx context.Context, since time.Time, limit i
 		WHERE triage = 'unsure' AND corrected = '' AND at >= $1 ORDER BY at DESC, id DESC LIMIT $2`, since.UTC(), limit)
 }
 
+// SuggestedOwnerUtterances are the lines the triage left as a suggestion the owner has not settled, from since on,
+// oldest first, at most limit: a suggested new task (triage suggest:<title>) and the lines that join it (joins:<id>).
+func (d *DB) SuggestedOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]OwnerUtteranceRow, error) {
+	return d.ownerUtteranceRows(ctx, `SELECT `+ownerUtteranceColumns+` FROM owner_utterances
+		WHERE (triage LIKE 'suggest:%' OR triage LIKE 'joins:%') AND corrected = '' AND at >= $1 ORDER BY at, id LIMIT $2`,
+		since.UTC(), limit)
+}
+
 // TaskProgressRow is a task's rolling progress as a run wrote it: its summary, state, what it is stuck on or waits for,
 // the run and when.
 type TaskProgressRow struct {

@@ -288,6 +288,13 @@ with Vite's `normalizePath` before comparing allowlisted module IDs or removing 
 Keep the isolation rules strict: verify the actual public viewer build on Windows, its relative graph paths, and
 the rejection of an injected module outside the allowed graph.
 
+The Vite 8 chunk plan repeated it (#25293): `vite.config.ts` `src()` gave `web/src/chunk-groups.ts` backslash roots,
+so on Windows App's group matched nothing and the idle pages' groups took App's code. Only the Windows desktop build
+saw it: the palette, the extension chart and Files find on the first screen (en 534 KB against 446 KB elsewhere), which
+startup-preload reported as unlisted first-screen keys. Listing those namespaces (#25235) hid the symptom. A plan root
+the graph does not hold now stops the build. When a Windows-only build reports first-screen keys that macOS and Linux
+builds do not, compare the module ids before adding keys: simulate by making `src()` return backslashes.
+
 ## Translate the full item, not the page's preview (#8650)
 
 A hub-paged answer's `text` is only a prefix until `useFullText` loads its full item. Passing that prefix to a

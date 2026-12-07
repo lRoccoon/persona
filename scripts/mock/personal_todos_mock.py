@@ -6,12 +6,19 @@ until /mock/reset.
 
 =off and =restart: the module not loaded yet (#24893), the hello's `modules` without it: switched off, or switched on
 and waiting for the assistant's restart (GET / PUT /api/v1/assistant/modules). POST /api/v1/managers/{id}/restart
-loads it three seconds later, after which a new hello names it and its routes answer."""
+loads it three seconds later, after which a new hello names it and its routes answer.
+
+The assistant's `tasks_kernel` setting (Labs' switch, #24893) is served beside the others on GET / PUT /api/v1/assistant
+for a named assistant: on with MOCK_CORE_TASKS=1, off otherwise, and PUT changes it."""
 import copy
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 MODE = os.environ.get("MOCK_PERSONAL_TODOS", "")
+# how long a restart takes before the module is up (MOCK_PERSONAL_TODOS_RESTART seconds, default 3): screenshots of the
+# restart under way
+RESTART_S = float(os.environ.get("MOCK_PERSONAL_TODOS_RESTART") or 3)
 PREFIX = r"/api/v1/modules/personal-todos"
 
 
@@ -74,6 +81,9 @@ def register(d):
         if not state["up"] and state["at"] is not None and datetime.now().timestamp() >= state["at"]:
             state["up"] = True
             flag_managers()
+            # restarted: the roster says since when, as the clients wait for
+            for m in d.hub.MANAGERS["list"]:
+                m["since"] = _stamp(datetime.now())
         return state["up"]
 
     def reset():
@@ -114,9 +124,33 @@ def register(d):
 
     def restart(h, req):
         if state["enabled"]:
-            state["at"] = datetime.now().timestamp() + 3
+            state["at"] = datetime.now().timestamp() + RESTART_S
+            # comes up by itself, as a restarted assistant does, whoever asks next
+            timer = threading.Timer(RESTART_S + 0.1, up)
+            timer.daemon = True
+            timer.start()
         h.send_json({"ok": True, "manager": req.match["id"]})
 
+    kernel = {"on": bool(os.environ.get("MOCK_CORE_TASKS"))}
+    d.on_reset(lambda: kernel.update(on=bool(os.environ.get("MOCK_CORE_TASKS"))))
+
+    def assistant(h, req):
+        """The named assistant's settings with `tasks_kernel`; the mock's own answer otherwise."""
+        if not h.headers.get("X-Persona-Manager"):
+            return False
+        if req.method == "PUT":
+            body = req.json()
+            if not isinstance(body.get("tasks_kernel"), bool):
+                return False
+            kernel["on"] = body["tasks_kernel"]
+        answer = d.hub.assistant_for_manager(h)
+        if answer is None:  # the default assistant: the mock's own
+            answer = (d.hub.assistant_state("", False), 200)
+        if answer[1] != 200:
+            return False
+        h.send_json(dict(answer[0], tasks_kernel=kernel["on"]))
+
+    d.route(["GET", "PUT"], r"/api/v1/assistant", assistant)
     d.route("GET", r"/api/v1/assistant/modules", lambda h, req: h.send_json(modules_view()))
     d.route("PUT", r"/api/v1/assistant/modules", switch)
     d.route("POST", r"/api/v1/managers/(?P<id>[^/]+)/restart", restart)

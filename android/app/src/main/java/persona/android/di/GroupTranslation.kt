@@ -441,6 +441,21 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
             source.changeConversationCategories(names.raw(session), add, remove)
         override suspend fun extensionTrust() = source.extensionTrust()
         override suspend fun setExtensionTrust(id: String, trust: persona.core.contracts.api.ExtensionTrust) = source.setExtensionTrust(id, trust)
+        override suspend fun taskTrust() = source.taskTrust().map { kind ->
+            kind.copy(machine = kind.machine.takeIf { it.isNotBlank() }?.let(names::machineId).orEmpty())
+        }
+        override suspend fun revokeTaskTrust(key: String) = source.revokeTaskTrust(key)
+        override suspend fun leaders() = source.leaders()
+        override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?) =
+            source.updateDirectionNotes(id, notes, notesAt)
+        override suspend fun repositories() = source.repositories()
+        override suspend fun repositoryProviders() = source.repositoryProviders()
+        override suspend fun previewRepository(url: String, provider: String) = source.previewRepository(url, provider)
+        override suspend fun createRepository(input: persona.core.contracts.api.RepositoryInput) = source.createRepository(input)
+        override suspend fun updateRepository(id: String, input: persona.core.contracts.api.RepositoryInput) =
+            source.updateRepository(id, input)
+        override suspend fun deleteRepository(id: String) = source.deleteRepository(id)
+        override suspend fun restoreRepository(id: String, receipt: String) = source.restoreRepository(id, receipt)
     }
 }
 

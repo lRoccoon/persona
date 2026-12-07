@@ -6,17 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// sessionSafetyRefusal reports whether session c is currently blocked by a provider safety refusal
-// (safetyrefusal.Blocks: #12980, and #24015 for a refusal the runtime already got past).
-func sessionSafetyRefusal(c proto.Session) (bool, string) {
-	return safetyrefusal.Blocks(c, sessionTurnErrorCode(c))
-}
 
 // sessionUnresolvedApproval reports whether session c has an unresolved approval or owner interaction.
 func (s *Service) sessionUnresolvedApproval(c proto.Session) bool {
@@ -187,7 +180,7 @@ func (e handoffBlockerError) Text(l i18n.Lang) string {
 	return e.msg
 }
 
-// checkContinuationBlockers enforces the safety-refusal, unresolved-approval, unknown-agent-state,
+// checkContinuationBlockers enforces the unresolved-approval, unknown-agent-state,
 // and non-escalation invariants before a continuation or provider switch may proceed.
 func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targetPermission string, targetReadonly, isProviderSwitch bool) error {
 	for _, a := range todo.Agents {
@@ -225,22 +218,6 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 			if _, ok := s.device(ctx, a.MachineID); ok {
 				if s.probeUnlistedSession(ctx, a.MachineID, a.SessionID, false) != sessionPresenceMissing {
 					return continuesAgentStateUnknownErr(todo.ID, a.MachineID, a.SessionID, nil)
-				}
-			}
-		}
-		if refused, why := sessionSafetyRefusal(sess); refused {
-			return handoffBlockerError{
-				code: "safety_refusal",
-				msg: fmt.Sprintf("to-do %s is blocked by a provider safety refusal on %s/%s (%s): a safety refusal remains a recorded blocker and cannot trigger a provider switch or replay",
-					todo.ID, a.MachineID, short(a.SessionID), why),
-			}
-		}
-		if listed {
-			if refused, why := sessionSafetyRefusal(liveRow); refused {
-				return handoffBlockerError{
-					code: "safety_refusal",
-					msg: fmt.Sprintf("to-do %s is blocked by a provider safety refusal on %s/%s (%s): a safety refusal remains a recorded blocker and cannot trigger a provider switch or replay",
-						todo.ID, a.MachineID, short(a.SessionID), why),
 				}
 			}
 		}

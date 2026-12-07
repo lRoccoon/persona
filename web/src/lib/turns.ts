@@ -6,7 +6,7 @@ import { splitInlineTrailer } from "./inline-mentions";
 // words before the next message as the answer.
 
 import { t } from "../i18n";
-import { errorSignature, IMAGE_LIMIT_CODE, isRetryText, parseAPIError, parseRetryAPIError, type APIErrorInfo } from "./api-errors";
+import { errorSignature, CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, isRetryText, parseAPIError, parseRetryAPIError, type APIErrorInfo } from "./api-errors";
 import { foldCompactions, isCompaction, isCompactionCommand } from "./compaction";
 import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { IMAGE_EXTS, isImagePath } from "./files";
@@ -1312,7 +1312,7 @@ export function withSessionTurnError(
   const kind = session.turn_error_kind;
   const code = session.turn_error_code;
   let transient = parsed.transient;
-  if (kind === "unrecoverable" || kind === "user" || code === "compaction_sealed" || code === IMAGE_LIMIT_CODE) {
+  if (kind === "unrecoverable" || kind === "user" || code === "compaction_sealed" || code === IMAGE_LIMIT_CODE || code === CONTEXT_TOO_LONG_CODE) {
     transient = false;
   } else if (kind === "transient" || kind === "no_output") {
     transient = true;

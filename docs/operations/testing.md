@@ -100,6 +100,20 @@ tests, rather than inferring runtime from `Sleep` inside fake-clock tests, and e
 PR watcher's report, still says what failed (`scripts/ci/server-shards.py`). The full scripts suite splits complete sorted discovery
 across two independently isolated jobs, scheduled one at a time; each has its own synthetic HOME and mock ports.
 
+The shard's pre-compile warms only the non-partitioned packages (`go test -list ^$` over the `rest` set): the partitioned giant
+packages (`internal/assistant`, `internal/hub`, `internal/modules/voice`, `internal/node`, `internal/devices`, `internal/extmgr`,
+`internal/db`) are compiled by their own concurrent `go test -list .*` listing calls through the same `server_test_env.py` wrapper
+and flags, so each giant test binary is compiled once in the warm/listing phase instead of once by the warm mega-process and again
+by listing. The warm and listing budgets default to 1200 s and 900 s (`WARM_TIMEOUT_SECONDS` / `LISTING_TIMEOUT_SECONDS` in
+`scripts/ci/server-shards.py`) and accept validated positive-integer overrides `PERSONA_SERVER_WARM_TIMEOUT_SECONDS` and
+`PERSONA_SERVER_LISTING_TIMEOUT_SECONDS`; a timeout reaps the whole process group and prints a redacted, length-bounded tail of the
+phase output (and the package whose listing timed out), so a kill at 124 names the stuck package instead of ending bare. The outer
+`ci_run` budgets in `scripts/ci/server.sh` are 600 s for node and other and 1800 s for managers (the managers shard held 169 packages
+on 2026-12-07 and was killed at the old 900 s outer bound around 903–917 s after clearing the warm phase); the inner per-partition
+Go `-timeout=10m` and the hosted workflow job-level `timeout-minutes: 20` are unchanged. The core-only sample gate
+(`scripts/ci/core-sample.py`) derives its expected `dist/<id>-<version>.tar.gz` name from `sdk/examples/quicknotes/persona-extension.json`
+rather than pinning a version, matching `personad extension pack`'s manifest-derived filename.
+
 The Web suite's default file-worker count is `min(8, max(availableParallelism() - 1, 1))` (`web/test-scheduling.ts`, #12458). Vitest otherwise starts one fork per host CPU; under a CPU quota that can leave dozens of processes initializing isolated module graphs at once. On main `c866b5a377`, Node 24.22.3 under a four-CPU quota and 8 GiB memory limit, the complete suite took 79.06 seconds with two concurrency-sensitive assertion failures at the default 63 workers, 448.08 seconds with three workers, and 175.31 seconds with eight workers. Eight preserved all 1,542 files / 17,295 assertions (one skip in each count) and reduced CPU time from 2,301.7 to 1,660.4 seconds. The cap does not remove or reuse isolated test environments, and explicit project or command-line `maxWorkers` settings still override it for diagnosis. Measure wall time, test counts and failures together when changing it; the 600-second Web test deadline stays unchanged.
 
 Each Web test file runs in a fresh worker process that loads jsdom, React and Vitest's own runtime again. The workers run with Node's compile cache (`NODE_COMPILE_CACHE`, set by `testCompileCacheEnv` in `web/test-scheduling.ts` to `node-compile-cache` in the web package's `node_modules/.cache` unless the caller chose a directory), so a file reuses the bytecode V8 compiled for those files in an earlier one instead of compiling it again. Node writes the cache when a process exits, but Vitest stops each worker with `SIGTERM`, so `web/src/test-compile-cache.ts` (a setup file) writes it as each file's tests end. The cache changes no code that runs, only how it is compiled; `NODE_DISABLE_COMPILE_CACHE=1` turns it off. Importing jsdom, which every jsdom file does, took about 370 ms in a fresh process and about 260 ms from the cache (#23131).

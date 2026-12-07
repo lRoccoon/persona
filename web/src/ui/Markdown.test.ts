@@ -537,6 +537,23 @@ describe("Markdown cache (#2465)", () => {
     expect(html({ text, mid: "mac", cwd: "/repo", readOnly: true })).toBe(readOnly);
     expect(parses.n - before).toBe(2);
   });
+
+  it("decorates a verified authored file link while keeping its label and other links", async () => {
+    const { html, forgetMarkdown } = await draw();
+    const forget = await there();
+    try {
+      forgetMarkdown();
+      const text = "[**Source**](src/a.ts#L12) [Web](https://example.com/src/a.ts) [App](persona://session/mac/s1) [Missing](/tmp/missing.py)";
+      const markup = html({ text, mid: "mac", cwd: "/repo" });
+      expect(markup).toMatch(/<a[^>]*title="src\/a.ts#L12"[^>]*class="path-link"[^>]*><strong><span class="path-link-start"><svg[^>]*aria-hidden="true"[^>]*>.*<\/svg>S<\/span>ource<\/strong><\/a>/);
+      expect(markup.match(/class="path-link-glyph"/g)).toHaveLength(1);
+      expect(markup).toMatch(/<a href="https:\/\/example.com\/src\/a.ts"[^>]*>Web<\/a>/);
+      expect(markup).toMatch(/<a href="\/s\/mac\/s1"[^>]*>App<\/a>/);
+      expect(markup).toMatch(/<a[^>]*>Missing<\/a>/);
+    } finally {
+      forget();
+    }
+  });
 });
 
 describe("CodeBlock header and inline code copy", () => {

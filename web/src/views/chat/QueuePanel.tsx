@@ -579,10 +579,10 @@ function QueuePanelBody({
         aria-expanded={relayedOpen}
         data-queue-relayed-summary
         onClick={() => setRelayedOpen((o) => !o)}
-        className={cx("touch-hit flex h-8 w-full items-center gap-1.5 px-3 leading-none whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink",
+        className={cx("touch-hit flex h-8 w-full items-center gap-1.5 pr-3 pl-[15px] leading-none whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink",
           compacting ? "text-submeta" : "text-label")}
       >
-        {/* in the rows' 20 px handle column, so the summary's words line up with every row's */}
+        {/* in the rows' 20 px handle column (ROW_COLUMN), so the summary's words line up with every row's */}
         <span aria-hidden className="flex size-5 shrink-0 items-center justify-center">
           <Icon name="chat" size={13} stroke={2} />
         </span>
@@ -593,7 +593,7 @@ function QueuePanelBody({
         <Icon name="chevron" size={13} className={cx("shrink-0 transition-transform duration-200", relayedOpen && "rotate-180")} />
       </button>
       {relayedOpen && (
-        <div role="list" data-queue-relayed-list className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1 pb-1">
+        <div role="list" data-queue-relayed-list className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1.5 pb-1.5">
           {relayedRows.map(({ row, source }, pos) => (
             <RelayedRow
               key={row.id}
@@ -636,11 +636,14 @@ function QueuePanelBody({
         <div
           data-queue-header
           className={cx(
-            "flex min-w-0 items-center gap-1.5 px-3 pt-2 text-submeta leading-none text-ink-2",
+            "flex min-w-0 items-center gap-1.5 pt-2 pr-3 pl-[15px] text-submeta leading-none text-ink-2",
             hasWait && waitOpen ? "pb-2" : "pb-0.5",
           )}
         >
-          <Icon name="clock" size={12} stroke={2} className="shrink-0 text-ink-3" />
+          {/* the clock in the rows' 20 px handle column (ROW_COLUMN), so the header's words start where every row's do */}
+          <span aria-hidden className="flex size-5 shrink-0 items-center justify-center">
+            <Icon name="clock" size={12} stroke={2} className="text-ink-3" />
+          </span>
           <span className="shrink-0 font-medium whitespace-nowrap">
             {hasWait ? t("chat-queuepanel.status_short") : t("chat-queuepanel.status")}
           </span>
@@ -673,7 +676,7 @@ function QueuePanelBody({
       )}
       {!(compact && shownTotal === 0) && waitInspector}
       {shown.length > 0 && (
-        <div ref={list} id={listId} role="list" className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1 pt-1.5 pb-1">
+        <div ref={list} id={listId} role="list" className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1.5 pt-1.5 pb-1.5">
           {visible.map((row, pos) => rowFor(row, pos))}
         </div>
       )}
@@ -1140,7 +1143,7 @@ function RelayedRow({ raw, from, note, showNote, n, mid, cwd, resolveThumbURL, r
       data-queue-relayed
       onClick={() => opens && !window.getSelection()?.toString() && toggle()}
       className={cx(
-        "group flex gap-1.5 rounded-[8px] px-2 py-0.5 text-meta leading-[1.25] transition-colors",
+        "group flex gap-1.5 rounded-[8px] border-x border-transparent px-2 py-0.5 text-meta leading-[1.25] transition-colors",
         open || showNote ? "items-start" : "items-center",
         opens && "cursor-pointer hover:bg-hover focus-within:bg-hover",
       )}

@@ -17,6 +17,7 @@
   "starting_agent": "正在启动 Agent",
   "loading_earlier": "加载更早的消息",
   "background_activity": "后台活动",
+  "quiet_background_only_hint": "这个对话里最新的进展都在后台处理。",
   "started_in": "在 {path} 开始",
   "chat_start": "对话开始",
   "preparing": "正在准备",

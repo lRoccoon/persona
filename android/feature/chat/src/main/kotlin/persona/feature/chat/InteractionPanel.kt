@@ -2,6 +2,7 @@ package persona.feature.chat
 
 import persona.core.designsystem.dense
 import persona.core.designsystem.text
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -11,10 +12,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -22,10 +33,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
@@ -43,10 +56,18 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.answer.*
+import persona.core.domain.plainMarkdown
 import persona.core.domain.tasks.SessionReviewPresentation
+import persona.core.domain.views.AssistantFences
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.delay
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.ast.findChildOfType
+import org.intellij.markdown.parser.CancellationToken
+import org.intellij.markdown.parser.MarkdownParser
 
 /**
  * A conversation's pending cards above its composer, which stays usable (iOS `PendingCards`, `DESIGN_SYSTEM.md` section 4.8):
@@ -205,6 +226,9 @@ internal fun Interaction.isLocalDiscard(blocked: String?): Boolean =
 private fun Interaction.cardTitle(): String = when {
     isCommandInputPermission -> stringResource(R.string.chat_command_input_waiting)
     dialog?.commandAsk != null -> stringResource(R.string.chat_command_ask_title, agentDisplayName ?: "Claude")
+    kind == "question" && format == "markdown" -> headline.text().let { title ->
+        remember(title) { plainMarkdown(questionDisplayMarkdown(title).replace(QUESTION_MARKUP_BOUNDARY, "")) }
+    }
     else -> headline.text()
 }
 
@@ -508,7 +532,7 @@ internal fun InteractionForm(
             }
             "question" -> if (readOnly) {
                 questions.forEachIndexed { index, past ->
-                    ChatLinkText(past.question, style = PersonaTheme.type.body)
+                    key(interaction.id, interaction.createdAt, index) { QuestionText(past, interaction.format) }
                     if (index == 0) QuestionEvidence(interaction.contextView)
                     past.options.forEach { option ->
                         Text(AnswerBuilder.display(option.label).text, style = PersonaTheme.type.callout)
@@ -519,7 +543,7 @@ internal fun InteractionForm(
                 // The question's header and "Multiple choice", numbered options: as the terminal shows them (iOS QuestionForm).
                 val tags = listOfNotNull(question.header?.takeIf(String::isNotBlank), stringResource(R.string.chat_question_multi).takeIf { question.multiSelect })
                 if (tags.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) { tags.forEach { JTag(it) } }
-                ChatLinkText(question.question, style = PersonaTheme.type.body)
+                key(interaction.id, interaction.createdAt, draft.page) { QuestionText(question, interaction.format) }
                 QuestionEvidence(interaction.contextView)
                 question.options.forEachIndexed { index, option ->
                     val display = AnswerBuilder.display(option.label)
@@ -631,6 +655,136 @@ internal fun InteractionForm(
     }
     if (terminalHelp) TerminalHelpDialog { terminalHelp = false }
 }
+
+@Composable
+private fun QuestionText(question: Question, format: String?) {
+    if (format == "markdown") QuestionMarkdown(question.question)
+    else ChatLinkText(question.question, style = PersonaTheme.type.body)
+    val body = question.body?.takeIf(String::isNotBlank) ?: return
+    val markdown = question.bodyFormat?.trim() == "markdown"
+    var expanded by rememberSaveable(question.question, body, markdown) { mutableStateOf(false) }
+    var overflows by remember(body, markdown) { mutableStateOf(false) }
+    val ink = PersonaTheme.palette.ink
+    Column(
+        Modifier.fillMaxWidth().clip(PersonaTheme.shapes.controlShape).background(PersonaTheme.palette.sunken)
+            .padding(Tokens.Space.m),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        if (overflows) {
+            val label = stringResource(if (expanded) R.string.chat_bubble_show_less else R.string.chat_question_show_full)
+            val state = stringResource(if (expanded) R.string.chat_tray_expanded else R.string.chat_tray_collapsed)
+            // The control stays above the text it reveals, so it remains reachable when the preview grows.
+            JTextButton(label, { expanded = !expanded },
+                Modifier.heightIn(min = Tokens.MinTouch.android).semantics { stateDescription = state })
+        }
+        Box(Modifier.fillMaxWidth().testTag("question-body-preview").clipToBounds()
+            .graphicsLayer {
+                compositingStrategy = if (overflows && !expanded) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            }
+            .drawWithContent {
+                drawContent()
+                if (overflows && !expanded) {
+                    val fadeStart = (size.height - Tokens.Space.l.toPx()).coerceAtLeast(0f)
+                    drawRect(Brush.verticalGradient(listOf(ink, ink.copy(alpha = 0f)), startY = fadeStart, endY = size.height),
+                        blendMode = BlendMode.DstIn)
+                }
+            }
+            .layout { measurable, constraints ->
+                // Measure at reading size in either state. The surrounding card owns vertical scrolling.
+                val content = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
+                val limit = Tokens.Size.box150.roundToPx()
+                overflows = content.height > limit
+                val height = if (expanded) content.height else minOf(content.height, limit)
+                layout(content.width, constraints.constrainHeight(height)) { content.placeRelative(0, 0) }
+            }) {
+            ReadingContent {
+                if (markdown) QuestionMarkdown(body)
+                else CompositionLocalProvider(LocalChatLinkMenu provides null) { ChatLinkText(body) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionMarkdown(text: String) {
+    val displayText = remember(text) { questionDisplayMarkdown(chatMarkdown(text)) }
+    // ChatMarkdown preprocesses again. Use literal text if that would introduce unfiltered syntax.
+    val canRenderMarkdown = remember(displayText) { chatMarkdown(displayText) == displayText }
+    val outer = LocalUriHandler.current
+    val links = remember(outer) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                ChatLinks.webUrl(uri)?.let(outer::openUri)
+            }
+        }
+    }
+    // Use picture mode for inert code and tables. Draw quotes in full so only the question body can fold.
+    CompositionLocalProvider(
+        LocalViewBlocks provides null,
+        LocalChatRowActions provides null,
+        LocalChatLinkMenu provides null,
+        LocalReplyGallery provides null,
+        LocalReplyStreaming provides true,
+        LocalInPicture provides true,
+        LocalSelectionAbove provides true,
+        LocalUriHandler provides links,
+    ) {
+        if (canRenderMarkdown) ChatMarkdown(displayText, selectable = false, streaming = false)
+        else ChatLinkText(displayText)
+    }
+}
+
+/** Remove HTML and images and keep headings and fences in the card's reading style. */
+internal fun questionDisplayMarkdown(markdown: String): String {
+    // The chat compiler can split a card out of a larger block. Make its opening line ordinary code before parsing.
+    val text = if (AssistantFences.mentions(markdown)) markdown.lineSequence().joinToString("\n") { line ->
+        if (AssistantFences.mentions(line) && AssistantFences.blocks(line).isNotEmpty()) {
+            line.takeWhile { it == ' ' || it == '`' || it == '~' } + "text"
+        } else line
+    } else markdown
+    if (text.none { it in "<!`~#=-" }) return text
+    val parser = MarkdownParser(PersonaGfmFlavourDescriptor(), cancellationToken = CancellationToken.NonCancellable)
+    val root = parser.buildMarkdownTreeFromString(text as CharSequence)
+    val display = StringBuilder(text)
+    fun strip(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.HTML_BLOCK -> display.replace(node.startOffset, node.endOffset, "\n\n")
+            MarkdownTokenTypes.HTML_TAG, MarkdownElementTypes.IMAGE ->
+                display.replace(node.startOffset, node.endOffset, QUESTION_MARKUP_BOUNDARY)
+            MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.CODE_FENCE -> Unit
+            else -> node.children.asReversed().forEach(::strip)
+        }
+    }
+    strip(root)
+    val stripped = display.toString()
+    // Removing markup can expose new syntax. Inspect the same source the renderer will parse.
+    fun compact(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.CODE_FENCE -> {
+                val language = Fence.of(stripped.substring(node.startOffset, node.endOffset)).language
+                if (renderedFence(language) != null) {
+                    node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)?.let { display.delete(it.startOffset, it.endOffset) }
+                }
+            }
+            MarkdownElementTypes.ATX_1, MarkdownElementTypes.ATX_2, MarkdownElementTypes.ATX_3 -> {
+                node.findChildOfType(MarkdownTokenTypes.ATX_HEADER)?.let { display.replace(it.startOffset, it.endOffset, "####") }
+            }
+            MarkdownElementTypes.SETEXT_1, MarkdownElementTypes.SETEXT_2 -> {
+                val underline = node.findChildOfType(MarkdownTokenTypes.SETEXT_1) ?: node.findChildOfType(MarkdownTokenTypes.SETEXT_2)
+                if (underline != null) {
+                    display.delete(underline.startOffset, underline.endOffset)
+                    display.insert(node.startOffset, "#### ")
+                }
+            }
+            else -> node.children.asReversed().forEach(::compact)
+        }
+    }
+    compact(if (stripped == text) root else parser.buildMarkdownTreeFromString(stripped as CharSequence))
+    return display.toString()
+}
+
+// Keep stripped inline markup from promoting text to a block opener without displaying a placeholder.
+private const val QUESTION_MARKUP_BOUNDARY = "\u2060"
 
 /**
  * Splits a pending card's form into a scrollable [body] above a pinned [footer] within its bounded height: measures

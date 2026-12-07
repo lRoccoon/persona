@@ -213,8 +213,20 @@ func TestTaskReviewDismissalNoAgentHandoffUndoesIt(t *testing.T) {
 			if err != nil || len(rows) != 1 || rows[0].Choice != option {
 				t.Fatalf("recorded choice: %+v, %v", rows, err)
 			}
-			if w := answerAsk(s, todo.ID, map[string]string{"option": option}); w.Code != http.StatusConflict {
+			// Repeating the same option replays the stored handoff receipt without duplicating the decision; a different option is stale (#24952).
+			var replay map[string]any
+			if w := answerAsk(s, todo.ID, map[string]string{"option": option}); json.Unmarshal(w.Body.Bytes(), &replay) != nil || w.Code != http.StatusOK || replay["delivered"] != "none" {
 				t.Fatalf("handoff replay: %d %s", w.Code, w.Body)
+			}
+			other := "直接全量" // i18n-ignore: rollout option
+			if option == other {
+				other = "先灰度 10%" // i18n-ignore: rollout option
+			}
+			if w := answerAsk(s, todo.ID, map[string]string{"option": other}); w.Code != http.StatusConflict {
+				t.Fatalf("conflicting replay: %d %s", w.Code, w.Body)
+			}
+			if rows, err = database.ListTodoDecisions(context.Background(), todo.ID, true); err != nil || len(rows) != 1 || rows[0].Choice != option {
+				t.Fatalf("replay duplicated decision: %+v, %v", rows, err)
 			}
 			key := "undelivered|" + askOf(s, todo.ID).AskedAt.UTC().Format(time.RFC3339Nano)
 			s.supervise.mu.Lock()
@@ -297,6 +309,7 @@ func TestTaskReviewDismissalAgentReplyAndLaterAnswer(t *testing.T) {
 			case "delivery failure":
 				f.failSend = errors.New("retryable send failure")
 			}
+			var result acceptResult
 			var err error
 			switch answer {
 			case "already told":
@@ -304,10 +317,30 @@ func TestTaskReviewDismissalAgentReplyAndLaterAnswer(t *testing.T) {
 			case "chat answer":
 				_, err = s.routeDecisionAnswer(ctx, "conv1", todo.ID, a.AskedAt.Format(timeKeyLayout), "Use the recommended option.")
 			default:
-				_, err = s.acceptTry(ctx, todo.ID, "")
+				result, err = s.acceptTry(ctx, todo.ID, "")
 			}
-			if answer == "delivery failure" || answer == "acceptance save failure" {
-				if err == nil || answer == "acceptance save failure" && !errors.Is(err, errAcceptStore) {
+			if answer == "delivery failure" {
+				// A transport failure after recording keeps the answer pending, undoes the dismissal, and delivers once on recovery (#24952).
+				if err != nil || !result.taken || result.delivery != "pending" {
+					t.Fatalf("delivery failure did not record pending answer: %+v %v", result, err)
+				}
+				before.Undone = true
+				assertAnswerDismissal(t, s, database, todo.ID, before)
+				if got := askOf(s, todo.ID); got == nil || got.AgentReply == nil || got.AcceptedAt.IsZero() || got.Answer == nil || got.Answer.Delivery != decisionAnswerPending {
+					t.Fatalf("pending recorded answer missing: %+v", got)
+				}
+				if len(sentToAgent(f)) != sent {
+					t.Fatal("failed answer reached the Agent")
+				}
+				f.failSend = nil
+				if err := s.deliverRecordedDecision(ctx, todo.ID, a.AskedAt); err != nil {
+					t.Fatalf("pending delivery recovery failed: %v", err)
+				}
+				if got := askOf(s, todo.ID); got == nil || got.Answer == nil || got.Answer.Delivery != decisionAnswerSent {
+					t.Fatalf("pending delivery was not confirmed: %+v", got)
+				}
+			} else if answer == "acceptance save failure" {
+				if !errors.Is(err, errAcceptStore) {
 					t.Fatalf("answer failure was hidden: %v", err)
 				}
 				assertAnswerDismissal(t, s, database, todo.ID, before)
@@ -326,7 +359,6 @@ func TestTaskReviewDismissalAgentReplyAndLaterAnswer(t *testing.T) {
 					t.Fatal("failed answer reached the Agent")
 				}
 				s.setStore(store)
-				f.failSend = nil
 				if result, err := s.acceptTry(ctx, todo.ID, ""); err != nil || !result.taken {
 					t.Fatalf("valid retry after the pause was rejected: %+v %v", result, err)
 				}

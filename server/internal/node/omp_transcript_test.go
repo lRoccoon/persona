@@ -88,7 +88,7 @@ func TestOmpTranscriptMappingAndTimestamps(t *testing.T) {
 	// ISO event time on the assistant line; thinking/text/tool_use share the line seq.
 	var toolUse *proto.Item
 	for i := range items {
-		if items[i].Kind == "tool_use" {
+		if items[i].Kind == "tool_use" && items[i].ToolUseID == "call-1" {
 			toolUse = &items[i]
 		}
 	}

@@ -53,7 +53,7 @@ import type { BackgroundTask, BranchRef, Interaction, Item, Session, Subagent } 
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
 import { orcaChatRenamesSpace } from "../../lib/host-abilities";
 import { homeSession, spaceLabel } from "../../lib/space-name";
-import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
+import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, TOUCH_INTENT, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
 import {
   canAutoLoadEarlier,
   canPinEndInLayout,
@@ -82,9 +82,9 @@ import type { GlideOptions } from "./glide";
 import { AGENT_COMMANDS, Composer, type Outgoing } from "./Composer";
 import { CollapsibleComposer } from "./CollapsibleComposer";
 import { agentCommands, canClearTerminalSession, openPickerCommand } from "../../lib/composer-commands";
-import { IMAGE_LIMIT_CODE } from "../../lib/api-errors";
+import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE } from "../../lib/api-errors";
 import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
-import { canResendFailedTurn, compactResendSupport, failedTurnToResend, isImageLimitError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
+import { canResendFailedTurn, compactResendSupport, failedTurnToResend, isCompactResendError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
 import { splitTurnAsks } from "../../lib/turn-asks";
 import { focusedCardKey, focusedFirst } from "../../lib/card-focus";
@@ -428,6 +428,35 @@ export type PanelChrome = {
 );
 
 const DeletedConversation = lazy(() => import("../DeletedConversation").then((m) => ({ default: m.DeletedConversation })));
+
+/** The scroll view has no overflow range: a short page (for example one whose rows all sit in Background activity)
+ *  never produces a scroll event, so paging cannot rely on the scroll handler alone. */
+function fitsViewport(el: HTMLElement): boolean {
+  return el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
+}
+
+/** An explicit reader gesture toward older history. Wheel up and the upward navigation keys; touch direction is
+ *  handled by the touch-move listener, which this move listener does not receive. */
+function isUpwardBrowseGesture(event: Event): boolean {
+  if (event instanceof WheelEvent) return event.deltaY < 0;
+  if (event instanceof KeyboardEvent) {
+    return event.key === "PageUp" || event.key === "Home" || event.key === "ArrowUp";
+  }
+  return false;
+}
+
+/** In a SplitStage layout every pane mounts its own ChatView and registers its own window keydown listener, so one
+ *  key event reaches every instance. A key belongs to this ChatView's pane when its target is inside the same
+ *  `[data-split-pane]` card; for a key whose target is document.body (focus outside every control), only the pane
+ *  marked `data-focused="true"` owns it. A standalone chat has no split-pane ancestor and always owns the key,
+ *  including the document.body focus fallback (#25188). */
+function keyTargetsThisPane(sc: HTMLElement, target: Element | null): boolean {
+  const myPane = sc.closest("[data-split-pane]");
+  if (!myPane) return true;
+  const targetPane = target?.closest("[data-split-pane]") ?? null;
+  if (targetPane) return targetPane === myPane;
+  return myPane.getAttribute("data-focused") === "true";
+}
 
 /** A deleted chat has no composer or retained transcript, wherever its old link is opened. */
 export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
@@ -1468,6 +1497,18 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return true;
   }, [keepReadingRow]);
   const suppressAutoEarlier = useRef(false);
+  // The reader-move listener is registered once and closes over the first render's loader; this ref always points at
+  // the latest loadEarlierNearTop so a gesture on a view that never scrolls pages with current transcript state.
+  const loadEarlierNearTopRef = useRef<(scrollingUp?: boolean) => void>(() => {});
+  // True while the current suppressAutoEarlier lock was armed by a history rewrite because the replacement page
+  // painted a rendered surface (timeline row, pending/outbox bubble or error banner). The zero-surface recovery effect
+  // releases this rewrite-origin marker if those surfaces all disappear in a later frame while older history remains.
+  // Reader gestures clear only suppressAutoEarlier; they never clear this marker, so a light tap on the last temporary
+  // surface cannot cancel the recovery. It is reset on session-key switch, by a rewrite with no visible surface, or by
+  // the recovery paging itself (#25188).
+  const rewriteGuardArmed = useRef(false);
+  // A phone pull-down on a non-scrollable short page pages at most once per touch gesture; reset on touch start/end.
+  const touchPullEarlierFired = useRef(false);
   type EarlierRead = {
     el: HTMLDivElement; scope: string; history: string; readers: number; pages: Set<symbol>;
   };
@@ -1478,7 +1519,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!a.history && history) a.history = history;
     return a;
   };
-  const fitsViewport = (el: HTMLDivElement) => el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
   const projectedPages = useRef<(symbol | undefined)[]>([]);
   const loadWithScrollAnchor = useCallback(async (load: () => Promise<symbol | undefined>) => {
     const el = scroller.current;
@@ -1524,6 +1564,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     earlierRead.current = null;
     readingAnchor.current = null;
     suppressAutoEarlier.current = false;
+    rewriteGuardArmed.current = false;
+    touchPullEarlierFired.current = false;
     if (kept.current.back) {
       first.current = false;
       if (kept.current.place) follow(false); // still waiting for its line: not pulled to the end meanwhile
@@ -1581,6 +1623,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       clearDisclosureAnchor();
       if (!isPointerDown || scrollbarHit) {
         clearKeptPlace();
+        // Any reader gesture releases the automatic-paging suppress lock here; the direct paging for a view that fits
+        // the viewport is done by the filtered wheel/key/touch handlers below, which first exclude editable targets and
+        // scrollable folds (#25188). The rewrite-origin marker is intentionally NOT cleared by a mere touch or key
+        // press: a light tap (touchstart without a move) on the sole temporary surface must leave the zero-surface
+        // recovery armed so it can page once when that surface is later deduped. The marker clears only on session-key
+        // switch, a rewrite that itself has no visible surface, or the recovery effect's own paging.
         suppressAutoEarlier.current = false;
         const wasJump = scrollMode.current === "jumping_to_end";
         stopGlide();
@@ -1763,24 +1811,55 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // a wheel or a finger scrolling a folded message (fold-scroll.tsx) stays in it: the chat does not move
     const wheel = (e: WheelEvent) => {
       if (!e.deltaY || scrollsAFold(e.target, sc, e.deltaY)) return;
+      // A short page that fits the viewport has no scroll range, so the browser sends no scroll event. After the
+      // fold filter above, an explicit wheel-up over the timeline pages older history directly (#25188).
+      if (isUpwardBrowseGesture(e) && fitsViewport(sc)) loadEarlierNearTopRef.current(true);
       userScrolls(atEnd.current && leavesOnWheel({ deltaX: e.deltaX, deltaY: e.deltaY, ...size() }),
         Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : 0);
     };
     let startY: number | null = null;
     let lastY: number | null = null;
-    const touchStart = (e: TouchEvent) => { startY = lastY = e.touches[0]?.clientY ?? null; };
+    const touchStart = (e: TouchEvent) => {
+      startY = lastY = e.touches[0]?.clientY ?? null;
+      touchPullEarlierFired.current = false;
+    };
     const touchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
       if (startY === null || lastY === null || y === undefined) return;
       const movement = lastY - y;
       lastY = y;
       if (!movement || scrollsAFold(e.target, sc, movement)) return;
+      // A phone pulling the list down on a page that fits the viewport produces no scroll event and no scroll range.
+      // Past the same intent threshold as the reader-leave gesture, page older history once per touch gesture (#25188).
+      if (!touchPullEarlierFired.current && y - startY > TOUCH_INTENT && fitsViewport(sc)) {
+        touchPullEarlierFired.current = true;
+        loadEarlierNearTopRef.current(true);
+      }
       userScrolls(atEnd.current && leavesOnTouch({ startY, y, ...size() }), movement);
+    };
+    const touchEnd = () => {
+      touchPullEarlierFired.current = false;
+      startY = null;
+      lastY = null;
     };
     const key = (e: KeyboardEvent) => {
       const t = e.target instanceof Element ? e.target : null;
+      // Keys inside the message editor, composer or any editable node belong to that editor (Home/ArrowUp move the
+      // caret); they must never page the transcript (#25188).
       if (t?.closest("input, textarea, [contenteditable=true]")) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key) || e.defaultPrevented) return;
+      // Every SplitStage pane mounts a ChatView with its own window keydown listener. Ignore a navigation key that
+      // targets another pane, or a body-focused key while this pane is not the focused one, so one PageUp pages only
+      // the pane the reader is in. A standalone chat has no split-pane ancestor and always passes (#25188).
+      if (!keyTargetsThisPane(sc, t)) return;
+      // A key event whose focus is on document.body never passes through the scroller-bound reader-move listener, so
+      // the suppress clear that in-list keys get there did not run. An explicit navigation key is the same reader
+      // intent; release the automatic-paging suppress lock here before the direct short-page paging below (#25188).
+      // The rewrite-origin marker stays armed: the zero-surface recovery effect owns its release.
+      suppressAutoEarlier.current = false;
+      // On a non-scrollable short page the upward navigation keys cannot move a scroll position; page directly after
+      // the editable-target and split-pane filters above so the gesture acts on this pane's timeline only.
+      if (isUpwardBrowseGesture(e) && fitsViewport(sc)) loadEarlierNearTopRef.current(true);
       userScrolls(atEnd.current && leavesOnKey({ key: e.key, ...size() }), e);
     };
     const down = (e: PointerEvent) => {
@@ -1806,6 +1885,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     sc.addEventListener("wheel", wheel, { passive: true });
     sc.addEventListener("touchstart", touchStart, { passive: true });
     sc.addEventListener("touchmove", touchMove, { passive: true });
+    sc.addEventListener("touchend", touchEnd, { passive: true });
+    sc.addEventListener("touchcancel", touchEnd, { passive: true });
     sc.addEventListener("pointerdown", down);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -1817,6 +1898,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       sc.removeEventListener("wheel", wheel);
       sc.removeEventListener("touchstart", touchStart);
       sc.removeEventListener("touchmove", touchMove);
+      sc.removeEventListener("touchend", touchEnd);
+      sc.removeEventListener("touchcancel", touchEnd);
       sc.removeEventListener("pointerdown", down);
       sc.removeEventListener("pointercancel", up);
       window.removeEventListener("pointerup", up);
@@ -1855,6 +1938,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!atEnd.current && !jumping.current && scrollMode.current !== "landing_target" && !kept.current.place && !pendingTarget.current && fitsViewport(el)) follow(true);
     void loadWithScrollAnchor(earlier.loadEarlier);
   };
+  loadEarlierNearTopRef.current = loadEarlierNearTop;
 
   const onScroll = () => {
     const el = scroller.current;
@@ -2654,6 +2738,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [assistant, holdUnanchoredFeed, lines, quiet.timelineFeed, feedFrom],
   );
   const groupedAssistantLines = useMemo(() => (assistant ? groupAssistantLines(assistantLines) : NO_DISPLAY_LINES), [assistant, assistantLines]);
+  // Whether the replacement page paints any row on the main timeline. A page whose rounds are all unpromoted
+  // background rounds is split into Background activity and leaves the timeline empty; the rewrite cascade guard
+  // must not lock older-page paging in that case (#25188).
+  const timelineHasVisibleRows = assistant ? groupedAssistantLines.length > 0 : chatRows.length > 0;
   // where each card answer sits against its card (plan B, CardReplyNote): a day divider does not come between them
   const cardPlaces = useMemo(() => cardReplyPlaces(groupedAssistantLines.flatMap((d) => (d.kind === "day" ? [] : [d.kind === "chat" ? d.line : null]))), [groupedAssistantLines]);
 
@@ -2688,8 +2776,18 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const otherCommitted = Boolean(saved && projectedOtherPage !== undefined && saved.pages.delete(projectedOtherPage));
     if (!saved || historyRewritten || ((liveCommitted || otherCommitted) && !saved.readers && !saved.pages.size)) earlierRead.current = null;
     if (historyRewritten) {
-      suppressAutoEarlier.current = true;
       stopGlide();
+      // The guard stops the post-rewrite pin/clamp from cascading into older pages while the reader's rows are
+      // anchored. Keep it locked whenever the replacement page paints a surface the reader actually sees: timeline
+      // rows, a rendered pending send, a rendered outbox bubble (raw outbox entries already deduped against
+      // session.queued paint no bubble) or the error banner. With no rendered surface and older history still
+      // available, arm auto-paging instead so the short-page effect pulls the previous page until a visible message
+      // appears or history ends. The marker lets the zero-surface recovery effect release this rewrite-origin lock if
+      // its last temporary surface disappears in a later frame, such as an outbox bubble the queue then dedupes (#25188).
+      const replacementHasVisibleSurface =
+        timelineHasVisibleRows || shownPending.length > 0 || visibleOutbox.length > 0 || Boolean(bannerError);
+      suppressAutoEarlier.current = replacementHasVisibleSurface || !earlier.hasMore;
+      rewriteGuardArmed.current = replacementHasVisibleSurface;
     }
 
     const pinEnd = () => {
@@ -2737,7 +2835,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     } else if (!readingAnchor.current || readingAnchor.current.session !== sessionKey) {
       captureReadingAnchor(el);
     }
-  }, [scrollEl, tr.items, assistant, assistantLines, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, tr.reconcileEpoch, follow, land, holdLanding, captureReadingAnchor, keepReadingRow, setScrollTop, stopGlide, clearKeptPlace, opensAtMessage, isMain, live.firstRead]);
+  }, [scrollEl, tr.items, assistant, assistantLines, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, earlier.hasMore, pending, shownPending.length, outbox, visibleOutbox.length, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, tr.reconcileEpoch, follow, land, holdLanding, captureReadingAnchor, keepReadingRow, setScrollTop, stopGlide, clearKeptPlace, opensAtMessage, isMain, live.firstRead]);
 
   const handoffGroupState = useMemo(() => new Map<string, boolean>(), [mid, sid]);
   // A pending send belongs to the next exchange. Keep the completed reply and its translation usable
@@ -3265,7 +3363,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const canRetry =
     lastLine?.kind === "apiError" && state !== "working" && !outgoing && sessionCan(session, "send") &&
     session?.turn_error_code !== FALLBACK_UNAVAILABLE && session?.turn_error_code !== "compaction_sealed" &&
-    session?.turn_error_code !== IMAGE_LIMIT_CODE &&
+    session?.turn_error_code !== IMAGE_LIMIT_CODE && session?.turn_error_code !== CONTEXT_TOO_LONG_CODE &&
     session?.turn_error_kind !== "unrecoverable" && !gate.blocked;
   // An exhausted recovery chain (#7824): the last error card names the cause and reset time, and Retry stays offered
   // even for a safeguards-class error the parser calls non-transient. The marker is session-level, so only the last
@@ -3294,6 +3392,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (hasVisibleMessage) onFirstVisibleItems?.();
   }, [onFirstVisibleItems, hasVisibleMessage]);
 
+  // History is exhausted and every loaded round is an unpromoted background round split into Background activity:
+  // the main timeline has zero rows, so without this note the pane would be a blank white screen (#25188). An outbox
+  // entry already deduped against session.queued paints no bubble (it is represented by the queue status), so it does
+  // not keep this note away.
+  const showQuietBackgroundHint =
+    !tr.loading && !tr.error && !starting && !embedded && !viewingHistory &&
+    !earlier.hasMore && Boolean(assistant) && groupedAssistantLines.length === 0 &&
+    quiet.activity.length > 0 && !tr.streaming && shownPending.length === 0 && visibleOutbox.length === 0;
+
   const readEarlierAfterPaint = useEffectEvent(() => {
     const deferred = firstPagePaint.current === "deferred";
     firstPagePaint.current = undefined;
@@ -3317,11 +3424,32 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (live.firstRead) return waitForFirstPagePaint();
   }, [sessionKey, live.firstRead]);
 
-  // Short pages may never produce a scroll event. Keep paging until the top is out of reach.
+  // Short pages may never produce a scroll event. Keep paging until the top is out of reach. A history rewrite can
+  // land on an empty main timeline (all rows are hidden background rounds); its epoch/history change must re-run this
+  // even when the item array is replaced in the same commit, and the rewrite branch has already released the guard.
   useEffect(() => {
     loadEarlierNearTop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tr.items, tr.loading, tr.replacing, earlier.stretches, earlier.hasMore, earlier.loadingEarlier, earlier.loadEarlier, earlier.due]);
+  }, [tr.items, tr.loading, tr.replacing, tr.replaceEpoch, tr.history, earlier.stretches, earlier.hasMore, earlier.loadingEarlier, earlier.loadEarlier, earlier.due]);
+
+  // A rewrite guard can be armed by a surface that disappears in a later frame: the temporary outbox bubble of a send
+  // the session queue then dedupes, or a pending bubble that settles. While that rewrite-origin marker is still on
+  // and every rendered surface (main timeline rows, pending bubbles, visible outbox bubbles, the error banner) has
+  // gone to zero, with older history remaining and nothing loading or erroring, release the lock and page once. The
+  // marker survives a light tap or key press: readerMoves and the key handler release only suppressAutoEarlier, so a
+  // tap on the last temporary bubble cannot strand this recovery. A rewrite that still paints a timeline row never
+  // reaches this branch, so the scroll-anchor and history-rewrite cascade contract stays intact (#25188).
+  useEffect(() => {
+    if (!rewriteGuardArmed.current) return;
+    if (timelineHasVisibleRows || shownPending.length > 0 || visibleOutbox.length > 0 || bannerError) return;
+    if (!earlier.hasMore || earlier.loadingEarlier || tr.loading || tr.replacing || tr.error) return;
+    rewriteGuardArmed.current = false;
+    suppressAutoEarlier.current = false;
+    loadEarlierNearTopRef.current(true);
+  }, [
+    timelineHasVisibleRows, shownPending.length, visibleOutbox.length, bannerError,
+    earlier.hasMore, earlier.loadingEarlier, tr.loading, tr.replacing, tr.error,
+  ]);
   // the banner's buttons go with it: the keyboard goes back to the composer, not on a touch screen alone (that would raise
   // the keyboard). Called on a press, by when the composer's box (declared below) is there.
   const backToComposer = () => {
@@ -3789,19 +3917,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     outgoing: outgoing > 0,
     stopped: Boolean(stoppedLine),
   });
-  const isBannerImageLimit = Boolean(bannerError && isImageLimitError(bannerError.info.code, session?.turn_error_code));
+  const isBannerCompactResend = Boolean(bannerError && isCompactResendError(bannerError.info.code, session?.turn_error_code));
   const failedTurnCandidate = useMemo(
     () =>
-      isBannerImageLimit && bannerError
+      isBannerCompactResend && bannerError
         ? failedTurnToResend(lines, bannerError.id, {
             internalCompactIds: internalCompactIds.current,
             captured: deliveredPayloads.current,
           })
         : null,
-    [isBannerImageLimit, bannerError, lines],
+    [isBannerCompactResend, bannerError, lines],
   );
   const canOfferCompactResend = Boolean(
-    isBannerImageLimit && compactResend.supported && canResendFailedTurn(failedTurnCandidate),
+    isBannerCompactResend && compactResend.supported && canResendFailedTurn(failedTurnCandidate),
   );
   const compactAndResend = useCallback(async () => {
     if (!bannerError || !session || !compactResend.supported || !compactResend.mode || compactResendCtl.current) return;
@@ -4045,6 +4173,21 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 canCompose={canCompose}
                 onPick={(prompt) => void sendDraft(draftKey, { type: "replace", text: prompt })}
               />
+            )}
+            {showQuietBackgroundHint && (
+              <div className="flex flex-col items-center gap-2 px-6 py-16 text-center" data-testid="quiet-background-hint">
+                <p className="max-w-[32rem] text-[13px] leading-relaxed text-ink-3">
+                  {t("chat-chatview.quiet_background_only_hint")}
+                </p>
+                <button
+                  type="button"
+                  data-testid="quiet-background-hint-action"
+                  className="text-[13px] font-medium text-ink-2 underline-offset-4 hover:underline"
+                  onClick={openActivity}
+                >
+                  {t("chat-chatview.background_activity")}
+                </button>
+              </div>
             )}
             <ChatContext.Provider value={ctx}>
               <HandoffGroupStateContext.Provider value={handoffGroupState}>

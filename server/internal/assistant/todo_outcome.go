@@ -291,7 +291,7 @@ func outcomeTurnReply(items []proto.Item) (reply string, leadIn bool) {
 // leadsIn: text ends as a line that introduces what comes next, with a colon (full-width too) or an ellipsis.
 func leadsIn(text string) bool {
 	text = strings.TrimRight(strings.TrimSpace(text), "*_` ")
-	for _, end := range []string{":", "：", "…", "..."} {
+	for _, end := range []string{":", "：", "…", "..."} { // i18n-ignore: the ends an Agent's lead-in line may have, matched, never shown
 		if strings.HasSuffix(text, end) {
 			return true
 		}

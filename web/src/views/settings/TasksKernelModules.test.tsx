@@ -8,7 +8,7 @@ import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest 
 import { forgetModuleSwitches, moduleSwitchedOff } from "../../core/module-switch";
 import { setModuleSwitchedOff } from "../../core/module-switch-write";
 import { t } from "../../i18n";
-import { resetTasksKernelStateForTest } from "../../lib/labs-tasks-kernel";
+import { resetTasksKernelStateForTest, tasksKernelLabsSource } from "../../lib/labs-tasks-kernel";
 import { MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster, type ManagerList } from "../../lib/managers";
 import { getState, reset as resetStore, subscribe } from "../../lib/store";
@@ -260,6 +260,52 @@ describe("TasksKernelModules (P4-9c)", () => {
     expect(twSwitch.disabled).toBe(false);
     expect(twSwitch.getAttribute("aria-checked")).toBe("false");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("settings locked");
+  });
+
+  // One switch splits To-dos (#24893, K1): turning the Task Kernel on here turns Personal To-dos on and restarts the
+  // assistant in place, without the confirmation a restart by hand asks for; one the owner turned off stays off.
+  it.each([
+    { name: "turns Personal To-dos on and restarts the assistant when the Task Kernel is switched on", disabled: [] as string[], puts: 1, restarts: 1 },
+    { name: "leaves a Personal To-dos the owner turned off alone", disabled: ["personal-todos"], puts: 0, restarts: 0 },
+  ])("$name", async ({ disabled, puts, restarts }) => {
+    let modulesView: AssistantModulesView = { enabled: [], disabled, opt_in: ["personal-todos", "task-workspace"], loaded: [], restart_required: false };
+    setRoster(makeRoster([{ id: "work", name: "Work Assistant", online: true, since: "2026-12-02T10:00:00Z" }]));
+    setKernelStore("work", false);
+    registerModule({ id: "personal-todos", feature: "module.personal-todos", title: () => "Personal To-dos", description: () => "Personal To-dos", load: async () => ({}) });
+    let modulePuts = 0;
+    let restartPosts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/assistant") && init?.method === "PUT") return Response.json({ manager: "work", tasks_kernel: true });
+      if (url.endsWith("/api/v1/assistant")) return Response.json({ manager: "work", tasks_kernel: false });
+      if (url.endsWith("/api/v1/managers")) return Response.json(makeRoster([{ id: "work", name: "Work Assistant", online: true, since: "2026-12-02T10:00:00Z" }]));
+      if (url.endsWith("/api/v1/assistant/modules") && init?.method === "PUT") {
+        modulePuts++;
+        expect(JSON.parse(String(init.body))).toEqual({ module: "personal-todos", state: "enabled" });
+        modulesView = { ...modulesView, enabled: ["personal-todos"], restart_required: true };
+        return Response.json(modulesView);
+      }
+      if (url.endsWith("/api/v1/assistant/modules")) return Response.json(modulesView);
+      if (url.endsWith("/api/v1/managers/work/restart") && init?.method === "POST") {
+        restartPosts++;
+        return Response.json({ ok: true, manager: "work", mode: "service" });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    act(() => root.render(<TasksKernelModules manager="work" />));
+    await settle();
+    await act(async () => {
+      await tasksKernelLabsSource("work").update({ schema_version: 1, id: "assistant-tasks-kernel", revision: "false", changes: { tasks_kernel: true } });
+    });
+    await settle(10);
+
+    expect(modulePuts).toBe(puts);
+    expect(restartPosts).toBe(restarts);
+    const bar = host.querySelector<HTMLElement>("[data-manager-restart-bar]")!;
+    expect(bar.getAttribute("data-restart-phase")).toBe(restarts ? "restarting" : "idle");
+    // no confirmation: the switch was the owner's say
+    expect(host.querySelector('[data-testid="manager-restart-confirm"]')).toBeNull();
   });
 
   it("requires confirmation before POST /api/v1/managers/{id}/restart, waits for reconnect, and reloads modules", async () => {

@@ -13,9 +13,18 @@ nonisolated enum HomeChoices {
 
     static func computers(_ s: HomeSnapshot?) -> [Option] { (s?.machines ?? []).map { Option(id: $0.id, name: $0.name) } }
     static func accounts(_ s: HomeSnapshot?) -> [Option] { (s?.usage?.accounts ?? []).map { Option(id: $0.id, name: $0.name) } }
+    /// Non-Main conversations for Edit Widget › Message Target; Main is the picker's default option (empty id).
+    static func conversations(_ s: HomeSnapshot?) -> [Option] {
+        (s?.conversations ?? []).filter { $0.role != .main }.map { Option(id: $0.id, name: $0.title) }
+    }
 
-    /// A chosen id as the entry keeps it: empty (every computer, the fullest account) is no filter.
+    /// A chosen id as the entry keeps it: empty (every computer, the fullest account, Main conversation) is no filter.
     static func filter(_ id: String?) -> String? { id.flatMap { $0.isEmpty ? nil : $0 } }
+
+    @MainActor static func applyAttention(scope: HomeAttentionScope, messageTargetID: String?, to entry: inout HomeEntry) {
+        entry.attentionScope = scope
+        entry.messageTargetID = filter(messageTargetID)
+    }
 }
 
 /// Edit Widget › Show on the Agents widget: every agent, the coding agents on your computers, or Persona's own tasks.

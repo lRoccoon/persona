@@ -1361,14 +1361,18 @@ func (s *Service) publish(ctx context.Context) {
 	snap := s.snapshot(ctx)
 	s.seq++
 	snap.Epoch, snap.Seq, snap.At = s.epoch, s.seq, time.Now().UTC()
-	s.pubMu.Unlock()
-	if s.fleetOn() {
-		s.fleetTakeSnapshot(snap) // the lists' decoration, its own cards on the phone (fleet_snapshot.go)
+	finishFleet := s.fleetKeepSnapshot(snap)
+	if finishFleet != nil {
 		snap.Interactions = nil
 	}
 	s.directionTreeSoon() // invalidate before the hub can announce the snapshot (direction_tree.go)
-	if _, err := s.currentHub().Snapshot(ctx, snap); err != nil && !errors.Is(err, ErrStaleSnapshot) {
+	_, err := s.currentHub().Snapshot(ctx, snap)
+	s.pubMu.Unlock()
+	if err != nil && !errors.Is(err, ErrStaleSnapshot) {
 		s.logf("assistant: snapshot: %v", err)
+	}
+	if finishFleet != nil {
+		go finishFleet()
 	}
 	s.directionsSoon() // a leader, its title or its tasks may have changed (directions.go)
 }
@@ -1471,7 +1475,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	if cfg.Main != "" { // not snap.Profile: that is left out while a settings read fails
 		view(cfg.Main, cfg.mainRouteMachine()).Title = mainTitle // never its first message, a model's name or a rename (#1313)
 	}
-	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetTakeSnapshot reads both
+	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetKeepSnapshot reads both
 	snap.Work = s.workReport(ctx) // before the cards: they are read back with it
 	snap.Partial = snap.Partial || snap.Work == nil
 	snap.Interactions = append(s.pendingQuestions(), s.workCards()...)

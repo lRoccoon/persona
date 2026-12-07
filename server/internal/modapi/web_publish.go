@@ -74,7 +74,7 @@ type WebPublishFromView struct {
 	Version int64            `json:"version"`
 }
 
-// WebPublishCaller identifies the assistant conversation invoking web_publish.
+// WebPublishCaller identifies the assistant conversation or Agent session invoking web_publish.
 type WebPublishCaller struct {
 	MachineID wireids.MachineID
 	SessionID wireids.SessionID
@@ -118,6 +118,7 @@ type WebPublishResult struct {
 // WebPublishPort is the narrow core port backing the web-publishing built-in module.
 type WebPublishPort interface {
 	Available(ctx context.Context) bool
+	CanDraft(ctx context.Context, caller WebPublishCaller) bool
 	Execute(ctx context.Context, caller WebPublishCaller, req WebPublishRequest) (WebPublishResult, error)
 	OnDraftSettled(ev assistantwire.ArtifactDraftSettledEvent)
 }

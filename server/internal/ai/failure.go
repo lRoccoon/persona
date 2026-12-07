@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -189,9 +190,93 @@ var (
 	modelFailureWords       = lazyre.New(`(?i)model[^\n]{0,80}(not.{0,4}(found|exist)|does not exist|invalid|unknown|unsupported)|model_not_found|invalid model|unknown model|knows no model`)
 	modelAccessFailureWords = lazyre.New(`(?i)model(?: [a-z0-9_.:/-]+)? is (?:unavailable|not available) to this (?:api )?key`)
 	modelOverloadWords      = lazyre.New(`(?i)model service (?:is )?unavailable`)
-	contextFailureWords     = lazyre.New(`(?i)prompt is too long|maximum (?:context|prompt) length|context.{0,20}(length|window).{0,40}(exceed|too)|(input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(length|window)|context_length_exceeded`)
-	imageUnsupportedWords   = lazyre.New(`(?i)(?:does not|doesn't|cannot|can't|not) (?:support|accept|process|read|handle).{0,32}(?:image|vision|multimodal|image_url|input_image)|(?:image|images|image_url|input_image|vision|multimodal)(?: input| inputs| content| parts?| blocks?)? (?:is|are) not supported|unsupported (?:content|media|part|modality) type[^\n]{0,32}image|image_input_unsupported|no endpoints found that support image input`)
+	// contextFailureWords recognizes the phrase-shaped input context-overflow wordings (#24951), aligned with
+	// assistantwire.ContextTooLongErrorText: Claude Code's "prompt is too long" (and input/request/message), the
+	// machine code context_length_exceeded, the classic "maximum context/prompt length" and "context window/length
+	// exceeded" sentences, and the older "prompt|input|request|message exceeds ... context length/window" shape.
+	contextFailureWords = lazyre.New(`(?i)prompt is too long|(?:prompt|input|request|message) is too long|maximum (?:context|prompt) length|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:prompt|input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)|context_length_exceeded`)
+	// contextNumericOverflowWords matches the numeric gateway form "prompt length <N> exceeds max length <M>",
+	// generalized over prompt/input/request/message and max length/tokens with flexible whitespace and
+	// punctuation. Its subject-to-length separator admits only whitespace and punctuation, so "command too long"
+	// and "line too long" do not match.
+	contextNumericOverflowWords = lazyre.New(`(?i)(?:prompt|input|request|message)[^a-z0-9\n]{0,30}?length[^0-9\n]{0,20}?\d[\d,]*[^a-z\n]{0,30}?exceeds?[^a-z\n]{0,30}?max(?:imum)?[^a-z\n]{0,12}?(?:length|tokens?)[^0-9\n]{0,12}?\d[\d,]*`)
+	// contextOutputTokenWords marks an error about the model's OUTPUT budget (the max_tokens parameter or a
+	// maximum output token/length ceiling). Such text is not an input context overflow even when the numeric
+	// shape resembles the gateway form, so it vetoes only the numeric branch (mirroring assistantwire).
+	contextOutputTokenWords = lazyre.New(`(?i)max_tokens|max-completion-tokens|maximum output|max output|output token|output length|completion token`)
+	// contextOutputBudgetParamWords is the narrow, parameter-first output-budget refusal priority mirrored from
+	// assistantwire.outputBudgetParamRe: the max_tokens/max_completion_tokens parameter is explicitly rejected as too
+	// large/illegal or over its ceiling (the vLLM "'max_tokens' or 'max_completion_tokens' is too large" shape),
+	// even when the same text also says "maximum context length". The bounded clause gap keeps the input-ceiling
+	// shape "input length N exceeds max tokens M" (spaced ceiling noun, not the parameter name) and incidental
+	// max_tokens mentions in a separate clause classified as input overflow.
+	contextOutputBudgetParamWords = lazyre.New(`(?i)(?:max[-_]?completion[-_]?tokens?|max[-_]?tokens?)[^.\n]{0,160}?(?:too\s+(?:large|big|high|long)|invalid|illegal|not\s+valid|out\s+of\s+range|must\s+be\s+(?:<=?|at\s+most|no\s+more\s+than)|exceeds?\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|greater\s+than\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|above\s+(?:the\s+)?(?:model'?s\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|is\s+(?:too\s+)?(?:large|big|high|long|invalid|illegal))`)
+	// contextOutputCompletionSplitWords matches the output-budget-only accounting "(16 in the messages, 8192 in
+	// the completion)" where the completion share alone crosses the context ceiling and the input share is small.
+	contextOutputCompletionSplitWords = lazyre.New(`(?i)\(\s*\d[\d,]*\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?\d[\d,]*\s+in\s+the\s+completion\s*\)`)
+	// contextMaxLengthCeilingWords extracts the context ceiling from a vLLM-style "maximum context length is
+	// <N> tokens" sentence, for the numeric size check on the split shape (three-end parity with assistantwire).
+	contextMaxLengthCeilingWords = lazyre.New(`(?i)maximum\s+context\s+length\s+(?:is|of)\s+([0-9][0-9,]*)\s+tokens?`)
+	// contextCompletionSplitCountsWords captures the (input/messages share, completion share) counts of the split.
+	contextCompletionSplitCountsWords = lazyre.New(`(?i)\(\s*([0-9][0-9,]*)\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?([0-9][0-9,]*)\s+in\s+the\s+completion\s*\)`)
+	imageUnsupportedWords             = lazyre.New(`(?i)(?:does not|doesn't|cannot|can't|not) (?:support|accept|process|read|handle).{0,32}(?:image|vision|multimodal|image_url|input_image)|(?:image|images|image_url|input_image|vision|multimodal)(?: input| inputs| content| parts?| blocks?)? (?:is|are) not supported|unsupported (?:content|media|part|modality) type[^\n]{0,32}image|image_input_unsupported|no endpoints found that support image input`)
 )
+
+// parseGatewayCount parses a decimal count that may carry thousands separators.
+func parseGatewayCount(s string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.ReplaceAll(s, ",", ""), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// splitInputExceedsCeiling reports whether the split accounting's input share is itself larger than the context
+// ceiling named in the same message (vLLM's "maximum context length is 4096 tokens … (8192 in the messages, 16 in
+// the completion)"): the input already overflows the window, so the split is not an output-budget exclusion and
+// the message classifies as FailureContextTooLong. When the input share fits the ceiling the split veto stands
+// (the output/completion budget caused the refusal). False when either number is absent or unparseable, preserving
+// the established veto for a bare split shape.
+func splitInputExceedsCeiling(message string) bool {
+	ceiling := contextMaxLengthCeilingWords.Regexp().FindStringSubmatch(message)
+	split := contextCompletionSplitCountsWords.Regexp().FindStringSubmatch(message)
+	if ceiling == nil || split == nil {
+		return false
+	}
+	maxTokens, okMax := parseGatewayCount(ceiling[1])
+	inputTokens, okInput := parseGatewayCount(split[1])
+	return okMax && okInput && inputTokens > maxTokens
+}
+
+// contextOutputBudgetRejected reports whether the text's explicit refusal is the output budget (an oversized or
+// illegal max_tokens/max_completion_tokens parameter, or a completion share that alone exceeds the context ceiling
+// with the input share broken out as small), mirroring assistantwire.outputBudgetRejectionText. It runs before the
+// phrase branch so vLLM's mixed "maximum context length … max_tokens too large" sentences are not misclassified as
+// an input overflow. The split shape additionally compares the broken-out input count with the named ceiling: an
+// input share above the ceiling is a genuine input overflow and suppresses the split veto (#24951).
+func contextOutputBudgetRejected(message string) bool {
+	if contextOutputBudgetParamWords.MatchString(message) {
+		return true
+	}
+	if !contextOutputCompletionSplitWords.MatchString(message) {
+		return false
+	}
+	return !splitInputExceedsCeiling(message)
+}
+
+// contextTooLongMessage classifies a gateway error message as an input context overflow, keeping the ai package
+// self-contained while matching the assistantwire classifier's positive/negative split: an explicit output-budget
+// refusal wins first; phrase forms match directly; the numeric length-ceiling form matches only when the text is
+// not about output-token limits.
+func contextTooLongMessage(message string) bool {
+	if contextOutputBudgetRejected(message) {
+		return false
+	}
+	if contextFailureWords.MatchString(message) {
+		return true
+	}
+	return contextNumericOverflowWords.MatchString(message) && !contextOutputTokenWords.MatchString(message)
+}
 
 // failureKindForCode reads recognized non-limit codes. recognized is false for an unknown code, whose established
 // type or wording behavior must continue. An unsupported endpoint is recognized but deliberately has FailureOther.
@@ -242,7 +327,7 @@ func failureKindFor(status int, code, message, typ string) FailureKind {
 	if modelFailureWords.MatchString(message) || modelAccessFailureWords.MatchString(message) && !modelOverloadWords.MatchString(message) {
 		return FailureModelUnavailable
 	}
-	if contextFailureWords.MatchString(message) {
+	if contextTooLongMessage(message) {
 		return FailureContextTooLong
 	}
 	return FailureOther

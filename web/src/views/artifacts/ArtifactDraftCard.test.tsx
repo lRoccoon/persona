@@ -309,4 +309,36 @@ describe("ArtifactDraftCard", () => {
     });
     expect(host.textContent).toContain(t("artifacts.draft_declined"));
   });
+
+  it("shows Agent session provenance, clickable session link, task link, and Agent auto-update wording", async () => {
+    const ix = makeInteraction({
+      source_kind: "agent_session",
+      source_machine_id: "mac-work",
+      source_machine_name: "Work Laptop",
+      source_session_id: "ag-sess-9",
+      source_session_title: "Landing page polish",
+      source_todo_id: "todo_42",
+      source_todo_title: "Launch demo",
+    });
+
+    act(() => root.render(<ArtifactDraftCard ix={ix} fallback={<div>fallback</div>} />));
+    await flush();
+
+    const origin = host.querySelector('[data-artifact-origin="agent_session"]');
+    expect(origin).not.toBeNull();
+    expect(origin?.textContent).toContain("Landing page polish");
+    expect(origin?.textContent).toContain("Work Laptop");
+    expect(origin?.textContent).toContain("Launch demo");
+
+    const sessionLink = host.querySelector<HTMLAnchorElement>('[data-artifact-origin-session]');
+    expect(sessionLink?.tagName).toBe("A");
+    expect(sessionLink?.getAttribute("href")).toContain("/mac-work/ag-sess-9");
+
+    const todoLink = host.querySelector<HTMLAnchorElement>('[data-artifact-origin-todo]');
+    expect(todoLink?.tagName).toBe("A");
+    expect(todoLink?.getAttribute("href")).toContain("todo_42");
+
+    expect(host.textContent).toContain(t("artifacts.auto_update_opt_in_agent"));
+    expect(host.textContent).not.toContain(t("artifacts.auto_update_opt_in"));
+  });
 });

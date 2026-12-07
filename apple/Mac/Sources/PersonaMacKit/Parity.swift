@@ -32,7 +32,7 @@ public struct ParityTable: Codable, Equatable, Sendable {
         case clientFeaturesDeferred = "client_features_deferred"
     }
 
-    public static func load(_ url: URL) throws -> ParityTable {
+    public nonisolated static func load(_ url: URL) async throws -> ParityTable {
         try JSONDecoder().decode(ParityTable.self, from: Data(contentsOf: url))
     }
 

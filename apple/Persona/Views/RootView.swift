@@ -252,6 +252,11 @@ struct RootView: View {
         // sheets too: drawn here, the tabs' Saved to Photos was under the image viewer and the share card (#1492). Where
         // there is no such window they are drawn here: a pairing link that failed on the welcome page said nothing (#4273).
         .overlay(alignment: .top) { if overlayToasts { ToastOverlay().padding(.top, toastClearance) } }
+        // Persistent Demo Mode strip (#25136, Guideline 2.1(a)): labels the bundled sample data on every screen and
+        // offers one-tap exit back to the pairing page. Demo Mode is only reachable from the unpaired WelcomeView.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.isDemo { DemoModeBanner() }
+        }
         // Settings › Appearance › Light & Dark on this scene's window (and any other open one) as it first shows.
         .onAppear {
             model.colorScheme.apply()

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +23,38 @@ import (
 var caffeinatePath = "/usr/bin/caffeinate"
 
 var pmsetPath = "/usr/bin/pmset"
+
+// StartIdleSleepHold keeps the system awake while the opted-in Mac's resident node runs.
+// The assertion leaves display sleep and locking to macOS. Stop waits for caffeinate to exit,
+// including before an in-place node update that would otherwise leave caffeinate watching the same PID.
+func StartIdleSleepHold(ctx context.Context, logger *log.Logger) (stop func()) {
+	if installOS != "darwin" || os.Getenv("PERSONA_NODE_PREVENT_IDLE_SLEEP") != "1" {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		const retry = 30 * time.Second
+		pid := strconv.Itoa(os.Getpid())
+		for ctx.Err() == nil {
+			err := exec.CommandContext(ctx, caffeinatePath, "-i", "-w", pid).Run()
+			if ctx.Err() != nil {
+				return
+			}
+			logger.Printf("idle sleep hold ended unexpectedly (%v); retrying in %s", err, retry)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(retry):
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
 
 // lockScreen puts the display to sleep now (pmset displaysleepnow): with macOS asking for the password once the
 // display sleeps (the default), the Mac locks. The operations' hold goes first; a screen still watched keeps its own

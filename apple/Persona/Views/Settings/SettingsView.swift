@@ -999,6 +999,22 @@ struct WelcomeView: View {
                     .themedButton(prominent: true)
                     .controlSize(.large)
                     .accessibilityIdentifier("welcome.pair")
+                    // Reviewer-facing full-feature path (#25136, Guideline 2.1(a)): the bundled Demo Mode runs the
+                    // whole app on sample data with no hub, so an Apple reviewer on an iPad can verify every surface.
+                    // Kept as a full-width button with the stable `welcome.demo` identifier used by the UI suites.
+                    Button { model.enterDemo() } label: {
+                        Label(String(localized: "Explore demo"), systemImage: Theme.Icon.playMedia)
+                            .font(Theme.Font.heading).lineLimit(1).minimumScaleFactor(0.8)
+                            .scaledFrame(maxWidth: .infinity, minHeight: Theme.Size.well)
+                    }
+                    .themedButton(prominent: false)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("welcome.demo")
+                    Text("No hub needed — explore every feature with sample data")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: Theme.Space.xl) { actions }
                         VStack(spacing: Theme.Space.s) { actions }
@@ -1034,7 +1050,7 @@ struct WelcomeView: View {
     @ViewBuilder private var actions: some View {
         shortcut("Other ways", icon: Theme.Icon.keyboard, id: "welcome.other") { pair = .other }
         shortcut("Help", icon: Theme.Icon.help, id: "welcome.help") { showHelp = true }
-        shortcut("Demo", icon: Theme.Icon.playMedia, id: "welcome.demo") { model.enterDemo() }
+        // The full-width "Explore demo" button above owns the `welcome.demo` entry (#25136).
     }
 
     private func shortcut(_ title: LocalizedStringKey, icon: String, id: String, action: @escaping () -> Void) -> some View {

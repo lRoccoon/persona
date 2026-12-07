@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,15 @@ const (
 	valueTask    = "task:"
 	fieldTask    = "task:"
 	fieldLine    = "line:"
+	fieldSuggest = "suggest:"
+	valueAdd     = "add"
+)
+
+// How the triage stores a suggestion (triage/batch.go): the line that suggests a new task, with its title, and a line
+// that joins it, with the suggesting line's id.
+const (
+	storedSuggest = "suggest:"
+	storedJoins   = "joins:"
 )
 
 // tr is key of the namespace assistant-owner_words in l.
@@ -239,10 +249,40 @@ type decisionRow struct {
 	machine, conversation string
 }
 
-// confirmations are the tasks the triage opened that the owner has not seen, and the lines it left unsure.
+// confirmations are the tasks the triage opened that the owner has not seen, the lines it left unsure, and the new
+// tasks it suggested (each with the lines that join it) that the owner has not settled.
 type confirmations struct {
-	tasks []db.ProgressTask
+	tasks       []db.ProgressTask
+	lines       []db.OwnerUtteranceRow
+	suggestions []suggestion
+}
+
+// suggestion is a new task the triage suggested: the line that suggests it, its title, and every line about it.
+type suggestion struct {
+	line  db.OwnerUtteranceRow
+	title string
 	lines []db.OwnerUtteranceRow
+}
+
+// suggestionsOf groups rows (suggest:… and joins:…) by the suggestion they belong to, oldest first, at most most; a
+// line that joins a suggestion not among rows is left out.
+func suggestionsOf(rows []db.OwnerUtteranceRow, most int) []suggestion {
+	var out []suggestion
+	at := map[string]int{}
+	for _, r := range rows {
+		if title, ok := strings.CutPrefix(r.Triage, storedSuggest); ok {
+			at[strconv.FormatInt(r.ID, 10)] = len(out)
+			out = append(out, suggestion{line: r, title: title, lines: []db.OwnerUtteranceRow{r}})
+		}
+	}
+	for _, r := range rows {
+		if id, ok := strings.CutPrefix(r.Triage, storedJoins); ok {
+			if i, ok := at[id]; ok {
+				out[i].lines = append(out[i].lines, r)
+			}
+		}
+	}
+	return out[max(0, len(out)-most):]
 }
 
 // confirmations reads what waits for the owner to confirm.
@@ -260,6 +300,13 @@ func (p *Progress) confirmations(ctx context.Context, st Store) (confirmations, 
 	c.lines, err = withTimeout(ctx, func(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
 		return st.UnsureOwnerUtterances(ctx, time.Now().Add(-unsureSince), confirmMost)
 	})
+	if err != nil {
+		return c, err
+	}
+	rows, err := withTimeout(ctx, func(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
+		return st.SuggestedOwnerUtterances(ctx, time.Now().Add(-unsureSince), 500)
+	})
+	c.suggestions = suggestionsOf(rows, confirmMost)
 	return c, err
 }
 
@@ -588,6 +635,20 @@ func (b *builder) confirm(f cardFacts) {
 		fields = append(fields, wire.Component{Type: "field", Kind: "choice", Name: name, Label: textfmt.Cut(oneLine(t.Title), rowText),
 			Value: valueKeep, Choices: []wire.Choice{{Value: valueKeep, Title: tr(b.l, "progress_keep")}, {Value: valueNotTask, Title: tr(b.l, "progress_not_task")}}})
 		b.offered[name] = offer{Title: title, Open: open, Values: []string{valueKeep, valueNotTask}}
+	}
+	for _, x := range f.confirm.suggestions { // a task only once the owner adds it (#25296)
+		name := fieldSuggest + strconv.FormatInt(x.line.ID, 10)
+		if _, ok := b.settled[name]; ok {
+			continue
+		}
+		link := sessionLink(x.line.MachineID, x.line.SessionID)
+		r := b.row(x.title, tr(b.l, "progress_suggested_line", i18n.Args{"count": len(x.lines)}), link)
+		r.Badge = &wire.Badge{Text: tr(b.l, "progress_suggested_badge"), Color: lookConfirm.color}
+		rows = append(rows, r)
+		fields = append(fields, wire.Component{Type: "field", Kind: "choice", Name: name, Label: textfmt.Cut(oneLine(x.title), rowText),
+			Value: valueSkip, Choices: []wire.Choice{{Value: valueSkip, Title: tr(b.l, "progress_leave")},
+				{Value: valueAdd, Title: tr(b.l, "progress_add_task")}, {Value: valueNotTask, Title: tr(b.l, "progress_not_task")}}})
+		b.offered[name] = offer{Title: x.title, Open: link, Values: []string{valueSkip, valueAdd, valueNotTask}}
 	}
 	open := f.openTasks()
 	for _, line := range f.confirm.lines {

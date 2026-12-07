@@ -107,6 +107,8 @@ func TestTriageRulesCodexTurnError(t *testing.T) {
 		{"You've hit your usage limit.", proto.TurnErrorUser, proto.WaitUser},
 		{"unexpected status 503 Service Unavailable", "", proto.WaitTransient}, // no kind: the words
 		{"unexpected status 401 Unauthorized", "", proto.WaitUser},
+		{"API Error: 500 The model's safeguards flagged this request.", proto.TurnErrorTransient, proto.WaitUser},
+		{"API Error: 503 content_filter", "", proto.WaitUser},
 	} {
 		w, by, skip := triageRules(codexFailedTurn("s1", tc.text, tc.kind), time.UTC, "")
 		if skip || w == nil || w.Phase != proto.WorkBlocked || w.On != tc.on || by != "rule" {

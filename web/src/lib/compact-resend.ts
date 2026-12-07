@@ -9,7 +9,7 @@
 //   dropping attachments or degrading to a generic prompt.
 // - Sessions that do not support compaction (Codex, Antigravity Desktop, other runtimes, external hosts, botmux,
 //   offline, read-only, or hubs without `assistant_compact`) are not offered a broken action.
-import { IMAGE_LIMIT_CODE, isRetryText } from "./api-errors";
+import { compactResendKind, IMAGE_LIMIT_CODE, isRetryText } from "./api-errors";
 import { replaceContextBlocks } from "./compatibility";
 import { isAgyCompanion } from "./composer-commands";
 import { sessionCan, activityOf } from "./format";
@@ -64,6 +64,13 @@ export interface ResolvePayloadDeps {
 /** Whether a turn's error line (or session turn_error_code) is an image-limit failure (#13045). */
 export function isImageLimitError(lineCode: string | undefined, sessionCode: string | undefined): boolean {
   return lineCode === IMAGE_LIMIT_CODE || sessionCode === IMAGE_LIMIT_CODE;
+}
+
+/** Whether a turn's error line (or session turn_error_code) is a failure "Compact and send again" recovers:
+ *  an image-limit failure (#13045) or a conversation past the model's context limit (#24951). Both run the same
+ *  capture → compact → wait → resend flow, so eligibility is one shared predicate. */
+export function isCompactResendError(lineCode: string | undefined, sessionCode: string | undefined): boolean {
+  return compactResendKind(lineCode, sessionCode) !== null;
 }
 
 /**

@@ -619,7 +619,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		granted = func() func(PlanTask) bool { return s.scheduleGrantCover(ctx, round, machine, sessionID) }
 	}
 	// Launcher/provider choice is part of an authorized supervisor's dispatch authority. Continuations
-	// have already passed the safety, approval and non-escalation checks above; startPlan rechecks them.
+	// have already passed the approval, unknown-state and non-escalation checks above; startPlan rechecks them.
 	// Private hand-off policy, request prerequisites, implicit health detours and real owner steps still
 	// hold the plan. Ordinary conversations still need their existing auto-start authorization.
 	step := planOwnerStep(p.Tasks)

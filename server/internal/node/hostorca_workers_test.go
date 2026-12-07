@@ -16,10 +16,11 @@ func orcaWorker(paneKey, coordinator, agentType, state string) map[string]any {
 	return row
 }
 
-// Orca's workers fold under the coordinator Orca names for them (#4575): each worker's row names its coordinator's
-// session in parent_agent_id, siblings name the same one and a worker a worker dispatched names that worker. A worker
-// whose coordinator is not listed here, and a row left from an earlier agent in the pane, link nothing. A worker stays
-// what it was: no subagent, no parent session.
+// Orca's workers are the children of the coordinator Orca names for them (#4575, #25242): each worker is a subagent
+// whose parent_session_id is its coordinator's session, siblings name the same one and a worker a worker dispatched
+// names that worker. One waiting for the user stays a row and names its coordinator in asking_parent_session_id. A
+// worker whose coordinator is not listed here is an orphan subagent. A row left from an earlier agent in the pane is
+// no worker. None is a side session.
 func TestOrcaWorkersFoldUnderTheirCoordinator(t *testing.T) {
 	n, _, o, procs, home := orcaNode(t)
 	ids := []string{sidA, sidB, sidC, sidD, sidE, sidF}
@@ -51,17 +52,32 @@ func TestOrcaWorkersFoldUnderTheirCoordinator(t *testing.T) {
 	procs.set("tab5:leaf6", orcaProc{pid: 5005, agent: "claude", start: time.Now()})
 
 	m := byID(listSessions(t, n))
-	want := map[string]string{sidA: "", sidB: sidA, sidC: sidA, sidD: sidB, sidE: "", sidF: ""}
-	for id, parent := range want {
+	type place struct {
+		subagent       bool
+		parent, asking string
+	}
+	want := map[string]place{
+		sidA: {},                // the coordinator
+		sidB: {true, sidA, ""},  // its workers
+		sidC: {false, "", sidA}, // waiting for the user: a row of its own meanwhile
+		sidD: {true, sidB, ""},  // the first worker's worker
+		sidE: {subagent: true},  // an orphan: its coordinator is not listed here
+		sidF: {},                // the row is an earlier agent's
+	}
+	for id, w := range want {
 		s, ok := m[id]
 		if !ok {
 			t.Fatalf("%s not listed: %v", id, ids)
 		}
-		if s.ParentAgentID() != parent {
-			t.Errorf("%s (%s) parent_agent_id = %q, want %q", id, s.PaneID, s.ParentAgentID(), parent)
+		got := place{s.IsSubagent, s.ParentSessionID, s.AskingParentSessionID()}
+		if got != w {
+			t.Errorf("%s (%s) = %+v, want %+v", id, s.PaneID, got, w)
 		}
-		if s.IsSubagent || s.ParentSessionID != "" || s.RootSessionID != "" {
-			t.Errorf("%s became a subagent: %+v", id, s)
+		if s.ParentAgentID() != "" {
+			t.Errorf("%s (%s) is a side of %q", id, s.PaneID, s.ParentAgentID())
+		}
+		if isWorker := w.subagent || w.asking != ""; s.AgentIntroduced() != isWorker {
+			t.Errorf("%s agent_introduced = %v, want %v", id, s.AgentIntroduced(), isWorker)
 		}
 	}
 	if inv := o.Invalid(); len(inv) != 0 {

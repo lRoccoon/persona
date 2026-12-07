@@ -34,9 +34,15 @@ import SwiftUI
         get { messagesAtRoot }
         set { messagesAtRoot = newValue }
     }
-    /// The Tab Bar layout (#24480, `NavigationLayout.tabs`): the places lie along the foot and a tap switches them, so
-    /// the strip never pages between them. Off, the shell is the Separate layout's strip as it was.
-    var tabBar = false
+    /// The Tab Bar layout (#24480, `NavigationLayout.tabs`): the places lie along the foot, a tap switches them and the
+    /// strip pages between them in the bar's order (`slot(for:)`). Off, the shell is the Separate layout's strip as it was.
+    var tabBar = false {
+        didSet {
+            guard tabBar != oldValue else { return }
+            // The strip is ordered by the layout: the page in front keeps its place as the order changes under it.
+            pager.slide(to: slot(for: page), animated: false)
+        }
+    }
     /// How deep the More tab's own stack is: 0 at its cards, where the tab bar shows (#24480).
     var moreDepth = 0
     /// The More tab is in front (the Tab Bar layout's last place): its cards, or a page opened from them.
@@ -71,7 +77,7 @@ import SwiftUI
         agentsBuilt = page == 1
         assistantBuilt = page == 0
         pager.slide(to: page, animated: false)
-        pager.settled = { [unowned self] p in select(p) }
+        pager.settled = { [unowned self] slot in select(self.page(atSlot: slot)) }
         pager.began = { [unowned self] in
             agentsBuilt = true; assistantBuilt = true
             if pager.pageCount > 2 { messagesBuilt = true }
@@ -94,6 +100,20 @@ import SwiftUI
         if tab == .messages { return 2 }
         return tab == .chats ? 1 : 0
     }
+
+    /// Where a page lies on the strip. The strip is ordered the way the navigation reads: the Separate layout's switch
+    /// reads Assistant | Agents, the Tab Bar layout's bar reads Agents · Assistant · Messages (the owner's order,
+    /// 2026-12-06), so the two leftmost places trade places with it. Everything that slides, drags or measures the
+    /// strip works in slots; `page`, `AppTab` and the routes stay as they are.
+    ///
+    /// Without this the Tab Bar layout kept the switch's order, and a tap on Agents — the leftmost place on the bar —
+    /// brought it in from the right, against the bar it was tapped on (beta 343).
+    func slot(for page: Int) -> Int { tabBar ? Self.traded(page) : page }
+
+    /// The page resting in a slot of the strip (`slot(for:)` the other way round; it is its own inverse).
+    func page(atSlot slot: Int) -> Int { tabBar ? Self.traded(slot) : slot }
+
+    private static func traded(_ i: Int) -> Int { i == 0 ? 1 : i == 1 ? 0 : i }
 
     /// The More tab (#24480): its cards over the place in front. Choosing it again, while it is in front, takes its
     /// own stack back to the cards, as a tab bar does.
@@ -139,7 +159,7 @@ import SwiftUI
             ShellTrace.shared.note("select \(p)")
             #endif
         }
-        pager.slide(to: p, animated: animated && routed)
+        pager.slide(to: slot(for: p), animated: animated && routed)
         routed = true
         let tab = Self.tab(for: p)
         if let model, model.selectedTab != tab { model.selectedTab = tab }

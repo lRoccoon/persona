@@ -513,4 +513,79 @@ describe("PublishedPages", () => {
     expect(host.textContent).not.toContain("Pending Update For Old Prototype");
     expect(host.textContent).toContain("Weekly Dashboard");
   });
+
+  it("displays Agent session provenance and session links on published pages and pending drafts", async () => {
+    const agentArtifact: ArtifactDTO = {
+      ...ACTIVE_ARTIFACT,
+      artifact_id: "art_agent_1",
+      title: "Agent Demo Site",
+      source_kind: "agent_session",
+      source_machine_id: "mac-studio",
+      source_machine_name: "Studio Mac",
+      source_session_id: "ag-42",
+      source_session_title: "Build Demo Site",
+      source_todo_id: "todo_7",
+      source_todo_title: "Publish Demo",
+      auto_update_source_kind: "agent_session",
+      auto_update_machine_id: "mac-studio",
+      auto_update_conversation: "ag-42",
+    };
+    const agentDraft = {
+      draft_id: "drf_agent_1",
+      source_kind: "agent_session",
+      source_machine_id: "mac-studio",
+      source_machine_name: "Studio Mac",
+      source_session_id: "ag-42",
+      source_session_title: "Build Demo Site",
+      source_todo_id: "todo_7",
+      source_todo_title: "Publish Demo",
+      allow_auto_update_opt_in: true,
+      status: "pending",
+      title: "Draft From Agent",
+      summary: "Ready for review",
+      network_level: "standard",
+      allow_downloads: false,
+      entry_path: "index.html",
+      content_sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      total_bytes: 1024,
+      file_count: 1,
+      warnings: [],
+      suggested_expiry_days: 7,
+      revision: 1,
+      expires_at: "2026-12-13T00:00:00Z",
+      created_at: "2026-12-06T00:00:00Z",
+      updated_at: "2026-12-06T00:00:00Z",
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/artifacts/config") return jsonResponse(BASE_CONFIG);
+      if (url.pathname === "/api/v1/artifacts") return jsonResponse({ artifacts: [agentArtifact], globally_paused: false });
+      if (url.pathname === "/api/v1/artifact-drafts") return jsonResponse({ drafts: [agentDraft] });
+      if (url.pathname === "/api/v1/artifact-drafts/drf_agent_1") {
+        return jsonResponse({ draft: agentDraft, preview_url: "https://pages.example.com/p/ag_prev_1/" });
+      }
+      return jsonResponse({});
+    }));
+
+    act(() => root.render(<PublishedPages />));
+    await flush();
+
+    const origins = host.querySelectorAll('[data-artifact-origin="agent_session"]');
+    expect(origins.length).toBe(2);
+    for (const el of origins) {
+      expect(el.textContent).toContain("Build Demo Site");
+      expect(el.textContent).toContain("Studio Mac");
+      expect(el.textContent).toContain("Publish Demo");
+      const link = el.querySelector<HTMLAnchorElement>('[data-artifact-origin-session]');
+      expect(link?.getAttribute("href")).toContain("/mac-studio/ag-42");
+    }
+
+    // Opening the pending draft review dialog shows Agent provenance and Agent auto-update wording.
+    const reviewBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(t("artifacts.review_draft")))!;
+    act(() => reviewBtn.click());
+    await flush();
+
+    expect(document.body.textContent).toContain(t("artifacts.auto_update_opt_in_agent"));
+  });
 });

@@ -667,3 +667,111 @@ describe("image-limit Compact and send again (#13045)", () => {
     });
   });
 });
+
+describe("context-too-long Compact and send again (#24951)", () => {
+  const CONTEXT_TOO_LONG = "API Error: 400 prompt length 1202961 exceeds max length 1040384";
+  const TITLE = "这个对话已经超出模型的上下文长度上限。";
+
+  const clickCompactAndResend = async (control = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]')!) => {
+    act(() => control.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+  };
+
+  it("wires the context error to assistant_compact and resends the failed message once compaction succeeds", async () => {
+    captured.features = ["assistant_compact"];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "帮我整理这一长段对话的要点"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.textContent).toContain("Persona 可以压缩较早的消息");
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+
+    await clickCompactAndResend(btn!);
+    expect(compactCalls).toHaveLength(1);
+    expect(compactCalls[0]).toContain("/assistant/conversations/c1/compact");
+    expect(bodies).toEqual([]);
+
+    captured.session = { ...captured.session, compaction: { state: "running", started_at: "2026-12-07T12:00:00Z" } };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies).toEqual([]);
+
+    captured.session = { ...captured.session, compaction: { state: "done", started_at: "2026-12-07T12:00:00Z", finished_at: "2026-12-07T12:00:05Z" } };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies.map((b) => b.text)).toEqual(["帮我整理这一长段对话的要点"]);
+  });
+
+  it("resends when the node settles a fileless first-turn overflow directly to done (no running state)", async () => {
+    // The first-turn overflow heal removes the only transcript and settles Compaction=Done through the snapshot
+    // row without ever publishing running: the waiter's `before` compaction is undefined and the fresh done row
+    // must still resolve and trigger the original message resend.
+    captured.features = ["assistant_compact"];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "帮我整理这一长段对话的要点"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+
+    await clickCompactAndResend(btn!);
+    expect(compactCalls).toHaveLength(1);
+    expect(bodies).toEqual([]);
+
+    captured.session = {
+      ...captured.session,
+      compaction: { state: "done", started_at: "2026-12-07T12:00:00Z", finished_at: "2026-12-07T12:00:01Z" },
+    };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies.map((b) => b.text)).toEqual(["帮我整理这一长段对话的要点"]);
+  });
+
+  it("runs the terminal /compact flow for a raw context error on a live Claude Code session", async () => {
+    captured.session = { ...IDLE, agent: "claude", turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "接着分析整个方案"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(false);
+    expect(banner()!.textContent).toContain(TITLE);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+    expect(button(banner(), "重试")).toBeUndefined();
+
+    await clickCompactAndResend(btn!);
+    expect(bodies.map((b) => b.text)).toEqual(["/compact"]);
+
+    captured.session = { ...captured.session, status: "working", state: "working" };
+    act(() => upsertSession(captured.session!));
+    await draw(false);
+    transcript.items = [
+      ...transcript.items,
+      { id: "c1", seq: 3, role: "assistant", kind: "notice", compact: { trigger: "manual" }, text: "上下文已压缩", ts: "2026-12-07T12:00:05Z" } as Item,
+    ];
+    captured.session = { ...captured.session, status: "idle", state: "idle", turn_error_code: undefined };
+    act(() => upsertSession(captured.session!));
+    await draw(false);
+    expect(bodies.map((b) => b.text)).toEqual(["/compact", "接着分析整个方案"]);
+  });
+
+  it("hides Compact and send again when compaction is unsupported and renders no ordinary retry or fix", async () => {
+    // Persona conversation without the assistant_compact hub feature.
+    captured.features = [];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "继续聊"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.querySelector('[data-testid="compact-and-resend"]')).toBeNull();
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+
+    // A non-Claude agent runtime (Codex) does not support the terminal compact flow either.
+    captured.session = { ...IDLE, agent: "codex", turn_error_code: "context_too_long" };
+    await draw(false);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.querySelector('[data-testid="compact-and-resend"]')).toBeNull();
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+  });
+});

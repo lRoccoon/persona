@@ -424,6 +424,9 @@ type fakeHub struct {
 	onModel   func()                // called as assistant.model is asked, before it answers (model_restore_test.go)
 	onContext func(context.Context) // optional isolated snapshot delay (assistant_send_latency_test.go)
 	pushed    map[string][]pushRow  // each row the node pushed (sessions.changed), by session id
+	// pushedSessions is the latest full row the node pushed for each session id (including Compaction), so tests
+	// can assert the exact state clients receive.
+	pushedSessions map[string]proto.Session
 }
 
 // pushRow is a row's status in one sessions.changed push, and when it came.
@@ -548,8 +551,12 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 			if fh.pushed == nil {
 				fh.pushed = map[string][]pushRow{}
 			}
+			if fh.pushedSessions == nil {
+				fh.pushedSessions = map[string]proto.Session{}
+			}
 			for _, s := range p.Sessions {
 				fh.pushed[s.SessionID] = append(fh.pushed[s.SessionID], pushRow{s.Status, time.Now()})
+				fh.pushedSessions[s.SessionID] = s
 			}
 			fh.mu.Unlock()
 			return

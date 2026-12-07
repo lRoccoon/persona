@@ -2131,6 +2131,34 @@ nonisolated struct LenientText: Codable, Hashable, Sendable {
     }
 }
 
+/// One running background task or monitor holding a kept queued message back (`proto.BlockingBackgroundTask`, #25181).
+nonisolated struct BlockingBackgroundTask: Codable, Hashable, Sendable {
+    var description: String
+    var startedAt: Date? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case description
+        case startedAt = "started_at"
+    }
+
+    init(description: String, startedAt: Date? = nil) {
+        self.description = description
+        self.startedAt = startedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        if let raw = try? c.decodeIfPresent(String.self, forKey: .startedAt) {
+            let parsed = JSON.parseDate(raw)
+            startedAt = parsed.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+        } else {
+            let parsed = try? c.decodeIfPresent(Date.self, forKey: .startedAt)
+            startedAt = parsed.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+        }
+    }
+}
+
 /// One of `Session.undelivered`: the owner's message the assistant keeps after it could not go in (#10194).
 nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable {
     /// Its client_msg_id.
@@ -2149,8 +2177,76 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
     var queued: Bool? = nil
     /// An Agent message held by its computer's manager. Its error is the complete status line.
     var computer: String? = nil
+    /// Logical delivery-queue reason (`proto.UndeliveredReason`), kept separate from `blocker`.
+    var reason: String? = nil
+    /// Specific non-turn condition holding a queued kept message back (such as `background_tasks`, #25181).
+    var blocker: String? = nil
+    /// Running background tasks or monitors holding this message back while `blocker == "background_tasks"`.
+    var backgroundTasks: [BlockingBackgroundTask]? = nil
+    /// Total count of blocking background tasks or monitors while `blocker == "background_tasks"`.
+    var backgroundTasksCount: Int? = nil
 
     static let agentHoldFeature = "agent_message_hold"
+    static let backgroundTasksBlocker = "background_tasks"
+    static let maxBackgroundTasksListed = 3
+
+    init(
+        id: String,
+        text: String,
+        images: Int? = nil,
+        at: Date,
+        state: String,
+        attempts: Int? = nil,
+        nextAt: Date? = nil,
+        error: String? = nil,
+        deleteOnly: Bool? = nil,
+        queued: Bool? = nil,
+        computer: String? = nil,
+        reason: String? = nil,
+        blocker: String? = nil,
+        backgroundTasks: [BlockingBackgroundTask]? = nil,
+        backgroundTasksCount: Int? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.images = images
+        self.at = at
+        self.state = state
+        self.attempts = attempts
+        self.nextAt = nextAt
+        self.error = error
+        self.deleteOnly = deleteOnly
+        self.queued = queued
+        self.computer = computer
+        self.reason = reason
+        self.blocker = blocker
+        self.backgroundTasks = backgroundTasks
+        self.backgroundTasksCount = backgroundTasksCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        images = try? c.decodeIfPresent(Int.self, forKey: .images)
+        at = try c.decode(Date.self, forKey: .at)
+        state = try c.decode(String.self, forKey: .state)
+        attempts = try? c.decodeIfPresent(Int.self, forKey: .attempts)
+        nextAt = try? c.decodeIfPresent(Date.self, forKey: .nextAt)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+        deleteOnly = try? c.decodeIfPresent(Bool.self, forKey: .deleteOnly)
+        queued = try? c.decodeIfPresent(Bool.self, forKey: .queued)
+        computer = try? c.decodeIfPresent(String.self, forKey: .computer)
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        blocker = try? c.decodeIfPresent(String.self, forKey: .blocker)
+        if let rawTasks = try? c.decodeIfPresent([Lossy<BlockingBackgroundTask>].self, forKey: .backgroundTasks) {
+            backgroundTasks = rawTasks.compactMap(\.value)
+        } else {
+            backgroundTasks = nil
+        }
+        backgroundTasksCount = try? c.decodeIfPresent(Int.self, forKey: .backgroundTasksCount)
+    }
+
     var heldForComputer: Bool { computer?.isEmpty == false }
     var heldStatus: String? {
         guard heldForComputer else { return nil }
@@ -2158,15 +2254,172 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
         return gaveUp ? String(localized: "Delivery status unknown") : String(localized: "Waiting to send")
     }
 
-    /// The hub's names (`proto.UndeliveredMessage`): one enum, #10775 (`delete_only`) and #10440 (`next_at`) each added one.
+    /// The hub's names (`proto.UndeliveredMessage`): one enum, #10775 (`delete_only`), #10440 (`next_at`), #25181 (`blocker`, `background_tasks`, `background_tasks_count`).
     private enum CodingKeys: String, CodingKey {
-        case id, text, images, at, state, attempts, error, queued, computer
+        case id, text, images, at, state, attempts, error, queued, computer, reason, blocker
         case nextAt = "next_at", deleteOnly = "delete_only"
+        case backgroundTasks = "background_tasks", backgroundTasksCount = "background_tasks_count"
     }
 
     var gaveUp: Bool { state == "failed" }
     var isQueued: Bool { queued == true && !gaveUp }
     var canRetry: Bool { gaveUp && deleteOnly != true }
+
+    /// True when this waiting assistant message is blocked only by running background tasks or monitors (#25101).
+    var isBackgroundBlocked: Bool {
+        state == "waiting"
+            && (reason?.isEmpty ?? true)
+            && !heldForComputer
+            && blocker == Self.backgroundTasksBlocker
+    }
+
+    /// Total number of blocking background tasks reported on this message (0 when none reported).
+    var blockingBackgroundTaskCount: Int {
+        max(backgroundTasksCount ?? 0, backgroundTasks?.count ?? 0)
+    }
+
+    /// True when at least one blocking background task carries a start time whose running duration refreshes live.
+    var hasBlockingTaskStartTimes: Bool {
+        (backgroundTasks ?? []).contains { $0.startedAt != nil }
+    }
+
+    /// One formatted blocking task row for display in the composer banner and queued bubble.
+    nonisolated struct BlockingTaskDisplay: Hashable, Sendable {
+        var title: String
+        var runningText: String?
+        var inlineText: String
+    }
+
+    /// Formats a running background task duration (`<1 min`, `N min`, `H hr`, `H hr M min`).
+    static func backgroundTaskDuration(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval))
+        if seconds < 60 { return String(localized: "<1 min [Undelivered Background]") }
+        let mins = seconds / 60
+        if mins < 60 { return String(localized: "\(mins) min [Undelivered Background]") }
+        let hours = mins / 60
+        let rem = mins % 60
+        if rem == 0 { return String(localized: "\(hours) hr [Undelivered Background]") }
+        return String(localized: "\(hours) hr \(rem) min [Undelivered Background]")
+    }
+
+    /// Localized "+N more" suffix when more than `maxBackgroundTasksListed` background tasks are running.
+    static func backgroundTasksOverflowText(_ count: Int) -> String {
+        String(localized: "+\(count) more [Undelivered Background]")
+    }
+
+    /// Structured task rows (up to `maxBackgroundTasksListed`) and remaining overflow count.
+    func backgroundTaskDisplayItems(now: Date = .now) -> (rows: [BlockingTaskDisplay], overflowCount: Int) {
+        let tasks = backgroundTasks ?? []
+        let shown = tasks.prefix(Self.maxBackgroundTasksListed)
+        let rows: [BlockingTaskDisplay] = shown.map { task in
+            let trimmed = task.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmed.isEmpty ? String(localized: "background task [Undelivered Background]") : trimmed
+            if let startedAt = task.startedAt {
+                let duration = Self.backgroundTaskDuration(now.timeIntervalSince(startedAt))
+                return BlockingTaskDisplay(
+                    title: title,
+                    runningText: String(localized: "running \(duration) [Undelivered Background]"),
+                    inlineText: String(localized: "\(title), running \(duration) [Undelivered Background]")
+                )
+            }
+            return BlockingTaskDisplay(title: title, runningText: nil, inlineText: title)
+        }
+        let overflow = max(0, blockingBackgroundTaskCount - rows.count)
+        return (rows, overflow)
+    }
+
+    /// Headline shown at the top of the composer banner.
+    func backgroundBlockerHeadline() -> String {
+        let total = blockingBackgroundTaskCount
+        if total == 1 {
+            return String(localized: "Waiting for 1 background task [Undelivered Background]")
+        }
+        if total > 1 {
+            return String(localized: "Waiting for \(total) background tasks [Undelivered Background]")
+        }
+        if let error, !error.isEmpty { return error }
+        return String(localized: "Waiting for background tasks — will send when they end [Undelivered Background]")
+    }
+
+    /// Reassurance footer shown in the composer banner when a count is present.
+    func backgroundBlockerFooter() -> String? {
+        let total = blockingBackgroundTaskCount
+        guard total > 0 else { return nil }
+        if total == 1 {
+            return String(localized: "Your message will be sent automatically when it ends. [Undelivered Background]")
+        }
+        return String(localized: "Your message will be sent automatically when they end. [Undelivered Background]")
+    }
+
+    /// Complete single-line/multi-line summary shown under queued bubbles and in accessibility labels.
+    func backgroundBlockerLine(now: Date = .now) -> String {
+        let total = blockingBackgroundTaskCount
+        if total > 0 {
+            let items = backgroundTaskDisplayItems(now: now)
+            if !items.rows.isEmpty {
+                var parts = items.rows.map(\.inlineText)
+                if items.overflowCount > 0 {
+                    parts.append(Self.backgroundTasksOverflowText(items.overflowCount))
+                }
+                let sep = String(localized: "undelivered.background.separator", defaultValue: "; ", comment: "Separator between blocking background tasks")
+                let joined = parts.joined(separator: sep)
+                if total == 1 {
+                    return String(localized: "Waiting for 1 background task: \(joined) — will send when it ends [Undelivered Background]")
+                }
+                return String(localized: "Waiting for \(total) background tasks: \(joined) — will send when they end [Undelivered Background]")
+            }
+            if total == 1 {
+                return String(localized: "Waiting for 1 background task — will send when it ends [Undelivered Background]")
+            }
+            return String(localized: "Waiting for \(total) background tasks — will send when they end [Undelivered Background]")
+        }
+        if let error, !error.isEmpty { return error }
+        return String(localized: "Waiting for background tasks — will send when they end [Undelivered Background]")
+    }
+
+    /// First kept message blocked by running background tasks, for the composer banner.
+    static func backgroundBlockedMessage(in list: [UndeliveredMessage]) -> UndeliveredMessage? {
+        list.first(where: \.isBackgroundBlocked)
+    }
+
+    /// Plain-language refusal reason for `POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/stop-background-and-send`.
+    static func stopBackgroundTasksRefusalMessage(for error: Error, hasPendingQuestion: Bool = false) -> String {
+        guard let api = error as? APIError else {
+            return error.localizedDescription
+        }
+        let code = api.code?.lowercased() ?? ""
+        let reason = api.fields["reason"]?.lowercased() ?? ""
+        let lowerMessage = api.message.lowercased()
+
+        if code == "dialog_open"
+            || reason == "pending_question" || reason == "pending_ask" || reason == "question" || reason == "dialog_open" {
+            return String(localized: "Answer the pending question in this conversation before stopping background tasks. [Undelivered Background]")
+        }
+        if code == "compacting" || code == "conversation_compacting"
+            || (code == "conversation_busy" && reason == "compacting")
+            || reason == "compacting" {
+            return String(localized: "This conversation is compacting its context. Wait for compaction to finish before stopping background tasks. [Undelivered Background]")
+        }
+        if code == "conversation_busy" && reason == "turn" {
+            if hasPendingQuestion {
+                return String(localized: "Answer the pending question in this conversation before stopping background tasks. [Undelivered Background]")
+            }
+            return String(localized: "This conversation is currently replying. Wait for the current reply to finish before stopping background tasks. [Undelivered Background]")
+        }
+        if code == "node_outdated" || code == "unknown_method" || code == "method_not_found" || code == "unsupported"
+            || lowerMessage.contains("unknown method")
+            || lowerMessage.contains("update persona link")
+            || api.status == 405 {
+            return String(localized: "Update Persona Link on this computer to stop background tasks from here. [Undelivered Background]")
+        }
+        if code == "conversation_busy" || code == "busy" {
+            if let userMessage = api.userMessage, !userMessage.isEmpty { return userMessage }
+            if !api.message.isEmpty { return api.message }
+            return String(localized: "This conversation is currently busy. Wait for the current work to finish before stopping background tasks. [Undelivered Background]")
+        }
+        if let desc = api.errorDescription, !desc.isEmpty { return desc }
+        return api.message
+    }
 
     /// The row's kept messages to draw: not one the transcript has (`landed`: its items' client_msg_ids) nor one this
     /// phone still draws as sending or arriving (`drawn`: those bubbles' ids), compared case-insensitively. The row can
@@ -3372,9 +3625,19 @@ nonisolated struct Question: Codable, Hashable, Sendable, Identifiable {
     var header: String?
     var multiSelect: Bool
     var options: [QuestionOption]
+    var body: String?
+    var bodyFormat: String?
     var id: String { question }
 
-    enum CodingKeys: String, CodingKey { case question, header, options; case multiSelect = "multi_select" }
+    static func hasBody(_ body: String?) -> Bool {
+        body?.unicodeScalars.contains { !$0.properties.isWhitespace } == true
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case question, header, options, body
+        case multiSelect = "multi_select"
+        case bodyFormat = "body_format"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -3382,13 +3645,17 @@ nonisolated struct Question: Codable, Hashable, Sendable, Identifiable {
         header = try c.decodeIfPresent(String.self, forKey: .header)
         multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
         options = try c.decodeIfPresent([QuestionOption].self, forKey: .options) ?? []
+        body = try c.decodeIfPresent(String.self, forKey: .body)
+        bodyFormat = try c.decodeIfPresent(String.self, forKey: .bodyFormat)
     }
 
-    init(question: String, header: String?, multiSelect: Bool, options: [QuestionOption]) {
+    init(question: String, header: String?, multiSelect: Bool, options: [QuestionOption], body: String? = nil, bodyFormat: String? = nil) {
         self.question = question
         self.header = header
         self.multiSelect = multiSelect
         self.options = options
+        self.body = body
+        self.bodyFormat = bodyFormat
     }
 }
 
@@ -3469,6 +3736,9 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     var toolName: String?
     var toolUseID: String?
     var questions: [Question]?
+    var hasQuestionBody: Bool {
+        kind == .question && questions?.contains { Question.hasBody($0.body) } == true
+    }
     /// Whether this question's runtime can release its waiter without an answer (`cancel` on Resolution).
     var canCancel: Bool?
     /// Whether the hub can accept an answer before it reaches the Agent (#18270).

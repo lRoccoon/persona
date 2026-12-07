@@ -4,15 +4,23 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/remoteimage"
 )
 
@@ -133,7 +141,7 @@ func TestChannelAnswerSendsItsPictures(t *testing.T) {
 // A channel that does not send pictures gets the answer as it is, and nothing is fetched; nor are notes and questions
 // searched for pictures.
 func TestChannelAnswerKeepsPicturesAsTextWithoutImagesOut(t *testing.T) {
-	answer := "看图\n\n![图表](https://pics.example/chart.png)"
+	answer := "看图\n\n![图表](https://pics.example/chart.png)\n\n![本机](/Users/me/.persona/assistant/chart.png)"
 	s, sends, fetched := picturesRig(t, false)
 	if err := s.channelSend(context.Background(), "examplechat", "run-1", answer, channel.OutAnswer, ""); err != nil {
 		t.Fatal(err)
@@ -189,30 +197,6 @@ func TestChannelAnswerPictureLimits(t *testing.T) {
 	}
 }
 
-// blockImages takes a line of nothing but pictures, and no other.
-func TestBlockImages(t *testing.T) {
-	for _, c := range []struct {
-		line string
-		want []string
-	}{
-		{"![a](https://x.example/a.png)", []string{"https://x.example/a.png"}},
-		{`![a](https://x.example/a.png "title")  ![](<https://x.example/b.png>)`, []string{"https://x.example/a.png", "https://x.example/b.png"}},
-		{"see ![a](https://x.example/a.png)", nil},
-		{"![a](https://x.example/a.png) and more", nil},
-		{"[a](https://x.example/a.png)", nil},
-		{"", nil},
-	} {
-		pics, ok := blockImages(c.line)
-		var got []string
-		for _, p := range pics {
-			got = append(got, p.address)
-		}
-		if ok != (c.want != nil) || strings.Join(got, " ") != strings.Join(c.want, " ") {
-			t.Errorf("%q: %v %v", c.line, got, ok)
-		}
-	}
-}
-
 // An address that isn't http(s) is not fetched.
 func TestChannelImageOnlyFetchesWebAddresses(t *testing.T) {
 	s, _, fetched := picturesRig(t, true)
@@ -246,125 +230,140 @@ func TestChannelAnswerNamesEveryPictureWhenNoneIsSent(t *testing.T) {
 	}
 }
 
-// Pictures in an indented code block (four spaces or a tab) stay text and are never fetched; a picture indented up to
-// three spaces is still a block image (#11986, review of #12158).
-func TestChannelAnswerLeavesIndentedCodeAlone(t *testing.T) {
-	s, sends, fetched := picturesRig(t, true)
-	answer := strings.Join([]string{
-		"这样写：",
-		"",
-		"    ![示意](https://pics.example/code.png)",
-		"",
-		"\t![制表符](https://pics.example/tab.png)",
-		"",
-		"   ![图](https://pics.example/chart.png)",
-	}, "\n")
-	if err := s.channelSend(context.Background(), "examplechat", "run-1", answer, channel.OutAnswer, ""); err != nil {
-		t.Fatal(err)
-	}
-	got := sends()
-	if len(got) != 1 || len(images(t, got[0])) != 1 {
-		t.Fatalf("sent %v", got)
-	}
-	text := got[0]["text"].(string)
-	for _, want := range []string{"    ![示意](https://pics.example/code.png)", "\t![制表符](https://pics.example/tab.png)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("text lost %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "chart.png") {
-		t.Errorf("text:\n%s", text)
-	}
-	if f := fetched(); len(f) != 1 || !strings.Contains(f[0], "chart.png") {
-		t.Errorf("fetched %v", f)
-	}
+// pngImage is a small PNG that decodes.
+func pngImage() []byte {
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewGray(image.Rect(0, 0, 4, 3)))
+	return b.Bytes()
 }
 
-// TestChannelAnswerSendsPicturesUnderListItems: a picture indented under a list item, after a blank line, is a
-// paragraph of that item, not code (CommonMark: an item's code needs four columns past its content), so it is sent;
-// four columns past the item's content it is code and stays text.
-func TestChannelAnswerSendsPicturesUnderListItems(t *testing.T) {
-	s, sends, fetched := picturesRig(t, true)
-	answer := strings.Join([]string{
-		"Steps:",
-		"",
-		"10. Open the page",
-		"",
-		"    ![shot](https://pics.example/list.png)",
-		"",
-		"- Then the menu",
-		"",
-		"  ![menu](https://pics.example/bullet.png)",
-		"",
-		"      ![code](https://pics.example/item-code.png)",
-		"",
-		"  1. A nested step",
-		"",
-		"     ![nested](https://pics.example/nested.png)",
-		"",
-		"  ```",
-		"  ![fenced](https://pics.example/item-fence.png)",
-		"  ```",
-		"",
-		"Done.",
-		"",
-		"    ![after](https://pics.example/after.png)",
-	}, "\n")
-	if err := s.channelSend(context.Background(), "examplechat", "run-1", answer, channel.OutAnswer, ""); err != nil {
-		t.Fatal(err)
-	}
-	got := sends()
-	if len(got) != 1 || len(images(t, got[0])) != 3 {
-		t.Fatalf("sent %v", got)
-	}
-	text := got[0]["text"].(string)
-	for _, want := range []string{"      ![code](https://pics.example/item-code.png)", "  ![fenced](https://pics.example/item-fence.png)",
-		"    ![after](https://pics.example/after.png)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("text lost %q:\n%s", want, text)
-		}
-	}
-	for _, gone := range []string{"list.png", "bullet.png", "nested.png"} {
-		if strings.Contains(text, gone) {
-			t.Errorf("text still has %s:\n%s", gone, text)
-		}
-	}
-	if f := fetched(); len(f) != 3 {
-		t.Errorf("fetched %v", f)
-	}
+// localPicturesRig is an assistant of manager id whose channel "examplechat" of kind chat sends pictures, on the
+// machine "server" of kind machine with a home of its own, its main conversation running in the directory named dir
+// there. It records what channels.send got.
+func localPicturesRig(t *testing.T, id, machine string, chat channel.Kind, dir string) (*Service, *fakeHub, func() []map[string]any, string) {
+	t.Helper()
+	home := t.TempDir()
+	f := newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server", Main: "m1"}
+	f.hello.Locale = "zh-Hans"
+	f.devices = []Device{{ID: "server", Name: "server", Kind: machine, Home: home, Online: true, Reachable: true}}
+	f.sessions["server"] = []proto.Session{{SessionID: "m1", Cwd: filepath.Join(home, ".persona", dir), Assistant: true}}
+	var mu sync.Mutex
+	var sends []map[string]any
+	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
+		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: chat, Source: channel.SourcePlugin,
+			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Format: channel.FormatPlain, MaxText: 3500,
+				Asks: channel.AsksText, Push: true, ImagesOut: true}}}}, nil
+	})
+	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(p, &m)
+		mu.Lock()
+		defer mu.Unlock()
+		sends = append(sends, m)
+		return map[string]any{}, nil
+	})
+	st := &memStore{}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), ID: id}))
+	return s, f, func() []map[string]any { mu.Lock(); defer mu.Unlock(); return slices.Clone(sends) }, home
 }
 
-func TestListItemContentColumn(t *testing.T) {
+// An answer's picture saved in the assistant directory of a computer whose node the manager starts itself (#14462) goes
+// as a picture, in a private reply (a chat of no kind, as WeChat's, or a direct one). That is the hub's own machine for
+// the built-in manager (a Mac mini running the hub and its managers), and the same computer for another manager there,
+// from its own directory only. A conversation on another computer, a group, a topic, a mention in someone else's chat
+// and a push name it instead, indented code on the answer's first line stays code, and no node is asked for the file.
+func TestChannelAnswerSendsPicturesFromThisComputer(t *testing.T) {
 	for _, c := range []struct {
-		line    string
-		content int
-		ok      bool
+		name, id, machine string
+		chat              channel.Kind
+		kind              channel.ChatKind
+		dir, answer       string
+		push, sent        bool
 	}{
-		{"- a", 2, true}, {"* a", 2, true}, {"+ a", 2, true}, {"1. a", 3, true}, {"10) a", 4, true},
-		{"  - a", 4, true}, {"-   a", 4, true}, {"-      a", 2, true}, {"-", 2, true}, {"1.", 3, true},
-		{"-a", 0, false}, {"1.a", 0, false}, {"1234567890. a", 0, false}, {"text", 0, false},
-		{"- - -", 0, false}, {"***", 0, false}, {"![x](https://pics.example/x.png)", 0, false},
+		{"the built-in manager on the hub's machine", "assistant", "local", channel.KindIM, "", "assistant", "", false, true},
+		{"the built-in manager, no id", "", "local", channel.KindIM, "", "assistant", "", false, true},
+		{"a direct chat", "assistant", "local", channel.KindIM, channel.ChatKindDirect, "assistant", "", false, true},
+		{"another manager on the same computer", "m-0c1fd5", "local", channel.KindIM, "", "assistant-m-0c1fd5", "", false, true},
+		{"another manager, the built-in's directory", "m-0c1fd5", "local", channel.KindIM, "", "assistant", "", false, false},
+		{"a conversation on another computer", "assistant", "link", channel.KindIM, "", "assistant", "", false, false},
+		{"a group", "assistant", "local", channel.KindIM, channel.ChatKindGroup, "assistant", "", false, false},
+		{"a topic", "assistant", "local", channel.KindIM, channel.ChatKindTopic, "assistant", "", false, false},
+		{"a mention in someone else's chat", "assistant", "local", channel.KindMention, "", "assistant", "", false, false},
+		{"a push", "assistant", "local", channel.KindIM, "", "assistant", "", true, false},
+		{"indented code first", "assistant", "local", channel.KindIM, "", "assistant", "    ![图表](PATH)\n    cp a b", false, false},
 	} {
-		content, ok := listItem(c.line)
-		if ok != c.ok || (ok && content != c.content) {
-			t.Errorf("listItem(%q) = %d, %v; want %d, %v", c.line, content, ok, c.content, c.ok)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			s, f, sends, home := localPicturesRig(t, c.id, c.machine, c.chat, c.dir)
+			path := filepath.Join(home, ".persona", c.dir, "tmp-img", "chart.png")
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.MkdirAll(filepath.Join(home, ".persona", "assistant-m-0c1fd5"), 0o700),
+				os.WriteFile(path, pngImage(), 0o600)); err != nil { // both managers' directories
+				t.Fatal(err)
+			}
+			answer, ctx := strings.ReplaceAll(cmp.Or(c.answer, "图在下面。\n\n![图表](PATH)"), "PATH", path), context.Background()
+			var err error
+			if c.push {
+				err = s.channelSend(ctx, "examplechat", "push-1", answer, channel.OutPush, "")
+			} else {
+				ext := channel.Message{ID: "m1", ChatID: string(c.kind), ChatKind: c.kind}.PluginRunExt(channel.View{Kind: c.chat})
+				err = extensionSink{s: s, id: "examplechat"}.answer(ctx, &channel.Run{ID: "r1", MachineID: "server", Ext: ext}, answer, "", 0, false, false, "")
+			}
+			got := sends()
+			if err != nil || len(got) != 1 {
+				t.Fatalf("sent %v, %v", got, err)
+			}
+			pics, text := images(t, got[0]), got[0]["text"]
+			link := i18n.T("zh-Hans", "assistant-channels_plugin.image_link", i18n.Args{"alt": i18n.Verbatim("图表"), "url": i18n.Verbatim(path)})
+			want := map[bool]string{true: "图在下面。", false: "图在下面。\n\n" + link}[c.sent]
+			if c.answer != "" {
+				want = answer
+			}
+			if text != want || c.sent && (len(pics) != 1 || pics[0].MIME != "image/png") || !c.sent && pics != nil {
+				t.Fatalf("sent %d pictures, text %q", len(pics), text)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if i := slices.IndexFunc(f.calls, func(c DeviceCall) bool { return strings.HasPrefix(c.Method, "file.") }); i >= 0 {
+				t.Errorf("asked %s of %s", f.calls[i].Method, f.calls[i].Device)
+			}
+		})
 	}
 }
 
-// TestChannelAnswerFenceNeedsLessThanFourColumns: three backticks four columns in, continuing a paragraph, are text of
-// that paragraph (CommonMark), not a fence, so the picture after them is still sent.
-func TestChannelAnswerFenceNeedsLessThanFourColumns(t *testing.T) {
-	s, sends, _ := picturesRig(t, true)
-	answer := "Run this:\n    ```\n\n![shot](https://pics.example/after-fence.png)"
-	if err := s.channelSend(context.Background(), "examplechat", "run-1", answer, channel.OutAnswer, ""); err != nil {
-		t.Fatal(err)
-	}
-	got := sends()
-	if len(got) != 1 || len(images(t, got[0])) != 1 {
-		t.Fatalf("sent %v", got)
-	}
-	if text := got[0]["text"].(string); strings.Contains(text, "after-fence.png") {
-		t.Errorf("text:\n%s", text)
+// The turn's prompt offers files of the working directory only where an answer's are read: a channel that sends
+// pictures, not a mention, a local computer, and a conversation running in the assistant directory (not the health
+// space's).
+func TestChannelPromptOffersFilesOnlyWhereTheyAreSent(t *testing.T) {
+	for _, c := range []struct {
+		name, machine string
+		chat          channel.Kind
+		kind          channel.ChatKind
+		dir           string
+		want          bool
+	}{
+		{"the main conversation on the hub's machine", "local", channel.KindIM, "", "assistant", true},
+		{"a conversation in the health space", "local", channel.KindIM, "", "health", false},
+		{"a conversation on another computer", "link", channel.KindIM, "", "assistant", false},
+		{"a group", "local", channel.KindIM, channel.ChatKindGroup, "assistant", false},
+		{"a mention in someone else's chat", "local", channel.KindMention, "", "assistant", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, _, _ := localPicturesRig(t, "assistant", c.machine, c.chat, c.dir)
+			v, _, err := s.pluginChannelNow(context.Background(), "examplechat")
+			var turn *preparedChannelTurn
+			if err == nil {
+				turn, err = s.prepareChannelTurn(context.Background(), threadBindingRef{channel: "examplechat"}, v, channel.Message{ID: "m2", Text: "画个图", Owner: new(true), ChatID: string(c.kind), ChatKind: c.kind})
+			}
+			if err != nil || turn == nil {
+				t.Fatalf("prepareChannelTurn: %+v %v", turn, err)
+			}
+			text, _ := turn.Send["text"].(string)
+			if turn.Start != nil {
+				text = turn.Start.Text
+			}
+			if got := strings.Contains(text, "存到你的工作目录里"); got != c.want || !strings.Contains(text, "画个图") {
+				t.Fatalf("offered %v:\n%s", got, text)
+			}
+		})
 	}
 }

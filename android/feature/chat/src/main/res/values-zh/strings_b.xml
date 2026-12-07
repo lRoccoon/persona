@@ -189,6 +189,7 @@
     <string name="chat_plan_feedback">意见（写了就只能打回）</string>
     <string name="chat_plan_clear_feedback">要批准请先清空意见</string>
     <string name="chat_question_multi">可多选</string>
+    <string name="chat_question_show_full">查看全文</string>
     <string name="chat_question_other">其他回答</string>
     <string name="chat_question_other_open">其他回答…</string>
     <string name="chat_screen_password_needed">终端需要输入密码</string>

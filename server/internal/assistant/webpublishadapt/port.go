@@ -48,10 +48,16 @@ type HubClient interface {
 type Host interface {
 	AssistantID() string
 	CanonicalMachine(machine string) string
-	ExecutionMachine(ctx context.Context, machine, session string) string
+	ExecutionMachine(ctx context.Context, machine, session string, assistant bool) string
 	Session(ctx context.Context, machine, id string) (proto.Session, bool)
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
 	OutwardReader(ctx context.Context, machine, session string) bool
+	ConversationOrigin(ctx context.Context, machine, session string) (originMachine, origin, ref, ext string, found bool, err error)
+	IsReporter(ctx context.Context, session string) (bool, error)
+	ExternalAgentOrigin(ctx context.Context, machine, session string) (role, ext string, external bool, err error)
+	InboxSessionLinked(ctx context.Context, machine, session string, assistant bool) (bool, error)
+	AgentTodoLinks(ctx context.Context, machine, session, cwd string) ([]TodoOriginInfo, error)
+	AgentParentSession(ctx context.Context, machine, session string) (parentMachine, parentSession, origin string, found bool, err error)
 	PageRoutineOf(ctx context.Context, machine, session string) (string, string, bool, error)
 	RoutineConversation(ctx context.Context, machine, session string) (bool, error)
 	IsBackground(ctx context.Context, id string) bool
@@ -243,36 +249,6 @@ func (p *Port) unregisterWaiter(w *draftWaiter) {
 	p.mu.Unlock()
 }
 
-func (p *Port) checkCaller(ctx context.Context, caller modapi.WebPublishCaller) (canonMachine, session string, interactive bool, err error) {
-	if !p.isBuiltinManager() {
-		return "", "", false, errors.New("web_publish: only the built-in assistant may draft published web pages")
-	}
-	machine := strings.TrimSpace(string(caller.MachineID))
-	session = strings.TrimSpace(string(caller.SessionID))
-	if machine == "" || session == "" {
-		return "", "", false, errors.New("web_publish: requires an active assistant conversation")
-	}
-	if sess, ok := p.host.Session(ctx, machine, session); !ok || !sess.Assistant {
-		return "", "", false, errors.New("web_publish: only assistant conversations may draft published web pages")
-	}
-	if _, guest, gerr := p.host.GuestOf(ctx, machine, session); gerr != nil || guest {
-		return "", "", false, errors.New("web_publish: meeting or group guest conversations cannot publish web pages")
-	}
-	if p.host.OutwardReader(ctx, machine, session) {
-		return "", "", false, errors.New("web_publish: outward conversations (Inbox AI twin, Lark /agent, extensions) cannot publish web pages")
-	}
-	if _, _, pageRoutine, perr := p.host.PageRoutineOf(ctx, machine, session); perr != nil || pageRoutine {
-		return "", "", false, errors.New("web_publish: dashboard routines cannot publish web pages")
-	}
-
-	routine, rerr := p.host.RoutineConversation(ctx, machine, session)
-	background := p.host.IsBackground(ctx, p.host.SupervisionHoldKey(ctx, session))
-	// Routines and background supervisor may only prepare drafts (never auto-update, never offer auto-update opt-in).
-	interactive = rerr == nil && !routine && !background
-	canonMachine = p.host.CanonicalMachine(machine)
-	return canonMachine, session, interactive, nil
-}
-
 func (p *Port) resolveTargetMachine(ctx context.Context, callerMachine, query string) (string, error) {
 	if query == "" {
 		return p.host.CanonicalMachine(callerMachine), nil
@@ -298,7 +274,7 @@ func (p *Port) resolveTargetMachine(ctx context.Context, callerMachine, query st
 
 // Execute runs one web_publish tool call (publish, list, or withdraw).
 func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req modapi.WebPublishRequest) (modapi.WebPublishResult, error) {
-	canonMachine, session, interactive, err := p.checkCaller(ctx, caller)
+	resolved, err := p.checkCaller(ctx, caller)
 	if err != nil {
 		return modapi.WebPublishResult{}, err
 	}
@@ -331,8 +307,9 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 	switch action {
 	case modapi.WebPublishActionList:
 		res, err := hub.ArtifactsConversationList(ctx, assistantwire.ArtifactConversationListParams{
-			MachineID:      wireids.MachineID(canonMachine),
-			ConversationID: wireids.ConversationID(session),
+			SourceKind:     resolved.SourceKind,
+			MachineID:      wireids.MachineID(resolved.CanonMachine),
+			ConversationID: wireids.ConversationID(resolved.SessionID),
 		})
 		if err != nil {
 			return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
@@ -349,7 +326,9 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 		}
 		res, err := hub.ArtifactsDraftWithdraw(ctx, assistantwire.ArtifactDraftWithdrawParams{
 			DraftID:        req.DraftID,
-			ConversationID: wireids.ConversationID(session),
+			SourceKind:     resolved.SourceKind,
+			MachineID:      wireids.MachineID(resolved.CanonMachine),
+			ConversationID: wireids.ConversationID(resolved.SessionID),
 		})
 		if err != nil {
 			return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
@@ -377,17 +356,17 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 		}, nil
 
 	case modapi.WebPublishActionUnpublish:
-		if !interactive {
-			return modapi.WebPublishResult{}, errors.New("web_publish: only interactive owner conversations may unpublish a live page")
+		if resolved.SourceKind != assistantwire.ArtifactSourceAssistantTool || !resolved.Interactive {
+			return modapi.WebPublishResult{}, errors.New("web_publish: only interactive owner assistant conversations may unpublish a live page")
 		}
 		if strings.TrimSpace(string(req.TargetArtifactID)) == "" {
 			return modapi.WebPublishResult{}, errors.New("web_publish: target_artifact_id is required for action=unpublish")
 		}
 		res, err := hub.ArtifactsUnpublish(ctx, assistantwire.ArtifactUnpublishParams{
 			ArtifactID:     req.TargetArtifactID,
-			MachineID:      wireids.MachineID(canonMachine),
-			ConversationID: wireids.ConversationID(session),
-			Interactive:    interactive,
+			MachineID:      wireids.MachineID(resolved.CanonMachine),
+			ConversationID: wireids.ConversationID(resolved.SessionID),
+			Interactive:    resolved.Interactive,
 			Reason:         strings.TrimSpace(req.Note),
 		})
 		if err != nil {
@@ -404,7 +383,7 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 		}, nil
 
 	case modapi.WebPublishActionPublish:
-		return p.executePublish(ctx, hub, cfg, caller, canonMachine, session, interactive, req)
+		return p.executePublish(ctx, hub, cfg, caller, resolved, req)
 	default:
 		return modapi.WebPublishResult{}, fmt.Errorf("web_publish: unsupported action %q", action)
 	}
@@ -415,8 +394,7 @@ func (p *Port) executePublish(
 	hub HubClient,
 	cfg assistantwire.ArtifactBusConfig,
 	caller modapi.WebPublishCaller,
-	canonMachine, session string,
-	interactive bool,
+	resolved resolvedCaller,
 	req modapi.WebPublishRequest,
 ) (modapi.WebPublishResult, error) {
 	sourceCount := 0
@@ -452,10 +430,13 @@ func (p *Port) executePublish(
 			bytes: wrapHTMLIfFragment(req.HTML, title),
 		}}
 	case req.FromView != nil:
+		if resolved.SourceKind != assistantwire.ArtifactSourceAssistantTool {
+			return modapi.WebPublishResult{}, errors.New("web_publish: from_view is only supported in assistant conversations")
+		}
 		if req.FromView.ID == "" || req.FromView.Version < 1 {
 			return modapi.WebPublishResult{}, errors.New("web_publish: from_view requires id and positive version")
 		}
-		htmlBody, viewTitle, err := p.host.ReadViewHTML(ctx, string(caller.MachineID), session, string(req.FromView.ID), req.FromView.Version)
+		htmlBody, viewTitle, err := p.host.ReadViewHTML(ctx, string(caller.MachineID), resolved.SessionID, string(req.FromView.ID), req.FromView.Version)
 		if err != nil {
 			return modapi.WebPublishResult{}, err
 		}
@@ -467,12 +448,18 @@ func (p *Port) executePublish(
 			bytes: wrapHTMLIfFragment(htmlBody, title),
 		}}
 	default:
-		execMachine := p.host.ExecutionMachine(ctx, string(caller.MachineID), session)
-		targetMachine, err := p.resolveTargetMachine(ctx, execMachine, strings.TrimSpace(req.Machine))
+		isAssistant := resolved.SourceKind == assistantwire.ArtifactSourceAssistantTool
+		execMachine := p.host.ExecutionMachine(ctx, string(caller.MachineID), resolved.SessionID, isAssistant)
+		reqMachine := strings.TrimSpace(req.Machine)
+		targetMachine, err := p.resolveTargetMachine(ctx, execMachine, reqMachine)
 		if err != nil {
 			return modapi.WebPublishResult{}, fmt.Errorf("web_publish: %w", err)
 		}
-		files, fallbackName, err := p.readSourcePath(ctx, targetMachine, strings.TrimSpace(req.SourcePath), limits)
+		packCwd := ""
+		if reqMachine == "" {
+			packCwd = resolved.SessionCwd
+		}
+		files, fallbackName, err := p.readSourcePath(ctx, targetMachine, strings.TrimSpace(req.SourcePath), packCwd, limits)
 		if err != nil {
 			return modapi.WebPublishResult{}, fmt.Errorf("web_publish: %w", err)
 		}
@@ -493,7 +480,7 @@ func (p *Port) executePublish(
 
 	// Enforce outbound privacy confirmation for sensitive spaces before uploading any bytes to Hub.
 	rawArgs, _ := json.Marshal(req)
-	if err := p.host.ConfirmOutboundOrErr(ctx, string(caller.MachineID), session, "", "", assistantwire.ArtifactToolName, bundlePreviewText(title, summary, files), "web_publish: "+title, rawArgs, "nothing was published"); err != nil {
+	if err := p.host.ConfirmOutboundOrErr(ctx, string(caller.MachineID), resolved.SessionID, "", "", assistantwire.ArtifactToolName, bundlePreviewText(title, summary, files), "web_publish: "+title, rawArgs, "nothing was published"); err != nil {
 		return modapi.WebPublishResult{}, err
 	}
 
@@ -502,10 +489,15 @@ func (p *Port) executePublish(
 	}
 
 	submitRes, err := hub.ArtifactsDraftSubmit(ctx, assistantwire.ArtifactDraftSubmitParams{
-		MachineID:            wireids.MachineID(canonMachine),
-		ConversationID:       wireids.ConversationID(session),
-		Interactive:          interactive,
-		AllowAutoUpdateOptIn: interactive,
+		SourceKind:           resolved.SourceKind,
+		MachineID:            wireids.MachineID(resolved.CanonMachine),
+		SourceMachineName:    resolved.MachineName,
+		ConversationID:       wireids.ConversationID(resolved.SessionID),
+		SourceSessionTitle:   resolved.SessionTitle,
+		SourceTodoID:         resolved.TodoID,
+		SourceTodoTitle:      resolved.TodoTitle,
+		Interactive:          resolved.Interactive,
+		AllowAutoUpdateOptIn: resolved.Interactive,
 		TargetArtifactID:     req.TargetArtifactID,
 		Title:                title,
 		Summary:              summary,
@@ -534,7 +526,7 @@ func (p *Port) executePublish(
 		}, nil
 	}
 
-	card := buildConfirmCard(p.host.Lang(ctx), p.now(), canonMachine, session, title, summary, req.TargetArtifactID, submitRes)
+	card := buildConfirmCard(p.host.Lang(ctx), p.now(), resolved, title, summary, req.TargetArtifactID, submitRes)
 	ixID := wireids.InteractionID(card.interaction.ID)
 	waiter := p.registerWaiter(submitRes.DraftID, ixID)
 	defer p.unregisterWaiter(waiter)

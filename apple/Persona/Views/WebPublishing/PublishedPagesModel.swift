@@ -53,6 +53,13 @@ final class PublishedPagesModel {
         case message(String)
     }
 
+    enum PermanentDeleteOutcome: Equatable {
+        case deleted(WebPublishing.PermanentDeleteResult)
+        case conflictRefreshed(WebPublishing.Conflict, String)
+        case notFoundRefreshed(String)
+        case failed(String)
+    }
+
     private(set) var loadState: LoadState = .idle
     private(set) var isRefreshing = false
     private(set) var config: WebPublishing.Config?
@@ -161,6 +168,10 @@ final class PublishedPagesModel {
 
     func removePendingDraft(_ id: WebPublishing.DraftID) {
         pendingDrafts.removeAll { $0.id == id }
+    }
+
+    func dismissBannerError() {
+        bannerError = nil
     }
 
     func fetchOwnerLink(for artifactID: WebPublishing.ArtifactID) async -> String? {
@@ -308,6 +319,64 @@ final class PublishedPagesModel {
         }
     }
 
+    @discardableResult
+    func permanentDelete(_ artifact: WebPublishing.Artifact) async -> PermanentDeleteOutcome? {
+        guard let api = deps?.api() else {
+            let message = String(localized: "Not Connected")
+            errorByArtifact[artifact.id] = message
+            return .failed(message)
+        }
+        guard busyActionByArtifact[artifact.id] == nil else {
+            return nil
+        }
+        busyActionByArtifact[artifact.id] = "permanent-delete"
+        errorByArtifact[artifact.id] = nil
+        bannerError = nil
+        defer { busyActionByArtifact[artifact.id] = nil }
+        do {
+            let result = try await api.permanentDeleteArtifact(artifact.id, expectedRevision: artifact.revision)
+            removeArtifactLocally(artifact.id)
+            return .deleted(result)
+        } catch let apiError as APIError where apiError.webPublishingConflict == .revisionConflict {
+            let message = WebPublishingText.permanentDeleteRevisionConflictMessage
+            await load(isRefresh: true)
+            bannerError = message
+            return .conflictRefreshed(.revisionConflict, message)
+        } catch let apiError as APIError where apiError.webPublishingConflict == .notRevoked {
+            let message = WebPublishingText.permanentDeleteNotRevokedMessage
+            await load(isRefresh: true)
+            bannerError = message
+            return .conflictRefreshed(.notRevoked, message)
+        } catch let apiError as APIError where apiError.status == 404 {
+            let hadExplicitNotFound = apiError.isWebPublishingNotFound
+            if hadExplicitNotFound {
+                removeArtifactLocally(artifact.id)
+            }
+            await load(isRefresh: true)
+            let message: String
+            if !hadExplicitNotFound && artifacts.contains(where: { $0.id == artifact.id }) {
+                message = WebPublishingText.permanentDeleteUnsupportedOnHubMessage
+            } else {
+                message = WebPublishingText.permanentDeleteNotFoundMessage
+            }
+            bannerError = message
+            return .notFoundRefreshed(message)
+        } catch {
+            let message = error.localizedDescription
+            errorByArtifact[artifact.id] = message
+            return .failed(message)
+        }
+    }
+
+    private func removeArtifactLocally(_ id: WebPublishing.ArtifactID) {
+        artifacts.removeAll { $0.id == id }
+        pendingDrafts.removeAll { $0.targetArtifactID == id }
+        versionsByArtifact[id] = nil
+        republishedURLByArtifact[id] = nil
+        errorByArtifact[id] = nil
+        recomputeFiltered()
+    }
+
     func openPendingDraft(_ draftID: WebPublishing.DraftID) async -> WebPublishing.DraftPreview? {
         guard let api = deps?.api() else { return nil }
         bannerError = nil
@@ -366,7 +435,14 @@ final class PublishedPagesModel {
             case .revoked: if artifact.effectiveStatus != .revoked { return false }
             }
             guard !terms.isEmpty else { return true }
-            let fields = [artifact.title, artifact.summary ?? "", artifact.id.rawValue]
+            let fields = [
+                artifact.title,
+                artifact.summary ?? "",
+                artifact.sourceSessionTitle ?? "",
+                artifact.sourceMachineName ?? "",
+                artifact.sourceTodoTitle ?? "",
+                artifact.id.rawValue,
+            ]
             return terms.allSatisfy { term in
                 fields.contains { $0.localizedStandardContains(term) }
             }

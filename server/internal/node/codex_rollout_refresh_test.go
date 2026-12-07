@@ -280,9 +280,9 @@ func TestCodexListKeepsCompletedRolloutsDuringHomeIndexScan(t *testing.T) {
 					if strings.Contains(logs.String(), "codex home unavailable") {
 						t.Fatalf("available home logged as unavailable: %s", &logs)
 					}
-					cache.mu.Lock()
+					cache.lock("test-check-rescan")
 					rescanned := !cache.at.IsZero()
-					cache.mu.Unlock()
+					cache.unlock()
 					if rescanned {
 						t.Fatal("list rescanned the expired rollout cache")
 					}
@@ -340,14 +340,14 @@ func TestCodexListRejectsIneligibleHomeIndexSnapshots(t *testing.T) {
 				}
 				index.homes = map[string]*codexHomeScan{home: scan}
 				cache := rolloutCacheFor(home)
-				cache.mu.Lock()
+				cache.lock("test-index-snapshot")
 				if !tc.noSnapshot {
-					cache.completed = &rolloutSnapshot{}
+					cache.publishCompleted(&rolloutSnapshot{})
 				}
 				if tc.cacheBusy {
-					defer cache.mu.Unlock()
+					defer cache.unlock()
 				} else {
-					cache.mu.Unlock()
+					cache.unlock()
 				}
 				pass := newCodexListPass()
 				pass.index = index
@@ -355,6 +355,147 @@ func TestCodexListRejectsIneligibleHomeIndexSnapshots(t *testing.T) {
 				if ok || absent || failure.reason != wantReason || pass.refreshingRollouts(home) {
 					t.Fatalf("home status = (%t, %t, %q), refreshing=%t, want unavailable with reason %q",
 						ok, absent, failure.reason, pass.refreshingRollouts(home), wantReason)
+				}
+			})
+		})
+	}
+}
+
+func TestCodexListRolloutCacheContention(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	const grace = 20 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		held       time.Duration
+		wantBusy   bool
+		skipHolder bool
+	}{
+		{name: "within_grace"},
+		{name: "unrecorded_holder", skipHolder: true},
+		{name: "at_grace", held: grace, wantBusy: true},
+		{name: "past_grace", held: grace + time.Millisecond, wantBusy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := boundedTestNode(t)
+				home := canonicalCodexHome(n.codexHome(), n.home)
+				const (
+					id      = "bef00000-0000-4000-8000-000000000012"
+					missing = "bef00000-0000-4000-8000-000000000013"
+				)
+				path := writeCodexTestRollout(t, home, id, n.home, "codex-tui", "cli", time.Now())
+				index := &n.codices.index
+				index.refreshGrace = grace
+				baseline := requireCodexSession(t, n.codexSessions(map[string]bool{}), id)
+				if baseline.Status != proto.StatusOffline || !baseline.Capabilities.Read {
+					t.Fatalf("baseline is not readable history: %+v", baseline)
+				}
+				var logs bytes.Buffer
+				index.logf = log.New(&logs, "", 0).Printf
+				expireRollouts(home, false)
+				cache := rolloutCacheFor(home)
+				unlock := cache.unlock
+				if tc.skipHolder {
+					// Model the window between acquiring mu and recording the holder.
+					cache.mu.Lock()
+					unlock = cache.mu.Unlock
+				} else {
+					cache.lock("test-holder")
+				}
+				release := sync.OnceFunc(unlock)
+				defer release()
+				if tc.held > 0 {
+					synctest.Sleep(tc.held)
+				}
+
+				pass := newCodexListPass()
+				rows := make(chan []proto.Session, 1)
+				go func() { rows <- n.codexSessionsIn(map[string]bool{}, pass) }()
+				var row proto.Session
+				select {
+				case listed := <-rows:
+					row = requireCodexSession(t, listed, id)
+				case <-time.After(2 * time.Second):
+					t.Fatal("list waited for the rollout cache lock")
+				}
+				if pass.homeUnavailable(home) != tc.wantBusy || pass.refreshingRollouts(home) == tc.wantBusy {
+					t.Fatalf("home unavailable=%t, refreshing=%t, want %t, %t; log: %s",
+						pass.homeUnavailable(home), pass.refreshingRollouts(home), tc.wantBusy, !tc.wantBusy, &logs)
+				}
+				if tc.wantBusy {
+					assertCodexRefreshUnavailable(t, row)
+					want := fmt.Sprintf("codex home unavailable home=%q reason=rollout_cache_busy snapshot_rows=1 scan_ms=0 probe_ms=0 refresh_ms=0 suppressed=0 holder=test-holder held_ms=%d\n",
+						home, tc.held.Milliseconds())
+					if got := logs.String(); got != want {
+						t.Fatalf("log = %q, want %q", got, want)
+					}
+				} else {
+					if row.Status != baseline.Status || row.Title != baseline.Title || row.SourceKind != baseline.SourceKind ||
+						row.Capabilities.Read != baseline.Capabilities.Read || logs.Len() != 0 {
+						t.Fatalf("history changed during brief cache contention: %+v; log: %s", row, &logs)
+					}
+					if snapshot := pass.rolloutSnapshots[home]; snapshot == nil || snapshot != cache.published.Load() {
+						t.Fatal("list did not pin the latest completed rollout snapshot")
+					}
+					if got := rolloutPathIn(home, id, pass); got != path {
+						t.Fatalf("pinned rollout path = %q, want %q", got, path)
+					}
+					if got := rolloutPathIn(home, missing, pass); got != "" || pass.looks[home] != nil {
+						t.Fatalf("snapshot miss started rollout discovery: path=%q, look=%+v", got, pass.looks[home])
+					}
+					panePass := newCodexListPass()
+					panePass.index = index
+					if n.liveCodexHomeReady(id, time.Now().Add(codexHomeListWait), panePass) ||
+						!panePass.refreshingRollouts(home) || panePass.homeUnavailable(home) || logs.Len() != 0 {
+						t.Fatalf("pane lookup did not defer decoration while leaving history available; log: %s", &logs)
+					}
+				}
+
+				release()
+				if holder, held := cache.lockHolder(); holder != "" || held != 0 {
+					t.Fatalf("released cache reports holder %q after %v", holder, held)
+				}
+				next := newCodexListPass()
+				row = requireCodexSession(t, n.codexSessionsIn(map[string]bool{}, next), id)
+				if next.homeUnavailable(home) || next.refreshingRollouts(home) || row.Status != baseline.Status || !row.Capabilities.Read {
+					t.Fatalf("released home did not recover readable history: %+v", row)
+				}
+			})
+		})
+	}
+}
+
+func TestCodexRolloutCacheContentionRequiresHealthySnapshot(t *testing.T) {
+	for _, state := range []string{"first_scan", "no_completed_snapshot", "failed", "absent", "probe", "scan_past_grace"} {
+		t.Run(state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				home := t.TempDir()
+				if state != "no_completed_snapshot" {
+					rollouts(home)
+				}
+				scan := &codexHomeScan{ok: true}
+				index := &codexHomeIndex{homes: map[string]*codexHomeScan{home: scan}}
+				switch state {
+				case "first_scan":
+					scan.ok = false
+					scan.run = &codexHomeRun{started: time.Now()}
+				case "failed":
+					scan.ok = false
+				case "absent":
+					scan.absent = true
+				case "probe":
+					index.probes = map[string]*codexHomeRun{home: {started: time.Now()}}
+				case "scan_past_grace":
+					scan.run = &codexHomeRun{started: time.Now().Add(-rolloutRefreshGrace)}
+				}
+				cache := rolloutCacheFor(home)
+				cache.lock("test-holder")
+				defer cache.unlock()
+				pass := newCodexListPass()
+				pass.index = index
+				if _, _, ok := rolloutsWithIndexIn(home, pass); ok || !pass.homeUnavailable(home) || pass.refreshingRollouts(home) {
+					t.Fatalf("busy cache reused an ineligible snapshot: ok=%t, unavailable=%t, refreshing=%t",
+						ok, pass.homeUnavailable(home), pass.refreshingRollouts(home))
 				}
 			})
 		})
@@ -605,14 +746,14 @@ func TestCodexRolloutSnapshotRequiresHealthyHomeIndex(t *testing.T) {
 				pass := newCodexListPass()
 				pass.index = index
 				c := rolloutCacheFor(home)
-				c.mu.Lock()
-				defer c.mu.Unlock()
+				c.lock("test-refresh-holder")
+				defer c.unlock()
 				c.refresh.Store(&rolloutRefresh{started: started, previous: previous})
 				defer c.refresh.Store(nil)
 				if _, _, ok := rolloutsWithIndexIn(home, pass); ok || !pass.homeUnavailable(home) {
 					t.Fatal("an unverified home returned the previous rollout snapshot")
 				}
-				want := fmt.Sprintf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=0\n",
+				want := fmt.Sprintf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=0 holder=test-refresh-holder held_ms=0\n",
 					home, tc.reason, tc.rows, tc.scan, tc.probe, tc.refresh)
 				if got := logs.String(); got != want {
 					t.Fatalf("log = %q, want %q", got, want)

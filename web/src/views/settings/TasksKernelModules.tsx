@@ -8,7 +8,7 @@ import { moduleSwitchedOff } from "../../core/module-switch";
 import { setModuleSwitchedOff } from "../../core/module-switch-write";
 import { t } from "../../i18n";
 import { ApiError, errorText, isAbort } from "../../lib/api";
-import { getTasksKernelState, subscribeTasksKernelState } from "../../lib/labs-tasks-kernel";
+import { getTasksKernelState, onTasksKernelTurnedOn, subscribeTasksKernelState } from "../../lib/labs-tasks-kernel";
 import { sameManager, shownManager } from "../../lib/manager-choice";
 import { currentRoster, loadRoster, managerOf, subscribeRoster, useRoster, type ManagerList } from "../../lib/managers";
 import { navigate, parse } from "../../lib/router";
@@ -33,6 +33,9 @@ const POST_RECONNECT_RETRY_MS = 500;
 
 type ServerMode = "loading" | "ready" | "unsupported";
 type RestartPhase = "idle" | "requesting" | "restarting" | "restarted" | "timeout";
+
+/** The module the Task Kernel's switch turns on with it (#24893). */
+const PERSONAL_TODOS = "personal-todos";
 
 interface SubordinateModuleSpec {
   id: string;
@@ -553,6 +556,42 @@ function TasksKernelModulesBody({ manager }: { manager: string }) {
       setRestartError(restartManagerError(e));
     }
   };
+
+  // One switch splits To-dos (#24893, K1): the Task Kernel just turned on here, so Personal To-dos is turned on too and
+  // the assistant restarts in place, this bar saying how it goes (restarting, done, or why not, in plain words). A
+  // Personal To-dos the owner turned off (`disabled`, #24980) stays off: only one never chosen is turned on.
+  const runRestartRef = useRef(runRestart);
+  runRestartRef.current = runRestart;
+  useEffect(() => onTasksKernelTurnedOn((turned) => {
+    if (!sameManager(turned, manager)) return;
+    void (async () => {
+      // read here, not through fetchModules: the switch also reloads the modules (kernelOn changed), and the newer load
+      // would drop this one as stale
+      let view: AssistantModulesView;
+      try {
+        view = await getAssistantModules(manager, { dedupe: false });
+      } catch {
+        return;
+      }
+      if (!mountedRef.current || view.loaded.includes(PERSONAL_TODOS) || view.disabled.includes(PERSONAL_TODOS)) return;
+      if (!isModuleSavedEnabled(view, PERSONAL_TODOS)) {
+        setSavingModule(PERSONAL_TODOS);
+        try {
+          const updated = await setAssistantModuleState(manager, PERSONAL_TODOS, "enabled");
+          if (!mountedRef.current) return;
+          loadSeqRef.current++;
+          setServerView(updated);
+          if (moduleSwitchedOff(PERSONAL_TODOS)) setModuleSwitchedOff(PERSONAL_TODOS, false);
+        } catch (e) {
+          if (mountedRef.current && !isAbort(e)) setSaveError(errorText(e));
+          return;
+        } finally {
+          if (mountedRef.current) setSavingModule(null);
+        }
+      }
+      await runRestartRef.current();
+    })();
+  }), [manager]);
 
   const activeServerView = serverMode === "ready" ? serverView : null;
   const restartRequired = activeServerView?.restart_required === true;

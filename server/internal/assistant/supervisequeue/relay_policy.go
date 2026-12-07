@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -137,11 +136,6 @@ func RelayMsgIDText(to, from, tool, state string, at time.Time, text string) str
 		h.Write([]byte{0})
 	}
 	return "relay-" + hex.EncodeToString(h.Sum(nil)[:12])
-}
-
-// RelayWords strips Persona context blocks from a transcript or relay message.
-func RelayWords(s string) string {
-	return strings.TrimSpace(compat.StripContextBlocks(s, "", true))
 }
 
 // DeliveryQueuedSince returns the earliest relevant timestamp for a queued delivery wait.
@@ -381,63 +375,6 @@ func LegacyTodoIDs(matches [][]string) []string {
 		}
 	}
 	return ids
-}
-
-// RelayTranscriptMatched reports whether items contains a user transcript entry matching the relay message.
-func RelayTranscriptMatched(
-	items []proto.Item,
-	triedAt time.Time,
-	clockSlack time.Duration,
-	holdsSupervisionTurn, hasTodoDelivery, fromConversation, approvalResult bool,
-	msgFrom, onceID, eventIDPrefix, text, want string,
-) bool {
-	for _, it := range items {
-		if it.Role != "user" || it.Kind != proto.KindText {
-			continue
-		}
-		if !it.TS.IsZero() && it.TS.Before(triedAt.Add(-clockSlack)) {
-			continue
-		}
-		markedSupervision := holdsSupervisionTurn && prompts.RelayMessageID(it.Text) != ""
-		if hasTodoDelivery || markedSupervision {
-			if prompts.RelayMessageID(it.Text) == onceID {
-				return true
-			}
-			continue
-		}
-		if fromConversation {
-			if src := prompts.ItemSource(it); src == nil || src.Kind != proto.SourceConversation || src.ConversationID != msgFrom {
-				continue
-			}
-		}
-		if strings.Contains(it.Text, `"expand_event":{"id":"`+eventIDPrefix) && prompts.RelayMessageID(it.Text) == onceID {
-			return true
-		}
-		if want == "" {
-			if id := prompts.RelayMessageID(it.Text); id != "" {
-				if id == onceID && it.ClientMsgID == "" {
-					return true
-				}
-				continue
-			}
-			if text == "" || !strings.HasSuffix(strings.TrimSpace(it.Text), text) {
-				continue
-			}
-		}
-		got := RelayWords(it.Text)
-		if approvalResult {
-			if it.From != "" || prompts.UserAuthoredContext(it.Text) ||
-				it.ClientMsgID != "" && it.ClientMsgID != proto.SegmentOnceIDPrefix+onceID {
-				continue
-			}
-			got = strings.TrimSpace(prompts.ApprovalResultBody(got))
-		}
-		if got != want {
-			continue
-		}
-		return true
-	}
-	return false
 }
 
 // PruneSentWindow removes expired timestamps from sent older than keep relative to now.

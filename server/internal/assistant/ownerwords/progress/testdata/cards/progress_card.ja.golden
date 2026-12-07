@@ -101,10 +101,23 @@
         },
         {
           "type": "row",
+          "title": "Book a dentist appointment",
+          "subtitle": "あなたの 2 件のメッセージから。追加したときだけタスクになります",
+          "badge": {
+            "text": "提案",
+            "color": "purple"
+          },
+          "action": {
+            "id": "a6",
+            "open": "persona://session/mac-hub/main-1"
+          }
+        },
+        {
+          "type": "row",
           "title": "“the logout too?”",
           "subtitle": "どのタスクのものか分かりません",
           "action": {
-            "id": "a6",
+            "id": "a7",
             "open": "persona://session/mac-hub/main-1"
           }
         },
@@ -112,7 +125,7 @@
           "type": "button",
           "title": "確認する",
           "action": {
-            "id": "a7",
+            "id": "a8",
             "push": {
               "page": "confirm",
               "title": "確認"
@@ -124,7 +137,7 @@
       "icon_color": "purple"
     }
   ],
-  "fallback": "各件の進み具合\n2 件のタスクを読んでいます…\nあなたの判断待ち: 1\n返事のないあなたのメッセージ: 1\n完了、確認待ち: 1\n進行中: 1\n新しいタスクと未確定の振り分け: 2",
+  "fallback": "各件の進み具合\n2 件のタスクを読んでいます…\nあなたの判断待ち: 1\n返事のないあなたのメッセージ: 1\n完了、確認待ち: 1\n進行中: 1\n新しいタスクと未確定の振り分け: 3",
   "pages": {
     "confirm": {
       "title": "確認",
@@ -133,7 +146,7 @@
           "items": [
             {
               "type": "text",
-              "text": "新しいタスクを残すか、タスクでないものを選び、未確定のメッセージをそれぞれの行き先に振り分けてください。",
+              "text": "必要な提案をタスクに追加し、新しいタスクを残すかタスクでないものを選び、未確定のメッセージをそれぞれの行き先に振り分けてください。",
               "style": "caption"
             },
             {
@@ -146,6 +159,27 @@
                 {
                   "value": "keep",
                   "title": "残す"
+                },
+                {
+                  "value": "not_task",
+                  "title": "タスクではない"
+                }
+              ]
+            },
+            {
+              "type": "field",
+              "label": "Book a dentist appointment",
+              "value": "skip",
+              "name": "suggest:5",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "skip",
+                  "title": "そのままにする"
+                },
+                {
+                  "value": "add",
+                  "title": "タスクに追加"
                 },
                 {
                   "value": "not_task",
@@ -226,7 +260,7 @@
     },
     {
       "label": "振り分け待ち",
-      "count": 2,
+      "count": 3,
       "color": "purple"
     }
   ],

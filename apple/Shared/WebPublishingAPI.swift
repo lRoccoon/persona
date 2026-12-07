@@ -91,6 +91,14 @@ nonisolated extension APIClient {
         return try JSON.decoder.decode(ArtifactResponse.self, from: data).artifact
     }
 
+    func permanentDeleteArtifact(_ id: WebPublishing.ArtifactID, expectedRevision: Int64) async throws -> WebPublishing.PermanentDeleteResult {
+        try await post(
+            Self.artifactPath(id) + "/permanent-delete",
+            body: ArtifactRevisionRequest(expectedRevision: expectedRevision),
+            as: WebPublishing.PermanentDeleteResult.self
+        )
+    }
+
     func republishArtifact(_ id: WebPublishing.ArtifactID, expectedRevision: Int64,
                            lifetime: WebPublishing.Lifetime? = nil) async throws -> WebPublishing.Artifact {
         try await post(Self.artifactPath(id) + "/republish",
@@ -161,6 +169,7 @@ nonisolated extension WebPublishing {
     enum Conflict: Equatable, Sendable {
         case draftChanged
         case revisionConflict
+        case notRevoked
         case disabled
         case linkKeyUnavailable
     }
@@ -173,10 +182,15 @@ nonisolated extension APIError {
         switch code {
         case "draft_changed": return .draftChanged
         case "revision_conflict": return .revisionConflict
+        case "not_revoked": return .notRevoked
         case "disabled": return .disabled
         case "link_key_unavailable": return .linkKeyUnavailable
         default: return nil
         }
+    }
+
+    var isWebPublishingNotFound: Bool {
+        status == 404 && code == "not_found"
     }
 }
 

@@ -14,5 +14,7 @@
   "safeguards": "模型的安全检查拦截了这条消息",
   "conversation_invalid": "该会话已失效：压缩后的上下文属于其他账号，请新建会话继续。",
   "invalid_label": "已失效",
-  "images_too_large": "该对话中的图片数量过多或体积过大，超出了模型限制。"
+  "images_too_large": "该对话中的图片数量过多或体积过大，超出了模型限制。",
+  "context_too_long": "这个对话已经超出模型的上下文长度上限。",
+  "context_too_long_hint": "Persona 可以压缩较早的消息，然后重新发送你刚才的消息。"
 }

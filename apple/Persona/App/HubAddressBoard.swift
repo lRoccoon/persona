@@ -97,6 +97,10 @@ final class HubAddressBoard {
         answeredNow[group, default: []].formUnion(urls.map(HubRoute.key))
     }
 
+    func didAnswer(_ group: String, _ url: URL) -> Bool {
+        answeredNow[group]?.contains(HubRoute.key(url)) == true
+    }
+
     /// Whether the current attempt's own probe found `url` answering; asked once, when the socket failed there.
     func takeAnswered(_ group: String, _ url: URL) -> Bool {
         answeredNow[group]?.remove(HubRoute.key(url)) != nil

@@ -15,8 +15,9 @@ import (
 func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	n, _, _ := herdrNode(t)
-	oldMS := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
-	recentMS := time.Now().Add(-time.Minute).UnixMilli()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	oldMS := now.Add(-45 * 24 * time.Hour).UnixMilli()
+	recentMS := now.Add(-time.Minute).UnixMilli()
 	oldID := "01a10000-0000-7000-8000-000000000081"
 	recentID := "01a10000-0000-7000-8000-000000000082"
 	subID := "01a10000-0000-7000-8000-000000000083"
@@ -31,7 +32,7 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	}
 	t.Cleanup(func() { traexThreadsForHome = oldThreads })
 
-	since := time.Now().Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
+	since := now.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"since": since, "limit": 200})
 	rows := map[string]sessionhistory.Row{}
 	for _, r := range ans.Rows {
@@ -64,7 +65,7 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	}
 
 	// A window after the old thread's time excludes it.
-	q, err := sessionhistory.Parse(time.Now().Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 200, time.Now())
+	q, err := sessionhistory.Parse(now.Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 200, now)
 	if err != nil {
 		t.Fatal(err)
 	}

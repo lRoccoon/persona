@@ -31,11 +31,12 @@ nonisolated enum ComposerBannerCoordinator {
         var failure = false
         var readinessOrFailure = false
         var pendingConfirmation = false
+        var backgroundTasksBlocked = false
 
         var any: Bool {
             stoppedAgent || terminalOnly || readOnlySource || missingSession || liveRetry || offlineAgent
                 || managerOffline || startingOrError || attention || failure || readinessOrFailure
-                || pendingConfirmation
+                || pendingConfirmation || backgroundTasksBlocked
         }
     }
 

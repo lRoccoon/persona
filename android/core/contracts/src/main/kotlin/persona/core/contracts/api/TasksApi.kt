@@ -58,6 +58,13 @@ interface TasksApi {
     suspend fun todo(id: String): Todo? = null
     /** A new to-do (`POST /api/v1/todos`), due at [due] when given (`due_at` or `due_date`: the calendar's tap, #4200). */
     suspend fun createTodo(title: String, notes: String = "", due: persona.core.contracts.TodoDue? = null): Todo = error("createTodo not implemented")
+    /** A new to-do with optional bound repositories (`repository_bindings`). */
+    suspend fun createTodo(
+        title: String,
+        notes: String = "",
+        due: persona.core.contracts.TodoDue? = null,
+        repositoryBindings: CreateRepositoryBindings? = null,
+    ): Todo = createTodo(title, notes, due)
     /**
      * Creates a new to-do with optional private images (`POST /api/v1/todos`, #11084), carrying [operationId] in
      * `X-Persona-Op-Id` when [images] is non-empty and verifying persisted image metadata on the response.
@@ -110,6 +117,24 @@ interface TasksApi {
         persona.core.contracts.TodoDecisionBatchResponse = error("submitTodoDecisionsBatch not implemented")
     /** Server-computed same-cause clusters of pending decisions (`GET /api/v1/todos/decisions/groups`); null when unsupported or disabled. */
     suspend fun todoDecisionGroups(): persona.core.contracts.generated.TodoDecisionGroupsResponse? = null
+    /** Bound repositories and Issue/PR links (`GET /api/v1/todos/{id}/repositories`); null when an older hub lacks the route. */
+    suspend fun todoRepositories(todoId: String): TaskRepositorySet? = null
+    /** Replaces bound repositories and links using dual CAS (`PUT /api/v1/todos/{id}/repositories`). */
+    suspend fun setTodoRepositories(
+        todoId: String,
+        expectedRevision: Long,
+        expectedCatalogRevision: Long,
+        repositories: List<TaskRepositoryInput>,
+    ): TaskRepositorySet = throw UnsupportedOperationException("Todo repositories unavailable")
+    /** Replaces Issue/PR links on one bound repository (`PUT /api/v1/todos/{id}/repositories/{repoId}/links`). */
+    suspend fun setTodoRepositoryLinks(
+        todoId: String,
+        repoId: String,
+        expectedRevision: Long,
+        links: List<RepositoryLinkInput>,
+    ): TaskRepositorySet = throw UnsupportedOperationException("Todo repository links unavailable")
+    /** Repository catalog for the request's manager (`GET /api/v1/assistant/repositories`); null on older hubs. */
+    suspend fun assistantRepositories(): RepositoryCatalog? = null
 
     /** A conversation's feed after [since] (an ISO time; null: all of it), with the plans its `plan` items name. */
     suspend fun feed(conversation: String, since: String?): FeedResponse

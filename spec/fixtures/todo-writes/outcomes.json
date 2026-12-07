@@ -258,9 +258,10 @@
     },
     {
       "name": "answer_words_in_doubt",
-      "description": "The node's answer to the send never came back, so the words may have been typed.",
+      "description": "The owner's words are recorded before delivery (#24952); the node's answer to the send never came back, so the asks route answers 200 with delivered pending.",
       "source": [
-        "server/internal/assistant/todo_write_outcome.go writeDelivered"
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce",
+        "server/internal/assistant/todo_asks_routes.go answerDecision"
       ],
       "input": {
         "route": "answer",
@@ -270,18 +271,17 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "unknown",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 200,
+        "delivered": "pending",
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {
       "name": "answer_words_start_in_doubt",
-      "description": "Every Agent had stopped; the new Agent the owner's words start never answered its start, so it may have them as its first.",
+      "description": "Every Agent had stopped; the owner's words are recorded first (#24952), and the new Agent's start never answered, so the asks route answers 200 with delivered pending.",
       "source": [
-        "server/internal/assistant/decision.go answerDecisionTextLocked",
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce",
         "server/internal/assistant/tasks_successor.go startTaskSuccessor"
       ],
       "input": {
@@ -292,18 +292,18 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "unknown",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 200,
+        "delivered": "pending",
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {
       "name": "answer_words_typed_then_gone",
-      "description": "The Agent took the words, then the to-do was gone before the decision was recorded.",
+      "description": "The to-do is gone when recording the decision before delivery (#24952), so nothing is sent to the Agent.",
       "source": [
-        "server/internal/assistant/decision.go answerDecisionTextLocked (wordsSent)"
+        "server/internal/assistant/decision_answer_receipt.go takeRecordedDecisionAnswer",
+        "server/internal/assistant/todo_asks_routes.go writeAnswerError"
       ],
       "input": {
         "route": "answer",
@@ -313,18 +313,19 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "yes",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 404,
+        "code": "todo_not_found",
+        "delivered": "none",
+        "state": "failed",
+        "receipt": "failed"
       }
     },
     {
       "name": "answer_words_typed_then_not_kept",
-      "description": "The Agent took the words, then the conversation's routed item could not be written.",
+      "description": "The decision is recorded and the Agent took the words before the conversation's routed item could not be written: confirmed delivery marks the receipt sent so recovery never resends.",
       "source": [
-        "server/internal/assistant/tasks_follow.go sendToTaskAgent (wordsSent)"
+        "server/internal/assistant/tasks_follow.go sendToTaskAgent (wordsSent)",
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce"
       ],
       "input": {
         "route": "answer",
@@ -334,18 +335,17 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "yes",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 200,
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {
       "name": "answer_words_refused",
-      "description": "The Agent's computer refused the words with a code of its own and typed nothing.",
+      "description": "The decision is recorded before delivery (#24952); the Agent's computer refused the words with a code of its own (input_draft), so the asks route answers 200 with delivered pending.",
       "source": [
-        "server/internal/assistant/todo_asks_routes.go writeAnswerError (nodeRefusal)"
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce",
+        "server/internal/assistant/todo_asks_routes.go answerDecision"
       ],
       "input": {
         "route": "answer",
@@ -355,18 +355,18 @@
         }
       },
       "expected": {
-        "status": 423,
-        "code": "input_draft",
-        "delivered": "none",
-        "state": "failed",
-        "receipt": "failed"
+        "status": 200,
+        "delivered": "pending",
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {
       "name": "answer_option_in_doubt",
-      "description": "An option other than the recommended one, its send in doubt.",
+      "description": "An option other than the recommended one is recorded before delivery (#24952); its send is in doubt, so the asks route answers 200 with delivered pending.",
       "source": [
-        "server/internal/assistant/decision.go chooseOption"
+        "server/internal/assistant/decision.go chooseOption",
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce"
       ],
       "input": {
         "route": "answer",
@@ -376,19 +376,18 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "unknown",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 200,
+        "delivered": "pending",
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {
       "name": "answer_recommendation_in_doubt",
-      "description": "The recommended option, its send in doubt.",
+      "description": "The recommended option is recorded before delivery (#24952); its send is in doubt, so the asks route answers 200 with delivered pending.",
       "source": [
-        "server/internal/assistant/acceptance_reply.go acceptTryAsDismissalLocked",
-        "server/internal/assistant/conclusion.go takeRecommendation"
+        "server/internal/assistant/conclusion.go takeRecommendation",
+        "server/internal/assistant/decision_answer_receipt.go deliverDecisionAnswerOnce"
       ],
       "input": {
         "route": "answer",
@@ -398,11 +397,10 @@
         }
       },
       "expected": {
-        "status": 502,
-        "code": "send_in_doubt",
-        "delivered": "unknown",
-        "state": "unknown",
-        "receipt": "unknown"
+        "status": 200,
+        "delivered": "pending",
+        "state": "delivered",
+        "receipt": "done"
       }
     },
     {

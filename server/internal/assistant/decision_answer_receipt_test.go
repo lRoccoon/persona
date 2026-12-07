@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -216,4 +215,35 @@ func TestBlockedAsksRouteReceiptStaysPendingOnFirstAnswerAndReplay(t *testing.T)
 	}
 }
 
-var _ = time.Second
+func TestRecordedDecisionConfirmedWriteNeverRedelivers(t *testing.T) {
+	st := &writeFailStore{DB: todoTestDB(t)}
+	s, f, todo := newDecisionAnswerServiceOn(t, st)
+	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
+	if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
+		t.Fatal(err)
+	}
+	a := askOf(s, todo.ID)
+	st.failRouted.Store(true)
+	rec := answerTodoAsk(s, todo.ID, askDecisionPrefix+a.AskedAt.Format(timeKeyLayout), `{"text":"Ryokan Hanami, please"}`)
+	var out assistantwire.TodoAskAnswered
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Delivered != "" {
+		t.Fatalf("confirmed write: %d %s", rec.Code, rec.Body)
+	}
+	if got := askOf(s, todo.ID).Answer; got == nil || got.Delivery != decisionAnswerSent || got.NeedsReconcile {
+		t.Fatalf("confirmed write left pending/reconcile: %+v", got)
+	}
+	if sends := len(sentToAgent(f)); sends != 1 {
+		t.Fatalf("initial sends = %d, want 1", sends)
+	}
+	st.failRouted.Store(false)
+	f.answerNode(proto.MethodSessionEchoStatus, func(string, json.RawMessage) (any, error) {
+		return proto.SessionEchoStatus{State: proto.EchoKnownUnseen}, nil
+	})
+	if err := s.deliverRecordedDecision(context.Background(), todo.ID, a.AskedAt); err != nil {
+		t.Fatal(err)
+	}
+	if sends := len(sentToAgent(f)); sends != 1 {
+		t.Fatalf("recovery resent confirmed answer: %d sends", sends)
+	}
+	s.waitWorkEvents()
+}

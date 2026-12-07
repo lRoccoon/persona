@@ -476,14 +476,12 @@ type Broadcast struct {
 	Message json.RawMessage `json:"message"`
 }
 
-// Snapshot is manager.snapshot's params: the whole of what the assistant shows, every time (the hub keeps the
-// newest by Seq and shows nothing it did not report).
+// Snapshot is manager.snapshot's params. The hub orders reports by Seq within each Epoch.
 type Snapshot struct {
 	Epoch string    `json:"epoch"` // this run of the assistant
 	Seq   uint64    `json:"seq"`   // increasing within Epoch
 	At    time.Time `json:"at"`
-	// Partial: some of the state could not be read (the database did not answer). The hub no longer reads it: it
-	// used to ask again with manager.resync.
+	// Partial means some state could not be read. Keep the previous session views if available.
 	Partial bool `json:"partial,omitempty"`
 	// TasksKernel is the manager's current opt-in. An omitted value means it is off.
 	TasksKernel bool `json:"tasks_kernel,omitempty"`

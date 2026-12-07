@@ -81,6 +81,10 @@ func TestTaskWorkspaceWords(t *testing.T) {
 		t.Fatalf("tasks of the span: %v %+v %v, want %v (no personal one, none done before it or made after it)", ids(tasks), tasks, err, want)
 	}
 	span.OpenedSince = base.Add(20 * time.Minute)
+	if tasks[2].ID != "todo_done_during" || !tasks[2].Finished.Equal(doneDuring) || !tasks[2].CreatedAt.Equal(base.Add(-24*time.Hour)) ||
+		!tasks[0].Finished.IsZero() {
+		t.Fatalf("a task's dates: %+v (the model reads when it was made and finished, #25154)", tasks)
+	}
 	if tasks, err := d.TriageTasks(ctx, span, 10); err != nil || !slices.Contains(ids(tasks), "todo_later") {
 		t.Fatalf("a window run is offered the tasks it opened since it began: %v %v", ids(tasks), err)
 	}
@@ -204,6 +208,19 @@ func TestSearchTurnReply(t *testing.T) {
 	if err != nil || !slices.Equal(bodies(before), []string{"assistant:two"}) ||
 		!slices.Equal(bodies(after), []string{"assistant:found three", "assistant:the answer", "user:thanks"}) {
 		t.Fatalf("before %v after %v (%v)", bodies(before), bodies(after), err)
+	}
+	// How it went on after the reply's next message (#25154): the reply to "thanks", then the owner's next message
+	// with the assistant's last item after it, at most exchanges of the owner's messages.
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-the line", 2); err != nil ||
+		!slices.Equal(bodies(later), []string{"assistant:later", "user:last"}) {
+		t.Fatalf("later turns: %v (%v)", bodies(later), err)
+	}
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-the line", 0); err != nil ||
+		!slices.Equal(bodies(later), []string{"assistant:later"}) {
+		t.Fatalf("later turns with no more exchanges: %v (%v)", bodies(later), err)
+	}
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-thanks", 2); err != nil || len(later) != 0 {
+		t.Fatalf("nothing after the next message: %v (%v)", bodies(later), err)
 	}
 	if _, after, err := d.SearchTurnReply(ctx, "mac-1", "chat-1", "item-last", 1, 2); err != nil || len(after) != 0 {
 		t.Fatalf("the conversation's last line: %v (%v)", bodies(after), err)

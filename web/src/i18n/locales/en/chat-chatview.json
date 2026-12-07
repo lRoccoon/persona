@@ -17,6 +17,7 @@
   "starting_agent": "Starting the agent",
   "loading_earlier": "Loading earlier messages",
   "background_activity": "Background activity",
+  "quiet_background_only_hint": "The newest updates in this conversation were handled in the background.",
   "started_in": "Started in {path}",
   "chat_start": "Start of chat",
   "preparing": "Preparing",

@@ -8,7 +8,7 @@
   "delivery_pr_missing": "レビューまたはデプロイ段階ですが、納品 PR がありません。納品 PR を関連付けるか、PR が不要であることを確認してください。",
   "quota_preview": "現在の利用枠に基づく見込みです。{route}",
   "quota_detour": "代わりに {selected} を使用します。{preferred} は約 {wait}後に復旧する見込みです。",
-  "quota_no_account": "現在利用できるアカウントがありません。判明している最も早い復旧は約 {wait}後です。",
+  "quota_no_account": "現在利用できるアカウントがありません。判明している最も早い復旧は約 {wait}後（{at}）です。",
   "quota_wait_minutes": "{n} 分",
   "quota_wait_hours": "{n} 時間",
   "workers_accepted": "子タスク {count} 件はすべて受け入れ済みで、リーダーは停止しています。親タスクと記録された決定を確認し、残りの作業を進めてください。",

@@ -243,7 +243,7 @@ func stopStretch(m stopMark, stretch time.Time) bool {
 }
 
 // quietTasksLeft: the agents left their open task (it closed or was cancelled, they were let go, or another task has
-// them now: fleetTakeSnapshot): what was said of their last turn for that task goes, verdict and Stop.
+// them now: fleetKeepSnapshot): what was said of their last turn for that task goes, verdict and Stop.
 func (s *Service) quietTasksLeft(refs []SessionRef) {
 	if len(refs) == 0 {
 		return

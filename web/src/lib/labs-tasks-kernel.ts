@@ -44,6 +44,18 @@ export function subscribeTasksKernelState(listener: () => void): () => void {
   };
 }
 
+const turnedOn = new Set<(manager: string) => void>();
+
+/** Calls `listener` with the assistant's id when this page switches the Task Kernel on (#24893): one switch splits
+ *  To-dos, so the Labs card under it then turns Personal To-dos on and restarts the assistant
+ *  (views/settings/TasksKernelModules.tsx). */
+export function onTasksKernelTurnedOn(listener: (manager: string) => void): () => void {
+  turnedOn.add(listener);
+  return () => {
+    turnedOn.delete(listener);
+  };
+}
+
 export function resetTasksKernelStateForTest() {
   stateByManager.clear();
   notify();
@@ -110,6 +122,7 @@ export function tasksKernelLabsSource(manager: string): ConfigurationSource {
         if (sameManager(manager, shownManager())) {
           patchAssistant({ tasks_kernel: state.tasks_kernel === true });
         }
+        if (value === true && !expected) turnedOn.forEach((l) => l(manager));
         return saved;
       } catch (e) {
         if (e instanceof ApiError) throw ConfigurationError.fromBody(e.body, e.status);

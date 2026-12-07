@@ -193,6 +193,9 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 		switch {
 		case !c.Usable:
 			line.Skip = DispatchUnavailable
+			if !c.Headroom.exhaustedUntil.IsZero() {
+				line.Skip = DispatchQuota
+			}
 		default:
 			if firstUsable < 0 {
 				firstUsable = i
@@ -339,7 +342,6 @@ func (c *Component) CandidateTierStats(ctx context.Context, tier string, now tim
 // the headroom read once from the merged usage accounts and the tier's 14-day efficiency.
 func (s *Component) scoreTier(ctx context.Context, in TierRankInput) CandidateChoice {
 	now := time.Now()
-	accounts := s.UsageAccounts(ctx)
 	stats := s.CandidateTierStats(ctx, in.Tier, now)
 	inputs := make([]ScoreInput, len(in.List))
 	for i, c := range in.List {
@@ -348,7 +350,7 @@ func (s *Component) scoreTier(ctx context.Context, in TierRankInput) CandidateCh
 			check = in.Checks[i]
 		}
 		inputs[i] = ScoreInput{Index: i, Launcher: c.Launcher, Agent: check.agent, Model: c.Model, Usable: check.Available,
-			Headroom: s.DispatchHeadroom(ctx, c, check.quotaScope, accounts, in.Machine, now, in.Policy),
+			Headroom: check.headroom,
 			Stats:    stats.By[CandidateStatsKey{c.Launcher, c.Model}]}
 	}
 	opts := ScoreOptions{

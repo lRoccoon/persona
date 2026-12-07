@@ -109,7 +109,15 @@ enum HomeSamples {
             .init(id: "m3", sender: t("Bank", "银行"), summary: t("Your November statement is ready", "你的 11 月账单已出"), at: at(9, 30)),
             .init(id: "m4", sender: t("School", "学校"), summary: t("Parent evening moved to next Tuesday", "家长会改到下周二"), at: at(8, 55)),
             .init(id: "m5", sender: "Sam", summary: t("Dinner at 7 still good?", "晚上 7 点吃饭还行吗？"), at: at(8, 20)),
+        ], actionItems: [
+            .init(id: "m1", sender: "Alex", summary: t("Can you confirm the venue for Friday?", "周五的场地你能确认一下吗？"), at: at(12, 42), urgent: true, needsYou: true),
+            .init(id: "m2", sender: t("Team chat", "项目群"), summary: t("The release went out; two follow-ups for you", "版本发出去了，有两件事要你跟进"), at: at(11, 10), needsYou: true),
         ])
+        s.conversations = [
+            .init(id: "main", title: t("Persona", "Persona"), role: .main, updatedAt: ago(2)),
+            .init(id: "travel", title: t("Kyoto Trip", "京都旅行"), role: .direction, updatedAt: ago(18)),
+            .init(id: "weekly", title: t("Weekly Review", "每周复盘"), role: .recent, updatedAt: ago(95)),
+        ]
         return s
     }
 
@@ -163,16 +171,36 @@ enum HomeSamples {
         return s
     }
 
-    /// The same day with nothing waiting: only a finished agent.
-    static func calm(zh: Bool = false) -> HomeSnapshot {
-        var s = busy(zh: zh)
+    /// The same day with nothing waiting: calm L1 items only (finished agent, non-overdue to-dos, later event).
+    static func calm(zh: Bool = false, now: Date = HomeSamples.now) -> HomeSnapshot {
+        var s = busy(zh: zh, now: now)
         s.agents.rows = s.agents.rows.filter { $0.state == .done }
+        if var todos = s.todos {
+            todos.items.removeAll { $0.overdue }
+            todos.count = todos.items.count
+            todos.overdue = 0
+            s.todos = todos
+        }
+        if var today = s.today {
+            let cutoff = now.timeIntervalSince1970 + 15 * 60
+            today.events.removeAll { $0.start <= cutoff }
+            s.today = today
+        }
         if var inbox = s.inbox {
             inbox.needsYou = 0
-            inbox.latest = inbox.latest.map { var m = $0; m.needsYou = false; return m }
+            inbox.latest = inbox.latest.map { var m = $0; m.needsYou = false; m.urgent = false; return m }
+            inbox.actionItems = []
             s.inbox = inbox
         }
         s.machines = s.machines.map { var m = $0; m.working = 0; m.needsYou = 0; return m }
+        return s
+    }
+
+    /// Nothing urgent and no L1 rows: only background Agents quietly working (L2 fallback).
+    static func quiet(zh: Bool = false, now: Date = HomeSamples.now) -> HomeSnapshot {
+        var s = empty(zh: zh)
+        s.at = now.timeIntervalSince1970 - 60
+        s.agents.rows = busy(zh: zh, now: now).agents.rows.filter { $0.state == .working }
         return s
     }
 

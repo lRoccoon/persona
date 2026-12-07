@@ -83,8 +83,17 @@ func IsFeishuThreadDelivery(d *TaskDelivery) bool {
 // TaskDeliveryForConversation looks up the scheduled task that owns or just ran in machine/session,
 // returning its display label and optional thread delivery anchor.
 // Tasks without a delivery anchor still match only their own RunSessionID/RunMachineID (matching taskOfConversation).
+//
+// The owner's main conversation never receives a thread-delivery anchor: an anchor on a task sourced
+// from the main chat must not reroute the main DM/Sync mirror (feishuMirror) or the briefing fallback
+// (briefDeliveryPort.SendFallback) into a group thread, nor bind that thread to the main session.
+// Enforcing this at the lookup source protects every caller. mayBeMainNow only reads host settings and
+// takes no schedule lock, so it runs before LockedSchedule (#25018, follow-up to #17139).
 func (c *Component) TaskDeliveryForConversation(ctx context.Context, machine, session string) (string, *TaskDelivery) {
 	if session == "" {
+		return "", nil
+	}
+	if c.mayBeMainNow(ctx)(session) {
 		return "", nil
 	}
 	sc, err := c.LockedSchedule(ctx)

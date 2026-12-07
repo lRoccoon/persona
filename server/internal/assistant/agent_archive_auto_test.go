@@ -60,8 +60,8 @@ func TestAutoArchivable(t *testing.T) {
 		{"a subagent's row", func(s *proto.Session) { s.IsSubagent = true }, none, idle, false},
 		{"another tool's session", func(s *proto.Session) { s.SourceKind = "codex_app_server" }, none, idle, false},
 		// Closed Codex threads and runtime sessions archive themselves too, in Persona alone (#25036).
-		{"a closed Codex thread", func(s *proto.Session) {
-			s.Agent, s.SourceKind, s.Status, s.State = "codex", "codex_history", proto.StatusOffline, proto.StateOffline
+		{"a closed Codex thread, the Codex App's too (#25286)", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.AgentSurface, s.Status = "codex", "codex_history", transcript.SurfaceDesktop, proto.StatusOffline
 		}, none, idle, true},
 		{"a closed runtime session", func(s *proto.Session) {
 			s.Agent, s.SourceKind, s.Status, s.State = "agy", proto.SourceRuntime, proto.StatusOffline, proto.StateOffline
@@ -238,9 +238,9 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	}
 }
 
-// The automatic archive of a Codex thread or a runtime session is Persona's alone: the tool is asked nothing when the
-// pass archives it, when a list comes in, nor when new activity or the user restores it. The user's own archive still
-// reaches the tool (#25036).
+// The automatic archive of a Codex thread (here the App's, #25286) or a runtime session is Persona's alone: the tool is
+// asked nothing when the pass archives it, when a list comes in, nor when new activity or the user restores it. The
+// user's own archive still reaches the tool (#25036).
 func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -255,7 +255,7 @@ func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 		old := time.Now().Add(-5 * 24 * time.Hour).UTC()
 		list := []proto.Session{
 			{MachineID: "mac", SessionID: "codex-thread", Agent: "codex", SourceKind: "codex_history", Title: "codex",
-				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+				AgentSurface: transcript.SurfaceDesktop, Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
 			{MachineID: "mac", SessionID: "agy-1", Agent: "agy", SourceKind: proto.SourceRuntime, Title: "agy",
 				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
 		}

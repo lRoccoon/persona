@@ -45,20 +45,27 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.Supervision
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.TaskProgress
+import persona.core.contracts.TaskReview
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import persona.core.contracts.TodoPRStatus
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.generated.TodoID
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.generated.TodoSummary
+import persona.core.contracts.generated.TodoWait
+import persona.core.contracts.generated.TodoWaitKind
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.AppStyleStore
 import persona.core.designsystem.LocalAppStyleStore
 import persona.core.designsystem.PersonaTheme
+import persona.core.domain.tasks.OverviewStep
 import persona.core.domain.tasks.TasksStore
+import persona.core.domain.tasks.TodoRestStatus
+import persona.core.domain.tasks.TriageStatus
 import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
@@ -660,5 +667,222 @@ class AssistantRunningOverviewTrayTest {
         rule.onNodeWithTag("assistant-running-not-started-header").assertIsDisplayed()
         rule.onNodeWithText("Not started \u00b7 2", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText("No tasks in progress", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `overview parent summary shows root child wait reason instead of sibling after and expanded steps show wait reason and sibling queue`() {
+        val parent = Todo(
+            id = "c-wait-chain",
+            title = "Ship overview wait fix",
+            kind = "concern",
+            origin = "main",
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val rootStep = Todo(
+            id = "step-root-wait",
+            title = "PR-1: Domain filtering",
+            partOf = "c-wait-chain",
+            origin = "main",
+            supervision = Supervision(state = "parked"),
+            wait = TodoWait(
+                kind = TodoWaitKind.ExternalEvent,
+                reason = "Waiting for upstream CI approval session_id=ses_99887766\nExtra details",
+            ),
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Parked),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val siblingStep = Todo(
+            id = "step-sibling-after",
+            title = "PR-2: Drawer UI polish",
+            partOf = "c-wait-chain",
+            origin = "main",
+            after = listOf("step-root-wait"),
+            prerequisiteBlockers = listOf("step-root-wait"),
+            wait = TodoWait(
+                kind = TodoWaitKind.TodoHandoff,
+                handoffTodoId = TodoID("step-root-wait"),
+                waitingOn = "PR-1: Domain filtering",
+                reason = "Waiting on PR-1: Domain filtering",
+            ),
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Parked),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        val host = hostFor(
+            todos = listOf(parent, rootStep, siblingStep),
+            sessions = emptyList(),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState().apply { expanded = AssistantTray.Running }
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true, style = AppStyle.Glass) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Switch to Overview mode and open the external-waiting group
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-overview-external-toggle").performClick()
+        rule.waitForIdle()
+
+        // Parent summary shows root child's sanitized external wait reason (never hijacked by sibling after)
+        rule.onNodeWithTag("assistant-overview-item-c-wait-chain").assertIsDisplayed()
+        rule.onNodeWithText("Waiting for upstream CI approval", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText("Waiting on PR-1: Domain filtering", useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithText("ses_99887766", substring = true, useUnmergedTree = true).assertCountEquals(0)
+
+        // Expand parent steps: root step displays its external wait reason (not Not started/Waiting),
+        // while sibling step keeps its Queued · Waiting on PR-1 status
+        rule.onNodeWithTag("assistant-overview-toggle-c-wait-chain").performClick()
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-step-step-root-wait"))
+        rule.onNodeWithTag("assistant-overview-step-step-root-wait").assertIsDisplayed()
+        rule.onAllNodes(
+            hasText("Waiting for upstream CI approval") and hasAnyAncestor(hasTestTag("assistant-overview-step-step-root-wait")),
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
+        rule.onAllNodes(
+            hasText("Not started") and hasAnyAncestor(hasTestTag("assistant-overview-step-step-root-wait")),
+            useUnmergedTree = true,
+        ).assertCountEquals(0)
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-step-step-sibling-after"))
+        rule.onNodeWithTag("assistant-overview-step-step-sibling-after").assertIsDisplayed()
+        rule.onAllNodes(
+            hasText("Queued \u00b7 Waiting on PR-1: Domain filtering") and hasAnyAncestor(hasTestTag("assistant-overview-step-step-sibling-after")),
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
+    }
+
+    @Test
+    fun `formatOverviewStepStatus formats external wait reasons, PR blockers, parked review notes, and strips internal IDs`() {
+        fun makeStep(
+            todo: Todo,
+            status: TriageStatus = TriageStatus.NotStarted,
+            restStatus: TodoRestStatus? = null,
+            waiting: Boolean = false,
+            queued: Boolean = false,
+            waitingOnTitles: List<String> = emptyList(),
+            passiveExternal: Boolean = false,
+            externalWaitReason: String? = null,
+        ) = OverviewStep(
+            todo = todo,
+            done = false,
+            cancelled = false,
+            status = status,
+            restStatus = restStatus,
+            waiting = waiting,
+            queued = queued,
+            waitingOnTitles = waitingOnTitles,
+            activity = null,
+            supervisorReview = false,
+            supervisorHandling = false,
+            agentKey = null,
+            agentTitle = null,
+            passiveExternal = passiveExternal,
+            externalWaitReason = externalWaitReason,
+        )
+
+        val steps = listOf(
+            makeStep(
+                todo = Todo(
+                    id = "s-ext-reason",
+                    title = "External event",
+                    wait = TodoWait(kind = TodoWaitKind.ExternalEvent, reason = "Waiting on upstream deploy machine_id=host-99\nDetail"),
+                ),
+                restStatus = TodoRestStatus.Parked,
+                passiveExternal = true,
+            ) to "Waiting on upstream deploy",
+            makeStep(
+                todo = Todo(
+                    id = "s-person",
+                    title = "Person reply",
+                    wait = TodoWait(kind = TodoWaitKind.PersonReply, waitingOn = "Alex"),
+                ),
+                restStatus = TodoRestStatus.Parked,
+                passiveExternal = true,
+            ) to "Waiting on Alex to reply",
+            makeStep(
+                todo = Todo(
+                    id = "s-raw-target",
+                    title = "Sanitized target",
+                    wait = TodoWait(kind = TodoWaitKind.ExternalEvent, waitingOn = "ses_12345678", reason = "Waiting for review"),
+                ),
+                passiveExternal = true,
+            ) to "Waiting for review",
+            makeStep(
+                todo = Todo(
+                    id = "s-followup-wait",
+                    title = "Follow-up parked",
+                    wait = TodoWait(kind = TodoWaitKind.Parked, reason = "Hold for release window"),
+                ),
+                status = TriageStatus.FollowUp,
+                passiveExternal = true,
+            ) to "Hold for release window",
+            makeStep(
+                todo = Todo(
+                    id = "s-waiting-with-reason",
+                    title = "Waiting with reason",
+                    wait = TodoWait(kind = TodoWaitKind.ExternalEvent, reason = "Waiting on staging lock"),
+                ),
+                status = TriageStatus.Waiting,
+                waiting = true,
+                passiveExternal = true,
+            ) to "Waiting on staging lock",
+            makeStep(
+                todo = Todo(id = "s-waiting-plain", title = "Plain waiting"),
+                status = TriageStatus.Waiting,
+                waiting = true,
+            ) to "Waiting",
+            makeStep(
+                todo = Todo(
+                    id = "s-parked-note",
+                    title = "Parked note",
+                    supervision = Supervision(
+                        state = "parked",
+                        reviews = listOf(TaskReview(at = nowIso, verdict = "parked", note = "Paused until Monday")),
+                    ),
+                ),
+                restStatus = TodoRestStatus.Parked,
+                passiveExternal = true,
+                externalWaitReason = "Paused until Monday",
+            ) to "Paused until Monday",
+            makeStep(
+                todo = Todo(id = "s-pr-review", title = "Open PR"),
+                restStatus = TodoRestStatus.PrInReview,
+                passiveExternal = true,
+            ) to "PR waiting for review",
+            makeStep(
+                todo = Todo(id = "s-queued", title = "Sibling queued"),
+                queued = true,
+                waitingOnTitles = listOf("PR-1: Domain API"),
+            ) to "Queued \u00b7 Waiting on PR-1: Domain API",
+        )
+
+        val actual = mutableListOf<String>()
+        rule.setContent {
+            actual.clear()
+            PersonaTheme(reduceMotion = true) {
+                for ((step, _) in steps) {
+                    actual += formatOverviewStepStatus(step)
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        assertEquals(steps.map { it.second }, actual)
     }
 }

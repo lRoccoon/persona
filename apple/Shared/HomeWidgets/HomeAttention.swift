@@ -116,3 +116,44 @@ nonisolated struct HomeAttention: Sendable {
         }
     }
 }
+
+/// Time-sensitive boundaries for the Attention widget's timeline, without waking the app: meetings entering the
+/// 15-minute urgent window or ending, to-dos becoming overdue, finished agents aging past 24 hours, and midnight.
+nonisolated enum HomeAttentionTimeline {
+    static let maxDates = 6
+
+    static func dates(_ snapshot: HomeSnapshot, scope: HomeAttentionScope = .all, after now: Date,
+                      calendar: Calendar = .current) -> [Date] {
+        let time = now.timeIntervalSince1970
+        let midnight = HomeDays.nextMidnight(after: now, calendar: calendar)
+        var candidates: Set<Double> = [midnight.timeIntervalSince1970]
+
+        if scope != .personal {
+            for row in snapshot.agents.rows + (snapshot.agents.moreDoneRows ?? []) where row.state == .done {
+                if let since = row.since {
+                    let expires = since + 24 * 60 * 60
+                    if expires > time { candidates.insert(expires) }
+                }
+            }
+        }
+        if scope != .work {
+            for item in snapshot.todos?.items ?? [] where !item.overdue {
+                if let due = item.dueBy ?? item.due, due > time { candidates.insert(due) }
+            }
+            if let today = snapshot.today {
+                let key = HomeDays.key(now, calendar: calendar)
+                let written = Date(timeIntervalSince1970: snapshot.at)
+                let events = snapshot.at == 0 || calendar.isDate(written, inSameDayAs: now)
+                    ? today.events : today.days?.byDay[key]?.events ?? []
+                let tomorrowKey = HomeDays.key(midnight, calendar: calendar)
+                let afterMidnight = (today.days?.byDay[tomorrowKey]?.events ?? []).filter { $0.start >= midnight.timeIntervalSince1970 }
+                for event in events + afterMidnight {
+                    let warn = event.start - 15 * 60
+                    if warn > time { candidates.insert(warn) }
+                    if event.end > time { candidates.insert(event.end) }
+                }
+            }
+        }
+        return candidates.filter { $0 > time }.sorted().prefix(maxDates).map { Date(timeIntervalSince1970: $0) }
+    }
+}
