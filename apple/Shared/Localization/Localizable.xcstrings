@@ -101043,6 +101043,30 @@
         }
       }
     },
+    "Health is switched off.": {
+      "comment": "Shown on the Health place when the Health module is off",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Health is switched off."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘルスケアはオフになっています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "健康功能已关闭。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "HTML Card": {
       "shouldTranslate": false,
       "localizations": {

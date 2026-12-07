@@ -1158,10 +1158,10 @@ Merged as before, and the folded Duo keeps the side rail it was given (#4231).
   is what left a bare band at the foot for the length of every push (#25140). The bar does not ask for the home
   indicator a second time (`docs/lessons/ios.md` "Room for a bar drawn on the window").
 - **Where it shows**: each place's own root only, and never while the keyboard is up, so the composer keeps its room.
-  A page pushed over a place (an Agent's chat, an Inbox item) has its own way back and no bar. A card of More opens
-  inside More's own stack and keeps the bar, except **Health**, whose home is not a route of its own but the Assistant
-  page's (`AssistantView.healthPage`): More steps aside and Health is pushed over that page, with its Back and no bar.
-  Tapping a place switches
+  A page pushed over a place (an Agent's chat, an Inbox item) has its own way back and no bar. Every card of More
+  opens inside More's own stack and keeps the bar, **Health** included since #24916 (`ShellRoute.health`,
+  `HealthPlacePage`); it was the one exception while its home was only the Assistant page's
+  (`AssistantView.healthPage`). Tapping a place switches
   to it, and so does a drag across the middle of the page: the places lie side by side on the strip in the bar's own
   order (Agents, Assistant, Messages — `ShellState.slot(for:)`), so both ways go the way the bar reads, the target on
   the left coming in from the left. The drawer is the screen's left edge there (`DrawerPan.edgeOpens`, the band the
@@ -1175,8 +1175,16 @@ Merged as before, and the folded Duo keeps the side rail it was given (#4231).
   (`SidebarNavigationCatalog`), each its name over its page's symbol in the web's sidebar color
   (`DESIGN_SYSTEM.md` "Sidebar icon colors"); a page this app does not have is passed over, and the pages put away on
   the web come last under **Put Away**, so none is lost on the phone. Search sits over the bar and Settings at the top
-  right. It keeps a stack of its own: a page opened from the cards comes back with Back, and choosing More again while
-  one is open goes back to the cards.
+  right. It keeps a stack of its own: a page opened from the cards is a place's root, so it carries ☰ and no Back
+  (`ShellPlaceRoot`, as the same page does on the other tabs), and choosing More again while one is open goes back to
+  the cards.
+- **Health inside More** (#24916): its card pushes `ShellRoute.health`, whose page is the `health` module's, as every
+  other card pushes its place. Its composer picks from the window's own set (`AssistantStarterPicks`, the set the
+  Assistant page's composer writes too, so the launcher picked on either is the one the conversation starts on), and
+  the first message is handed to the Assistant page to start (`ShellState.startInSpace`): the start, the message
+  drawn coming and a first message that did not start all belong there, wherever the composer that sent it was. The
+  place is left as the message goes, and More, chosen again, is back at its cards. A route to Health from anywhere
+  else in this layout (`-openShellPage health`, a deep link) lands in More too (`ShellState.openInMore`).
 - **The drawer** in this layout (the owner picked it on 2026-12-06 from two drafts): the bar's own places over the
   chats, in the bar's order and from the bar's own list (`ShellTabBar.Item.places`), so the two never drift; the place
   in front is shaded. No Main Chat row — Assistant is the way back to that conversation — and no pages, which are

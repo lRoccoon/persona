@@ -24,6 +24,10 @@ struct RootView: View {
         #endif
     }
     @Environment(\.horizontalSizeClass) private var widthClass
+    /// This window's composer picks (`AssistantStarterPicks`, #24916): the Assistant page and Health's own place, which
+    /// in the Tab Bar layout is pushed inside More, read one set. Held here so a window has one, and two windows
+    /// (visionOS, which declares several scenes) do not share it.
+    @State private var starterPicks = AssistantStarterPicks()
     #if os(iOS)
     /// The Agents page's New Session sheet (`\.newAgentShown`), here so a fold or an unfold keeps it (#2836).
     @State private var newAgentShown = false
@@ -162,6 +166,7 @@ struct RootView: View {
         #if DEBUG && os(iOS)
         .background { InnerWidthProbe() } // below the held width class, across the branches
         #endif
+        .environment(starterPicks)
         .task(id: model.checklistPending && model.hubFeatures.contains(AssistantReadiness.feature)) {
             if model.checklistPending { await model.refreshReadiness() }
         }

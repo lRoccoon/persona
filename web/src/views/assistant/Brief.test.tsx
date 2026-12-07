@@ -80,10 +80,10 @@ describe("a brief item", () => {
   it("puts the only pass and return pair below read-only criteria in the acceptance card", async () => {
     const prior = getState().features;
     getState().features = [...prior, "todo_criterion_review"];
-    const task: Todo = { id: "todo_v1", title: "Report", created_at: ASKED, updated_at: ASKED,
+    const task: Todo = { id: "todo_v1", title: "Report", created_at: ASKED, updated_at: ASKED, origin: "main",
       ask: { verdict: "Verify", asked_at: ASKED }, supervision: { supervisor: "main", state: "user_check", done_when: ["Report opens", "Screenshot attached"], criteria: [
-        { criterion: "Report opens", state: "met", review: { revision: "report-1", actions: ["pass", "return"] } },
-        { criterion: "Screenshot attached", state: "pending", review: { revision: "image-1", actions: ["pass", "return"] } },
+        { criterion: "Report opens", state: "met" },
+        { criterion: "Screenshot attached", state: "pending" },
       ] } };
     try {
       await act(async () => root.render(<NeedsYouBody item={{ kind: "task", key: "task:todo_v1", todo: task, status: "needs_you", asks: [], countsOpen: true }} />));

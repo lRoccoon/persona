@@ -12,6 +12,21 @@ import (
 
 const criterionObservationsKey = "assistant.criterion_observations"
 
+// sameCriterionObservationIdentity selects the cached row an event belongs to. PR observations are per URL;
+// deploy observations have no PR URL and are instead scoped to the checked commit.
+func sameCriterionObservationIdentity(a, b assistantwire.CriterionArtifact) bool {
+	return a.Kind == b.Kind && triageNormalizePRURL(a.URL) == triageNormalizePRURL(b.URL) &&
+		(a.Kind != assistantwire.CriterionArtifactKindDeploy || a.HeadOid == b.HeadOid)
+}
+
+// sameCriterionObservationFacts ignores read timestamps and display-only fields. An unchanged provider answer
+// must not write the observation book or push a task update; its next event is still allowed to trigger a read.
+func sameCriterionObservationFacts(a, b assistantwire.CriterionArtifact) bool {
+	return sameCriterionObservationIdentity(a, b) && a.HeadOid == b.HeadOid &&
+		a.CurrentHeadOid == b.CurrentHeadOid && a.Build == b.Build &&
+		a.CurrentBuild == b.CurrentBuild && a.ObservedState == b.ObservedState && a.VersionChangedAt == b.VersionChangedAt
+}
+
 // Observations have their own durable cache: refreshing provider facts must not count as Agent progress.
 type criterionObservationBook struct {
 	mu     sync.Mutex
@@ -61,7 +76,7 @@ func (s *Service) recordCriterionObservation(ctx context.Context, id string, obs
 	rows := slices.Clone(b.byTodo[id])
 	index := -1
 	for i, old := range rows {
-		if old.Kind == observation.Kind && triageNormalizePRURL(old.URL) == triageNormalizePRURL(observation.URL) && (old.Kind != assistantwire.CriterionArtifactKindDeploy || old.HeadOid == observation.HeadOid) {
+		if sameCriterionObservationIdentity(old, observation) {
 			index = i
 			break
 		}
@@ -80,11 +95,22 @@ func (s *Service) recordCriterionObservation(ctx context.Context, id string, obs
 			return nil
 		}
 		observation.VersionChangedAt = old.VersionChangedAt
+		// A review/comment notification does not carry mergeability. On the same head, retain a conflict observed by
+		// the explicit conflict event rather than claiming it cleared; a new head is a new revision and starts unknown.
+		if old.ObservedState == "conflicts" && observation.ObservedState == "review" && old.CurrentHeadOid == observation.CurrentHeadOid {
+			observation.ObservedState = old.ObservedState
+		}
 		if old.Kind == assistantwire.CriterionArtifactKindPr && old.ObservedState != "merged" && observation.ObservedState != "merged" && old.CurrentHeadOid != "" && observation.CurrentHeadOid != "" && old.CurrentHeadOid != observation.CurrentHeadOid {
 			observation.VersionChangedAt = observation.ObservedAt
 		}
-		if old == observation {
+		if sameCriterionObservationFacts(old, observation) {
 			b.mu.Unlock()
+			if s.touchCriterionObservationMemory(id, observation) {
+				// The observation timestamp is read-time projection data, not a task-row change. Ask clients to refetch
+				// without todosChanged's reminder/board/supervision work or a durable observation write.
+				s.todoRevisionChanged()
+				s.todosPushSoon()
+			}
 			return nil
 		}
 		rows[index] = observation
@@ -108,7 +134,7 @@ func (s *Service) recordCriterionObservation(ctx context.Context, id string, obs
 		current := slices.Clone(task.criterionObservations)
 		found := false
 		for i, old := range current {
-			if old.Kind == observation.Kind && triageNormalizePRURL(old.URL) == triageNormalizePRURL(observation.URL) && (old.Kind != assistantwire.CriterionArtifactKindDeploy || old.HeadOid == observation.HeadOid) {
+			if sameCriterionObservationIdentity(old, observation) {
 				found = true
 				prior, _ := time.Parse(time.RFC3339Nano, old.ObservedAt)
 				at, _ := time.Parse(time.RFC3339Nano, observation.ObservedAt)
@@ -126,4 +152,26 @@ func (s *Service) recordCriterionObservation(ctx context.Context, id string, obs
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)
 	return nil
+}
+
+// touchCriterionObservationMemory keeps the served "observed at" honest for a repeated unchanged event without a
+// database write, task revision, supervision signal or app-wide todo invalidation. A restart restores the last
+// persisted substantive observation and may therefore show it as old again.
+func (s *Service) touchCriterionObservationMemory(id string, observation assistantwire.CriterionArtifact) bool {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	task := s.todos.todos[id]
+	if task == nil {
+		return false
+	}
+	for i, old := range task.criterionObservations {
+		if sameCriterionObservationIdentity(old, observation) {
+			if old.ObservedAt == observation.ObservedAt {
+				return false
+			}
+			task.criterionObservations[i].ObservedAt = observation.ObservedAt
+			return true
+		}
+	}
+	return false
 }

@@ -292,13 +292,17 @@ func (h *Hub) publicLoop(ctx context.Context) {
 	}
 }
 
+// Allow Chrome's five-minute idle window so a returning tab can reuse its
+// connections. Closing them earlier forces new handshakes for those requests.
+const publicHTTPIdleTimeout = 310 * time.Second
+
 // newHubHTTPServer: no ReadTimeout or WriteTimeout, which would cut WebSockets and long uploads; idleBodies bounds the
 // waits for a request body instead (bodyidle.go).
 func newHubHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr: addr, Handler: handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		IdleTimeout:       publicHTTPIdleTimeout,
 		MaxHeaderBytes:    64 << 10,
 	}
 }

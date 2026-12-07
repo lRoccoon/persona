@@ -51,7 +51,9 @@ export const ToolViews = memo(function ToolViews({ views }: { views: readonly Tu
   return (
     <section aria-label={t("chat-toolviews.region_label")} data-tool-views={views.length} className="flex min-w-0 flex-col gap-2">
       {views.map((tv) => (
-        <article key={tv.id} data-tool-view={tv.id} className="overflow-hidden rounded-card bg-surface shadow-card">
+        <article key={tv.id} data-tool-view={tv.id} className="overflow-clip rounded-card bg-surface shadow-card">
+          {/* #25169: overflow-clip keeps the rounded corner clip without becoming a scroll container, so a code
+              view's sticky head inside the tool card sticks to the chat scroller instead of this article. */}
           {(tv.tool || tv.view.title) && (
             <header className="flex min-w-0 items-center gap-1.5 border-b border-line px-4 py-2">
               {tv.tool && <span className="shrink-0 truncate text-label font-medium text-ink-3">{tv.tool}</span>}

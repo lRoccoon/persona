@@ -33,6 +33,7 @@ enum SidebarPageRoot: Hashable {
             case .starred: .starred
             #endif
             case .recordings: .recordings
+            case .health: .health // the shell's route (#24916); this layout opens Health as `SidebarRoute.health`
             case .publishedPages: .publishedPages
             case .extensionPage(let r): .extensionPage(r)
             }

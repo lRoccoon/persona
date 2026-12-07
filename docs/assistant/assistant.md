@@ -559,8 +559,8 @@ An assistant conversation (the main one, a space's, a track's) reads and writes 
 
 Newly prepared Assistant processes with a configured lark-cli receive an argv-checking PATH shim. The script itself
 can run normally; each actual CLI invocation requests its own Lark decision. Reads run without a Lark card, while
-configured `allow` rules run without one. Every other write — ordinary document updates, bot and user sends,
-deletion, high-risk and unknown actions — still asks, including in bypass (#22539). Ordered
+configured `allow` rules run without one. Bypass mode also lets ordinary writes and supported bot sends run without
+a card (#24982 reverted #22651); sends as the user, deletion, high-risk and unknown actions still ask. Ordered
 explicit rules, space/remote mandatory write confirmation and Inbox restrictions remain. Runtime-native script
 permissions are separate. CLI-only commands in those prepared sessions defer their static Lark check; other command
 gates and unprepared processes retain the static behavior described above.

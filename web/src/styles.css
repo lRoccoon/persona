@@ -806,6 +806,11 @@ a.path-link { text-decoration-color: transparent; }
 /* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
    box: a block running on from the page before would draw its head again over the code at the top of the next page. */
 [data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
+/* The hand-written code views that bypass the shared CodeBlock (#25169): the Mermaid source strip, the extension
+   CodeView title/tool head and the Inbox history Raw row pin their own bar with the same contract. The bar supplies
+   its own opaque background (the CodeBlock head inherits the block's), and --sticky-top offsets a scroll area's own
+   sticky header exactly as for [data-code-head]. */
+.code-sticky-head { position: sticky; top: var(--sticky-top, 0px); z-index: 2; }
 /* Inline code (#2984, #9477): no background, border or padding; 0.94 em, where the monospaced letters sit as large as the
    words beside them. In a link (a path that opens, a written link) it is the link's color. A little room where it meets a
    CJK letter, none beside a space or CJK punctuation (ReplyBlocks.tsx rehypeLinkedCode marks the sides). A click copies it:

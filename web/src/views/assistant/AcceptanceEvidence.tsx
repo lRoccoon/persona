@@ -1,17 +1,14 @@
 import { useState } from "react";
 import { formatDate, t } from "../../i18n";
-import { credentialOwner, enc, errorText, fileDownloadURL, fileThumbURL } from "../../lib/api";
+import { fileDownloadURL, fileThumbURL } from "../../lib/api";
 import { fileName, isWindowsDrivePath } from "../../lib/files";
-import { MANAGER_HEADER } from "../../lib/manager-choice";
-import { apiOp } from "../../lib/ops";
-import { hubHas, putTodo, useStore } from "../../lib/store";
-import { Icon } from "../../ui/icons";
-import { Button, cx } from "../../ui/atoms";
 import { openPanel } from "../../lib/panel";
 import type { ChecklistEntry } from "../../lib/supervision";
 import { useTodoMinute } from "../../lib/todo-owner-needs";
 import { normalizedPR, PR_STATUS_FRESH_MS, type Todo } from "../../lib/todos";
 import { Markdown } from "../../ui/Markdown";
+import { cx } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { ReplyFiles } from "../chat/FileCards";
 import type { ViewerImage } from "../chat/ImageViewer";
 import { ImageViewer } from "../chat/LazyImageViewer";
@@ -26,27 +23,6 @@ export function evidenceURL(value?: string): string | undefined {
 function freshObservation(at?: string): boolean {
   const age = Date.now() - Date.parse(at ?? "");
   return age >= 0 && age <= PR_STATUS_FRESH_MS;
-}
-
-function RefreshObservation({ todo, url }: { todo: Todo; url: string }) {
- const [busy, setBusy] = useState(false);
- const [error, setError] = useState("");
- const supported = useStore((state) => hubHas(state.features, "todo_criterion_review"));
- async function refresh() {
-  if (busy) return;
-  setBusy(true); setError("");
-  const owner = credentialOwner();
-  try {
-   const result = await apiOp<{todo:Todo}>(`/todos/${enc(todo.id)}/evidence/refresh`, {method:"POST",headers:todo.manager?{[MANAGER_HEADER]:todo.manager}:undefined,body:JSON.stringify({url})});
-   if (credentialOwner()===owner) putTodo({...result.todo,manager:todo.manager});
-  } catch (error) { if (credentialOwner()===owner) setError(errorText(error)); }
-  finally {setBusy(false);}
- }
- return <span className="flex flex-wrap items-center gap-1 text-submeta text-ink-3">
-  <span>{t("criterion-review.acceptance_observation_old")}</span>
-  {supported && <Button size="sm" tone="quiet" busy={busy} disabled={busy} onClick={() => void refresh()}>{t("criterion-review.acceptance_refresh")}</Button>}
-  {error && <span role="alert">{t("criterion-review.acceptance_failed",{error})}</span>}
- </span>;
 }
 
 /** Keep claims and dated external observations side by side; never infer a merge from prose. */
@@ -84,11 +60,11 @@ export function AcceptanceEvidence({ todo, entry, preview }: { todo: Todo; entry
         const known = p.state === "merged" || !!mergedArtifact || freshObservation(artifactWins ? observed?.observed_at : p.checked_at);
         const observedAt = artifactWins ? observed!.observed_at! : p.checked_at;
         const state = !known ? "unknown" : p.state === "merged" || mergedArtifact ? "merged" : artifactWins ? observed!.observed_state! : p.state === "closed" ? "closed" : p.conflicts ? "conflicts" : "review";
-        return <div key={p.url} data-testid="acceptance-pr" className="flex flex-wrap gap-2">
+        return <div key={p.url} data-testid="acceptance-pr" className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <a href={evidenceURL(p.url)} target="_blank" rel="noopener noreferrer" className={linkClass}>{p.title || p.url}</a>
           <span>{t(`criterion-review.acceptance_${state}`)}</span>
           {!shortLinks && <>
-            {!known && <RefreshObservation todo={todo} url={p.url} />}
+            {!known && <span className="text-submeta text-ink-3">{t("criterion-review.acceptance_observation_old")}</span>}
             <time dateTime={observedAt}>{t("criterion-review.acceptance_observed", { time: formatDate(observedAt, { dateStyle: "short", timeStyle: "short" }) })}</time>
           </>}
         </div>;
@@ -118,9 +94,9 @@ export function AcceptanceEvidence({ todo, entry, preview }: { todo: Todo; entry
             {a.observed_at && Number.isFinite(Date.parse(a.observed_at)) && <time dateTime={a.observed_at} className="text-submeta text-ink-3">{t("criterion-review.acceptance_observed", { time: formatDate(a.observed_at, { dateStyle: "short", timeStyle: "short" }) })}</time>}
           </>}
         </div>;
-        if (url && a.kind === "pr" && !facts.some((p) => p && normalizedPR(p.url) === normalizedPR(url))) return <div key={i}><a href={url} target="_blank" rel="noopener noreferrer" className={linkClass}>{a.label || url}</a> · {t(`criterion-review.acceptance_${(a.observed_state === "merged" || freshObservation(a.observed_at)) && a.observed_state && ["merged", "closed", "review", "conflicts"].includes(a.observed_state) ? a.observed_state : "unknown"}`)}
+        if (url && a.kind === "pr" && !facts.some((p) => p && normalizedPR(p.url) === normalizedPR(url))) return <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1"><a href={url} target="_blank" rel="noopener noreferrer" className={linkClass}>{a.label || url}</a> · {t(`criterion-review.acceptance_${(a.observed_state === "merged" || freshObservation(a.observed_at)) && a.observed_state && ["merged", "closed", "review", "conflicts"].includes(a.observed_state) ? a.observed_state : "unknown"}`)}
           {!shortLinks && <>
-            {a.observed_state !== "merged" && !freshObservation(a.observed_at) && <RefreshObservation todo={todo} url={url} />}
+            {a.observed_state !== "merged" && !freshObservation(a.observed_at) && <span className="text-submeta text-ink-3">{t("criterion-review.acceptance_observation_old")}</span>}
             {a.observed_at && Number.isFinite(Date.parse(a.observed_at)) && <time dateTime={a.observed_at} className="block text-submeta text-ink-3">{t("criterion-review.acceptance_observed", { time: formatDate(a.observed_at, { dateStyle: "short", timeStyle: "short" }) })}</time>}
           </>}
         </div>;

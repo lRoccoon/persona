@@ -45,6 +45,33 @@ describe("ToolViews", () => {
     expect(html).toContain("Amap · Maps direction driving");
   });
 
+  it("renders a compact code tool view with the clip host and the CodeView sticky head chain (#25169)", () => {
+    const view = readView({
+      title: "Client source",
+      sections: [{
+        items: [{
+          type: "code",
+          key: "code-1",
+          path: "src/upload/client.go",
+          language: "go",
+          text: "package upload\n\nfunc Client() { return nil }\n",
+        }],
+      }],
+    });
+    const list: TurnToolView[] = [{
+      id: "i:code-1#0",
+      tool: "Code browse",
+      owner: "chat-tool:m1/s1/i:code-1#0",
+      view,
+    }];
+    const html = renderToStaticMarkup(<ToolViews views={list} />);
+    // the chat tool-view article clips with overflow-clip, not a trapping overflow-hidden box
+    expect(html).toContain('data-tool-view="i:code-1#0" class="overflow-clip rounded-card bg-surface shadow-card"');
+    // the compact Run wrapper and the CodeView sticky head are in the same rendered chain
+    expect(html).toContain("code-sticky-head");
+    expect(html).toContain("src/upload/client.go");
+  });
+
   it("renders nothing when views list is empty", () => {
     expect(renderToStaticMarkup(<ToolViews views={[]} />)).toBe("");
   });

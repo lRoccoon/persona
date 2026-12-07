@@ -67,6 +67,21 @@ func TestGzipCompressesALargeJSONAnswer(t *testing.T) {
 	}
 }
 
+func TestGzipJSONUsesDefaultCompressionFlags(t *testing.T) {
+	w := serveGzip(answer("application/json", bigJSON), gzipRequest("/api/v1/inbox", "gzip"))
+	if got := w.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	body := w.Body.Bytes()
+	if len(body) < 10 {
+		t.Fatalf("gzip header is truncated: body has %d bytes", len(body))
+	}
+	// The ninth byte is XFL. Go writes 4 for BestSpeed and 0 for DefaultCompression.
+	if xfl := body[8]; xfl != 0 {
+		t.Fatalf("gzip XFL = %d, want 0 for default compression", xfl)
+	}
+}
+
 func TestGzipLeavesAlone(t *testing.T) {
 	png := "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00\x01", 2000)
 	cases := []struct {

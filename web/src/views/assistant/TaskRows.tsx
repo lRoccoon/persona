@@ -42,7 +42,6 @@ import { TaskResultStatus } from "./TaskResultStatus";
 import { DOCK_CAPSULE, MessageCard, NeedsYouPart, PlanCard, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, useTaskNow, useTodo, type TaskNow } from "./Tasks";
 import { taskPlacementWait } from "../../lib/start-retry";
 import { VerifyDrawerLayout } from "./VerifyDrawerLayout";
-import { CriterionReviewActions } from "./CriterionReviewActions";
 import { RowStepsBody } from "./RowSteps";
 import { ROW_END_HIDDEN, TaskRowFrame } from "./TaskRowFrame";
 import { DisclosureBody } from "../../ui/DisclosureSection";
@@ -393,7 +392,7 @@ export function VerifyPassRow({ todo, rowKey, countsOpenAttr, verifyDrawerConten
   if (verifyDrawerContent != null) return (
     <VerifyDrawerLayout actions={<>
       <Button tone="primary" size="sm" className="touch-hit font-normal!" busy={busy} disabled={busy} onClick={pass}>{t("assistant-tasks.verify_pass")}</Button>
-      {!todo.goal_review && <CriterionReviewActions todo={todo} disabled={busy} admission={submitting} onBusyChange={setBusy} />}
+      <GoalReturn todo={todo} disabled={busy} />
     </>}>
       {verifyDrawerContent}
     </VerifyDrawerLayout>

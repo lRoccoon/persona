@@ -144,7 +144,9 @@ export function SectionTitle({ title, count, right }: { title: React.ReactNode; 
 }
 
 export function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cx("divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card", className)}>{children}</div>;
+  // #25169: clip the rounded corners with overflow-clip, not overflow-hidden: the latter turns this card into a
+  // scroll box that a sticky code head inside would stick to instead of the outer scroll area.
+  return <div className={cx("divide-y divide-line overflow-clip rounded-card bg-surface shadow-card", className)}>{children}</div>;
 }
 
 /** "Show all N" / "Show less", the last row of a card. */

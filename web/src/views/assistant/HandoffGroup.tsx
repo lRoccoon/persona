@@ -269,7 +269,7 @@ function CarriedOverGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKe
     });
   };
   return (
-    <div data-handoff-cards={handoffs.length} data-handoff-group={expanded ? "expanded" : "collapsed"} className="w-full min-w-0 overflow-hidden rounded-card bg-surface shadow-card">
+    <div data-handoff-cards={handoffs.length} data-handoff-group={expanded ? "expanded" : "collapsed"} className="w-full min-w-0 overflow-clip rounded-card bg-surface shadow-card">
       <button
         type="button"
         data-handoff-group-toggle
@@ -324,8 +324,9 @@ function DispatchGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKey: 
   };
   return (
     // one card: a one-line head counting the hand-offs, then each as a progress row (P6 Q3; no card inside a card, the
-    // owner 2026-12-04)
-    <div data-handoff-cards={handoffs.length} data-handoff-group={folds ? (all ? "expanded" : "collapsed") : "open"} className="w-full min-w-0 overflow-hidden rounded-card bg-surface shadow-card">
+    // owner 2026-12-04). overflow-clip (not hidden) rounds the corners without becoming a scroll box, so a code head in
+    // a hand-off row sticks to the conversation scroller (#25169).
+    <div data-handoff-cards={handoffs.length} data-handoff-group={folds ? (all ? "expanded" : "collapsed") : "open"} className="w-full min-w-0 overflow-clip rounded-card bg-surface shadow-card">
       <div data-handoff-group-head className="flex min-h-8 min-w-0 items-center gap-2 px-3.5 pt-2 pb-1.5 text-label text-ink-2">
         <Icon name="cornerDownRight" size={13} stroke={2} className="shrink-0" />
         <span className="min-w-0 truncate font-medium tabular-nums">

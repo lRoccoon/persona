@@ -526,8 +526,11 @@ func (c *Connector) describe(ctx context.Context, n notification, me, previousLa
 	}
 	repo, number := m[1], m[2]
 	var it struct {
-		Title          string `json:"title"`
-		State          string `json:"state"`
+		Title string `json:"title"`
+		State string `json:"state"`
+		Head  struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
 		User           user   `json:"user"`
 		Body           string `json:"body"`
 		HTMLURL        string `json:"html_url"`
@@ -626,6 +629,9 @@ func (c *Connector) describe(ctx context.Context, n notification, me, previousLa
 	}
 	ref := repo + "#" + number
 	t.Title, t.URL = it.Title, it.HTMLURL
+	if pr {
+		t.HeadOID = connectorwire.ConnectorCommitOID(it.Head.SHA)
+	}
 	t.ReplyTo, t.CanReply = "评论到 "+ref+"（仓库可见的人都能看到）", !it.Locked
 	t.Sender, t.Preview = it.User.String(), firstLine(it.Body)
 	if !strings.HasPrefix(unmarkedLast(previousLast), messageLastPrefix) {

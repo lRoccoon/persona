@@ -108,7 +108,9 @@
   border: none;
   box-shadow: none;
   padding: 24px 26px;
-  overflow: hidden;
+  /* #25169: clip the 20px corners without creating a scroll container, so a code view's sticky head inside a
+     unified chat card reaches the chat scroller instead of sticking to this card. */
+  overflow: clip;
   transition: background-color 180ms ease;
 }
 

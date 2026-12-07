@@ -50,10 +50,42 @@ export function MermaidBlock({ code }: { code: string }) {
   }, [code, dark]);
 
   const showSource = source || (!svg && !!error);
+  // The source <pre> is the body whenever the diagram is not drawn (the user opened Source, or it is still pending /
+  // failed); otherwise the SVG diagram is.
+  const sourceView = showSource || !svg;
   const tool = "flex size-6 touch-hit items-center justify-center rounded-[6px] bg-surface text-ink-3 shadow-btn hover:text-ink";
+  const stripClass =
+    "absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100";
+  const stripButtons = (
+    <>
+      {svg && (
+        <button type="button" aria-label={showSource ? t("ui-mermaid.show_diagram") : t("ui-mermaid.show_source")} title={showSource ? t("ui-mermaid.show_diagram") : t("ui-mermaid.show_source")} onClick={() => setSource(!source)} className={tool}>
+          <Icon name={showSource ? "image" : "terminal"} size={13} />
+        </button>
+      )}
+      {svg && !showSource && (
+        <button type="button" aria-label={t("ui-mermaid.zoom")} title={t("ui-mermaid.zoom")} onClick={() => setBig(true)} onPointerEnter={preloadViewer} onFocus={preloadViewer} className={tool}>
+          <Icon name="external" size={13} />
+        </button>
+      )}
+      <button type="button" aria-label={t("ui-mermaid.copy_code")} title={t("ui-mermaid.copy")} onClick={() => copyText(code)} className={tool}>
+        <Icon name="copy" size={13} />
+      </button>
+    </>
+  );
   return (
     <div className="group/code relative my-3" data-mermaid="">
-      {showSource || !svg ? (
+      {/* #25169: on the long source view the same chip strip rides a zero-height sticky anchor: the chips stay
+          absolutely placed over the pre's top-right at rest, and the anchor pins them to the outer scroller while
+          this block is in view. The drawn diagram keeps the plain absolute hover overlay. */}
+      {sourceView ? (
+        <div className="code-sticky-head h-0" data-mermaid-source-head="">
+          <div className={stripClass}>{stripButtons}</div>
+        </div>
+      ) : (
+        <div className={stripClass}>{stripButtons}</div>
+      )}
+      {sourceView ? (
         <pre className={cx(!svg && !error && "opacity-60")}>
           <code>{code}</code>
         </pre>
@@ -76,21 +108,6 @@ export function MermaidBlock({ code }: { code: string }) {
           </Disclosure>
         </div>
       )}
-      <div className="absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-        {svg && (
-          <button type="button" aria-label={showSource ? t("ui-mermaid.show_diagram") : t("ui-mermaid.show_source")} title={showSource ? t("ui-mermaid.show_diagram") : t("ui-mermaid.show_source")} onClick={() => setSource(!source)} className={tool}>
-            <Icon name={showSource ? "image" : "terminal"} size={13} />
-          </button>
-        )}
-        {svg && !showSource && (
-          <button type="button" aria-label={t("ui-mermaid.zoom")} title={t("ui-mermaid.zoom")} onClick={() => setBig(true)} onPointerEnter={preloadViewer} onFocus={preloadViewer} className={tool}>
-            <Icon name="external" size={13} />
-          </button>
-        )}
-        <button type="button" aria-label={t("ui-mermaid.copy_code")} title={t("ui-mermaid.copy")} onClick={() => copyText(code)} className={tool}>
-          <Icon name="copy" size={13} />
-        </button>
-      </div>
       {big && svg && <MermaidViewer svg={svg} onClose={() => setBig(false)} />}
     </div>
   );
