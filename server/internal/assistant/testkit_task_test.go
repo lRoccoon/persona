@@ -96,7 +96,7 @@ func (sc delegateScenario) input() prompts.AgentDelegateInput {
 
 // judge runs delegation on sc as the hub does, with m as the model.
 func (sc delegateScenario) judge(ctx context.Context, m jsonModel) (DelegateResult, error) {
-	return judgeDelegateWith(ctx, m, prompts.AgentDelegate{Owner: "Alex", Rules: sc.Rules}, sc.input(), sc.interaction(), i18n.Default)
+	return judgeDelegateWith(ctx, m, prompts.AgentDelegate{Owner: "Alex", Rules: sc.Rules}, sc.input(), sc.interaction(), "；")
 }
 
 func delegateDecision(res DelegateResult) string {
