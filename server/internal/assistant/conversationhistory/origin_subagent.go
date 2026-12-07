@@ -17,7 +17,7 @@ func IsSubagentNotice(it proto.Item) bool {
 		return false
 	}
 	t := strings.TrimSpace(it.Text)
-	return strings.HasPrefix(t, "子 Agent") || strings.HasPrefix(strings.ToLower(t), "subagent")
+	return strings.HasPrefix(t, "子 Agent") || strings.HasPrefix(strings.ToLower(t), "subagent") // i18n-ignore: the start of a runtime adapter's subagent notice, matched, never shown
 }
 
 // InspectOriginTranscript returns the first non-empty user text, or subagent=true when a subagent notice appears first.
