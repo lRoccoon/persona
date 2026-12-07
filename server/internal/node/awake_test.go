@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -79,6 +80,32 @@ func TestNothingIsHeldOffAMac(t *testing.T) {
 	if a.held() != 0 || readFile(t, log) != "" {
 		t.Fatal("only a Mac")
 	}
+}
+
+func TestIdleSleepHoldFollowsResidentNode(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "caffeinate")
+	calls := bin + ".args"
+	script := `#!/bin/sh
+printf '%s\n' "$*" > "$0.args"
+exec sleep 3600
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath, oldOS := caffeinatePath, installOS
+	caffeinatePath, installOS = bin, "darwin"
+	t.Cleanup(func() { caffeinatePath, installOS = oldPath, oldOS })
+	t.Setenv("PERSONA_NODE_PREVENT_IDLE_SLEEP", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop := StartIdleSleepHold(ctx, log.Default())
+	defer stop()
+	waitFor(t, "idle sleep hold started", func() bool { return readFile(t, calls) != "" })
+	if args := strings.TrimSpace(readFile(t, calls)); args != "-i -w "+strconv.Itoa(os.Getpid()) {
+		t.Fatalf("caffeinate args = %q; want only idle system sleep tied to the resident PID", args)
+	}
+	cancel()
+	stop()
 }
 
 // The live screen's connection ends its watch when it closes, once.

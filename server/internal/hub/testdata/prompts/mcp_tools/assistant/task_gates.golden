@@ -1,0 +1,43 @@
+{
+  "name": "task_gates",
+  "description": "查看或修改任务的启动门禁。add 需要 kind 和 target（前置任务 ID、PR URL 或人工检查标识）；satisfy 和 remove 需要 gate_id。仅可在用户确认后用 satisfy 解除人工门禁。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "action"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "list",
+          "add",
+          "satisfy",
+          "remove"
+        ]
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "todo_done",
+          "pr_merged",
+          "manual_wait"
+        ]
+      },
+      "target": {
+        "type": "string"
+      },
+      "condition": {
+        "type": "object"
+      },
+      "gate_id": {
+        "type": "string"
+      }
+    }
+  }
+}

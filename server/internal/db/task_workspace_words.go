@@ -252,6 +252,8 @@ func (d *DB) PruneTaskWords(ctx context.Context) error {
 type TriageTask struct {
 	ID, Title, Notes, Project string
 	UpdatedAt                 time.Time
+	CreatedAt                 time.Time
+	Finished                  time.Time // when it was done; zero while it is open
 	Sessions                  []TriageTaskSession
 }
 
@@ -278,7 +280,7 @@ func (d *DB) TriageTasks(ctx context.Context, span TriageTaskSpan, limit int) ([
 	if !span.OpenedSince.IsZero() {
 		since = &span.OpenedSince
 	}
-	rows, err := d.pool.Query(ctx, `SELECT id, title, notes, project, updated_at FROM todos
+	rows, err := d.pool.Query(ctx, `SELECT id, title, notes, project, updated_at, created_at, done_at FROM todos
 		WHERE item_type IS DISTINCT FROM 'personal' AND (created_at <= $2 OR created_at >= $3)
 			AND (done_at IS NULL OR done_at > $1)
 		ORDER BY updated_at DESC, id LIMIT $4`, span.From, span.To, since, limit)
@@ -289,11 +291,15 @@ func (d *DB) TriageTasks(ctx context.Context, span TriageTaskSpan, limit int) ([
 	at := map[string]int{}
 	for rows.Next() {
 		var t TriageTask
-		if err := rows.Scan(&t.ID, &t.Title, &t.Notes, &t.Project, &t.UpdatedAt); err != nil {
+		var done *time.Time
+		if err := rows.Scan(&t.ID, &t.Title, &t.Notes, &t.Project, &t.UpdatedAt, &t.CreatedAt, &done); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		t.UpdatedAt = t.UpdatedAt.UTC()
+		t.UpdatedAt, t.CreatedAt = t.UpdatedAt.UTC(), t.CreatedAt.UTC()
+		if done != nil {
+			t.Finished = done.UTC()
+		}
 		at[t.ID] = len(out)
 		out = append(out, t)
 	}

@@ -77,8 +77,8 @@ func TestSnapshotSideConversationSeesOnlyItsOwnTasks(t *testing.T) {
 			t.Errorf("side conversation's snapshot shows %q:\n%s", leak, got)
 		}
 	}
-	if !strings.Contains(got, "- 开放待办：共 19 件（完整列表用 todo_list）") {
-		t.Errorf("the count of every open to-do and its todo_list entrance are gone:\n%s", got)
+	if !strings.Contains(got, "- 开放任务：共 19 件（完整列表用 task_list）") {
+		t.Errorf("the count of every open task and its task_list entrance are gone:\n%s", got)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestScopeSnapshotLeavesOutPersonalTodos(t *testing.T) {
 			t.Errorf("side conversation's snapshot shows %q:\n%s", leak, side)
 		}
 	}
-	if !strings.Contains(side, "- 开放待办：共 1 件（完整列表用 todo_list）") {
+	if !strings.Contains(side, "- 开放任务：共 1 件（完整列表用 task_list）") {
 		t.Errorf("the count of every open to-do and its todo_list entrance are gone:\n%s", side)
 	}
 	if main := scopedContext(t, s, "main"); !strings.Contains(main, "todo_personal") {

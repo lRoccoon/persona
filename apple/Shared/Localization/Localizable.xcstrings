@@ -291698,6 +291698,328 @@
           }
         }
       }
+    },
+    "Agent auto-update [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent auto-update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 自動更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 自动更新"
+          }
+        }
+      }
+    },
+    "Agent session [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent session"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent セッション"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 会话"
+          }
+        }
+      }
+    },
+    "Auto-update later edits from this Agent session [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-update later edits from this Agent session"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Agent セッションでの今後の編集を自動更新する"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Agent 会话后续修改自动更新"
+          }
+        }
+      }
+    },
+    "Drafted by Agent session %@ on %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted by Agent session %1$@ on %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ の Agent セッション %1$@ が下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %2$@ 上的 Agent 会话 %1$@ 起草"
+          }
+        }
+      }
+    },
+    "Drafted by Agent session %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted by Agent session %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent セッション %@ が下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Agent 会话 %@ 起草"
+          }
+        }
+      }
+    },
+    "Drafted by an Agent session on %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted by an Agent session on %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ の Agent セッションが下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %@ 上的 Agent 会话起草"
+          }
+        }
+      }
+    },
+    "Drafted by an Agent session [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted by an Agent session"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent セッションが下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Agent 会话起草"
+          }
+        }
+      }
+    },
+    "Only this exact Agent session on this computer can auto-update this page (rollback supported). Other sessions, widening network access, enabling downloads, or a secret warning will ask for confirmation again. [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this exact Agent session on this computer can auto-update this page (rollback supported). Other sessions, widening network access, enabling downloads, or a secret warning will ask for confirmation again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータ上のこの Agent セッションからの変更のみ自動更新されます（ロールバック可能）。別のセッション、ネットワーク権限の拡大、ダウンロード有効化、機密情報の警告時は再度確認を求めます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许当前电脑上的这个 Agent 会话自动更新（每次均记录可回滚版本）。切换会话、扩大联网权限、开启下载或命中疑似密钥告警时，会再次要求确认。"
+          }
+        }
+      }
+    },
+    "Opens the originating Agent session [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens the originating Agent session"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の Agent セッションを開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开来源 Agent 会话"
+          }
+        }
+      }
+    },
+    "Published by Agent session %@ on %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Published by Agent session %1$@ on %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ の Agent セッション %1$@ が公開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %2$@ 上的 Agent 会话 %1$@ 发布"
+          }
+        }
+      }
+    },
+    "Published by Agent session %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Published by Agent session %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent セッション %@ が公開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Agent 会话 %@ 发布"
+          }
+        }
+      }
+    },
+    "Published by an Agent session on %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Published by an Agent session on %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ の Agent セッションが公開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %@ 上的 Agent 会话发布"
+          }
+        }
+      }
+    },
+    "Published by an Agent session [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Published by an Agent session"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent セッションが公開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 Agent 会话发布"
+          }
+        }
+      }
+    },
+    "Task: %@ [Web Publishing]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスク: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

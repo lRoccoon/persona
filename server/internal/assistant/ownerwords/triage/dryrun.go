@@ -303,13 +303,13 @@ func (g *dryGround) around(ctx context.Context, machine, session, item string) (
 	return g.st.SearchTurnReply(ctx, machine, session, item, turnsBefore, replyItems)
 }
 
+func (g *dryGround) later(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, error) {
+	return g.st.SearchLaterTurns(ctx, machine, session, item, laterExchanges)
+}
+
 // suggestions are the ones the run would have left.
 func (g *dryGround) suggestions(context.Context) ([]db.OwnerUtteranceRow, error) {
 	return openers(g.suggested), nil
-}
-
-func (g *dryGround) later(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, error) {
-	return g.st.SearchLaterTurns(ctx, machine, session, item, laterExchanges)
 }
 
 // sorted keeps the line's link and its row.

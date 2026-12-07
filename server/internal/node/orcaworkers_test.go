@@ -26,6 +26,8 @@ func TestOrcaDispatchOf(t *testing.T) {
 	}{
 		{orcaPreamble(coordinator), coordinator, true},
 		{"\n  " + orcaPreamble(coordinator), coordinator, true},
+		{"<USER_REQUEST>\n" + orcaPreamble(coordinator) + "\n</USER_REQUEST>", coordinator, true}, // as Antigravity stores it (#25337)
+		{"Quote: <USER_REQUEST>\n" + orcaPreamble(coordinator), "", false},
 		{orcaWorkerPreamble, "", true},                                      // names no coordinator
 		{orcaWorkerPreamble + "\n" + orcaCoordinatorLine + "a b", "", true}, // not an id Orca takes
 		{"Quote: " + orcaPreamble(coordinator), "", false},

@@ -1198,6 +1198,17 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 				s.Title = title
 				untitled(&s, m)
 			}
+			if readPath != src.path && !s.UpdatedAt.IsZero() {
+				// Persona's copy of an App chat's history is written when its transcript is read, never by the list: the
+				// App's database says when the chat last changed, or a chat in use there reads quiet here (#25286).
+				t, ok := pass.paginatedThreadOf(src)
+				if !ok {
+					t, ok = codexAppThreadOfIn(withoutGoneRollout(src, pass), pass)
+				}
+				if ok && t.updated().After(s.UpdatedAt) {
+					s.UpdatedAt = t.updated()
+				}
+			}
 		} else if t, ok := codexAppThreadOfIn(src, pass); ok {
 			// A Codex App chat whose rollout is gone: its row in the App's database (codex_appdb.go).
 			if !n.sessionScopeAllows(t.Cwd) || identity.IsAssistantDir(t.Cwd) {

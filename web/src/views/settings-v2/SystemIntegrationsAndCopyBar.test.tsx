@@ -538,8 +538,8 @@ describe("Settings v2 System & Integrations pages", () => {
     const labsToc = [...labsRail!.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? "");
     expect(labsToc.length).toBeGreaterThanOrEqual(5);
     expect(labsToc[0]).toBe("Settings v2");
-    expect(labsToc).toContain("New To-dos & Tasks");
-    expect(labsToc).toContain("Task Kernel");
+    expect(labsToc).toContain(t("settings-labs.todos_v2_title"));
+    expect(labsToc).toContain(t("settings-labs.tasks_kernel_title"));
     expect(labsToc).toContain("Settings preview");
     expect(labsToc).toContain("Visual answers");
     expect(labsToc).toContain("Terminal");

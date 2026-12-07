@@ -76,8 +76,6 @@ func TestTaskWorkspaceModuleSwitch(t *testing.T) {
 		}
 	}
 	assert(taskWorkspaceEnv(t, st), false)
-	put(settingsKey, map[string]bool{"tasks_kernel": true})
-	assert(taskWorkspaceEnv(t, st), false)
 	put(modulesKey, ModuleSwitch{Enabled: []string{taskWorkspaceID}})
 	put(settingsKey, map[string]bool{"tasks_kernel": false})
 	off := taskWorkspaceEnv(t, st)

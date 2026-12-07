@@ -22,7 +22,7 @@ import (
 const Purpose = assistantwire.PurposeOwnerWordsTriage
 
 // PromptVersion is the version of the triage's prompt and input, kept with each verdict it writes.
-const PromptVersion = 5
+const PromptVersion = 6
 
 const (
 	// batchSize is the most lines one model call sorts; roundBatches the most calls one round makes.

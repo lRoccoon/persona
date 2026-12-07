@@ -111,18 +111,18 @@ items:
     priority: P1
     kind: api-migration
     client_changes:
-      - Gate Core Tasks (`/tasks`) and Personal To-dos (`/todos`) capability discovery on manager roster flags (`tasks_contracts_v1`, `tasks_write_routes_v1`) and the assistant-scoped `tasks_kernel` flag.
+      - Gate Core Tasks (`/tasks`) and Personal To-dos (`/personal-todos`) capability discovery on manager roster flags (`tasks_contracts_v1`, `tasks_write_routes_v1`) and the assistant-scoped `tasks_kernel` flag.
       - Render separate Core Tasks list/detail and Personal To-dos views when `tasks_kernel` is enabled while preserving legacy `/todos` workflows when disabled.
       - Support modular task workspace configuration and read/write contracts without coupling to legacy single-bucket to-do assumptions.
-    impact: Without cross-client adoption, users enabling the Task Kernel experiment on Web cannot inspect or act on Core Tasks and split Personal To-dos consistently from mobile clients, stalling migration off the monolithic to-dos surface.
-    rollout: Assistant-scoped Labs switch `tasks_kernel` (default off) with optimistic locking; older hubs omitting `tasks_kernel` remain on the standard `/todos` flow with lossless rollback.
+    impact: People on supporting hubs get a dedicated Tasks page. Personal To-dos and Task Workspace can be enabled when needed.
+    rollout: The assistant-scoped Labs switch `tasks_kernel` defaults to on. Explicit opt-out restores standard `/todos` and Reset restores the split. Older hubs that omit `tasks_kernel` keep standard `/todos`.
     clients:
       server:
-        status: experiment
-        note: Core Tasks contracts, Personal To-dos, and modular task workspace routes are gated behind assistant-scoped `tasks_kernel` (default off) and roster capability flags. Task Workspace returns Core summaries for immediate relatives and offers an opt-in board read for the direction tree.
+        status: shipped
+        note: Defaults to on and preserves explicit opt-outs in sparse manager-scoped writes. The startup usage check inherits optional modules for existing users and leaves both off on a fresh database.
       web:
-        status: experiment
-        note: Labs toggle `tasks_kernel` (default off) activates `/tasks` (`TasksBasicPage`) and split Personal To-dos views via `tasks_contracts_v1` capability discovery.
+        status: shipped
+        note: Opens `/tasks` via `tasks_contracts_v1` discovery. The sidebar shows Personal To-dos once its module loads and the browser shows it. Direct links offer setup while the module is off.
       ios:
         status: experiment
         note: "`apple/Packages/TasksKernel` (`TasksKernel` and `PersonalTodos`), `apple/project.yml`, `TasksKernelTransport.swift`, `TasksKernelSession.swift`, `TasksKernelPlaceView.swift`, `CoreTasksListView.swift`, `CoreTaskDetailView.swift`, `PersonalTodosView.swift`, `PersonalTodosCalendar.swift` (the to-dos calendar, `TodoCalendarView`, over the module's calendar, #24892), `TodosSplit.swift` and `PersonalTodosStartingView.swift` (To-dos split into Personal To-dos and Tasks as soon as the Task Kernel is on, Personal To-dos' page while its module is not up, #24893), and `TasksKernelLabSection.swift` wire manager-scoped `TasksDiscovery`, assistant-scoped `tasks_kernel` Labs toggle, server-ordered `/api/v1/tasks` cursor/ETag/revision split views, isolated Personal To-dos CRUD/calendar/delegation to Core `TaskAddress`, and smooth fallback to `TodosView` when `tasks_contracts_v1` is absent."
@@ -131,10 +131,10 @@ items:
         note: No Core Tasks `/tasks` view or `tasks_kernel` capability routing; remains on the existing To-dos surface.
       harmony:
         status: experiment
-        note: "`LabsSettings.ts`, `LabsSettingsPage.ets`, `TasksKernel.ts`, `CoreTasksView.ets`, `ClientModel.ets`, and `TodoWorkspacePage.ets` wire the assistant-scoped `tasks_kernel` Labs toggle (default off with `expected_tasks_kernel` optimistic locking), `tasks_contracts_v1` capability discovery, `/api/v1/tasks` cursor/ETag/revision split views, and Personal vs Work To-dos scope filtering (`TodoScopeFilter.ts`), keeping the `/todos` workflow intact when off."
+        note: "`LabsSettings.ts`, `LabsSettingsPage.ets`, `TasksKernel.ts`, `CoreTasksView.ets`, `ClientModel.ets`, and `TodoWorkspacePage.ets` wire the assistant-scoped `tasks_kernel` Labs toggle from the profile, `tasks_contracts_v1` capability discovery, `/api/v1/tasks` cursor/ETag/revision split views, and Personal vs Work To-dos scope filtering (`TodoScopeFilter.ts`), keeping the `/todos` workflow intact when off."
     exit_bar: All mobile clients support `tasks_kernel` capability discovery and Core Tasks vs Personal To-dos routes matching Server contracts, enabling Stage 2 graduation evaluation.
     evidence:
-      issues: [19908, 23118, 23382]
+      issues: [19908, 23118, 23382, 24893, 25201]
       paths:
         - server/internal/assistant/profile.go
         - server/internal/assistant/modules_task_workspace.go

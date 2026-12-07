@@ -2580,3 +2580,21 @@ prompt, Orca's dispatch preamble, which also names the coordinator's Orca sessio
 a child (`is_subagent`): a child whose coordinator is gone is an orphan the Agents list leaves out, where a side
 session stayed a row with its own Unread. A fork the user branches off a worker copies the preamble too; its records
 name `forkedFrom`, which tells it apart (`server/internal/node/orcaworkers.go`).
+
+## Node tests with runners: short homes, and a teardown that stops only what a runner hosts (#24971)
+
+Once every conversation ran in a runner, the node's test fixtures had to change three ways:
+
+- **A runner's socket paths come from the test's directories.** `<id>.sock.boot` under `<data dir>/run/runners` passes
+  `sun_path` when the data directory is a `t.TempDir()` (the test's name under `TMPDIR`, which is long on macOS and
+  under the server test runner). The runner's short mirror does not help when the fixture's `HOME` is a `t.TempDir()`
+  too, and a mirror under `HOME` moves with it: node fixtures that share one data directory across a simulated restart
+  each have their own `HOME`, so the restarted node looks in another mirror. Fixture homes are `shortTempDir`, and a data
+  directory shared across restarts is short enough for the conventional layout.
+- **A test node's teardown stops runner-hosted conversations only, through their runner.** A runner outlives its node,
+  so a conversation a test leaves running keeps writing after the test, and after the test binary. A test's fake
+  assistant can carry any pid, though (one gives it the test binary's parent, `go`), and stopping it directly signalled
+  that process's group: the package run died with exit status 247 and no final line, the rest of it never ran.
+- **`t.TempDir` registers its removal at its first call.** Cleanups run last-registered first, so in a test whose first
+  `t.TempDir` came after the node fixture, the removal ran before the node's conversations stopped and found a CLI still
+  writing. The fixture calls it once before it registers the stop.

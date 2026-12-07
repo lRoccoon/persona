@@ -530,15 +530,204 @@ struct WebPublishingUITests {
         #expect(probe.state == .disabled)
     }
 
+    @Test func confirmationCardDecodesAgentOriginAndPreservesAcrossReload() async throws {
+        let agentInteraction = makeWebPublishInteraction(
+            previewURL: UIFixture.previewURL,
+            group: "work",
+            sourceKind: "agent_session",
+            sourceMachineID: "machine-1",
+            sourceMachineName: "Studio Mac",
+            sourceSessionID: "sess-99",
+            sourceSessionTitle: "Landing page polish",
+            sourceTodoID: "todo-5",
+            sourceTodoTitle: "Ship launch microsite"
+        )
+        let payload = try #require(agentInteraction.webPublishPayload)
+        #expect(payload.sourceKind == .agentSession)
+        #expect(payload.sourceMachineID == "machine-1")
+        #expect(payload.sourceMachineName == "Studio Mac")
+        #expect(payload.sourceSessionID == "sess-99")
+        #expect(payload.sourceSessionTitle == "Landing page polish")
+        #expect(payload.sourceTodoID == "todo-5")
+        #expect(payload.sourceTodoTitle == "Ship launch microsite")
+        #expect(payload.origin.isAgentSession)
+        #expect(payload.origin.agentSessionKey(group: agentInteraction.group) == SessionKey(group: "work", machineID: "machine-1", sessionID: "sess-99"))
+
+        // Reloading after 409 draft_changed keeps Agent origin metadata intact.
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/artifact-drafts/draft_1/publish") { _ in
+            throw APIError(status: 409, message: "Draft changed", fields: ["code": "draft_changed"])
+        }
+        hub.on("GET", "/api/v1/artifact-drafts/draft_1", json: UIFixture.reloadedAgentDraftPreview)
+
+        let model = WebPublishConfirmModel(
+            payload: payload,
+            config: try decodeConfig(),
+            deps: .init(api: { hub.client }, appURL: { UIFixture.appURL })
+        )
+        #expect(await model.publish() == nil)
+        #expect(model.draftChangedNotice)
+        #expect(model.payload.revision == 9)
+        #expect(model.payload.origin.isAgentSession)
+        #expect(model.payload.sourceSessionTitle == "Landing page polish v2")
+        #expect(model.payload.sourceMachineName == "Studio Mac")
+        #expect(model.payload.origin.agentSessionKey(group: "work") == SessionKey(group: "work", machineID: "machine-1", sessionID: "sess-99"))
+
+        // Assistant-originated confirmation cards hide Agent provenance.
+        let assistantInteraction = makeWebPublishInteraction(previewURL: UIFixture.previewURL, sourceKind: "assistant_tool")
+        let assistantPayload = try #require(assistantInteraction.webPublishPayload)
+        #expect(!assistantPayload.origin.isAgentSession)
+        #expect(WebPublishingText.originLine(for: assistantPayload.origin, context: .draft) == nil)
+        #expect(WebPublishingText.originTaskLine(for: assistantPayload.origin) == nil)
+    }
+
+    @Test func originDisplayLogicFormatsAgentProvenanceAndHidesNonAgent() {
+        let full = WebPublishing.Origin(
+            sourceKind: .agentSession,
+            machineID: "m1",
+            machineName: "Studio Mac",
+            sessionID: "s1",
+            sessionTitle: "Landing page polish",
+            todoID: "t1",
+            todoTitle: "Ship launch microsite"
+        )
+        let draftFull = WebPublishingText.originLine(for: full, context: .draft)
+        let publishedFull = WebPublishingText.originLine(for: full, context: .published)
+        #expect(draftFull != nil)
+        #expect(publishedFull != nil)
+        #expect(draftFull != publishedFull)
+        #expect(draftFull?.contains("Landing page polish") == true)
+        #expect(draftFull?.contains("Studio Mac") == true)
+        #expect(publishedFull?.contains("Landing page polish") == true)
+        #expect(publishedFull?.contains("Studio Mac") == true)
+        #expect(WebPublishingText.originTaskLine(for: full)?.contains("Ship launch microsite") == true)
+
+        let titleOnly = WebPublishing.Origin(
+            sourceKind: .agentSession,
+            machineID: "m1",
+            machineName: "   ",
+            sessionID: "s1",
+            sessionTitle: "Landing page polish",
+            todoID: nil,
+            todoTitle: "  "
+        )
+        let draftTitleOnly = WebPublishingText.originLine(for: titleOnly, context: .draft)
+        let publishedTitleOnly = WebPublishingText.originLine(for: titleOnly, context: .published)
+        #expect(draftTitleOnly?.contains("Landing page polish") == true)
+        #expect(publishedTitleOnly?.contains("Landing page polish") == true)
+        #expect(draftTitleOnly != draftFull)
+        #expect(WebPublishingText.originTaskLine(for: titleOnly) == nil)
+
+        let machineOnly = WebPublishing.Origin(
+            sourceKind: .agentSession,
+            machineID: "m1",
+            machineName: "Studio Mac",
+            sessionID: "s1",
+            sessionTitle: "",
+            todoID: nil,
+            todoTitle: nil
+        )
+        #expect(WebPublishingText.originLine(for: machineOnly, context: .draft)?.contains("Studio Mac") == true)
+        #expect(WebPublishingText.originLine(for: machineOnly, context: .published)?.contains("Studio Mac") == true)
+
+        let generic = WebPublishing.Origin(
+            sourceKind: .agentSession,
+            machineID: nil,
+            machineName: nil,
+            sessionID: nil,
+            sessionTitle: nil,
+            todoID: nil,
+            todoTitle: nil
+        )
+        let draftGeneric = WebPublishingText.originLine(for: generic, context: .draft)
+        let publishedGeneric = WebPublishingText.originLine(for: generic, context: .published)
+        #expect(draftGeneric != nil && !draftGeneric!.isEmpty)
+        #expect(publishedGeneric != nil && !publishedGeneric!.isEmpty)
+        #expect(draftGeneric != publishedGeneric)
+        #expect(generic.agentSessionKey() == nil)
+
+        // Assistant, owner upload, unknown, and nil origins never render an Agent provenance row.
+        for kind in [WebPublishing.SourceKind.assistantTool, .ownerUpload, .unknown, nil] {
+            let nonAgent = WebPublishing.Origin(
+                sourceKind: kind,
+                machineID: "m1",
+                machineName: "Studio Mac",
+                sessionID: "s1",
+                sessionTitle: "Assistant chat",
+                todoID: "t1",
+                todoTitle: "Task"
+            )
+            #expect(!nonAgent.isAgentSession)
+            #expect(WebPublishingText.originLine(for: nonAgent, context: .draft) == nil)
+            #expect(WebPublishingText.originLine(for: nonAgent, context: .published) == nil)
+            #expect(WebPublishingText.originTaskLine(for: nonAgent) == nil)
+            #expect(nonAgent.agentSessionKey() == nil)
+        }
+
+        // Auto-update opt-in copy and version kind labels distinguish Agent sessions from Assistant conversations.
+        let assistantOrigin = WebPublishing.Origin(
+            sourceKind: .assistantTool,
+            machineID: nil,
+            machineName: nil,
+            sessionID: nil,
+            sessionTitle: nil,
+            todoID: nil,
+            todoTitle: nil
+        )
+        #expect(WebPublishingText.autoUpdateOptInTitle(for: full) != WebPublishingText.autoUpdateOptInTitle(for: assistantOrigin))
+        #expect(WebPublishingText.autoUpdateOptInHint(for: full) != WebPublishingText.autoUpdateOptInHint(for: assistantOrigin))
+        #expect(WebPublishingText.versionKindLabel(.agentConfirmed) != WebPublishingText.versionKindLabel(.owner))
+        #expect(WebPublishingText.versionKindLabel(.agentAuto) != WebPublishingText.versionKindLabel(.assistantAuto))
+    }
+
+    @Test func publishedPagesSearchMatchesAgentSessionTitleComputerAndTask() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/artifacts/config", json: UIFixture.configJSON(enabled: true, origin: "https://pages.example.com"))
+        hub.on("GET", "/api/v1/artifacts", json: """
+        {"artifacts":[\(UIFixture.agentArtifactJSON),\(UIFixture.activeArtifactJSON)],"globally_paused":false}
+        """)
+        hub.on("GET", "/api/v1/artifact-drafts", json: #"{"drafts":[\#(UIFixture.agentPendingDraftJSON)]}"#)
+
+        let model = PublishedPagesModel(deps: .init(
+            api: { hub.client },
+            appURL: { UIFixture.appURL },
+            group: { "" },
+            onConfigResolved: { _, _ in }
+        ))
+        await model.load()
+        #expect(model.artifacts.count == 2)
+        #expect(model.pendingDrafts.first?.origin.isAgentSession == true)
+
+        model.searchQuery = "Landing page polish"
+        #expect(model.filteredArtifacts.map(\.id) == [.init("art_agent")])
+
+        model.searchQuery = "Studio Mac"
+        #expect(model.filteredArtifacts.map(\.id) == [.init("art_agent")])
+
+        model.searchQuery = "Ship launch microsite"
+        #expect(model.filteredArtifacts.map(\.id) == [.init("art_agent")])
+
+        model.searchQuery = "Travel"
+        #expect(model.filteredArtifacts.map(\.id) == [.init("art_1")])
+    }
+
     private func decodeConfig(enabled: Bool = true, origin: String = "https://pages.example.com") throws -> WebPublishing.Config {
         try JSON.decoder.decode(WebPublishing.Config.self, from: Data(UIFixture.configJSON(enabled: enabled, origin: origin).utf8))
     }
 
     private func makeWebPublishInteraction(
         previewURL: String,
+        group: String = "",
         targetArtifactID: String? = nil,
         warnings: [JSONValue] = [],
-        fallbackReason: String? = nil
+        fallbackReason: String? = nil,
+        sourceKind: String? = nil,
+        sourceMachineID: String? = nil,
+        sourceMachineName: String? = nil,
+        sourceSessionID: String? = nil,
+        sourceSessionTitle: String? = nil,
+        sourceTodoID: String? = nil,
+        sourceTodoTitle: String? = nil
     ) -> Interaction {
         var input: [String: JSONValue] = [
             "draft_id": .string("draft_1"),
@@ -557,14 +746,23 @@ struct WebPublishingUITests {
         ]
         if let targetArtifactID { input["target_artifact_id"] = .string(targetArtifactID) }
         if let fallbackReason { input["fallback_reason"] = .string(fallbackReason) }
-        return Interaction(
+        if let sourceKind { input["source_kind"] = .string(sourceKind) }
+        if let sourceMachineID { input["source_machine_id"] = .string(sourceMachineID) }
+        if let sourceMachineName { input["source_machine_name"] = .string(sourceMachineName) }
+        if let sourceSessionID { input["source_session_id"] = .string(sourceSessionID) }
+        if let sourceSessionTitle { input["source_session_title"] = .string(sourceSessionTitle) }
+        if let sourceTodoID { input["source_todo_id"] = .string(sourceTodoID) }
+        if let sourceTodoTitle { input["source_todo_title"] = .string(sourceTodoTitle) }
+        var interaction = Interaction(
             id: "ix-web-pub",
-            machineID: "hub",
-            sessionID: "conv-1",
+            machineID: sourceMachineID ?? "hub",
+            sessionID: sourceSessionID ?? "conv-1",
             kind: .question,
             toolName: WebPublishing.toolName,
             toolInput: .object(input)
         )
+        interaction.group = group
+        return interaction
     }
 }
 
@@ -665,6 +863,39 @@ private nonisolated enum UIFixture {
         {"version":1,"title":"Travel notes","network_level":"standard","allow_downloads":false,"content_sha256":"sha-1",
          "total_bytes":512,"file_count":1,"by_kind":"owner","note":"Initial release","created_at":"2026-12-06T08:00:00Z"}
     ]}
+    """
+
+    static let agentArtifactJSON = """
+    {"artifact_id":"art_agent","title":"Launch status","summary":"Build metrics","status":"active","expired":false,
+    "current_version":1,"revision":2,"network_level":"standard","allow_downloads":false,"entry_path":"index.html",
+    "content_sha256":"sha-agent","total_bytes":1536,"file_count":3,"source_kind":"agent_session",
+    "source_machine_id":"machine-1","source_machine_name":"Studio Mac","source_session_id":"sess-99",
+    "source_session_title":"Landing page polish","source_todo_id":"todo-5","source_todo_title":"Ship launch microsite",
+    "auto_update_enabled":true,"auto_update_source_kind":"agent_session","auto_update_machine_id":"machine-1",
+    "auto_update_conversation":"sess-99","can_toggle_auto_update":true,"view_count":9,
+    "url":"https://pages.example.com/s/agent_token/","expires_at":"2027-01-07T08:00:00Z",
+    "created_at":"2026-12-07T08:00:00Z","updated_at":"2026-12-07T09:00:00Z"}
+    """
+
+    static let agentPendingDraftJSON = """
+    {"draft_id":"draft_agent","source_kind":"agent_session","source_conversation":"sess-99",
+    "source_machine_id":"machine-1","source_machine_name":"Studio Mac","source_session_id":"sess-99",
+    "source_session_title":"Landing page polish","source_todo_id":"todo-5","source_todo_title":"Ship launch microsite",
+    "allow_auto_update_opt_in":true,"status":"pending","title":"Launch status draft","network_level":"standard",
+    "allow_downloads":false,"entry_path":"index.html","content_sha256":"sha-agent-draft","total_bytes":512,
+    "file_count":2,"warnings":[],"suggested_expiry_days":7,"revision":1,
+    "expires_at":"2026-12-14T08:00:00Z","created_at":"2026-12-07T08:00:00Z","updated_at":"2026-12-07T08:00:00Z"}
+    """
+
+    static let reloadedAgentDraftPreview = """
+    {"draft":{"draft_id":"draft_1","source_kind":"agent_session","source_conversation":"sess-99",
+    "source_machine_id":"machine-1","source_machine_name":"Studio Mac","source_session_id":"sess-99",
+    "source_session_title":"Landing page polish v2","source_todo_id":"todo-5","source_todo_title":"Ship launch microsite",
+    "allow_auto_update_opt_in":true,"status":"pending","title":"Trip itinerary (updated)","summary":"Updated guide",
+    "network_level":"standard","allow_downloads":false,"entry_path":"index.html","content_sha256":"sha-v2",
+    "total_bytes":4096,"file_count":4,"warnings":[],"suggested_expiry_days":7,"revision":9,
+    "expires_at":"2026-12-14T08:00:00Z","created_at":"2026-12-07T08:00:00Z","updated_at":"2026-12-07T09:00:00Z"},
+    "preview_url":"https://pages.example.com/p/fixture_v2/"}
     """
 }
 

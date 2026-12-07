@@ -39,41 +39,41 @@ afterEach(() => {
 });
 
 describe("tasksKernelLabsSource", () => {
-  it("reads default-off tasks_kernel, writes toggles and Reset via PUT /api/v1/assistant, and updates store snapshot", async () => {
+  it("reads default-on tasks_kernel, saves an opt-out, and restores on with Reset", async () => {
     const request = vi.mocked(api);
     chooseManager("alpha");
 
     const source = tasksKernelLabsSource("alpha");
     expect(source.key).toBe("labs:assistant-tasks-kernel:alpha");
 
-    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: false });
+    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: true });
     const { doc } = parseDocument(await source.read());
     expect(doc.id).toBe("assistant-tasks-kernel");
-    expect(doc.values.tasks_kernel).toBe(false);
-    expect(doc.groups[0]!.fields[0]!).toMatchObject({ default: false });
+    expect(doc.values.tasks_kernel).toBe(true);
+    expect(doc.groups[0]!.fields[0]!).toMatchObject({ default: true });
     expect(doc.groups[0]!.fields[0]!.read_only).toBeUndefined();
-    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: false });
+    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: true });
     expect(request).toHaveBeenCalledWith("/assistant", expect.objectContaining({ headers: { [MANAGER_HEADER]: "alpha" } }));
 
-    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: true });
-    const { doc: turnedOn } = parseDocument(await source.update({ ...doc, changes: { tasks_kernel: true } }));
-    expect(turnedOn.values.tasks_kernel).toBe(true);
-    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: true });
-    expect(patchAssistant).toHaveBeenCalledWith({ tasks_kernel: true });
+    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: false });
+    const { doc: optedOut } = parseDocument(await source.update({ ...doc, changes: { tasks_kernel: false } }));
+    expect(optedOut.values.tasks_kernel).toBe(false);
+    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: false });
+    expect(patchAssistant).toHaveBeenCalledWith({ tasks_kernel: false });
     expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
       method: "PUT",
       headers: { [MANAGER_HEADER]: "alpha" },
-      json: { tasks_kernel: true },
+      json: { tasks_kernel: false },
     }));
 
-    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: false });
-    const { doc: resetDoc } = parseDocument(await source.update({ ...turnedOn, reset: ["tasks_kernel"] }));
-    expect(resetDoc.values.tasks_kernel).toBe(false);
-    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: false });
-    expect(patchAssistant).toHaveBeenLastCalledWith({ tasks_kernel: false });
+    request.mockResolvedValueOnce({ manager: "alpha", tasks_kernel: true });
+    const { doc: resetDoc } = parseDocument(await source.update({ ...optedOut, reset: ["tasks_kernel"] }));
+    expect(resetDoc.values.tasks_kernel).toBe(true);
+    expect(getTasksKernelState("alpha")).toEqual({ supported: true, enabled: true });
+    expect(patchAssistant).toHaveBeenLastCalledWith({ tasks_kernel: true });
     expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
       method: "PUT",
-      json: { tasks_kernel: false },
+      json: { tasks_kernel: true },
     }));
   });
 
@@ -84,6 +84,9 @@ describe("tasksKernelLabsSource", () => {
     expect(doc.values.tasks_kernel).toBe(false);
     expect(doc.groups[0]!.fields[0]!.read_only).toBe(true);
     expect(getTasksKernelState("legacy")).toEqual({ supported: false, enabled: false });
+    vi.mocked(api).mockClear();
+    await expect(source.update({ ...doc, reset: ["tasks_kernel"] })).rejects.toMatchObject({ code: "configuration_conflict" });
+    expect(api).not.toHaveBeenCalled();
   });
 
   it("refuses responses from a different manager and subscribes to matching assistant_settings events", async () => {

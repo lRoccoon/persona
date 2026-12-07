@@ -175,7 +175,7 @@ func newBatch(ctx context.Context, g ground, lines []db.OwnerUtteranceRow) (*bat
 		short := taskIDPrefix + strconv.Itoa(i+1)
 		b.tasks[short], b.taskOf[t.ID] = t.ID, short
 		task := prompts.OwnerWordsTriageTask{ID: short, Title: textfmt.OneLine(t.Title),
-			Notes: textfmt.Clip(strings.TrimSpace(t.Notes), notesMax), Project: t.Project}
+			Notes: textfmt.Clip(strings.TrimSpace(t.Notes), notesMax), Project: t.Project, Created: day(t.CreatedAt), Done: day(t.Finished)}
 		for _, l := range latest {
 			if l.TaskID == t.ID {
 				task.Latest = append(task.Latest, textfmt.Clip(textfmt.OneLine(l.Text), latestMax))
@@ -605,6 +605,14 @@ const taskMadeAfter = time.Hour
 
 // clock is now: the batch's "sorted_at" and a round's latest task (fixed in tests, for the goldens).
 var clock = time.Now
+
+// day is t as the model reads a to-do's dates: 2026-11-20, "" for none.
+func day(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.DateOnly)
+}
 
 func minTime(a, b time.Time) time.Time {
 	if b.Before(a) {

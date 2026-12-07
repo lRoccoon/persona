@@ -1,0 +1,16 @@
+{
+  "name": "task_complete",
+  "description": "按用户要求将任务标为完成。涉及进行中的工作或其他会话时，可能需要确认。按验收标准评审成果请用 task_review。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    }
+  }
+}

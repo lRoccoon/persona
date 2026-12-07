@@ -48,6 +48,14 @@ class PersonaServiceEnvironmentTests(unittest.TestCase):
                         self.assertEqual(configuration['StandardErrorPath'], str(state / 'node-attach.log'))
                         # Not throttled like a background job (#5944).
                         self.assertEqual(configuration['ProcessType'], 'Interactive')
+                        plist = home / 'Library/LaunchAgents/com.persona.node.plist'
+                        setting = 'PERSONA_NODE_PREVENT_IDLE_SLEEP'
+                        for mode, expected in [('1', '1'), (None, '1'), ('0', '0')]:
+                            options = env if mode is None else {**env, setting: mode}
+                            result = subprocess.run(['bash', str(SCRIPT), 'install'], env=options, capture_output=True, text=True, timeout=15)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            with plist.open('rb') as file:
+                                self.assertEqual(plistlib.load(file)['EnvironmentVariables'][setting], expected)
                     else:
                         configuration = (home / '.config/systemd/user/personad-node.service').read_text()
                         self.assertIn('Environment="PERSONA_HOME=' + str(state).replace('%', '%%') + '"', configuration)

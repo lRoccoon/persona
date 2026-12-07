@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -79,12 +80,11 @@ func relayInDoubt(err error) bool { return supervisequeue.RelayInDoubt(err) }
 
 const relayClockSlack = 30 * time.Second
 
-func relayWords(s string) string { return supervisequeue.RelayWords(s) }
+func relayWords(s string) string { return agentdelivery.RelayWords(s) }
 
-// relayArrived checks the latest turns for the relay's text and source since the first try that may have gone in.
+// relayArrived scans backward for the relay's text and source since the first try that may have gone in.
 // It bypasses the manager's database history cache on the active source so freshly written turns are visible before
-// debounced session revision updates arrive. An error means the transcript could not be read. A successful read
-// without a match can still miss a late write.
+// debounced session revision updates arrive. An incomplete scan returns an error. A miss can still be a late write.
 func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 	text := strings.TrimSpace(relayDeliveryText(msg, s.quoteWords(context.Background(), msg.Quote)))
 	want := relayWords(text)
@@ -94,16 +94,15 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(withLiveHistoryRead(context.Background()), relayCheckWait)
 	defer cancel()
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": to, "turns": 3, "lazy_images": true}, &res); err != nil {
-		return false, err
-	}
-	fromConversation := msg.Tool == "conversation_send" || msg.Tool == "conversation_new"
-	return supervisequeue.RelayTranscriptMatched(res.Items, msg.TriedAt, relayClockSlack,
-		msg.holdsSupervisionTurn(), msg.TodoDeliveryID != "", fromConversation, approvalResult,
-		msg.From, relayMsgID(to, msg), eventIDPrefix, text, want), nil
+	id := relayMsgID(to, msg)
+	return agentdelivery.ConfirmRelayTranscript(ctx, id, id, msg.From, text, want, msg.TodoDeliveryID, eventIDPrefix,
+		msg.TriedAt, relayClockSlack, msg.holdsSupervisionTurn(), approvalResult,
+		msg.Tool == "conversation_send" || msg.Tool == "conversation_new", 10,
+		func(ctx context.Context, _, beforeSeq int) ([]proto.Item, bool, error) {
+			var page historyPage
+			err := s.call(ctx, machine, DeviceSessionItems, agentdelivery.RelayTranscriptPageParams(to, beforeSeq), &page)
+			return page.Items, page.HasMore != nil && *page.HasMore, err
+		})
 }
 
 // errSupervisionRelayUnconfirmed marks a supervision send whose RPC returned without a matching user item in the

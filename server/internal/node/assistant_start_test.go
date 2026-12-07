@@ -43,7 +43,9 @@ func fakeClaudeHomeBash(t *testing.T, script string) {
 
 func fakeClaudeHomeFiles(t *testing.T, script string) {
 	t.Helper()
-	home := t.TempDir()
+	// Short: tests put the node's data directory at $HOME/.persona, and the runner's socket mirror lives under
+	// $HOME/.cache when a data directory is too long for its sockets.
+	home := shortTempDir(t)
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)

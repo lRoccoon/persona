@@ -164,9 +164,9 @@ describe("the sidebar's built-in entries (#16282)", () => {
     await render(features, <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />);
     // the optional pages are on, so the whole table is checked; with the Task Kernel and Personal To-dos, Tasks and
     // Personal To-dos stand in To-dos' place (#24893)
-    const split = features.includes("tasks_contracts_v1") && MODULE_PAGES.includes("personal-todos");
-    const todos = split ? ["tasks"] : features.includes("tasks_contracts_v1") ? ["todos", "tasks"] : ["todos"];
-    expect(pages.map((p) => p.k)).toEqual(expect.arrayContaining(["home", "inbox", "messages", "starred", "workspace-board", ...todos, "routines", "kb", "machines", "published", "settings", ...MODULE_PAGES]));
+    const split = features.includes("tasks_contracts_v1");
+    const modules = MODULE_PAGES.filter((page) => split || page !== "personal-todos");
+    expect(pages.map((p) => p.k)).toEqual(expect.arrayContaining(["home", "inbox", "messages", "starred", "workspace-board", split ? "tasks" : "todos", "routines", "kb", "machines", "published", "settings", ...modules]));
     expect(pages.some((p) => p.k === "todos")).toBe(!split);
     const entries: Record<string, string | undefined> = {
       [t("sidebar.main_chat")]: glyph(host.querySelector(`a[aria-description="${t("sidebar.persona_main")}"]`)),

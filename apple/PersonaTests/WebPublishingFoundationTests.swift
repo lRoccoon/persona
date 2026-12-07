@@ -299,6 +299,84 @@ struct WebPublishingFoundationTests {
         #expect(!unknownStatus.canPermanentDelete)
     }
 
+    @Test func decodesAgentOriginFieldsOnArtifactsDraftsAndVersions() throws {
+        let agentArtifact = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(Fixture.agentArtifact.utf8))
+        #expect(agentArtifact.sourceKind == .agentSession)
+        #expect(agentArtifact.sourceMachineID == "machine-1")
+        #expect(agentArtifact.sourceMachineName == "Work Laptop")
+        #expect(agentArtifact.sourceSessionID == "session-42")
+        #expect(agentArtifact.sourceSessionTitle == "Build release dashboard")
+        #expect(agentArtifact.sourceTodoID == "todo-9")
+        #expect(agentArtifact.sourceTodoTitle == "Publish release status")
+        #expect(agentArtifact.autoUpdateSourceKind == .agentSession)
+        #expect(agentArtifact.autoUpdateMachineID == "machine-1")
+        #expect(agentArtifact.origin.isAgentSession)
+        #expect(agentArtifact.origin.agentSessionKey(group: "team") == SessionKey(group: "team", machineID: "machine-1", sessionID: "session-42"))
+
+        // Older hubs omit source_* fields; decoding remains backward-compatible and hides Agent origin UI.
+        let legacyArtifact = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(Fixture.artifact.utf8))
+        #expect(legacyArtifact.sourceKind == nil)
+        #expect(legacyArtifact.autoUpdateSourceKind == nil)
+        #expect(legacyArtifact.autoUpdateMachineID == nil)
+        #expect(!legacyArtifact.origin.isAgentSession)
+        #expect(legacyArtifact.origin.agentSessionKey() == nil)
+
+        // Assistant-published pages do not expose an Agent session origin even if machine/session fields exist.
+        let assistantArtifactJSON = Fixture.agentArtifact.replacingOccurrences(of: #""source_kind":"agent_session""#, with: #""source_kind":"assistant_tool""#)
+        let assistantArtifact = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(assistantArtifactJSON.utf8))
+        #expect(assistantArtifact.sourceKind == .assistantTool)
+        #expect(!assistantArtifact.origin.isAgentSession)
+        #expect(assistantArtifact.origin.agentSessionKey() == nil)
+
+        // Agent-originated draft decodes full provenance and forwards it into ConfirmCardPayload.
+        let agentDraftPreview = try JSON.decoder.decode(WebPublishing.DraftPreview.self, from: Data(Fixture.agentDraftPreview.utf8))
+        let draft = agentDraftPreview.draft
+        #expect(draft.sourceKind == .agentSession)
+        #expect(draft.sourceMachineID == "machine-1")
+        #expect(draft.sourceMachineName == "Work Laptop")
+        #expect(draft.sourceSessionID == "session-42")
+        #expect(draft.sourceSessionTitle == "Build release dashboard")
+        #expect(draft.sourceTodoID == "todo-9")
+        #expect(draft.sourceTodoTitle == "Publish release status")
+        #expect(draft.origin.isAgentSession)
+        #expect(draft.origin.agentSessionKey() == SessionKey(machineID: "machine-1", sessionID: "session-42"))
+
+        let confirmPayload = agentDraftPreview.confirmCardPayload
+        #expect(confirmPayload.origin == draft.origin)
+        #expect(confirmPayload.origin.agentSessionKey(group: "team") == SessionKey(group: "team", machineID: "machine-1", sessionID: "session-42"))
+
+        // Blank machine or session IDs never produce a navigable SessionKey.
+        let incompleteOrigin = WebPublishing.Origin(
+            sourceKind: .agentSession,
+            machineID: "   ",
+            machineName: "Work Laptop",
+            sessionID: "session-42",
+            sessionTitle: "Build release dashboard",
+            todoID: nil,
+            todoTitle: nil
+        )
+        #expect(incompleteOrigin.isAgentSession)
+        #expect(incompleteOrigin.agentSessionKey() == nil)
+
+        // Future unknown source_kind values decode safely as .unknown.
+        let unknownDraftJSON = Fixture.agentDraft.replacingOccurrences(of: #""source_kind":"agent_session""#, with: #""source_kind":"future_kind""#)
+        let unknownDraft = try JSON.decoder.decode(WebPublishing.Draft.self, from: Data(unknownDraftJSON.utf8))
+        #expect(unknownDraft.sourceKind == .unknown)
+        #expect(!unknownDraft.origin.isAgentSession)
+
+        // Agent version history kinds decode cleanly.
+        let versionsJSON = """
+        [
+            {"version":2,"title":"Release status","network_level":"standard","allow_downloads":false,
+             "content_sha256":"sha-2","total_bytes":120,"file_count":2,"by_kind":"agent_auto","created_at":"2026-12-07T09:00:00Z"},
+            {"version":1,"title":"Release status","network_level":"standard","allow_downloads":false,
+             "content_sha256":"sha-1","total_bytes":100,"file_count":1,"by_kind":"agent_confirmed","created_at":"2026-12-07T08:00:00Z"}
+        ]
+        """
+        let versions = try JSON.decoder.decode([WebPublishing.Version].self, from: Data(versionsJSON.utf8))
+        #expect(versions.map(\.byKind) == [.agentAuto, .agentConfirmed])
+    }
+
     @Test func wireLifetimePresetsAndUnknownValues() throws {
         for (preset, days) in zip(WebPublishing.Lifetime.presets, ["1", "7", "30", "0"]) {
             #expect(try JSON.decoder.decode(WebPublishing.Lifetime.self, from: Data(days.utf8)) == preset)
@@ -395,6 +473,27 @@ private nonisolated enum Fixture {
     static let publishedDraft = draft.replacingOccurrences(of: #""status":"pending""#,
         with: #""status":"published","published_artifact_id":"art_1","published_version":3"#)
     static let draftPreview = #"{"draft":\#(draft),"preview_url":"\#(previewURL)"}"#
+    static let agentArtifact = """
+    {"artifact_id":"art_agent","title":"Release status","summary":"Agent build report","status":"active","expired":false,
+    "current_version":2,"revision":5,"network_level":"standard","allow_downloads":false,"entry_path":"index.html",
+    "content_sha256":"agent-digest","total_bytes":128,"file_count":2,"source_kind":"agent_session",
+    "source_machine_id":"machine-1","source_machine_name":"Work Laptop","source_session_id":"session-42",
+    "source_session_title":"Build release dashboard","source_todo_id":"todo-9","source_todo_title":"Publish release status",
+    "auto_update_enabled":true,"auto_update_source_kind":"agent_session","auto_update_machine_id":"machine-1",
+    "auto_update_conversation":"session-42","can_toggle_auto_update":true,"view_count":7,
+    "url":"https://pages.example.com/s/agent_fixture/","expires_at":"2027-01-07T08:00:00Z",
+    "created_at":"2026-12-07T08:00:00Z","updated_at":"2026-12-07T09:00:00Z"}
+    """
+    static let agentDraft = """
+    {"draft_id":"draft_agent","source_kind":"agent_session","source_conversation":"session-42",
+    "source_machine_id":"machine-1","source_machine_name":"Work Laptop","source_session_id":"session-42",
+    "source_session_title":"Build release dashboard","source_todo_id":"todo-9","source_todo_title":"Publish release status",
+    "allow_auto_update_opt_in":true,"status":"pending","title":"Release status","summary":"Agent build report",
+    "network_level":"standard","allow_downloads":false,"entry_path":"index.html","content_sha256":"agent-draft-digest",
+    "total_bytes":128,"file_count":2,"revision":3,"suggested_expiry_days":7,"warnings":[],
+    "expires_at":"2026-12-14T08:00:00Z","created_at":"2026-12-07T08:00:00Z","updated_at":"2026-12-07T08:00:00Z"}
+    """
+    static let agentDraftPreview = #"{"draft":\#(agentDraft),"preview_url":"\#(previewURL)"}"#
 
     static func config(origin: String = "https://pages.example.com", enabled: Bool = true) -> String {
         """

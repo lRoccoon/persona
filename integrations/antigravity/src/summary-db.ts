@@ -94,14 +94,20 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
   return false;
 }
 
-// isOrcaWorkerHead: the conversation's first prompt is Orca's dispatch preamble.
+// USER_REQUEST_TAG wraps a prompt typed into agy as its transcript stores it: "<USER_REQUEST>\n<the prompt>…" (#25337).
+const USER_REQUEST_TAG = "<USER_REQUEST>";
+
+// isOrcaWorkerHead: the conversation's first prompt is Orca's dispatch preamble, bare or inside agy's USER_REQUEST tag.
 export function isOrcaWorkerHead(steps: readonly unknown[] | null | undefined): boolean {
   if (!Array.isArray(steps)) return false;
   for (const step of steps) {
     if (!step || typeof step !== "object") continue;
     const typed = step as TranscriptHeadStep;
     if (String(typed.type || "").trim().toUpperCase() !== "USER_INPUT") continue;
-    return typeof typed.content === "string" && typed.content.trimStart().startsWith(ORCA_WORKER_PREAMBLE);
+    if (typeof typed.content !== "string") return false;
+    let text = typed.content.trimStart();
+    if (text.startsWith(USER_REQUEST_TAG)) text = text.slice(USER_REQUEST_TAG.length).trimStart();
+    return text.startsWith(ORCA_WORKER_PREAMBLE);
   }
   return false;
 }

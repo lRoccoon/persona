@@ -40,13 +40,14 @@ func TestMCPDiscoverySettingsInvalidation(t *testing.T) {
 		changes bool
 	}{
 		{"unrelated preferences", `{"cache_keepalive_minutes":19,"visual_answers_density":"compact","todos_v2_quiet_hours":"22:00-07:00"}`, false},
-		{"explicit defaults", `{"work_guide":true,"dashboards":false,"settings_v2":true,"tasks_kernel":false,"todos_v2":true}`, false},
+		{"explicit defaults", `{"work_guide":true,"dashboards":false,"settings_v2":true,"tasks_kernel":true,"todos_v2":true}`, false},
 		{"work guide", `{"work_guide":false}`, true},
 		{"dashboards", `{"dashboards":true}`, true},
 		{"same dashboards value", `{"dashboards":true}`, false},
 		{"disable settings v2", `{"settings_v2":false}`, true},
 		{"reenable settings v2", `{"settings_v2":true}`, true},
-		{"tasks kernel", `{"tasks_kernel":true}`, true},
+		{"disable tasks kernel", `{"tasks_kernel":false}`, true},
+		{"reset tasks kernel", `{"tasks_kernel":null}`, true},
 		{"todos v2", `{"todos_v2":false}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -81,6 +81,10 @@ func TestTaskWorkspaceWords(t *testing.T) {
 		t.Fatalf("tasks of the span: %v %+v %v, want %v (no personal one, none done before it or made after it)", ids(tasks), tasks, err, want)
 	}
 	span.OpenedSince = base.Add(20 * time.Minute)
+	if tasks[2].ID != "todo_done_during" || !tasks[2].Finished.Equal(doneDuring) || !tasks[2].CreatedAt.Equal(base.Add(-24*time.Hour)) ||
+		!tasks[0].Finished.IsZero() {
+		t.Fatalf("a task's dates: %+v (the model reads when it was made and finished, #25154)", tasks)
+	}
 	if tasks, err := d.TriageTasks(ctx, span, 10); err != nil || !slices.Contains(ids(tasks), "todo_later") {
 		t.Fatalf("a window run is offered the tasks it opened since it began: %v %v", ids(tasks), err)
 	}

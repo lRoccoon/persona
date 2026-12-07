@@ -3,22 +3,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 import { api, ApiError } from "./api";
-import {
-  isPersonalTodosAddress,
-  isPersonalTodosExplicitlyDisabled,
-  resetPersonalTodosExplicitlyDisabledForTest,
-  syncPersonalTodosModuleView,
-  todosSplitTarget,
-} from "./todos-split";
-import type { Todo } from "./todos";
+import { isPersonalTodosAddress, todosSplitTarget } from "./todos-split";
 
 const answer = vi.mocked(api);
 const missing = () => new ApiError(404, "not found", { code: "not_found" });
 
-afterEach(() => {
-  vi.resetAllMocks();
-  resetPersonalTodosExplicitlyDisabledForTest();
-});
+afterEach(() => { vi.resetAllMocks(); });
 
 describe("todosSplitTarget", () => {
   it("opens one of Personal To-dos' items on its page there", async () => {
@@ -47,17 +37,15 @@ describe("todosSplitTarget", () => {
     expect(answer).not.toHaveBeenCalled();
   });
 
-  it("tells a personal to-do from a task by the to-do this app read while the module is not up", async () => {
-    const at = "2026-12-07T00:00:00Z";
-    const todos: Record<string, Todo> = {
-      todo_6: { id: "todo_6", title: "Pay the rent", item_type: "personal", created_at: at, updated_at: at },
-      todo_7: { id: "todo_7", title: "Ship the report", item_type: "task", created_at: at, updated_at: at },
-    };
-    const read = (id: string): Todo | undefined => todos[id];
-    expect(await todosSplitTarget({ name: "todos", id: "todo_6" }, false, undefined, read)).toEqual({ name: "module", module: "personal-todos", base: "personal-todos", path: ["items", "todo_6"] });
-    expect(await todosSplitTarget({ name: "todos", id: "todo_7" }, false, undefined, read)).toEqual({ name: "tasks", id: "todo_7" });
-    expect(await todosSplitTarget({ name: "todos", id: "todo_8" }, false, undefined, read)).toEqual({ name: "tasks", id: "todo_8" });
-    expect(answer).not.toHaveBeenCalled();
+  it("reads legacy item links on a cold visit when the module is unavailable", async () => {
+    answer.mockResolvedValueOnce({ todo: { id: "todo_6", item_type: "personal" } });
+    const signal = new AbortController().signal;
+    expect(await todosSplitTarget({ name: "todos", id: "todo_6", manager: "work" }, false, signal)).toEqual({ name: "module", module: "personal-todos", base: "personal-todos", path: ["items", "todo_6"], manager: "work" });
+    expect(answer).toHaveBeenLastCalledWith("/todos/todo_6", { headers: { "X-Persona-Manager": "work" }, signal });
+    answer.mockResolvedValueOnce({ todo: { id: "todo_7", item_type: "task", due_at: "2026-12-08T00:00:00Z" } });
+    expect(await todosSplitTarget({ name: "todos", id: "todo_7" }, false)).toEqual({ name: "tasks", id: "todo_7" });
+    answer.mockRejectedValueOnce(missing());
+    expect(await todosSplitTarget({ name: "todos", id: "todo_8" }, false)).toEqual({ name: "tasks", id: "todo_8" });
   });
 
   it("knows Personal To-dos' address, the module up or not", () => {
@@ -75,31 +63,5 @@ describe("todosSplitTarget", () => {
       throw new DOMException("aborted", "AbortError");
     });
     await expect(todosSplitTarget({ name: "todos", id: "todo_5" }, true, asked.signal)).rejects.toThrow();
-  });
-});
-
-describe("personal-todos per-manager explicit disabled state", () => {
-  it("defaults to false before any sync and for untouched opt_in managers", () => {
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
-    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: [], loaded: [] });
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
-  });
-
-  it("tracks explicit disabled per manager without affecting other managers and clears on enable or load", () => {
-    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
-    expect(isPersonalTodosExplicitlyDisabled("work")).toBe(false);
-
-    // Still loaded while awaiting restart after saving disabled: cleared until restart drops loaded.
-    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: ["personal-todos"] });
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
-
-    // Re-marked once restart finishes and module is no longer loaded.
-    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
-
-    // Re-enabling clears the disabled flag immediately.
-    syncPersonalTodosModuleView("assistant", { enabled: ["personal-todos"], disabled: [], loaded: [] });
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
   });
 });

@@ -20,6 +20,9 @@ Polish the draft.`
 test('isOrcaWorkerHead reads the first prompt only', () => {
   assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: preamble }]), true)
   assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', content: `\n  ${preamble}` }]), true)
+  // as agy stores a typed prompt (#25337)
+  assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: `<USER_REQUEST>\n${preamble}\n</USER_REQUEST>` }]), true)
+  assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', content: `<USER_REQUEST>\nQuote: ${preamble}` }]), false)
   assert.equal(isOrcaWorkerHead([{ type: 'PLANNER_RESPONSE', content: 'x' }, { type: 'USER_INPUT', content: preamble }]), true)
   assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', content: 'hi' }, { type: 'USER_INPUT', content: preamble }]), false)
   assert.equal(isOrcaWorkerHead([{ type: 'USER_INPUT', content: `Quote: ${preamble}` }]), false)
@@ -43,7 +46,7 @@ test('a conversation Orca dispatched is listed as a subagent, any other is not',
   const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
   db.exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC,
     killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)`)
-  for (const [id, prompt] of [[worker, preamble], [own, 'Polish the draft.']]) {
+  for (const [id, prompt] of [[worker, `<USER_REQUEST>\n${preamble}\n</USER_REQUEST>`], [own, '<USER_REQUEST>\nPolish the draft.\n</USER_REQUEST>']]) {
     const logs = join(agyDir, 'brain', id, '.system_generated', 'logs')
     mkdirSync(logs, { recursive: true })
     writeFileSync(join(logs, 'transcript_full.jsonl'), [

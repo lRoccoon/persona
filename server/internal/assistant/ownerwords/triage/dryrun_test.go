@@ -45,7 +45,7 @@ func windowLines() []db.OwnerUtteranceRow {
 func dryStore() *ownerwordstest.Store {
 	return &ownerwordstest.Store{
 		Tasks: []db.TriageTask{{ID: "todo_login", Title: "Fix the login page", Notes: "Users are sent back to the start.",
-			Project: "web", UpdatedAt: day.Add(-time.Hour), Sessions: []db.TriageTaskSession{{MachineID: "mac-1",
+			Project: "web", UpdatedAt: day.Add(-time.Hour), CreatedAt: day.Add(-72 * time.Hour), Sessions: []db.TriageTaskSession{{MachineID: "mac-1",
 				SessionID: "agent-9", Title: "login fix", Dir: "/work/web"}}}},
 		Turns: map[string][2][]db.SearchItemRow{"item-Is t": {{{Role: "assistant", Body: "I asked an Agent to look at the login page."}},
 			{{Role: "assistant", Body: "It is being fixed."}, {Role: "user", Body: "Tell me when it is out."}}}},
@@ -77,7 +77,7 @@ func TestDryRunSortsAWindowWritingNothing(t *testing.T) {
 	}
 	text := out.String()
 	for _, want := range []string{
-		"triage of 4 lines (dry run: read-only, nothing written; prompt version 5; one batch after another)",
+		"triage of 4 lines (dry run: read-only, nothing written; prompt version 6; one batch after another)",
 		"attached  opened  not a task  not sure  of those, answer did not hold  left unsorted\n2         1       0           1         0                              0",
 		"model calls: 1, input tokens 1000 (cache read 0), output tokens 100",
 		`"triage":"task:todo_login","title":"Fix the login page"`,

@@ -435,7 +435,14 @@ final class PublishedPagesModel {
             case .revoked: if artifact.effectiveStatus != .revoked { return false }
             }
             guard !terms.isEmpty else { return true }
-            let fields = [artifact.title, artifact.summary ?? "", artifact.id.rawValue]
+            let fields = [
+                artifact.title,
+                artifact.summary ?? "",
+                artifact.sourceSessionTitle ?? "",
+                artifact.sourceMachineName ?? "",
+                artifact.sourceTodoTitle ?? "",
+                artifact.id.rawValue,
+            ]
             return terms.allSatisfy { term in
                 fields.contains { $0.localizedStandardContains(term) }
             }

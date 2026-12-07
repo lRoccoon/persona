@@ -1254,6 +1254,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -1312,6 +1313,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4275,6 +4277,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4770,6 +4773,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4787,6 +4791,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -5070,6 +5075,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -5579,6 +5585,372 @@
       "additionalProperties": false
     },
     "defer_loading": true
+  },
+  {
+    "name": "task_list",
+    "description": "按最近更新时间列出任务。默认 active 显示开放任务。query 按标题或备注搜索，不区分大小写。翻页时将 next_cursor 传给 cursor。计数涵盖全部可见任务。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter": {
+          "type": "string",
+          "enum": [
+            "active",
+            "needs_you",
+            "closed",
+            "all"
+          ],
+          "default": "active"
+        },
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "cursor": {
+          "type": "string"
+        }
+      }
+    },
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_get",
+    "description": "按 ID 查看任务状态、运行情况和验收标准。可用 task_list 查找 ID。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_create",
+    "description": "记录一条独立任务。需要执行时，将返回的 ID 填入 task_plan 的 todo_id。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_update",
+    "description": "修改任务的标题、备注或静默设置。仅更新提供的字段。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "quiet": {
+          "type": "boolean"
+        }
+      }
+    },
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_complete",
+    "description": "按用户要求将任务标为完成。涉及进行中的工作或其他会话时，可能需要确认。按验收标准评审成果请用 task_review。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_reopen",
+    "description": "按用户要求重新打开任务。已有执行记录时可能需要确认。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_delete",
+    "description": "永久删除用户指定的任务。id 和 ids 二选一（去重后最多 100 条）。删除前只需确认一次。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_gates",
+    "description": "查看或修改任务的启动门禁。add 需要 kind 和 target（前置任务 ID、PR URL 或人工检查标识）；satisfy 和 remove 需要 gate_id。仅可在用户确认后用 satisfy 解除人工门禁。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "add",
+            "satisfy",
+            "remove"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "todo_done",
+            "pr_merged",
+            "manual_wait"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "condition": {
+          "type": "object"
+        },
+        "gate_id": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_links",
+    "description": "查看或修改任务的外部链接。add 需要 link.kind 和 link.external_ref，update 按 link.id 替换可变属性，remove 仅需 link.id。相关资料用 reference，背景用 context，任务自身的交付物用 delivery。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "add",
+            "update",
+            "remove"
+          ]
+        },
+        "link": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "external_ref": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "delivery",
+                "reference",
+                "context"
+              ]
+            },
+            "delivery_state": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "meta": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_decisions",
+    "description": "读取任务的决策记录，或用 question 和 choice 记录已观察到的结果。用户对待处理决策的答复请用 task_decided。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "record"
+          ]
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Include superseded decisions when listing."
+        },
+        "question": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
+  },
+  {
+    "name": "task_external_run",
+    "description": "在任务上关联、更新或解除外部运行。link 和 update 需要在 run 中提供来源、运行 ID、状态和观测时间。解除关联会保留任务。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "link",
+            "update",
+            "unlink"
+          ]
+        },
+        "run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "run_id",
+            "status",
+            "updated_at"
+          ],
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "running",
+                "waiting",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            },
+            "updated_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "file_transfer",

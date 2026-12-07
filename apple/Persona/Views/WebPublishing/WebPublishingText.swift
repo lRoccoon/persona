@@ -110,9 +110,63 @@ enum WebPublishingText {
         }
     }
 
+    enum OriginContext: Equatable, Sendable {
+        case draft
+        case published
+    }
+
+    static func originLine(for origin: WebPublishing.Origin, context: OriginContext) -> String? {
+        guard origin.isAgentSession else { return nil }
+        let session = origin.trimmedSessionTitle
+        let machine = origin.trimmedMachineName
+        switch (context, session, machine) {
+        case (.draft, let title?, let computer?):
+            return String(localized: "Drafted by Agent session \(title) on \(computer) [Web Publishing]")
+        case (.draft, let title?, nil):
+            return String(localized: "Drafted by Agent session \(title) [Web Publishing]")
+        case (.draft, nil, let computer?):
+            return String(localized: "Drafted by an Agent session on \(computer) [Web Publishing]")
+        case (.draft, nil, nil):
+            return String(localized: "Drafted by an Agent session [Web Publishing]")
+        case (.published, let title?, let computer?):
+            return String(localized: "Published by Agent session \(title) on \(computer) [Web Publishing]")
+        case (.published, let title?, nil):
+            return String(localized: "Published by Agent session \(title) [Web Publishing]")
+        case (.published, nil, let computer?):
+            return String(localized: "Published by an Agent session on \(computer) [Web Publishing]")
+        case (.published, nil, nil):
+            return String(localized: "Published by an Agent session [Web Publishing]")
+        }
+    }
+
+    static func originTaskLine(for origin: WebPublishing.Origin) -> String? {
+        guard origin.isAgentSession, let task = origin.trimmedTodoTitle else { return nil }
+        return String(localized: "Task: \(task) [Web Publishing]")
+    }
+
+    static var originOpenSessionAccessibilityHint: String {
+        String(localized: "Opens the originating Agent session [Web Publishing]")
+    }
+
+    static func autoUpdateOptInTitle(for origin: WebPublishing.Origin) -> String {
+        if origin.isAgentSession {
+            return String(localized: "Auto-update later edits from this Agent session [Web Publishing]")
+        }
+        return String(localized: "Auto-update later edits from this conversation [Web Publishing]")
+    }
+
+    static func autoUpdateOptInHint(for origin: WebPublishing.Origin) -> String {
+        if origin.isAgentSession {
+            return String(localized: "Only this exact Agent session on this computer can auto-update this page (rollback supported). Other sessions, widening network access, enabling downloads, or a secret warning will ask for confirmation again. [Web Publishing]")
+        }
+        return String(localized: "Each auto-update records a version you can roll back. Switching conversations, widening network access, enabling downloads, or triggering a secret warning will ask for confirmation again. [Web Publishing]")
+    }
+
     static func versionKindLabel(_ kind: WebPublishing.Version.Kind) -> String {
         switch kind {
         case .assistantAuto: return String(localized: "Auto-update [Web Publishing]")
+        case .agentAuto: return String(localized: "Agent auto-update [Web Publishing]")
+        case .agentConfirmed: return String(localized: "Agent session [Web Publishing]")
         case .restore: return String(localized: "Rollback [Web Publishing]")
         case .assistantConfirmed: return String(localized: "Confirmed [Web Publishing]")
         case .owner, .unknown: return String(localized: "Owner [Web Publishing]")

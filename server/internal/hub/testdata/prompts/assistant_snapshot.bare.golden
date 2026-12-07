@@ -1,5 +1,5 @@
 - 现在：YYYY-MM-DD 周X HH:MM（Asia/Shanghai）
-- 开放待办：共 0 件（完整列表用 todo_list）
+- 开放任务：共 0 件（完整列表用 task_list）
 - 模型档位：未设置（model_profiles_list 查看，model_profile_switch 切换）
 - 默认编程 Agent：Claude Code (claude)（launcher 留空即走这里）
 - 在线的电脑：；离线：服务器（server）、笔记本（laptop）、台式机（desk）

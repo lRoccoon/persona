@@ -63,6 +63,8 @@ type OwnerWordsTriageTask struct {
 	Title   string   `json:"title"`
 	Notes   string   `json:"notes,omitempty"`
 	Project string   `json:"project,omitempty"`
+	Created string   `json:"created,omitempty"` // when the to-do was made (a date), #25154
+	Done    string   `json:"done,omitempty"`    // when it was finished, if it is
 	Latest  []string `json:"latest,omitempty"`
 	// Suggested: an earlier sort suggested this task and the owner has not confirmed it yet; it is not on their list.
 	Suggested bool                      `json:"suggested,omitempty"`

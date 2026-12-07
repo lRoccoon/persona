@@ -721,6 +721,17 @@ Hub launches node via SSH (`personad node --stdio`), which launches assistant Cl
 - Agent runtime `~/.persona/runtime.sock` belongs to persistent process, not individual hub connection (`node/runtimehost.go`). Opens at persistent startup; runtimes such as DSH plugin need not wait for hub. Hub connection replacement does not disconnect runtimes; new connection immediately lists sessions (`docs/protocol/protocol.md`, “Runtime ↔ node”).
 - `scripts/deploy/node-launchd.sh uninstall` returns to SSH-launched node. Log ~/.persona/node-attach.log.
 
+### Keep the Mac awake while the resident node runs
+
+On the Mac to keep awake, run `PERSONA_NODE_PREVENT_IDLE_SLEEP=1 ./scripts/deploy/node-launchd.sh install` after installing
+a node build that supports the setting. The resident node prevents idle system sleep even with the hub disconnected.
+The screen can still turn off and lock according to macOS settings. Closing a MacBook lid can still put it to sleep.
+
+The option is off by default. To turn it off, run `PERSONA_NODE_PREVENT_IDLE_SLEEP=0 ./scripts/deploy/node-launchd.sh install`.
+The installer remembers the setting on later runs. It reloads the node service, so wait for active conversations to finish.
+To verify that the node is holding the assertion, run `pmset -g assertions` and look for a `caffeinate`
+`PreventUserIdleSystemSleep` assertion held on behalf of the resident node's PID.
+
 ### Scheduling and privacy on the Mac (#5944)
 
 - **ProcessType**: both installers (`node-launchd.sh`, `persona-link node install` in `cmd/persona-link/nodesvc.go`) write `<key>ProcessType</key><string>Interactive</string>`. Without it launchd applies its default limits (`launchctl print gui/<uid>/com.persona.node` shows `spawn type = daemon`): the node and the Claude it starts are throttled like a background job. One such node got 15.45 CPU seconds in 139 s (scheduling priority 4 instead of 31), and Claude did not start in time. With it the spawn type is `interactive`. It grants no privacy (TCC) permission.

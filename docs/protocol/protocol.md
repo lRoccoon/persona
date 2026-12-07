@@ -6471,8 +6471,8 @@ The roster records `host`, `machine_uid` (the host's `~/.persona/machine-uid` wh
 
 A manager names `tasks_contracts_v1` in `manager.hello.capabilities` when it supports the Core Task wire contract.
 It names `tasks_read_routes_v1` and `tasks_write_routes_v1` when it serves the respective HTTP routes.
-It sends its saved opt-in as `tasks_kernel: true` in `manager.snapshot`. Omission in a later snapshot clears the
-opt-in for that connection. A new connection needs its own snapshot before the hub publishes the flag for it.
+It sends its effective setting as `tasks_kernel: true` in `manager.snapshot` when the Task Kernel is on. Omission in a
+later snapshot clears the flag for that connection. A new connection needs its own snapshot before the hub publishes it.
 
 A manager that names `bus_lanes` can switch to RPC frames. A supporting hub replies with `bus_lanes: true` only
 when the manager named it. The manager then asks for `rpc.lanes` version 1 using the exchange in "Lanes" above.

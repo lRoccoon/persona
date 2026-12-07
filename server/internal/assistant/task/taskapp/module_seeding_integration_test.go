@@ -89,7 +89,6 @@ func TestTaskModuleGrandfatheringPostgres(t *testing.T) {
 	t.Run("empty boot stays off when data arrives later", func(t *testing.T) {
 		ctx := t.Context()
 		mustSeedSetting(t, store.TruncateForTest(ctx))
-		mustSeedSetting(t, store.PutSetting(ctx, "assistant", json.RawMessage(`{"tasks_kernel":true}`)))
 		checkTaskModuleBoot(t, store, nil, nil, true)
 		seedTaskModuleRows(t, store, personalTodo+"; "+outsideDirection)
 		checkTaskModuleBoot(t, store, nil, nil, true)
@@ -151,10 +150,9 @@ func TestTaskModuleGrandfatheringPostgres(t *testing.T) {
 		ctx := t.Context()
 		mustSeedSetting(t, store.TruncateForTest(ctx))
 		seedTaskModuleRows(t, store, personalTodo+"; "+outsideDirection)
-		checkTaskModuleBoot(t, store, nil, nil, false)
 		mustSeedSetting(t, store.PutSetting(ctx, "assistant", json.RawMessage(`{"tasks_kernel":false,"leaders":["leader"]}`)))
 		checkTaskModuleBoot(t, store, nil, nil, false)
-		mustSeedSetting(t, store.PutSetting(ctx, "assistant", json.RawMessage(`{"tasks_kernel":true}`)))
+		mustSeedSetting(t, store.PutSetting(ctx, "assistant", json.RawMessage(`{}`)))
 		checkTaskModuleBoot(t, store, both, &assistant.ModuleSwitch{Disabled: []string{}, Enabled: both}, true)
 	})
 }

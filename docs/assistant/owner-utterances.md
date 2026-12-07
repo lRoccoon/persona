@@ -153,7 +153,7 @@ input, never a rule.
   itself, and not done before its earliest, so a past window is offered the tasks of its time, those done since
   included, and a round the ones done since its lines; each by a short id of the batch's,
   `t1`…, which the model copies back reliably where it miscopied a task's own hex id, #24292) with their notes, project,
-  latest three lines and Agents' sessions; their projects; the lanes; and the owner's ten latest corrections.
+  when each was made and, if finished, when (#25154: a line about a to-do's matter belongs to it however long it has been open, and a line about a task's matter is attached even when its conversation settled it), latest three lines and Agents' sessions; their projects; the lanes; and the owner's ten latest corrections.
 - **The answer**: one row per line, `{"id", "outcome": "attach" | "new" | "not_task" | "unsure", "task", "title",
   "project", "lane", "reason"}`; an attach names an open task, or `new:<line>` to join the new task another line of the
   batch opens. What a row means is the core `ownerwords/triage/sorting` (its adapter `sortingadapt`): a row holds only

@@ -32,12 +32,19 @@ const (
 	orcaCoordinatorLine = "Your coordinator's Orca session ID is: orca_session_id:"
 	// orcaPreambleHead bounds where the preamble names the coordinator: its second line.
 	orcaPreambleHead = 1024
+	// orcaUserRequestTag wraps a prompt as Antigravity stores it ("<USER_REQUEST>\n<the prompt>…", #25337); the
+	// preamble may follow it.
+	orcaUserRequestTag = "<USER_REQUEST>"
 )
 
 // orcaDispatchOf reads Orca's dispatch preamble off a session's first prompt: whether Orca dispatched the session as a
 // worker, and the Orca session id of the coordinator it names ("" when it names none Orca would take).
 func orcaDispatchOf(first string) (coordinator string, ok bool) {
-	rest, ok := strings.CutPrefix(strings.TrimLeft(first, " \t\r\n"), orcaWorkerPreamble)
+	first = strings.TrimLeft(first, " \t\r\n")
+	if tagged, ok := strings.CutPrefix(first, orcaUserRequestTag); ok {
+		first = strings.TrimLeft(tagged, " \t\r\n")
+	}
+	rest, ok := strings.CutPrefix(first, orcaWorkerPreamble)
 	if !ok {
 		return "", false
 	}
