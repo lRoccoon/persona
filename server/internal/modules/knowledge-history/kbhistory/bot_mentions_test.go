@@ -262,3 +262,102 @@ func TestHistoryPositionalDroppedBotAnchorDoesNotCoverOverlappingHumanGap(t *tes
 		t.Fatalf("dropped bot anchor #100 must not be archived; kept=%v", got)
 	}
 }
+
+// Review round 1 follow-up counterexample: bot anchor 100 and real human anchor 160 coexist in the
+// initial position state (mentionSpan 50 -> merged window [50,210], gap [a,b]=[50,210]). The first
+// step queries around 100 and the source returns only the sub-page [90,109], which does not touch the
+// surviving human window [110,210]. After dropping 100 the rebuilt windows are [[110,210]]; the
+// no-progress give-up must NOT mark [110,210] covered (the minimal rule skips the cover whenever this
+// step dropped a bot anchor). The test scripts the narrow page via the fake hook and then drives the
+// human window to completion, asserting every position of [110,210] is archived and the scan terminates.
+func TestHistoryPositionalCoexistingBotAndHumanAnchorsNarrowBotPage(t *testing.T) {
+	const n = 300
+	step := 10 * time.Minute
+	start := recentStart(n, step)
+	msgs := historyConv("g", n, start, step)
+	msgs[100].Mentioned = true
+	msgs[100].SenderType = "bot"
+	msgs[160].Mentioned = true
+	msgs[160].SenderType = "user"
+
+	src := &fakeHistory{
+		info:  assistantwire.ArchiveSource{ID: testSource, History: true, HistoryAnchors: true},
+		chats: groupChat("g"),
+		convs: map[string][]kb.SourceMessage{"g": msgs},
+		hook: func(_ int, q connectorwire.HistoryQuery) (connectorwire.HistoryPage, error, bool) {
+			if q.Around != "100" {
+				return connectorwire.HistoryPage{}, nil, false // let the default fake paging handle it
+			}
+			// The around-100 page answers only [90,109]: it carries the bot anchor but never reaches
+			// the coexisting human window starting at 110.
+			page := connectorwire.HistoryPage{
+				Messages: slices.Clone(msgs[90:110]),
+				More:     true,
+				Older:    "90",
+				Newer:    "109",
+			}
+			return page, nil, true
+		},
+	}
+	ht := newHistoryTest(t, src)
+	ht.selection(func(s *kb.Selection) {
+		mr := historyMessages(t, intPtr(50), intPtr(50), false)
+		r := mr.Rules[kb.RuleMentions]
+		r.IgnoreBotSenders = boolPtr(true)
+		mr.Rules[kb.RuleMentions] = r
+		s.History[testSource] = kb.HistorySelection{Messages: mr}
+	})
+	sel, ret := Selection(ht.e)
+	chat := planChat{ID: "g", Name: "Group g", Kind: "group", FiledAs: testSource}
+	w := historyWork{
+		chat: chat,
+		id:   kb.ChatID(testSource, "g"),
+		need: Need(sel, ret, testSource, chat),
+	}
+	ht.d.source = testSource
+	ht.d.info = src.info
+	ht.d.pacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+
+	ctx := context.Background()
+	// Order the human anchor first so the reverse-indexed Around selection picks pos 100 for the
+	// first step (the slice is sorted only after the page parse, as in a resumed/appended state).
+	st := &kb.HistoryState{
+		Mode:  kb.HistoryAnchor,
+		State: kb.HistoryRunning,
+		Positions: &kb.PositionState{
+			Anchors: []kb.PositionAnchor{
+				{Pos: 160, At: msgs[160].At},
+				{Pos: 100, At: msgs[100].At},
+			},
+		},
+	}
+
+	if _, err := ht.d.stepPositional(ctx, ht.e, w, st); err != nil {
+		t.Fatalf("narrow bot step: %v", err)
+	}
+	if len(st.Positions.Anchors) != 1 || st.Positions.Anchors[0].Pos != 160 {
+		t.Fatalf("bot anchor 100 should be dropped and human 160 kept, anchors=%+v", st.Positions.Anchors)
+	}
+	if len(st.Positions.Have) != 0 {
+		t.Fatalf("the surviving human window [110,210] must not be covered by the dropped-bot give-up, Have=%+v", st.Positions.Have)
+	}
+
+	for i := 0; i < 200 && !st.Positions.WindowsDone; i++ {
+		if _, err := ht.d.stepPositional(ctx, ht.e, w, st); err != nil {
+			t.Fatalf("human window step %d: %v", i, err)
+		}
+	}
+	if !st.Positions.WindowsDone {
+		t.Fatal("positional scan did not finish (possible gap loop)")
+	}
+
+	got := ht.kept("g")
+	for _, p := range span(110, 210) { // the whole surviving human window the counterexample would lose
+		if !slices.Contains(got, p) {
+			t.Fatalf("human window position %d missing; kept=%v", p, got)
+		}
+	}
+	if slices.Contains(got, 100) {
+		t.Fatalf("dropped bot anchor #100 must not be archived; kept=%v", got)
+	}
+}

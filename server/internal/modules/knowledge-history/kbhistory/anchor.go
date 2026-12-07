@@ -564,24 +564,14 @@ func (d *historyDriver) stepPositional(ctx context.Context, e *kb.Engine, w hist
 	case hi < 0 && q.After != "": // nothing newer than a-1
 		ps.Have = historyCover(ps.Have, a, math.MaxInt64)
 	}
-	if slices.Equal(before, ps.Have) { // nothing new came: the gap is given up, not asked for forever
-		if len(droppedBotAnchors) == 0 {
-			ps.Have = historyCover(ps.Have, a, b)
-		} else {
-			// This step invalidated the anchor that owned the gap's window (a filtered bot/agent sender
-			// proven by the around page). Its window is gone from the rebuilt `windows`, so blanket-covering
-			// [a,b] would be wrong: [a,b] can overlap a still-active neighboring anchor's window (for
-			// example a real human mention whose ±span overlaps the dropped bot's), and marking that overlap
-			// covered here would make the gap scan skip it and lose messages permanently. Leave Have unchanged;
-			// the next step recomputes gaps from the rebuilt windows. With no active window left the scan ends
-			// (WindowsDone); with active windows but no progress, a later step with no drop takes the give-up
-			// branch above and terminates.
-			for _, w := range windows {
-				if lo := max(a, w.lo); lo <= min(b, w.hi) {
-					ps.Have = historyCover(ps.Have, lo, min(b, w.hi))
-				}
-			}
-		}
+	// Nothing new came: give the gap up so the scan does not ask for it forever. When this step dropped
+	// at least one bot anchor, ps.Anchors shrank strictly (monotonic progress) and the rebuilt windows
+	// already decide what remains; covering [a,b] here — blanket or intersected with rebuilt windows —
+	// could mark a still-active overlapping neighbor window (for example a coexisting real human anchor
+	// whose ±span overlaps the dropped bot's) as read and lose messages. A later step against the
+	// remaining windows with no new coverage drops nothing and takes this give-up branch normally.
+	if slices.Equal(before, ps.Have) && len(droppedBotAnchors) == 0 {
+		ps.Have = historyCover(ps.Have, a, b)
 	}
 	edges := map[int64]bool{}
 	for _, x := range ps.Anchors {
