@@ -281,15 +281,11 @@ func TestA2ASpaceNodeListedAndFirstTurn(t *testing.T) {
 	}
 }
 
-// X9: a Space caller's a2a_sessions defaults to its own Space (bounded), scope=all restores the
-// global directory, an unknown scope is refused, and catalog_only returns just the catalog envelope.
+// X9: a Space caller's a2a_sessions defaults to its bounded Space; scope=all restores the global directory,
+// an unknown scope is refused, and catalog_only returns just the catalog envelope.
 func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 	s, h, _, space, other, main, peer := spaceA2AFixture(t)
-	// A second conversation in the caller's own Space is the one peer the default scope returns.
-	h.sessions["mac"] = append(h.sessions["mac"], proto.Session{
-		SessionID: "qa-notes-peer", Assistant: true, Space: "qa-notes", Status: proto.StatusIdle, Agent: "claude",
-	})
-
+	h.sessions["mac"] = append(h.sessions["mac"], proto.Session{SessionID: "qa-notes-peer", Assistant: true, Space: "qa-notes", Status: proto.StatusIdle, Agent: "claude"})
 	res := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"presets": true})
 	if res.IsError {
 		t.Fatalf("default a2a_sessions: %s", resultText(res))
@@ -304,32 +300,24 @@ func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 		Truncated bool             `json:"session_truncated"`
 		Limit     int              `json:"dispatch_limit"`
 	}
-	if err := json.Unmarshal([]byte(resultText(res)), &env); err != nil {
+	raw := resultText(res)
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatal(err)
 	}
-	if env.Scope != "space" || env.Effective != "space" {
-		t.Fatalf("default scope envelope = %q/%q", env.Scope, env.Effective)
+	if env.Scope != "space" || env.Effective != "space" || env.Limit != 3 {
+		t.Fatalf("default envelope scope=%q/%q limit=%d", env.Scope, env.Effective, env.Limit)
 	}
-	if env.Limit != 3 {
-		t.Fatalf("dispatch_limit = %d, want the default cap 3", env.Limit)
+	if env.Total != 1 || env.Returned != 1 || env.Truncated || len(env.Sessions) != 1 || env.Sessions[0]["session_id"] != "qa-notes-peer" {
+		t.Fatalf("space-scoped sessions total=%d returned=%d trunc=%v len=%d peer=%+v", env.Total, env.Returned, env.Truncated, len(env.Sessions), env.Sessions)
 	}
-	if env.Total != 1 || env.Returned != 1 || env.Truncated || len(env.Sessions) != 1 {
-		t.Fatalf("space-scoped sessions = total %d returned %d truncated %v len %d", env.Total, env.Returned, env.Truncated, len(env.Sessions))
-	}
-	if env.Sessions[0]["session_id"] != "qa-notes-peer" {
-		t.Fatalf("the default scope must keep the same-space peer: %+v", env.Sessions[0])
-	}
-	raw := resultText(res)
 	for _, id := range []string{other.Session, main.Session, peer.Session, "space-money-0001"} {
 		if strings.Contains(raw, id) {
 			t.Errorf("default Space scope leaked cross-scope session %s", id)
 		}
 	}
-
 	if bad := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"scope": "galaxy"}); !bad.IsError {
-		t.Fatalf("an unknown scope must be refused: %s", resultText(bad))
+		t.Fatalf("unknown scope must be refused: %s", resultText(bad))
 	}
-
 	cat := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"catalog_only": true})
 	if cat.IsError {
 		t.Fatalf("catalog_only: %s", resultText(cat))
@@ -344,6 +332,6 @@ func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !catEnv.CatalogOnly || len(catEnv.Sessions) != 0 || len(catEnv.Computers) == 0 || catEnv.Scope != "space" {
-		t.Fatalf("catalog_only envelope = %+v", catEnv)
+		t.Fatalf("catalog_only envelope=%+v", catEnv)
 	}
 }

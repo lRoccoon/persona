@@ -348,11 +348,7 @@ func (s *Service) a2aObserveAnswer(ctx context.Context, st a2aStore, t *a2aTask)
 func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int, to, from a2aRef) (bool, error) {
 	e := &t.Events[i]
 	id := a2aDeliveryID(t.ID, e.Seq)
-	// Sequence gate (small fix 2): a queued event must not be delivered while an earlier event of the same task is
-	// still queued or sending. The delivery loop walks events in seq order and the async wake paths mark an event
-	// Sending before its RPC completes; without this gate a later "resumed work" receipt could overtake an earlier
-	// "auth_required" receipt and reach the parent first. The earlier event is advanced/expired by its own a2aDeliver
-	// call on the same tick; this event is retried on the next loop.
+	// Seq gate (C): defer a queued event while an earlier same-task event is queued/sending, keeping receipts ordered.
 	if e.Delivery == a2aQueued && a2aEarlierDeliveryPending(t, i) {
 		return false, nil
 	}

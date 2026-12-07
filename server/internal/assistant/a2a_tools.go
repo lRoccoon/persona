@@ -139,19 +139,12 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 		peers := s.a2aDiscover(ctx, cfg, c.Ref, a.Machine)
 		kept, total, truncated := a2adirectory.Filter(peers, callerSpace, scope, a.SessionLimit)
 		kept, _ = a2adirectory.CapToBytes(kept, a2adirectory.MaxPeerJSONBytes)
-		dispatchLimit := dispatchlimit.Advertised(s.hello(ctx).Agents.Dispatch.Limit())
-		if a.CatalogOnly {
-			// Catalog-only projection: no session list, just the healthy-filtered computer catalog and the cap.
-			return map[string]any{"sessions": []assistantwire.A2ASessionPeer{}, "computers": s.a2aComputers(ctx, cfg, a.Machine),
-				"dispatch_limit": dispatchLimit, "catalog_only": true, "scope": scope, "scope_effective": scope,
-				"session_total": total, "session_returned": 0, "session_truncated": truncated}, nil
-		}
-		if a.Presets { // and where a2a_send can start an Agent, with the Agent presets each computer can start
-			return map[string]any{"sessions": kept, "computers": s.a2aComputers(ctx, cfg, a.Machine),
-				"dispatch_limit": dispatchLimit, "scope": scope, "scope_effective": scope,
-				"session_total": total, "session_returned": len(kept), "session_truncated": truncated}, nil
-		}
-		return kept, nil
+		return a2adirectory.SessionsResponse(a2adirectory.SessionsEnvelopeInput{
+			CatalogOnly: a.CatalogOnly, Presets: a.Presets, Scope: scope, Peers: kept,
+			Total: total, Returned: len(kept), Truncated: truncated,
+			Computers:     s.a2aComputers(ctx, cfg, a.Machine),
+			DispatchLimit: dispatchlimit.Advertised(s.hello(ctx).Agents.Dispatch.Limit()),
+		}), nil
 	case "a2a_read":
 		return s.a2aRead(ctx, cfg, c.Ref, a.a2aRef, a.Turns)
 	case "a2a_get":
@@ -318,12 +311,8 @@ func (s *Service) a2aCancelTool(ctx context.Context, st a2aStore, cfg assistantw
 	return s.a2aMutate(ctx, st, cfg, mutCaller, taskID, a2aCancelReleased)
 }
 
-// convergeInterruptedA2ATask closes the A2A task of a sub-agent that agent_interrupt just
-// stopped with a plain stop (no `then` steering). The stop rejects the waiting card and cuts
-// the turn, so the child can no longer report; without this the task stays auth_required and
-// the caller must run a manual a2a_cancel. It reuses the proven a2a_cancel two-step path
-// (state machine refusal for running/auth states, then a2aCancelReleased). Best effort: the
-// interrupt already succeeded, so a convergence failure is logged and never changes the reply.
+// convergeInterruptedA2ATask cancels the A2A task of a child stopped by a plain agent_interrupt (no `then`), reusing
+// the a2a_cancel two-step path; best effort, so a convergence failure is logged and never changes the interrupt reply.
 func (s *Service) convergeInterruptedA2ATask(ctx context.Context, targetMachine, targetSession, callerMachine, callerSession string) {
 	link, ok := s.lookupSubagentLink(ctx, targetMachine, targetSession)
 	if !ok || link.A2ATaskID == "" {

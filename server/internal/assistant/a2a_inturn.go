@@ -25,9 +25,8 @@ import (
 // entry (heldAsks), so it is shown once, and the rung's hold starts then (cardShownInTurn). Several
 // entries for one conversation go into its next tool call together, as one block (inturn.Merge, M3).
 
-// inTurnNote is one entry: a child's report (event seq of A2A task task), a card (card, held at its rung since at), or a
-// conversation relay (conv, a conversation_send message queued behind the running turn). Each carries the text its
-// ordinary delivery would have sent; the conv kind claims the durable relay queue entry by id when shown.
+// inTurnNote is one in-turn entry: a child report, a held card, or a conversation relay (conv); each carries its
+// delivery text, and the conv kind claims its durable relay queue entry by id when shown.
 type inTurnNote struct {
 	task, card string
 	seq        int
@@ -54,10 +53,8 @@ func (s *Service) a2aHoldInTurn(ctx context.Context, t *a2aTask, i int, to, from
 		text: a2aPrompt(t, &event, from, string(s.lang(ctx)), "")})
 }
 
-// holdConversationInTurn keeps a queued conversation_send relay for the receiving conversation's next Persona tool
-// call, so a parent/reporting-chain message reaches a running turn in the same in-turn block as child reports and cards
-// (X7/G22). The note carries the message; showing it claims the matching entry out of the durable relay queue. The
-// rendered text uses the same quoteWords projection as the ordinary end-of-turn delivery.
+// holdConversationInTurn holds a queued conversation_send relay for the receiver's next in-turn tool block (X7/G22);
+// showing the note claims the durable queue entry and renders the same text as end-of-turn delivery.
 func (s *Service) holdConversationInTurn(ctx context.Context, to string, msg relayMsg) {
 	if to == "" || msg.Tool != "conversation_send" {
 		return
@@ -78,9 +75,8 @@ func (s *Service) a2aAttachInTurn(ctx context.Context, session string, res proto
 }
 
 // inTurnBlock takes what is kept for conversation session that it has not received yet, claimed as delivered, as one
-// block of text ("" for none): for its next tool call, or for the wake that delivers another report to it (M3). The
-// wake-merge path passes includeConv=false so conversation relays stay for the tool-result path and are never carried by
-// an A2A wake whose send could fail after the relay was claimed.
+// block of text ("" for none): for its next tool call, or for the wake that delivers another report to it (M3).
+// includeConv=false on the wake-merge path keeps conversation relays for the tool-result path only.
 func (s *Service) inTurnBlock(ctx context.Context, session string, includeConv bool) string {
 	if session == "" {
 		return ""
@@ -93,8 +89,7 @@ func (s *Service) inTurnBlock(ctx context.Context, session string, includeConv b
 		if n.conv != nil {
 			m := *n.conv
 			once := relayMsgID(session, m)
-			// Claim the durable queue entry by stable id. dropQueued keeps a queue head already in a drain, so the
-			// normal end-of-turn delivery wins that race and the note is not shown.
+			// Claim by stable id; dropQueued yields to a drain already in progress so end-of-turn delivery wins.
 			if s.dropQueued(session, func(q relayMsg) bool {
 				return q.Tool == "conversation_send" && relayMsgID(session, q) == once
 			}) > 0 {

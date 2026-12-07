@@ -17,13 +17,10 @@ import (
 // manager-owned, reversible archive the apps use (setAgentArchive, agent_archives.go), and with close the apps'
 // "Archive and close" (archiveAndCloseAgentSession, agent_archive_close.go). Nothing is ever deleted.
 //
-// Archiving and restoring change nothing on the computer and are undone with one call, so they are not confirmed
-// (as conversation_archive is not). Closing the agent on its computer goes through custody.Release(close): a caller on
-// the target's custody chain (the conversation that dispatched it, the Space lead, a custody ancestor, or the main
-// conversation) closes directly with no phone card; only a caller outside that chain is asked to confirm on the phone
-// (a permission card, as persona_settings asks), and a busy agent is refused before the card is shown; the manager
-// checks again when it closes. The answer says what happened in the words the assistant repeats to the user: archived
-// or not, what the agent's own tool did (native archive), and whether the agent was closed, or why it is still open.
+// Archiving/restoring is reversible and needs no confirmation (like conversation_archive). Closing the agent goes
+// through custody.Release(close): callers on the target's custody chain (dispatching conversation, Space lead,
+// ancestor, main conversation) close directly with no phone card; only outside-chain callers confirm, and a busy
+// agent is refused before the card. The reply states what the tool did (native archive) and whether the agent closed.
 
 func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, args json.RawMessage, archived bool) (string, error) {
 	var a struct {

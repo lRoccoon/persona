@@ -43,28 +43,13 @@ type ownerWaitingNotice struct {
 	QuoteText string
 }
 
-// ownerNoticeText is the Service-level entry used by tests and other callers. A zero-value or nil Service (tests and
-// any construction path that has not initialized the relay book) answers "" so the tool result stays untouched.
+// ownerNoticeText returns the notice for the calling conversation's currently-unannounced verified owner quotes.
+// It must be called without holding b.mu; the lock is taken inside.
 func (s *Service) ownerNoticeText(sessionID string) string {
 	if s == nil {
 		return ""
 	}
 	return s.relays.ownerNoticeText(sessionID, time.Now().UTC())
-}
-
-// ownerNoticeTextForToolHook is the appendOwnerWaitingNotice entry: like ownerNoticeText, but verified quotes that the
-// same tool call's in-turn block is about to deliver in full (a pending conversation-relay note) are not summarized
-// as "wait until the turn ends", which would contradict the full block appended immediately after.
-func (s *Service) ownerNoticeTextForToolHook(sessionID string) string {
-	if s == nil {
-		return ""
-	}
-	return s.relays.ownerNoticeTextFiltered(sessionID, time.Now().UTC(), func(m relayMsg) bool {
-		once := relayMsgID(sessionID, m)
-		return s.a2aInTurn.HasMatching(sessionID, func(n inTurnNote) bool {
-			return n.conv != nil && relayMsgID(sessionID, *n.conv) == once
-		})
-	})
 }
 
 // ownerNoticeText returns the notice for the calling conversation's currently-unannounced verified owner quotes.
@@ -75,18 +60,18 @@ func (b *relayBook) ownerNoticeText(sessionID string, now time.Time) string {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.ownerNoticeTextLocked(sessionID, now)
+	return b.ownerNoticeTextLocked(sessionID, now, nil)
 }
 
-// ownerNoticeTextFiltered is ownerNoticeText with a per-message exclusion predicate evaluated under the relay lock.
-// The predicate must not call back into the relay book (lock order: relay lock -> in-turn book lock only).
+// ownerNoticeTextFiltered is ownerNoticeText with an exclusion predicate evaluated under the relay lock; the predicate
+// must not call back into the relay book (lock order: relay lock -> in-turn book lock only).
 func (b *relayBook) ownerNoticeTextFiltered(sessionID string, now time.Time, exclude func(relayMsg) bool) string {
 	if b == nil {
 		return ""
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.ownerNoticeTextLockedFiltered(sessionID, now, exclude)
+	return b.ownerNoticeTextLocked(sessionID, now, exclude)
 }
 
 // ownerNoticeKey identifies one queued message for the per-process announcement dedup set. It mirrors the delivery
@@ -95,17 +80,10 @@ func ownerNoticeKey(sessionID string, msg relayMsg) string {
 	return sessionID + "/" + relayMsgID(sessionID, msg)
 }
 
-// ownerNoticeTextLocked collects the strictly verified quotes (Quote != nil — only messages the hub verified against
-// the owner transcript in relay_quote.go), announces each still-unmarked message exactly once, prunes marks whose
-// messages left this session's queue, and renders one bounded block summarizing the newest arrival. The caller holds
-// b.mu.
-func (b *relayBook) ownerNoticeTextLocked(sessionID string, now time.Time) string {
-	return b.ownerNoticeTextLockedFiltered(sessionID, now, nil)
-}
-
-// ownerNoticeTextLockedFiltered is ownerNoticeTextLocked with exclude dropping quotes that are already on their way
-// into this same tool result's in-turn block. The caller holds b.mu.
-func (b *relayBook) ownerNoticeTextLockedFiltered(sessionID string, now time.Time, exclude func(relayMsg) bool) string {
+// ownerNoticeTextLocked collects the strictly verified quotes (Quote != nil — hub-verified in relay_quote.go), announces
+// each unmarked message once, prunes marks for messages that left the queue and renders the newest arrival; exclude
+// drops quotes the same tool call's in-turn block already shows in full. The caller holds b.mu.
+func (b *relayBook) ownerNoticeTextLocked(sessionID string, now time.Time, exclude func(relayMsg) bool) string {
 	quotes := make([]relayMsg, 0)
 	current := make(map[string]struct{})
 	for _, msg := range b.st.Queue[sessionID] {
@@ -282,7 +260,16 @@ func formatOwnerNoticeAge(d time.Duration) string {
 // touching the first block's JSON. When there is no notice it returns result unchanged (same slice header and
 // contents), preserving the byte-for-byte no-wait contract.
 func appendOwnerWaitingNotice(result proto.ToolResult, sessionID string, s *Service) proto.ToolResult {
-	notice := s.ownerNoticeTextForToolHook(sessionID)
+	var notice string
+	if s != nil {
+		// Suppress the waiting summary for verified quotes the same tool call's in-turn block delivers in full.
+		notice = s.relays.ownerNoticeTextFiltered(sessionID, time.Now().UTC(), func(m relayMsg) bool {
+			once := relayMsgID(sessionID, m)
+			return s.a2aInTurn.HasMatching(sessionID, func(n inTurnNote) bool {
+				return n.conv != nil && relayMsgID(sessionID, *n.conv) == once
+			})
+		})
+	}
 	if notice == "" {
 		return result
 	}

@@ -143,3 +143,41 @@ func JSONBytes(v any) int {
 	}
 	return len(b)
 }
+
+// SessionsEnvelopeInput gathers the IO-derived facts the root Service supplies for the
+// a2a_sessions response: the computer catalog and the advertised dispatch cap come from
+// the hub/Service, while the peer list is already scope-filtered and byte-capped here.
+type SessionsEnvelopeInput struct {
+	CatalogOnly   bool
+	Presets       bool
+	Scope         string
+	Peers         []assistantwire.A2ASessionPeer
+	Total         int
+	Returned      int
+	Truncated     bool
+	Computers     any
+	DispatchLimit int
+}
+
+// SessionsResponse builds the a2a_sessions tool result with the exact legacy shapes:
+// catalog_only returns the catalog envelope with an empty session array; a presets call
+// returns the full envelope; a bare call (no presets flag) returns just the bounded peer
+// array, preserving the pre-X9 wire shape.
+func SessionsResponse(in SessionsEnvelopeInput) any {
+	if in.CatalogOnly {
+		return map[string]any{
+			"sessions": []assistantwire.A2ASessionPeer{}, "computers": in.Computers,
+			"dispatch_limit": in.DispatchLimit, "catalog_only": true,
+			"scope": in.Scope, "scope_effective": in.Scope,
+			"session_total": in.Total, "session_returned": 0, "session_truncated": in.Truncated,
+		}
+	}
+	if !in.Presets {
+		return in.Peers
+	}
+	return map[string]any{
+		"sessions": in.Peers, "computers": in.Computers,
+		"dispatch_limit": in.DispatchLimit, "scope": in.Scope, "scope_effective": in.Scope,
+		"session_total": in.Total, "session_returned": in.Returned, "session_truncated": in.Truncated,
+	}
+}

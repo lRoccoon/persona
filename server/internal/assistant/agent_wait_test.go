@@ -36,9 +36,8 @@ func TestAgentWaitValidatesAndCaps(t *testing.T) {
 	}
 }
 
-// A reply that lands in the final poll window after the last regular read missed the idle
-// snapshot must be returned by the deadline's final recheck, not reported as a false timeout
-// (the observed agent_send wait_seconds=30 race).
+// A reply landing in the final poll window after the regular reads missed the idle snapshot is returned by the
+// deadline's final recheck, not reported as a false timeout (the observed agent_send wait_seconds=30 race).
 func TestAgentWaitFinalRecheckCatchesReplyArrivingAtDeadline(t *testing.T) {
 	shortInlinePoll(t)
 	s, f := newTaskService(t)
@@ -50,10 +49,8 @@ func TestAgentWaitFinalRecheckCatchesReplyArrivingAtDeadline(t *testing.T) {
 	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
 		reads++
 		if time.Since(start) < wait {
-			// Regular polls see this input but the session has not flipped idle yet.
 			return map[string]any{"items": inlineItems("mine", now)[:2]}, nil
 		}
-		// The final recheck after the deadline sees the completed reply and fresh idle snapshot.
 		f.sessions["box"][0].Status = proto.StatusIdle
 		f.sessions["box"][0].UpdatedAt = now.Add(time.Second)
 		return map[string]any{"items": inlineItems("mine", now)}, nil

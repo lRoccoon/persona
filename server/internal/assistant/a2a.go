@@ -408,12 +408,10 @@ func a2aActiveDelivery(e a2aEvent) bool {
 	return e.Delivery == a2aQueued || e.Delivery == a2aSending || e.Delivery == a2aUncertain
 }
 
-// a2aEarlierDeliveryPending reports whether an event before index i on the same task is still waiting to be delivered
-// or is in flight. It is the seq-order gate for receipt delivery (C): later status receipts wait for earlier ones.
+// a2aEarlierDeliveryPending is the A2A receipt seq gate (C): a later event waits while an earlier same-task event is queued/sending.
 func a2aEarlierDeliveryPending(t *a2aTask, i int) bool {
 	for j := 0; j < i && j < len(t.Events); j++ {
-		switch t.Events[j].Delivery {
-		case a2aQueued, a2aSending:
+		if d := t.Events[j].Delivery; d == a2aQueued || d == a2aSending {
 			return true
 		}
 	}

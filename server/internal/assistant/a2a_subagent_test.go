@@ -794,12 +794,10 @@ func BenchmarkSubagentCheckedAlternatingPublishAndRefresh(b *testing.B) {
 }
 
 // Small fix 1: agent_interrupt on a waiting (auth_required) A2A sub-agent converges its linked task to canceled
-// through the same two-step path as a manual a2a_cancel, so no follow-up a2a_cancel is needed. The tool call site
-// invokes convergeInterruptedA2ATask after a successful plain stop; this test locks the convergence and its idempotence.
+// through the same two-step path as a manual a2a_cancel; the convergence is idempotent and a non-A2A agent is a no-op.
 func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 	s, h, st, parent, peer := memA2AFixture(t)
 	ctx := t.Context()
-
 	task := &a2aTask{
 		A2ARow: db.A2ARow{ID: randomHex(16), Owner: parent.Owner, Request: "req-interrupt-converge", Context: randomHex(16),
 			TargetMachine: peer.Machine, TargetSession: peer.Session, SourceMachine: parent.Ref.Machine, SourceSession: parent.Ref.Session},
@@ -812,41 +810,28 @@ func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Body = body
-	// Create through the store and decode the stored row so the seed carries the store's revision (CAS).
-	seeded, err := decodeA2A(st.A2ACreate(ctx, task.A2ARow))
+	seeded, err := decodeA2A(st.A2ACreate(ctx, task.A2ARow)) // store revision (CAS)
 	if err != nil || seeded == nil {
 		t.Fatalf("A2ACreate/decode seed: %v %v", seeded, err)
 	}
 	s.recordA2ASubagent(seeded)
 	h.setSessions(peer.Machine, proto.Session{SessionID: peer.Session, MachineID: peer.Machine,
-		Status: proto.StatusBlocked, Agent: "pi", SourceKind: "runtime",
-		Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
-
+		Status: proto.StatusBlocked, Agent: "pi", SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
 	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session)
-
 	got, err := decodeA2A(st.A2AGet(ctx, task.ID))
 	if err != nil || got == nil {
 		t.Fatalf("reload task: %v %v", got, err)
 	}
 	if got.State != a2aCanceled {
-		t.Fatalf("after interrupt convergence task state = %q, want %q", got.State, a2aCanceled)
+		t.Fatalf("after convergence state=%q want %q", got.State, a2aCanceled)
 	}
-	last := got.Events[len(got.Events)-1]
-	if last.Kind != "status" || last.State != a2aCanceled {
-		t.Fatalf("last event = %+v, want a canceled status event", last)
+	if last := got.Events[len(got.Events)-1]; last.Kind != "status" || last.State != a2aCanceled {
+		t.Fatalf("last event=%+v want canceled status", last)
 	}
-	// Idempotent: a repeated convergence (e.g. a second interrupt or the later auto-close) stays canceled.
-	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session)
+	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session) // idempotent
 	again, err := decodeA2A(st.A2AGet(ctx, task.ID))
-	if err != nil || again.State != a2aCanceled {
-		t.Fatalf("idempotent convergence failed: state=%q err=%v", func() string {
-			if again != nil {
-				return again.State
-			}
-			return ""
-		}(), err)
+	if err != nil || again == nil || again.State != a2aCanceled {
+		t.Fatalf("idempotent convergence failed: again=%v err=%v", again, err)
 	}
-
-	// A non-A2A agent (no subagent link / no task) is a no-op.
-	s.convergeInterruptedA2ATask(ctx, peer.Machine, "plain-terminal-session", parent.Ref.Machine, parent.Ref.Session)
+	s.convergeInterruptedA2ATask(ctx, peer.Machine, "plain-terminal-session", parent.Ref.Machine, parent.Ref.Session) // non-A2A no-op
 }
