@@ -878,7 +878,11 @@ func resolveRuntimeChannel(
 			// a caller-named launcher/channel or a tier preset is a named selection and fails closed with the
 			// structured readonly_unsupported alternatives (G19), never a silent reroute.
 			if launcherForPair(machine, rtDecl, chDecl, merged.launcher, finalCap, facts).blocksReadonly() {
-				if !isPinnedSource(merged.launcher.src) && !isPinnedSource(merged.channel.src) {
+				// The reroute below is for an implicit/derived legacy launcher alias. A launcher the caller named
+				// directly or via a tier preset (merged.launcher pinned) is the caller's selection and must fail
+				// closed (G19); a preset that only pins runtime/channel (e.g. the Codex gw-codex alias conflict in
+				// TestResolveReadonlyCodexLauncherConflicts) keeps main's reroute-to-the-runtime behavior.
+				if !isPinnedSource(merged.launcher.src) && !isExplicitSource(merged.channel.src) {
 					req := pairRequest{runtime: opt.Some(rtName), model: merged.model.val, capability: finalCap}
 					if fbRT, fbCH, fbNotice, ok := selectBestPair(machine, req, facts); ok {
 						n := ResolutionNotice{kind: NoticeKindPairSwitchedReadonly(), skippedRuntime: opt.Some(rtName), skippedChannel: opt.Some(chName)}
