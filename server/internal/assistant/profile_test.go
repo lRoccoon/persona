@@ -70,14 +70,14 @@ func TestPutSettings(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
-	for _, bad := range []string{`{"machine_id":"nowhere"}`, `{"timezone":"Mars/Base"}`, `{"launcher":"gemini-l"}`, `{"approval_plain_explain":"true"}`} {
+	for _, bad := range []string{`{"machine_id":"nowhere"}`, `{"timezone":"Mars/Base"}`, `{"launcher":"gemini-l"}`, `{"approval_plain_explain":"true"}`, `{"memory_entity_non_main":"yes"}`} {
 		if code, out := put(bad); code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %v", bad, code, out)
 		}
 	}
-	code, out := put(`{"launcher":"codex-l","timezone":"Asia/Shanghai","main":"m1","main_tasks_quiet":false,"approval_mirror_main":false,"notes":"关于我"}`)
+	code, out := put(`{"launcher":"codex-l","timezone":"Asia/Shanghai","main":"m1","main_tasks_quiet":false,"approval_mirror_main":false,"memory_entity_non_main":true,"notes":"关于我"}`)
 	if code != http.StatusOK || out["launcher"] != "codex-l" || out["timezone"] != "Asia/Shanghai" || out["main"] != "m1" ||
-		out["main_tasks_quiet"] != false || out["approval_mirror_main"] != false || out["notes_effective"] != "关于我" || out["cwd"] != "/home/me/.persona/assistant" {
+		out["main_tasks_quiet"] != false || out["approval_mirror_main"] != false || out["memory_entity_non_main"] != true || out["notes_effective"] != "关于我" || out["cwd"] != "/home/me/.persona/assistant" {
 		t.Fatalf("PUT: %d %v", code, out)
 	}
 	if r := modelRecordOf(t, s, "assistant"); r.Binding.Provider != "launcher.codex-l" {
@@ -471,7 +471,7 @@ func TestBoolSettingsSet(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		def  bool
-	}{{"main_tasks_quiet", true}, {"approval_mirror_main", true}, {"approval_plain_explain", false}, {"start_requested_tasks", true}, {"interject_background", false}, {"agent_tasks", false}, {"task_lessons", false}, {"memory_dreaming", false}, {"close_ended_terminals", false}, {"main_background_folded", true}, {"fold_routine_relay_replies", false}, {"recent_task_chats", false}, {"inbox_signals", false}, {"main_supervises_own_tasks", false}} {
+	}{{"main_tasks_quiet", true}, {"approval_mirror_main", true}, {"approval_plain_explain", false}, {"start_requested_tasks", true}, {"interject_background", false}, {"agent_tasks", false}, {"task_lessons", false}, {"memory_dreaming", false}, {"close_ended_terminals", false}, {"main_background_folded", true}, {"fold_routine_relay_replies", false}, {"recent_task_chats", false}, {"inbox_signals", false}, {"main_supervises_own_tasks", false}, {"memory_entity_non_main", false}} {
 		key := "assistant." + c.name
 		get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 		set := func(value string) (string, bool) {

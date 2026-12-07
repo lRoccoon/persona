@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -1622,7 +1623,7 @@ func (s *Service) validateDreamStyleOutput(
 		if digits >= 4 || hasCurrencyOrHashPrefix(tok) {
 			return "", false
 		}
-		if diffNumTokens[strings.ToLower(tok)] && (digits >= 2 || hasASCIILetter(tok)) {
+		if diffNumTokens[strings.ToLower(tok)] && (digits >= 2 || memrecall.HasASCIILetter(tok)) {
 			return "", false
 		}
 	}

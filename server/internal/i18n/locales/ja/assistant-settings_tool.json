@@ -345,6 +345,8 @@
   "change_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量：{before} KB → {after} KB。次のメッセージから適用されます。容量を大きくすると、メインチャットの各メッセージに最大でその分のテキストが加わります。",
   "title_memory_dreaming": "好みをメモリに自動整理",
   "change_memory_dreaming": "「好みをメモリに自動整理」：{before} → {after}",
+  "title_memory_entity_non_main": "メインチャット外のエンティティ言及メモリ",
+  "change_memory_entity_non_main": "「メインチャット外のエンティティ言及メモリ」：{before} → {after}。次のメッセージから適用され、メインチャットは変更されません。",
   "title_orchestration_policy": "タスク編成スタイル",
   "title_leader_acceptance_prompt": "取り組み責任者の受け入れ指針",
   "title_auto_review_focus_prompt": "自動コードレビューの重点",

@@ -698,6 +698,17 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Applies from the next message, no restart; a larger choice adds up to that many bytes to every main-conversation snapshot",
 			Value: "4096, 8192 or 16384 (bytes)",
 		},
+		"assistant.memory_entity_non_main": {
+			Title: "Entity-mentioned memory in all own conversations",
+			About: "off (the default): entity-triggered memory (non-sensitive entries whose project, repository, person, machine or " +
+				"tool/service names are mentioned in the current message, plus compact communication-style notes) is attached only to the " +
+				"main conversation, exactly as before. On: the same bounded (1536 bytes), ranked and sensitivity/scene-filtered entity " +
+				"section is also attached to the owner's direction supervisor conversations, registered space/track conversations " +
+				"(including the life space) and ordinary owner-owned non-main conversations, sharing the per-turn deduplication with the " +
+				"standing section. Guest, meeting-room and non-owner-machine conversations never receive it; sensitive categories and " +
+				"visibility rules are unchanged. Applies from the next message; turning it off restores main-only behavior at once.",
+			Value: "true or false (default false)",
+		},
 	}
 })
 
@@ -785,6 +796,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.agent_tasks":                         "title_agent_tasks",
 	"assistant.task_lessons":                        "title_task_lessons",
 	"assistant.memory_dreaming":                     "title_memory_dreaming",
+	"assistant.memory_entity_non_main":              "title_memory_entity_non_main",
 	"assistant.close_ended_terminals":               "title_close_ended_terminals",
 	"assistant.agent_card_supervision":              "title_agent_card_supervision",
 	"assistant.agent_cards_to_owner":                "title_agent_cards_to_owner",

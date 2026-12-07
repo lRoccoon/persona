@@ -23,54 +23,54 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	s.memoryEntries = &memEntrySource{}
 	s.setStore(func() Store { return &entriesMemStore{infoCategoryMemStore: st} })
 	setSettings(t, s, func(v *Settings) { v.Main = "qa-main" })
-
 	page := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
 		{ID: "qa-standing", Text: "qa: standing rule for acme-gateway", Subjects: []string{"acme-gateway"}, Standing: true, Rank: 950, Status: "active"},
 		{ID: "qa-gateway", Text: "qa: acme-gateway runs on port 8443", Subjects: []string{"acme-gateway", "org/acme-gateway"}, Rank: 800, Status: "active"},
 		{ID: "qa-short-ascii", Text: "qa: short ascii should not match substrings", Subjects: []string{"ST", "launch"}, Rank: 900, Status: "active"},
 		{ID: "qa-generic", Text: "qa: generic stopword should not trigger", Subjects: []string{"Persona", "任务", "测试", "文档", "workflow"}, Rank: 900, Status: "active"},
-		{ID: "qa-person", Text: "qa: 张伟负责发布评审", Subjects: []string{"张伟"}, Rank: 750, Status: "active"},
+		{ID: "qa-person", Text: "qa: 张伟负责发布评审", Subjects: []string{"张伟"}, Rank: 750, Status: "active"}, // i18n-ignore: test fixture
 		{ID: "qa-sensitive", Text: "qa: acme-gateway private billing account", Subjects: []string{"acme-gateway"}, Categories: []string{categoryFinance}, OriginSpace: "qa-finance", Rank: 999, Status: "active"},
 	}}
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionBatchOf([]wire.MemoryEntriesResult{page})}
-
-	// 1. High-discriminability ASCII repo/service + Chinese person name trigger local memory; standing duplicate and sensitive entry excluded.
-	got := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-main", Query: "帮我看一下 acme-gateway 和张伟最近的安排"}).Text
-	if !strings.Contains(got, "qa: acme-gateway runs on port 8443") || !strings.Contains(got, "qa: 张伟负责发布评审") {
-		t.Fatalf("expected entity-triggered entries in main context: %s", got)
+	got := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-main", Query: "帮我看一下 acme-gateway 和张伟最近的安排"}).Text // i18n-ignore: test fixture
+	if !strings.Contains(got, "qa: acme-gateway runs on port 8443") || !strings.Contains(got, "qa: 张伟负责发布评审") {                    // i18n-ignore: test fixture
+		t.Fatalf("main context missing entity entries:\n%s", got)
 	}
-	if strings.Count(got, "qa: standing rule for acme-gateway") != 1 {
-		t.Fatalf("standing entry duplicated in entity section: %s", got)
+	if strings.Count(got, "qa: standing rule for acme-gateway") != 1 || strings.Contains(got, "private billing account") {
+		t.Fatalf("main dedup/sensitive wrong:\n%s", got)
 	}
-	if strings.Contains(got, "private billing account") {
-		t.Fatalf("sensitive entry leaked into main entity memory: %s", got)
+	if noise := s.entityMemorySection(ctx, "qa-machine", "qa-main", "请帮我检查 Persona 的任务、测试、文档、starfield 和 launcher workflow"); noise != "" { // i18n-ignore: test fixture
+		t.Fatalf("generic/substring noise triggered: %q", noise)
 	}
-
-	// 2. Generic stopwords and short/substring ASCII terms must not trigger entity memory.
-	noise := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "请帮我检查 Persona 的任务、测试、文档、starfield 和 launcher workflow")
-	if noise != "" {
-		t.Fatalf("generic/substring noise triggered entity memory: %q", noise)
+	for _, c := range []struct{ m, sid string }{{"qa-machine", "qa-side"}, {"qa-machine", "qa-leader"}, {"qa-other", "qa-main"}} {
+		if sec := s.entityMemorySection(ctx, c.m, c.sid, "acme-gateway"); sec != "" {
+			t.Fatalf("default off %s/%s: %q", c.m, c.sid, sec)
+		}
 	}
-
-	// 3. Non-main conversation and other machine never get main entity memory.
-	if other := s.mainEntityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); other != "" {
-		t.Fatalf("non-main session received main entity memory: %q", other)
+	on := true
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"qa-leader"}; v.MemoryEntityNonMain = &on })
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); !strings.Contains(sec, "qa: acme-gateway runs on port 8443") || strings.Contains(sec, "private billing account") {
+		t.Fatalf("H6 on ordinary session: %q", sec)
 	}
-	if wrongMachine := s.mainEntityMemorySection(ctx, "qa-other", "qa-main", "acme-gateway"); wrongMachine != "" {
-		t.Fatalf("non-owner machine received main entity memory: %q", wrongMachine)
+	if space := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "acme-gateway"}).Text; !strings.Contains(space, "qa: acme-gateway runs on port 8443") {
+		t.Fatalf("space Context missing entity section:\n%s", space)
 	}
-
-	// 4. nodeAnswer forwards query into ContextParams.
+	if err := s.guestPut(ctx, "qa-guest", &guestConv{MachineID: "qa-machine", Tools: []string{"qa-tool"}, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-guest", "acme-gateway"); sec != "" {
+		t.Fatalf("H6 on guest: %q", sec)
+	}
+	setSettings(t, s, func(v *Settings) { v.MemoryEntityNonMain = nil })
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); sec != "" {
+		t.Fatalf("rollback (unset) off: %q", sec)
+	}
 	raw, _ := json.Marshal(map[string]any{"session_id": "qa-main", "query": "check org/acme-gateway"})
 	out, handled, err := s.nodeAnswer(ctx, "qa-machine", "assistant.context", raw)
-	if err != nil || !handled {
-		t.Fatalf("nodeAnswer: handled=%v err=%v", handled, err)
-	}
-	if !strings.Contains(out.(ContextResult).Text, "qa: acme-gateway runs on port 8443") {
-		t.Fatalf("nodeAnswer did not forward query: %+v", out)
+	if err != nil || !handled || !strings.Contains(out.(ContextResult).Text, "qa: acme-gateway runs on port 8443") {
+		t.Fatalf("nodeAnswer forwarding: handled=%v err=%v", handled, err)
 	}
 }
-
 func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 	ctx := context.Background()
 	s, _, st, _ := memoryAssembleService(t)
@@ -89,7 +89,7 @@ func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 		})
 	}
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionBatchOf([]wire.MemoryEntriesResult{{Tagged: true, Entries: entries}})}
-	section := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "check buildbox status")
+	section := s.entityMemorySection(ctx, "qa-machine", "qa-main", "check buildbox status")
 	if section == "" {
 		t.Fatal("expected entity memory section")
 	}
@@ -236,12 +236,12 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	section := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "帮我给林晨、周岚和发布评审群分别发个进度同步，顺便看看任务") // i18n-ignore: test fixture
+	section := s.entityMemorySection(ctx, "qa-machine", "qa-main", "帮我给林晨、周岚和发布评审群分别发个进度同步，顺便看看任务") // i18n-ignore: test fixture
 	if section == "" {
-		t.Fatal("expected compact KB communication_style lines in mainEntityMemorySection")
+		t.Fatal("expected compact KB communication_style lines in entityMemorySection")
 	}
 	if !strings.Contains(section, "林晨") || !strings.Contains(section, "沟通风格") || !strings.Contains(section, "发布评审群") { // i18n-ignore: test fixture
-		t.Fatalf("mainEntityMemorySection missing expected KB style notes:\n%s", section)
+		t.Fatalf("entityMemorySection missing expected KB style notes:\n%s", section)
 	}
 	if strings.Contains(section, "绝不应由泛化词触发") { // i18n-ignore: test fixture
 		t.Fatalf("generic stopword triggered KB communication_style:\n%s", section)
@@ -320,8 +320,8 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 	}
 
 	privQuery := "帮我问下陈医生、复诊沟通、赵敏、钱坤和孙阳的情况" // i18n-ignore: test fixture
-	if leaked := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", privQuery); leaked != "" {
-		t.Fatalf("sensitive/PII/private-profile KB style leaked into mainEntityMemorySection:\n%s", leaked)
+	if leaked := s.entityMemorySection(ctx, "qa-machine", "qa-main", privQuery); leaked != "" {
+		t.Fatalf("sensitive/PII/private-profile KB style leaked into entityMemorySection:\n%s", leaked)
 	}
 
 	setVis := func(v *assistantwire.InboxVisibilityConfig) {
@@ -332,8 +332,8 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 
 	// 3b. Visibility.DirectChats hides Lark Person ("林晨") while still allowing verified Lark group ("发布评审群").
 	setVis(&assistantwire.InboxVisibilityConfig{DirectChats: true})
-	withDirectHidden := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群") // i18n-ignore: test fixture
-	if strings.Contains(withDirectHidden, "林晨") {                                             // i18n-ignore: test fixture
+	withDirectHidden := s.entityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群") // i18n-ignore: test fixture
+	if strings.Contains(withDirectHidden, "林晨") {                                         // i18n-ignore: test fixture
 		t.Fatalf("DirectChats visibility leaked Lark person style:\n%s", withDirectHidden)
 	}
 	if !strings.Contains(withDirectHidden, "发布评审群") { // i18n-ignore: test fixture
@@ -342,16 +342,16 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 
 	// 3c. Visibility.Chats excluding f_dm_lin blocks person "林晨" even when DirectChats=false.
 	setVis(&assistantwire.InboxVisibilityConfig{Chats: []string{"f_dm_lin", "f_ops_team"}})
-	if excludedSec := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群"); excludedSec != "" { // i18n-ignore: test fixture
-		t.Fatalf("excluded chats/person leaked into mainEntityMemorySection:\n%s", excludedSec)
+	if excludedSec := s.entityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群"); excludedSec != "" { // i18n-ignore: test fixture
+		t.Fatalf("excluded chats/person leaked into entityMemorySection:\n%s", excludedSec)
 	}
 	setVis(nil)
 
 	// 3d. Non-main session and non-owner machine never receive KB style notes.
-	if side := s.mainEntityMemorySection(ctx, "qa-machine", "qa-side", "问下林晨"); side != "" { // i18n-ignore: test fixture
+	if side := s.entityMemorySection(ctx, "qa-machine", "qa-side", "问下林晨"); side != "" { // i18n-ignore: test fixture
 		t.Fatalf("non-main session received KB style notes: %q", side)
 	}
-	if otherMachine := s.mainEntityMemorySection(ctx, "qa-other", "qa-main", "问下林晨"); otherMachine != "" { // i18n-ignore: test fixture
+	if otherMachine := s.entityMemorySection(ctx, "qa-other", "qa-main", "问下林晨"); otherMachine != "" { // i18n-ignore: test fixture
 		t.Fatalf("non-owner machine received KB style notes: %q", otherMachine)
 	}
 
@@ -363,7 +363,7 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 		if !s.justMeNow("qa-machine", "qa-main") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
-		if jm := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群"); jm != "" { // i18n-ignore: test fixture
+		if jm := s.entityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群"); jm != "" { // i18n-ignore: test fixture
 			t.Fatalf("justMeNow active turn leaked KB style notes:\n%s", jm)
 		}
 	})
@@ -465,7 +465,7 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 	setVis(&assistantwire.InboxVisibilityConfig{Chats: []string{"f_unknown_kind", "ou_dm_contact_ex"}})
 	defer setVis(nil)
 	advQuery := "看看 🔥🔥 何远 吴峰 宋哲 韩梅私聊 的状态" // i18n-ignore: test fixture
-	if leaked := s.mainEntityMemorySection(ctx, "qa-machine", "qa-main", advQuery); leaked != "" {
+	if leaked := s.entityMemorySection(ctx, "qa-machine", "qa-main", advQuery); leaked != "" {
 		t.Fatalf("Pass 1 adversarial guards leaked KB style:\n%s", leaked)
 	}
 }

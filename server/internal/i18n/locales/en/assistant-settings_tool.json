@@ -345,6 +345,8 @@
   "change_memory_extension_standing_bytes": "Memory extension's always-on memory size: {before} KB → {after} KB. Applies from the next message; a larger size adds up to that much text to every main-chat message.",
   "title_memory_dreaming": "Consolidate preferences into memory",
   "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}",
+  "title_memory_entity_non_main": "Entity-mentioned memory in other conversations",
+  "change_memory_entity_non_main": "“Entity-mentioned memory in other conversations”: {before} → {after}. Applies from the next message; the main chat stays unchanged.",
   "title_orchestration_policy": "Task orchestration",
   "title_leader_acceptance_prompt": "Lead acceptance guidance",
   "title_auto_review_focus_prompt": "Automatic code review focus",

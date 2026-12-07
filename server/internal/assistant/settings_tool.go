@@ -481,6 +481,11 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return fmt.Sprint(s.settings(ctx).memoryExtensionStandingBytes()), nil
 			},
 			set: s.setMemoryExtensionStandingBytes},
+		{Setting: settings.ManagerEntry(memoryEntityNonMainSettingKey, getSet),
+			get: func(ctx context.Context) (string, error) {
+				return fmt.Sprint(s.memoryEntityNonMainOn(ctx)), nil
+			},
+			set: s.setMemoryEntityNonMain},
 		s.trustSetting(),
 		s.urgentRulesSetting(), // urgent_call_rules.go
 	}
@@ -845,6 +850,7 @@ const (
 	todosV2QuietHoursSettingKey          = "assistant.todos_v2_quiet_hours"
 	todosV2DigestWindowMinutesSettingKey = "assistant.todos_v2_digest_window_minutes"
 	memoryExtensionStandingSettingKey    = "assistant.memory_extension_standing_bytes"
+	memoryEntityNonMainSettingKey        = "assistant.memory_entity_non_main"
 )
 
 // memoryExtensionStandingBytesInvalid is the refusal of a standing budget that is not one of
@@ -1517,6 +1523,15 @@ func (s *Service) setMemoryDreaming(ctx context.Context, v json.RawMessage) (*ow
 		return i18n.T(l, "assistant-settings_tool.change_memory_dreaming", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.MemoryDreaming },
 		"assistant.memory_dreaming is %v from the next idle main-chat check on (existing memory notes stay).")
+}
+
+// setMemoryEntityNonMain is the owner switch for entity-triggered memory outside the main conversation
+// (memory_entity.go H6). The generic bool path refuses non-boolean values with "value must be true or false".
+func (s *Service) setMemoryEntityNonMain(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	return s.setBoolSetting(ctx, v, s.memoryEntityNonMainOn, memoryEntityNonMainSettingKey+" is unchanged", func(l i18n.Lang, before, after string) string {
+		return i18n.T(l, "assistant-settings_tool.change_memory_entity_non_main", i18n.Args{"before": before, "after": after})
+	}, func(v *Settings) **bool { return &v.MemoryEntityNonMain },
+		memoryEntityNonMainSettingKey+" is %v from the next message on (entity-mentioned memory also reaches the owner's direction leaders, space/track and ordinary non-main conversations; the main chat is unchanged).")
 }
 
 func (s *Service) setCloseEndedTerminals(ctx context.Context, v json.RawMessage) (*ownChange, error) {

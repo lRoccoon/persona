@@ -260,6 +260,11 @@ type Settings struct {
 	// (memoryExtensionBatch.standingBudget, docs/assistant/health.md "Budgets"): 4096 (4 KB, the default when nil),
 	// 8192 (8 KB) or 16384 (16 KB). Read on every assembly, so a change applies from the next message.
 	MemoryExtensionStandingBytes *int `json:"memory_extension_standing_bytes,omitempty"`
+	// MemoryEntityNonMain opens entity-mentioned memory sections (memory_entity.go) to the owner's conversations
+	// outside the main chat: direction leaders, space/track conversations and ordinary non-main chats. nil/false is
+	// the default and keeps the historical main-conversation-only behavior byte-for-byte; the same switch is the
+	// one-step rollback. Read on every assembly, so a change applies from the next message.
+	MemoryEntityNonMain *bool `json:"memory_entity_non_main,omitempty"`
 	// LabsSeen is the set of experiment IDs acknowledged on any client of this assistant.
 	LabsSeen []string `json:"labs_seen,omitempty"`
 	// MeetingAttendanceDefault: the role a meeting recording pre-selects on the phone (off, listener, participant;
@@ -1266,6 +1271,9 @@ type assistantView struct {
 	LabsSeen                     []string `json:"labs_seen"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192 or 16384.
 	MemoryExtensionStandingBytes int `json:"memory_extension_standing_bytes"`
+	// MemoryEntityNonMain is in effect (the saved switch; default false): entity-mentioned memory also reaches the
+	// owner's direction leaders, space/track and ordinary non-main conversations.
+	MemoryEntityNonMain bool `json:"memory_entity_non_main"`
 	// MeetingAttendanceDefault is in effect (off until changed).
 	MeetingAttendanceDefault      string   `json:"meeting_attendance_default"`
 	MeetingTranscriptionDefault   string   `json:"meeting_transcription_default"`
@@ -1415,6 +1423,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		IntelligentUIV1:                 settings.BoolOn(v.IntelligentUIV1),
 		VisualAnswersLane2B:             settings.BoolOn(v.VisualAnswersLane2B),
 		MemoryExtensionStandingBytes:    v.memoryExtensionStandingBytes(),
+		MemoryEntityNonMain:             s.memoryEntityNonMainOn(ctx),
 		LabsSeen:                        append([]string{}, v.LabsSeen...),
 		RecentTaskChats:                 v.RecentTaskChats != nil && *v.RecentTaskChats,
 		DeliveryGate:                    deliveryGateOf(v),
