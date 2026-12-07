@@ -87,6 +87,13 @@ interface AssistantManagement {
     suspend fun archiveConversation(session: SessionKey): Unit = throw UnsupportedOperationException("Archive unavailable")
     /** Brings an archived conversation back into the list (POST /api/v1/assistant/conversations/{id}/unarchive). */
     suspend fun unarchiveConversation(session: SessionKey): Unit = throw UnsupportedOperationException("Unarchive unavailable")
+    /**
+     * Permanently deletes a non-main assistant conversation (`DELETE /api/v1/assistant/conversations/{id}` with
+     * `{"machine_id"}`, hub feature `assistant_conversation_delete`). Idempotent on `conversation_deleted`; refuses
+     * protected or busy conversations with [AssistantRefused].
+     */
+    suspend fun deleteConversation(session: SessionKey): Unit =
+        throw UnsupportedOperationException("Delete conversation unavailable")
     /** Replaces a conversation's user-defined labels in one write; an empty list clears them. */
     suspend fun setConversationTags(session: SessionKey, tags: List<String>): Unit =
         throw UnsupportedOperationException("Conversation tags unavailable")
@@ -143,6 +150,11 @@ interface AssistantManagement {
     suspend fun runTask(id: String): SessionKey
     /** "New conversation next time": the next run starts a conversation of its own (POST tasks/{id}/fresh). */
     suspend fun freshTask(id: String): ScheduledTask
+    /** Validates and previews a 5-field cron expression or alias (`GET /api/v1/assistant/tasks/cron?cron=…`). */
+    suspend fun previewCron(expression: String): CronPreview = throw UnsupportedOperationException("Cron preview unavailable")
+    /** Revokes one [kind] (or all when null/blank) from a scheduled task's start grant (`DELETE …/tasks/{id}/start-grant`). */
+    suspend fun revokeTaskStartGrant(id: String, kind: String? = null): ScheduledTask =
+        throw UnsupportedOperationException("Start grant unavailable")
     suspend fun runs(): List<Run>
     suspend fun notes(): AssistantNotes
     suspend fun setNotes(text: String)
@@ -293,6 +305,22 @@ data class AlwaysGrant(
     @SerialName("created_at") val createdAt: String? = null,
 )
 
+/** Pre-authorized task-start kinds remembered for one scheduled task (`server/internal/assistant/schedule/schedule_grant.go`). */
+@Serializable
+data class StartGrant(
+    val kinds: List<String> = emptyList(),
+    @SerialName("granted_at") val grantedAt: String? = null,
+)
+
+/** Live validation & next-run preview for a cron expression (`GET /api/v1/assistant/tasks/cron?cron=…`). */
+@Serializable
+data class CronPreview(
+    val cron: String = "",
+    val text: String = "",
+    val timezone: String = "",
+    @SerialName("next_runs") val nextRuns: List<String> = emptyList(),
+)
+
 /**
  * One scheduled task (docs/protocol/protocol.md `Task`). Read in full from the hub; [editable] is what the app writes back, so the
  * hub's own fields (last / next run, its own conversation, who made it) are never sent.
@@ -342,6 +370,8 @@ data class ScheduledTask(
     val cron: String? = null,
     /** Read-only hub wording for [cron] in the reader's language; never written back in [editable]. */
     @SerialName("cron_text") val cronText: String? = null,
+    /** Read-only pre-authorized start-grant kinds; revoked via `DELETE …/tasks/{id}/start-grant`, never written back in [editable]. */
+    @SerialName("start_grant") val startGrant: StartGrant? = null,
 ) {
     val pushesOnlyAsked: Boolean get() = push == PUSH_ASKED
 

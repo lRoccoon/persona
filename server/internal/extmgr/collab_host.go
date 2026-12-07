@@ -419,7 +419,7 @@ func (h *Manager) listCollabGroups(w http.ResponseWriter, r *http.Request, eng *
 	if groups == nil {
 		groups = []collabwire.Group{}
 	}
-	writeJSON(w, extwire.CollabGroupsResult{Groups: groups})
+	writeJSON(w, collabwire.GroupsResult{Groups: groups})
 }
 
 func (h *Manager) createCollabGroup(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
@@ -497,7 +497,7 @@ func (h *Manager) addCollabMember(w http.ResponseWriter, r *http.Request, eng *c
 		h.writeCollabErr(w, err)
 		return
 	}
-	writeJSON(w, extwire.CollabMemberResult{Member: m})
+	writeJSON(w, collabwire.MemberResult{Member: m})
 }
 
 // collabDetail is a group with its members, runs and latest messages, for the group's own page.
@@ -571,7 +571,7 @@ func (h *Manager) collabRunControl(action string) func(http.ResponseWriter, *htt
 			h.writeCollabErr(w, err)
 			return
 		}
-		writeJSON(w, extwire.CollabRunResult{Group: g, Run: run})
+		writeJSON(w, collabwire.RunResult{Group: g, Run: run})
 	}
 }
 
@@ -616,5 +616,5 @@ func (h *Manager) postCollabRelay(w http.ResponseWriter, r *http.Request, eng *c
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, extwire.CollabRelayResult{Sent: true, Duplicate: res != nil && res.Duplicate})
+	writeJSON(w, collabwire.RelayResult{Sent: true, Duplicate: res != nil && res.Duplicate})
 }

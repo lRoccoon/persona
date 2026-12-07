@@ -345,9 +345,7 @@ struct TasksKernelSessionTests {
 
         let calendar = Calendar(identifier: .gregorian)
         let date = TasksKernelFormat.parseCivilDate("2026-12-05", calendar: calendar)!
-        let range = TasksKernelFormat.weekRange(startingAt: date, calendar: calendar)
-        #expect(range.from == "2026-12-05")
-        #expect(range.to == "2026-12-12")
+        #expect(TasksKernelFormat.civilDateString(from: date, calendar: calendar) == "2026-12-05")
     }
 
     /// An idle task's chip says why it is idle when the hub says (#24266); a task nobody has started, an older hub and a

@@ -24,6 +24,7 @@
   "bad_agy_idle_auto_compact_tokens": "agy_idle_auto_compact_tokensは10000〜10000000の整数で指定してください。",
   "bad_idle_release_minutes": "idle_release_minutesは5〜55の整数分で指定してください。",
   "bad_supervision_batch_minutes": "supervision_batch_minutesは0〜1440の整数分で指定してください。",
+  "bad_supervision_digest_minutes": "同じTo-doの通知間隔と類似リマインダーの重複排除期間は、0〜1440の整数分で指定してください。",
   "bad_question_timeout_minutes": "question_timeout_minutes は 0〜1440 の整数で指定してください。",
   "bad_cache_keepalive": "キャッシュ更新間隔は 1〜55 分、連続更新の上限は 1〜144 の整数を指定してください。",
   "bad_orchestration_policy": "タスク編成スタイルは guided または model_led を指定してください。",

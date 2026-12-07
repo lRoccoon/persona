@@ -1,20 +1,15 @@
 {
-  "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "jsx": "react-jsx",
-    "strict": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "noEmit": true,
-    "incremental": true,
-    "tsBuildInfoFile": "node_modules/.cache/tsc/web.tsbuildinfo",
-    "types": ["vite/client"]
-  },
-  "include": ["src", "public-share", "vite.config.ts", "vite.public.config.ts"]
+  // The web type check (`tsc -b`, npm run typecheck) as five projects rather than one program, so its peak memory is
+  // the largest project's (#24682; docs/web/web.md "Type-check and build memory"). tsconfig.src.json is everything but
+  // the tests and writes declarations only; each tsconfig.tests-*.json checks a group of the tests against those
+  // declarations instead of checking the source again. tsconfig-projects.test.ts holds the split: every file the one
+  // program checked is in a project, and every test in exactly one group.
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.src.json" },
+    { "path": "./tsconfig.tests-lib.json" },
+    { "path": "./tsconfig.tests-chat.json" },
+    { "path": "./tsconfig.tests-views.json" },
+    { "path": "./tsconfig.tests-rest.json" }
+  ]
 }

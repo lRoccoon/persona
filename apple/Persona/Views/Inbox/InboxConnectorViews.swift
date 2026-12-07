@@ -1,3 +1,4 @@
+import PersonaWire
 import SwiftUI
 
 // An inbox item of one of the hub's connectors (GitHub…), drawn the same for every source from the item's
@@ -85,6 +86,9 @@ struct InboxConnectorTextView: View {
                             .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                         if let label = item.kindLabel, !item.isAssistantRow { // the assistant's own row: the source line already says it
                             Chip(text: label, look: item.kind == "mention" ? .tone(StatusPalette.needsYou) : .neutral)
+                        }
+                        if let threadChip = InboxTaskProgressPresentation.threadStateChip(for: connector?.parsedThreadState) {
+                            Chip(text: threadChip.text, look: threadChip.look, compact: true)
                         }
                     }
                     Text(item.title).font(Theme.Font.title).textSelection(.enabled)

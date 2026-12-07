@@ -158,8 +158,8 @@ func TestRefreshInstructionsSkillChanged(t *testing.T) {
 		preference   uint8
 		files        bool
 	}{
-		{"v1", "", labsUnset, true}, {"v2", "", labsUnset, true},
-		{"v2", "true", labsOn, false}, {"v2", "", labsOff, false},
+		{"v1", "true", labsUnset, true}, {"v2", "true", labsUnset, true},
+		{"v2", "", labsOff, false}, {"v2", "true", labsOn, false},
 	} {
 		setSettings(t, s, func(v *Settings) { v.MachineID, v.SettingsV2.state = "server", step.preference })
 		n.digest, n.prepares = step.digest, nil
@@ -188,8 +188,8 @@ func TestRefreshInstructionsSkillsNeed(t *testing.T) {
 		space string
 		want  []skillsPrepared // the conversation's start, then the refresh's
 	}{
-		{"", []skillsPrepared{{mainDir, "", false}, {mainDir, "", true}}},
-		{SpaceHealth, []skillsPrepared{{healthDir, "", false}, {mainDir, "", true}, {healthDir, "", false}}},
+		{"", []skillsPrepared{{mainDir, "true", false}, {mainDir, "true", true}}},
+		{SpaceHealth, []skillsPrepared{{healthDir, "true", false}, {mainDir, "true", true}, {healthDir, "true", false}}},
 	} {
 		n.has = "" // the machine lost its plugin skills (a new data directory)
 		from := len(n.prepares)

@@ -57,6 +57,10 @@ describe("inList", () => {
     const grouped = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => ({ k: `p:e${i}/page`, group: WORK }));
     const listed = inList([{ k: "home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
     expect(listed.has("home") && listed.has("inbox") && listed.has("todos")).toBe(true);
+    // a page that is one by itself: Tasks and Personal To-dos in To-dos' place (#24893); without the mark they wait
+    const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", top: true }, { k: "routines" }], NONE);
+    expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos"]);
+    expect([...inList([{ k: "tasks" }, { k: "personal-todos" }], NONE)]).toEqual([]);
     for (const k of ["routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
     expect(grouped.map((p) => p.k).filter((k) => listed.has(k))).toEqual(grouped.slice(0, EXTENSION_CAP).map((p) => p.k));
   });

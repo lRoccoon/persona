@@ -17,7 +17,7 @@ import (
 // ToolName is the settings tool's identity in discovery and execution.
 const ToolName = "persona_settings"
 
-// DescribeFilteredTool adds list filters to the settings tool in an opted-in catalog.
+// DescribeFilteredTool adds list filters to the settings tool when Settings v2 is enabled.
 func DescribeFilteredTool(tools []proto.Tool, lang string) {
 	for i := range tools {
 		if tools[i].Name == ToolName {

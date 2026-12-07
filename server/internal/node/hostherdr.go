@@ -294,6 +294,18 @@ func (h *herdrHost) prompt(ctx context.Context, pane host.PaneRef, text string, 
 		return herdrPaneError(t.c.PaneSendKeys(ctx, t.id, "enter"))
 	}
 	err = t.c.AgentPrompt(ctx, t.id, text)
+	var he *herdr.Error
+	if errors.As(err, &he) && he.Code == "agent_not_ready" {
+		// herdr 0.9.5 uses the same pre-input refusal for an unknown label and a
+		// pending managed launch. Only the reported compatible CLI may take a paste.
+		if he.Message == "agent "+t.id+" is not an active named agent" {
+			a, getErr := t.c.AgentGet(ctx, t.id)
+			if getErr == nil && normalizeHerdrAgent(a.Agent) == traexAgent && !a.LaunchPending && a.AgentStatus != "blocked" {
+				err = host.Mark(err, host.ErrNoAgent)
+			}
+		}
+		return host.Mark(err, host.ErrNotDelivered)
+	}
 	if herdr.IsBlocked(err) {
 		return host.Mark(host.Mark(host.Mark(err, host.ErrAgentBlocked), host.ErrNotDelivered), host.ErrDialogOpen)
 	}

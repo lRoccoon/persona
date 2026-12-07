@@ -17,5 +17,7 @@
   "gateway_deny_credential": "アカウントの認証情報や秘密情報を保護するため、この操作をブロックしました。",
   "gateway_deny_rule": "現在の権限ルールではこの操作は許可されていません。",
   "gateway_deny_compound_write": "この書き込み操作は他のコマンドと組み合わされているためブロックしました。確認して承認できるよう、単独のコマンドとして実行してください。",
-  "gateway_approval_needed": "この操作を実行する前に、あなたの承認が必要です。"
+  "gateway_approval_needed": "この操作を実行する前に、あなたの承認が必要です。",
+  "runtime_denied": "この Lark 操作は拒否されました。",
+  "shell_env_unavailable": "Lark の承認チェックを設定できなかったため、セッションを停止しました。"
 }

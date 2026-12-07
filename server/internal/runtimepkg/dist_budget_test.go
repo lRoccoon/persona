@@ -248,7 +248,12 @@ func TestDistBudget(t *testing.T) {
 	// grow the generated set to 426,173 B. Measured byte-identically by the beta.2 CLI/Web rerun
 	// 47673637513 (macOS runner, releasecheck) and locally at its source cdf1a34b11 with Go 1.27.1;
 	// raise the budget to the measured size rather than weakening the gate (#24619).
-	const budget = 426_173
+	// Forwarding node keep_sessions to runtimes (runtime.hello keep_sessions + runtime.keep in runtime-sdk,
+	// rt.recent kept protection without consuming the 80-row quota, and rt.kept guards in antigravity runtime.js)
+	// adds 182 B (426,173 B -> 426,355 B).
+	// Letting an Antigravity Inbox conversation read its own spilled step outputs under the policy directory
+	// (antigravity/lib/inbox-policy.js inboxOwnSteps, runtime.js; #24923) adds 508 B (426,355 B -> 426,863 B).
+	const budget = 426_863
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

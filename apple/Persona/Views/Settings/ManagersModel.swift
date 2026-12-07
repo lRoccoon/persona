@@ -34,6 +34,8 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
     /// reads one again.
     var inboxNeedsYou: Int?
     var countsView: Bool?
+    /// Whether this manager advertises `tasks_inbox_v1` task-link governance (`GET /api/v1/managers`).
+    var tasksInbox: Bool?
     var countsRosterEntry: CountsRosterEntry {
         .init(id: id, online: online, countsView: countsView, installing: installing?.ISO8601Format())
     }
@@ -49,15 +51,17 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
         case id, name, online, builtin, host, os, arch, deploy, version, since, installing, hide, hidden
         case isDefault = "default", lastSeen = "last_seen", inboxNeedsYou = "inbox_needs_you"
         case countsView = "counts_view"
+        case tasksInbox = "tasks_inbox_v1"
     }
 
     init(id: String, name: String, online: Bool, isDefault: Bool = false, builtin: Bool = false, host: String? = nil, os: String? = nil,
          arch: String? = nil, deploy: String? = nil, version: String? = nil, since: Date? = nil, lastSeen: Date? = nil, installing: Date? = nil,
-         inboxNeedsYou: Int? = nil, hide: Bool = false, hidden: Bool = false) {
+         inboxNeedsYou: Int? = nil, hide: Bool = false, hidden: Bool = false, tasksInbox: Bool? = nil) {
         (self.id, self.name, self.online, self.isDefault, self.builtin) = (id, name, online, isDefault, builtin)
         (self.host, self.os, self.arch, self.deploy, self.version) = (host, os, arch, deploy, version)
         (self.since, self.lastSeen, self.installing, self.inboxNeedsYou) = (since, lastSeen, installing, inboxNeedsYou)
         (self.hide, self.hidden) = (hide, hidden)
+        self.tasksInbox = tasksInbox
     }
 
     init(from decoder: Decoder) throws {
@@ -77,6 +81,7 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
         installing = try c.decodeIfPresent(Date.self, forKey: .installing)
         inboxNeedsYou = try c.decodeIfPresent(Int.self, forKey: .inboxNeedsYou)
         countsView = try c.decodeIfPresent(Bool.self, forKey: .countsView)
+        tasksInbox = try c.decodeIfPresent(Bool.self, forKey: .tasksInbox)
         // Both are left out while false.
         hide = try c.decodeIfPresent(Bool.self, forKey: .hide) ?? false
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskLinkLifecycleEnumValidation(t *testing.T) {
@@ -75,6 +76,40 @@ func TestTaskLinkLifecycleEnumValidation(t *testing.T) {
 			t.Fatalf("InboxFollowExternalRef(%q).Valid() = true, want false", invalid)
 		}
 	}
+
+	for _, valid := range []TaskProgressState{
+		TaskProgressWorking, TaskProgressWaitingOnYou, TaskProgressDoneForReview, TaskProgressStuck,
+	} {
+		if !valid.Valid() {
+			t.Fatalf("TaskProgressState(%q).Valid() = false, want true", valid)
+		}
+	}
+	for _, invalid := range []TaskProgressState{"", "done", "WORKING", "blocked", "unknown"} {
+		if invalid.Valid() {
+			t.Fatalf("TaskProgressState(%q).Valid() = true, want false", invalid)
+		}
+	}
+
+	for _, valid := range []ExternalEntityState{
+		ExternalEntityOpen, ExternalEntityMerged, ExternalEntityClosed,
+		ExternalEntityResolved, ExternalEntityApproved, ExternalEntityCompleted,
+	} {
+		if !valid.Valid() {
+			t.Fatalf("ExternalEntityState(%q).Valid() = false, want true", valid)
+		}
+		wantTerminal := valid != ExternalEntityOpen
+		if valid.IsTerminal() != wantTerminal {
+			t.Fatalf("ExternalEntityState(%q).IsTerminal() = %v, want %v", valid, valid.IsTerminal(), wantTerminal)
+		}
+	}
+	for _, invalid := range []ExternalEntityState{"", "MERGED", "draft", "cancelled", "unknown"} {
+		if invalid.Valid() {
+			t.Fatalf("ExternalEntityState(%q).Valid() = true, want false", invalid)
+		}
+		if invalid.IsTerminal() {
+			t.Fatalf("ExternalEntityState(%q).IsTerminal() = true, want false", invalid)
+		}
+	}
 }
 
 func TestInboxLinkedTaskWireBackwardCompatAndOmitEmpty(t *testing.T) {
@@ -89,7 +124,11 @@ func TestInboxLinkedTaskWireBackwardCompatAndOmitEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, omitted := range []string{`"binding_id"`, `"following"`, `"link_id"`, `"link_state"`, `"source_kind"`, `"confidence"`} {
+	for _, omitted := range []string{
+		`"binding_id"`, `"following"`, `"link_id"`, `"link_state"`, `"source_kind"`, `"confidence"`,
+		`"progress_state"`, `"progress_summary"`, `"progress_on"`, `"progress_at"`,
+		`"leader_name"`, `"leader_machine_id"`, `"leader_session_id"`, `"status_line"`,
+	} {
 		if strings.Contains(string(rawMinimal), omitted) {
 			t.Fatalf("minimal InboxLinkedTask unexpectedly emitted %s: %s", omitted, rawMinimal)
 		}
@@ -102,20 +141,31 @@ func TestInboxLinkedTaskWireBackwardCompatAndOmitEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	if fromLegacy.ID != "todo_1" || fromLegacy.Via != InboxTaskViaEntity || fromLegacy.BindingID != "bind_1" || !fromLegacy.Following ||
-		fromLegacy.LinkID != "" || fromLegacy.LinkState != "" || fromLegacy.SourceKind != "" || fromLegacy.Confidence != "" {
+		fromLegacy.LinkID != "" || fromLegacy.LinkState != "" || fromLegacy.SourceKind != "" || fromLegacy.Confidence != "" ||
+		fromLegacy.ProgressState != "" || fromLegacy.ProgressSummary != "" || fromLegacy.ProgressOn != "" || !fromLegacy.ProgressAt.IsZero() ||
+		fromLegacy.LeaderName != "" || fromLegacy.LeaderMachineID != "" || fromLegacy.LeaderSessionID != "" || fromLegacy.StatusLine != "" {
 		t.Fatalf("unexpected decode of legacy payload: %+v", fromLegacy)
 	}
 
-	// Full governed payload preserves all 6 legacy fields and adds the 4 typed fields.
+	// Full governed payload preserves all legacy fields and adds progress + leader + status_line fields.
+	progressAt := time.Date(2026, 12, 7, 1, 15, 0, 0, time.UTC)
 	full := InboxLinkedTask{
-		ID:         "todo_2",
-		Title:      "Investigate incident",
-		Phase:      CoreTaskPhaseWorking,
-		Via:        InboxTaskViaLink,
-		LinkID:     "link_abc",
-		LinkState:  TaskLinkStateSuggested,
-		SourceKind: TaskLinkSourceJudge,
-		Confidence: TaskLinkConfidenceHigh,
+		ID:              "todo_2",
+		Title:           "Investigate incident",
+		Phase:           CoreTaskPhaseWorking,
+		Via:             InboxTaskViaLink,
+		LinkID:          "link_abc",
+		LinkState:       TaskLinkStateSuggested,
+		SourceKind:      TaskLinkSourceJudge,
+		Confidence:      TaskLinkConfidenceHigh,
+		ProgressState:   TaskProgressWaitingOnYou,
+		ProgressSummary: "Patch ready; awaiting rollout window",
+		ProgressOn:      "Confirm canary window",
+		ProgressAt:      progressAt,
+		LeaderName:      "Release",
+		LeaderMachineID: "box-1",
+		LeaderSessionID: "lead-rel",
+		StatusLine:      "Release · Waiting on you: Patch ready; awaiting rollout window",
 	}
 	rawFull, err := json.Marshal(full)
 	if err != nil {

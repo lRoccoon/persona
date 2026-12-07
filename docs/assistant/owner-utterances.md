@@ -14,7 +14,7 @@ and nothing else (`server/internal/assistant/ownerwords`, wired in `server/inter
 
 | Writer | When | The rule it reuses | Channel, source |
 | --- | --- | --- | --- |
-| A user line of a Persona conversation | when the chat search index reads it (`searchRead`, within seconds of the line for a working conversation), right after the index stores the page and under the same write fence | `chatsearch.IndexText`: not another session's (`From`), not a message Persona wrote for the model (`prompts.ParseInjected`), not one it delivered for someone else (`prompts.ItemSource`, `prompts.DeliveredSource`; #22046, #22100); then `source.NotOwnerWords` (`ownerwords/source`), which the weekly review's `OwnerWords` and `owner_messages` use too: no command, nothing injected | `persona`, `owner_app` |
+| A user line of a Persona conversation | when the chat search index reads it (`searchRead`, within seconds of the line for a working conversation), right after the index stores the page and under the same write fence | `chatsearch.IndexText`: not another session's (`From`), not a message Persona wrote for the model (`prompts.ParseInjected`), not one it delivered for someone else (`prompts.ItemSource`, `prompts.DeliveredSource`; #22046, #22100); then `source.NotOwnerWords` (`ownerwords/source`), which the weekly review's `OwnerWords` and `owner_messages` use too: no command, nothing injected; and nothing from a conversation an extension opened (`source.ExtensionOpened`: origin `extension` or `lark_agent`, or any `opened_by`, read from the origins book, `db.ConversationOrigins`, once a page has a line to keep, #24949), whose user lines are the extension's prompt and relays, not the owner's | `persona`, `owner_app` |
 | A message the owner's app sent an Agent | when the hub reports it (`session.user_spoke`), before it is delivered | `noteOwnerAgentInput` with `source.OwnerInput` (#22076): the app's own message route from one of the owner's paired devices (`OwnerInputApp`), no command, nothing carrying someone else's provenance | `persona`, `owner_app` |
 
 Lines left out:
@@ -142,9 +142,15 @@ input, never a rule.
   tab, directory, conversation and words (cut to 1,500 characters), for a Persona conversation's line the turn before
   it and its reply from the chat search index (`db.SearchTurnReply`, #24292: the assistant's last two items before the
   owner's next message, each up to 800 characters, then that message; a line about an open task is attached even when
-  its reply finished it, and only a line no open task fits is `not_task` when its reply finished it, a new task when
-  work is left), for a line sent to an Agent its lane, and where
-  its session's lines of the last day went; the 40 most recently updated open tasks (`todos` of item type `task`, not done; each by a short id of the batch's,
+  its reply finished it, work the reply handed to an Agent or wrote down is attached to that task, and only a line no
+  task fits is `not_task` when its reply finished it, a new task when work no task holds is left), for a line sent to
+  an Agent its lane, and where
+  its session's lines of the last day went; the time it is sorted (`sorted_at`: a task it opens lands on the owner's list
+  then, and a line written days before and dealt with then is not a task); the 80 most recently updated tasks open
+  while the batch's lines were written (`db.TriageTasks`, #24948: every `todos` row the owner or a client did not mark
+  `personal`, since most to-dos have no item type; made by an hour after the batch's latest line, or by the window run
+  itself, and not done before its earliest, so a past window is offered the tasks of its time, those done since
+  included, and a round the ones done since its lines; each by a short id of the batch's,
   `t1`…, which the model copies back reliably where it miscopied a task's own hex id, #24292) with their notes, project,
   latest three lines and Agents' sessions; their projects; the lanes; and the owner's ten latest corrections.
 - **The answer**: one row per line, `{"id", "outcome": "attach" | "new" | "not_task" | "unsure", "task", "title",
@@ -183,7 +189,8 @@ ones, and writes nothing (the database opened read-only). It prints the counts p
 task, not sure and how many of those because the answer did not hold, left unsorted), the model calls and their tokens,
 and with `--rows` one JSON line per line for a hand check (its words, masked, cut to 300 characters). Without
 `--dry-run` the same command asks the running manager to sort the window for real ("Sorting a past window"). The dry
-run cannot see what the live triage would: the open tasks are those open now, not when each line arrived.
+run is offered each batch's tasks as a window run is; what it cannot see is a task's notes and sessions as they were
+then.
 `--without-opened` leaves out the tasks the triage opened itself (`task_workspace_tasks`), so a window can be measured
 again after a real run as if that run had opened none (#24292). `--concurrency N` (1 to 8, default 1) sorts N batches at once, for a run that must finish sooner; each batch then sees
 only what the database holds, so a matter spanning two batches opens two tasks and the session hints start empty.
@@ -202,7 +209,8 @@ personad assistant owner-utterances backfill --since 2026-11-20T00:00:00Z --unti
 
 (`persona-manager assistant owner-utterances …` runs the same code.) It reads the built-in manager's database as the
 other `assistant` commands do and fills the queue for the window from what the manager already stores: the chat search
-index's user lines (`assistant_search_items`, through `source.NotOwnerWords`) and the owner-input record
+index's user lines (`assistant_search_items`, through `source.NotOwnerWords`, none from a conversation an extension
+opened: `db.ConversationOrigins`, #24949) and the owner-input record
 (`session_work_events` of kind `owner_input`, `source.OwnerInputEvent`). Every line goes through the same masking and core checks as at arrival,
 and its evidence says `backfill`. Lines the stores never had are not found: a conversation the index has not read, an
 app send from before #22076. The index keeps no client message id or conversation title, so a backfilled

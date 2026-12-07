@@ -55,9 +55,10 @@ func cleanUpload(u *RecordingUpload) error {
 	if u.StartedAt.IsZero() {
 		return badRecording("started_at is required")
 	}
-	// computer: a meeting recorded on the web or the desktop app (#20818's web side), which transcribes on the hub
-	if u.Device != "phone" && u.Device != "watch" && u.Device != "computer" {
-		return badRecording("device must be phone, watch or computer")
+	// computer: a meeting recorded on the web or the desktop app (#20818's web side), which transcribes on the hub;
+	// lark: a meeting captured server-side by the Feishu / Lark bot, handled like computer in hub mode.
+	if u.Device != "phone" && u.Device != "watch" && u.Device != "computer" && u.Device != recordingwire.DeviceLark {
+		return badRecording("device must be phone, watch, computer or lark")
 	}
 	// A day upload over the limits is day_full, not refused here: the hub's count goes with it (recording_day.go).
 	day := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(RecordingDay))
@@ -108,6 +109,21 @@ func cleanUpload(u *RecordingUpload) error {
 		return cleanUploadDay(u)
 	default:
 		return badRecording("kind must be meeting, note or day")
+	}
+	if u.Capture != nil {
+		c := *u.Capture
+		c.Kind = recordingwire.CaptureKind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
+		if !c.Kind.Valid() {
+			return badRecording("capture kind must be lark")
+		}
+		c.MeetingID = recordingwire.CaptureMeetingID(strings.TrimSpace(string(c.MeetingID)))
+		c.MeetingNo = strings.TrimSpace(c.MeetingNo)
+		c.BotOpenID = recordingwire.CaptureBotID(strings.TrimSpace(string(c.BotOpenID)))
+		c.PageToken = strings.TrimSpace(c.PageToken)
+		if !c.JoinedAt.IsZero() {
+			c.JoinedAt = c.JoinedAt.UTC()
+		}
+		u.Capture = &c
 	}
 	u.Day, u.TZ, u.Part, u.Coverage = "", "", 0, nil // a day recording's only
 	return cleanUploadCalendar(u)

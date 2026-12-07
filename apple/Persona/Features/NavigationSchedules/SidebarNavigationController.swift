@@ -20,6 +20,9 @@ enum SidebarNavigationCatalog {
     nonisolated static let messages = NavigationPageID(rawValue: "messages")
     nonisolated static let starred = NavigationPageID(rawValue: "starred")
     nonisolated static let todos = NavigationPageID(rawValue: "todos")
+    /// To-dos' two pages once it has split (#24893, `TodosSplit`), the web's keys.
+    nonisolated static let personalTodos = NavigationPageID(rawValue: "personal-todos")
+    nonisolated static let tasks = NavigationPageID(rawValue: "tasks")
     nonisolated static let routines = NavigationPageID(rawValue: "routines")
     nonisolated static let knowledge = NavigationPageID(rawValue: "kb")
     nonisolated static let health = NavigationPageID(rawValue: "health")
@@ -85,6 +88,7 @@ enum SidebarNavigationCatalog {
         hasMessages: Bool,
         hasStarred: Bool,
         hasTodos: Bool,
+        todosSplit: Bool = false,
         hasHealth: Bool,
         extensionPages: [ExtensionUIPlace]
     ) -> [PageItem] {
@@ -97,7 +101,11 @@ enum SidebarNavigationCatalog {
         if hasStarred {
             items.append(PageItem(id: starred, title: String(localized: "Starred"), subtitle: nil, symbol: Theme.Icon.starredMessage, defaultVisible: true, isExtension: false))
         }
-        if hasTodos {
+        if hasTodos && todosSplit {
+            // To-dos split (#24893): Personal To-dos and Tasks in its place, as on the web
+            items.append(PageItem(id: personalTodos, title: String(localized: "Personal To-dos [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
+            items.append(PageItem(id: tasks, title: String(localized: "Tasks [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.goal, defaultVisible: true, isExtension: false))
+        } else if hasTodos {
             items.append(PageItem(id: todos, title: String(localized: "To-dos"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
         }
         items.append(PageItem(id: routines, title: String(localized: "Scheduled Tasks"), subtitle: nil, symbol: Theme.Icon.schedule, defaultVisible: true, isExtension: false))

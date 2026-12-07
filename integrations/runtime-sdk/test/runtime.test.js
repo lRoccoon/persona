@@ -2108,3 +2108,51 @@ test('append and recent accept null arrays without throwing', async (t) => {
   await until('session.items pushed', () => n.last('session.items')?.to_seq === 1)
   assert.deepEqual(n.last('session.items').items, [])
 })
+
+test('recent: node keep_sessions via hello and runtime.keep survive age and max caps without consuming quota or fabricating missing rows', async (t) => {
+  const day = 86400_000
+  const row = (id, ago, running = false) => ({ session_id: id, updated_at: new Date(Date.now() - ago).toISOString(), running })
+  const rows = [
+    row('s1', 1000),
+    row('s2', 2000),
+    row('s3', 3000),
+    row('s4', 4000),
+    row('kept-old', 30 * day),
+    row('kept-crowded', 5000),
+  ]
+  const n = await startFakeNode(t, { keepSessions: ['kept-old', 'kept-deleted'] })
+  let rt
+  rt = createRuntime({
+    listSessions: async () => rt.recent(rows, { days: 7, max: 3 }),
+    items: async () => ({ items: [], to_seq: 0 }),
+  }, { runtime: 'toy', socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('initial list pushed', () => n.all('runtime.sessions').length >= 1)
+
+  assert.equal(rt.kept('kept-old'), true)
+  assert.equal(rt.kept('s1'), false)
+  // kept-old survives past 7d and max=3 without consuming the 3-row quota; kept-deleted is never fabricated.
+  assert.deepEqual(
+    n.last('runtime.sessions').sessions.map((r) => r.session_id),
+    ['s1', 's2', 's3', 'kept-old'],
+  )
+
+  const before = n.all('runtime.sessions').length
+  n.setKeep(['kept-old', 'kept-crowded', 'kept-deleted'])
+  await until('updated list pushed after runtime.keep', () => n.all('runtime.sessions').length > before)
+  assert.deepEqual(
+    n.last('runtime.sessions').sessions.map((r) => r.session_id),
+    ['s1', 's2', 's3', 'kept-crowded', 'kept-old'],
+  )
+
+  // Clearing keep_sessions drops old/crowded kept rows back under the normal window.
+  const beforeClear = n.all('runtime.sessions').length
+  n.setKeep([])
+  await until('list pushed after clearing runtime.keep', () => n.all('runtime.sessions').length > beforeClear)
+  assert.deepEqual(
+    n.last('runtime.sessions').sessions.map((r) => r.session_id),
+    ['s1', 's2', 's3'],
+  )
+})

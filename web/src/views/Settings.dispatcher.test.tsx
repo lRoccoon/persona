@@ -26,7 +26,7 @@ vi.mock("./settings-v2/SettingsV2Entry", () => {
   };
 });
 
-it("loads v2 only on opt-in and goes back to the legacy entry when disabled", async () => {
+it("loads Settings v2 when the hub reports true and uses legacy Settings when the flag is absent or false", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   const root = createRoot(host);

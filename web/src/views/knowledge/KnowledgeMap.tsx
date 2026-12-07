@@ -474,9 +474,11 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
         <span className="hidden min-w-0 truncate text-[12px] text-ink-3 md:inline">{t(SUBTITLE[view])}</span>
         <div className="flex-1" />
         {view === "tree" && arrange("hidden md:inline-flex")}
-        <div role="tablist" aria-label={t("knowledge-knowledgemap.views")} className="inline-flex shrink-0 rounded-control bg-inset p-0.5 shadow-[inset_0_0_0_1px_var(--line)]">
-          {VIEWS.map((v) => (
-            <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => pick(v)}
+        {/* which map shows: a view picked in a radio group, as List / Board elsewhere (#24539: not a tab bar) */}
+        <div role="radiogroup" aria-label={t("knowledge-knowledgemap.views")} className="inline-flex shrink-0 rounded-control bg-inset p-0.5 shadow-[inset_0_0_0_1px_var(--line)]">
+          {VIEWS.map((v, i) => (
+            <button key={v} type="button" role="radio" aria-checked={view === v} tabIndex={view === v ? 0 : -1} onClick={() => pick(v)}
+              onKeyDown={(e) => onSegmentKey(e, i, VIEWS.length, (j) => pick(VIEWS[j]!))}
               className={cx(TAB, "px-3", view === v ? "bg-surface font-semibold text-ink shadow-btn" : "text-ink-2 hover:text-ink")}>
               {t(VIEW_LABEL[v])}
             </button>

@@ -17,7 +17,7 @@ import (
 func TestAdmissionSettingIsListedAndReadable(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 	r := s.Tool(context.Background(), ToolCall{Name: "persona_settings",
-		Arguments: json.RawMessage(`{"action":"list"}`)})
+		Arguments: json.RawMessage(`{"action":"list","query":"assistant.admission"}`)})
 	if !strings.Contains(r.Content[0].Text, admissionSettingsKey) {
 		t.Fatalf("the settings list does not name %s: %s", admissionSettingsKey, r.Content[0].Text)
 	}

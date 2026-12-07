@@ -68,5 +68,7 @@
   "feature_cot_answer": "Answer inside the agent message",
   "feature_cot_answer_description": "When a turn has a native agent message, write the answer into it and send no progress or answer card; long answers, stopped or failed turns and turns without one still use cards",
   "feature_agent_done": "Routine agent completions to Lark",
-  "feature_agent_done_description": "Also send a summary card when a background agent finishes a turn normally; off by default so only failed, blocked or needs-reply turns and explicit notifications interrupt you in Lark"
+  "feature_agent_done_description": "Also send a summary card when a background agent finishes a turn normally; off by default so only failed, blocked or needs-reply turns and explicit notifications interrupt you in Lark",
+  "feature_meetings": "Join online meetings",
+  "feature_meetings_description": "Accept online meeting invitations from you so Persona can join and record the meeting; off by default and invitations from others are declined"
 }

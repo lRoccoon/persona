@@ -11,9 +11,10 @@ import SwiftUI
 // Persona told you (silent and held notifications included) is the Inbox's History tab (#22964), not an entry here: the
 // bar holds only what needs you or is under way.
 
-/// One of the bar's entries, and the tray it opens. Finished is there only while it lists something, or its tray is open.
+/// One of the bar's entries, and the tray it opens. To Verify appears while there are `user_check` items to verify
+/// (or its tray is open); Finished appears on the bar only while its tray is open (reachable from any open tray header).
 nonisolated enum ActionTray: String, CaseIterable, Identifiable, Sendable {
-    case needsYou = "needs-you", running, finished
+    case needsYou = "needs-you", running, verify, finished
 
     var id: String { rawValue }
 }
@@ -91,6 +92,9 @@ nonisolated enum AssistantEntries {
 
     struct Result: Equatable, Sendable {
         var needsYou: [Row] = []
+        /// Completed tasks accepted by their supervisor awaiting optional owner verification (`user_check`): shown in
+        /// their own calm To Verify bucket instead of inflating urgent blue Needs You (#23511, parity with Web).
+        var verify: [Row] = []
         var running: [Row] = []
         /// Open tasks with no progress for 48 hours and nothing running: folded under In Progress, not counted.
         var shelved: [Row] = []
@@ -220,28 +224,43 @@ nonisolated enum AssistantEntries {
         return now.timeIntervalSince(since) < reviewOverdueAfter
     }
 
-    /// The task waits for the user's decision or review (the web's `taskAwaitsDecision`): an open task's ask, or its
-    /// supervisor's `needs_user` on an open task, or a `pending_review` that is the owner's: one waiting an hour or more,
-    /// or one the hub gives no start for. A younger review is its supervisor's. A finished task never waits, whatever ask
-    /// it still carries: the hub's To-dos triage files it with the finished ones, and its row here has nothing to answer
-    /// (`TodoItem.openAsk` is nil once it is done), so it would keep the badge up for good (#12974).
-    static func awaitsDecision(_ todo: TodoItem, now: Date) -> Bool {
-        guard todo.doneAt == nil else { return false }
-        if openAsk(todo) != nil { return true }
-        let state = todo.supervision?.state
-        return state == "user_check" || state == "needs_user" || (state == "pending_review" && !supervisorReviewing(todo, now: now))
+    /// Whether an open `user_check` task carries an urgent owner decision or question rather than a calm verification.
+    static func userCheckEscalates(_ todo: TodoItem) -> Bool {
+        guard let ask = openAsk(todo) else { return false }
+        let hasQuestions = !(ask.question ?? "").isEmpty || !(ask.options ?? []).isEmpty
+        return hasQuestions || ask.outcome == "decide" || ask.outcome == "cannot"
     }
 
-    /// The main conversation names only a current owner question or acceptance, never a supervisor's pending review.
+    /// Whether an open task awaits optional owner verification (`user_check`) with no urgent owner decision.
+    static func isCalmUserCheck(_ todo: TodoItem) -> Bool {
+        todo.doneAt == nil && todo.reviewState == .userCheck && !userCheckEscalates(todo)
+    }
+
+    /// The task waits for the user's decision or review (the web's `taskAwaitsDecision`): an open task's ask, or its
+    /// supervisor's `needs_user` on an open task, or a `pending_review` that is the owner's: one waiting an hour or more,
+    /// or one the hub gives no start for. A younger review is its supervisor's. Plain `user_check` tasks route to the
+    /// calm `verify` bucket unless they carry an urgent owner decision (`userCheckEscalates`). A finished task never waits,
+    /// whatever ask it still carries: the hub's To-dos triage files it with the finished ones, and its row here has
+    /// nothing to answer (`TodoItem.openAsk` is nil once it is done), so it would keep the badge up for good (#12974).
+    static func awaitsDecision(_ todo: TodoItem, now: Date) -> Bool {
+        guard todo.doneAt == nil else { return false }
+        if todo.reviewState == .userCheck { return userCheckEscalates(todo) }
+        if openAsk(todo) != nil { return true }
+        let state = todo.supervision?.state
+        return state == "needs_user" || (state == "pending_review" && !supervisorReviewing(todo, now: now))
+    }
+
+    /// The main conversation names only a current owner question or acceptance, never a supervisor's pending review
+    /// or a calm `user_check` verification (which lives in the calm `verify` bucket, #23511).
     /// Other conversations keep the legacy `awaitsDecision` rule above; Agents and To-dos are separate surfaces.
     static func directUserDecision(_ todo: TodoItem) -> Bool {
         guard todo.doneAt == nil else { return false }
+        if todo.reviewState == .userCheck { return userCheckEscalates(todo) }
         if let ask = openAsk(todo) {
             let hasQuestions = !(ask.question ?? "").isEmpty || !(ask.options ?? []).isEmpty
             if hasQuestions || ask.outcome == "decide" || (ask.outcome ?? "").isEmpty || !(ask.whyOwner ?? "").isEmpty { return true }
         }
-        let state = todo.reviewState
-        return state == .needsUser || state == .userCheck
+        return todo.reviewState == .needsUser
     }
 
     /// The task's row among the tasks in progress says its supervisor is reviewing it: nothing of it runs or asks, and
@@ -322,7 +341,7 @@ nonisolated enum AssistantEntries {
         /// The agents of the tasks listed as rows: folded into them, never rows of their own, whoever made the to-do.
         var folded = Set<String>()
         var asking: [(row: Row, first: Date?)] = []
-        var deciding: [Ranked] = [], open: [Ranked] = [], shelved: [Ranked] = [], finished: [Finished] = []
+        var deciding: [Ranked] = [], verifying: [Ranked] = [], open: [Ranked] = [], shelved: [Ranked] = [], finished: [Finished] = []
         var starting: Set<String> = []
         // failed starts whose work finished in a related to-do: closed, as the To-dos page has them (#3713)
         let superseded = TodoTriageLogic.supersededFailedStarts(todos)
@@ -359,6 +378,7 @@ nonisolated enum AssistantEntries {
                 : todo.doneAt == nil && (status == .needsYou || status == .interrupted) && !held
             let legacyDecision = awaitsDecision(todo, now: now)
             let legacyDelivery = todo.doneAt == nil && todo.delivery?.waitsForOwner == true
+            let userCheck = isCalmUserCheck(todo)
             let waits = !directAttention && legacyWaits
             let decision = directAttention ? (status != .failed && directUserDecision(todo)) : legacyDecision
             let deliveryApproval = (!directAttention || status != .failed) && legacyDelivery
@@ -371,6 +391,13 @@ nonisolated enum AssistantEntries {
                         let needsStatus: Status = deliveryApproval && status != .interrupted ? .needsYou : status
                         deciding.append((.task(id: todo.id, status: needsStatus, agents: active.count), rank(todo, status), when))
                     }
+                }
+                listed()
+            }
+            // Completed tasks awaiting optional owner verification (`user_check`) sit in their own calm To Verify bucket (#23511).
+            else if userCheck {
+                if !decisionHidden(todo) {
+                    verifying.append((row, rank(todo, status), when))
                 }
                 listed()
             }
@@ -423,6 +450,7 @@ nonisolated enum AssistantEntries {
             return x != y ? x < y : nil
         }.map(\.row)
         return Result(needsYou: byAsk + waitingPlans + stable(deciding, newest).map(\.row) + messages,
+                      verify: stable(verifying, newest).map(\.row),
                       running: stable(open, newest).map(\.row) + running,
                       shelved: stable(shelved, newest).map(\.row),
                       // newest finished first; the same moment by id, so every client lists them in one order (the web's)
@@ -462,6 +490,8 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
     }
 
     var needsYou: [Row] = []
+    /// Calm To Verify (`user_check`) rows, separated from urgent Needs You (#23511).
+    var verify: [Row] = []
     var running: [Row] = []
     /// The not-started to-dos whose dispatch is still in flight; computed with the split, not again in each row's body.
     var starting: Set<String> = []
@@ -478,6 +508,7 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
 
     init(_ entries: AssistantEntries.Result, asks: [Ask] = []) {
         needsYou = asks.map(Row.ask) + entries.needsYou.map(Row.entry)
+        verify = entries.verify.map(Row.entry)
         running = entries.running.map(Row.entry)
         starting = entries.starting
         placementWaits = entries.placementWaits
@@ -488,6 +519,7 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
     func rows(_ tray: ActionTray) -> [Row] {
         switch tray {
         case .needsYou: needsYou
+        case .verify: verify
         case .running: running
         case .finished: finished.map { .entry($0.row) }
         }
@@ -496,10 +528,16 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
     /// The number its entry shows: its rows (shelved ones are not counted). Finished's is finished work, never open work.
     func count(_ tray: ActionTray) -> Int { rows(tray).count }
 
-    /// The entries the bar shows: Needs You (always visible) and In Progress always; Finished is not persistent on the
-    /// collapsed bar and appears on the bar only while its tray is open (reachable from any open tray's header).
+    /// The entries the bar shows: Needs You and In Progress always; To Verify while there are `user_check` items (or
+    /// its tray is open); Finished appears on the bar only while its tray is open (reachable from any open tray's header).
     func entries(open: ActionTray?) -> [ActionTray] {
-        ActionTray.allCases.filter { $0 != .finished || open == .finished }
+        ActionTray.allCases.filter {
+            switch $0 {
+            case .needsYou, .running: true
+            case .verify: !verify.isEmpty || open == .verify
+            case .finished: open == .finished
+            }
+        }
     }
 
     /// Whether the open tray header offers a one-tap link into the 24-hour Finished list.
@@ -542,6 +580,7 @@ extension ActionTray {
         switch self {
         case .needsYou: String(localized: "Needs You [Action Bar]")
         case .running: String(localized: "In Progress [Action Bar]")
+        case .verify: String(localized: "To Verify [Action Bar]")
         case .finished: String(localized: "Finished [Action Bar]")
         }
     }
@@ -550,6 +589,7 @@ extension ActionTray {
         switch self {
         case .needsYou: String(localized: "All Caught Up")
         case .running: String(localized: "Nothing in progress right now")
+        case .verify: String(localized: "Nothing waiting for your verification [Action Bar]")
         case .finished: String(localized: "Nothing finished in the last 24 hours")
         }
     }
@@ -720,13 +760,20 @@ struct AssistantActionBar: View {
 
     private func entry(_ tray: ActionTray, count: Int) -> some View {
         let selected = open == tray
-        // Needs You with something in it takes the waiting pill's tint; empty, it is as quiet as In Progress.
+        // Needs You with something in it takes the waiting pill's tint; To Verify keeps a calm plain capsule with a
+        // warm indicator dot (parity with Web, #23511); empty entries stay quiet.
         let look: DockCapsule.Look = selected ? .selected : (tray == .needsYou && count > 0 ? .waiting(.needsYou) : .plain)
         return Button {
             Haptics.tap()
             withAnimation(Theme.Motion.state) { open = selected ? nil : tray }
         } label: {
             HStack(spacing: Theme.Space.xs) {
+                if tray == .verify, count > 0, !selected {
+                    Circle()
+                        .fill(Theme.caution)
+                        .scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)
+                        .accessibilityHidden(true)
+                }
                 Text(tray.title)
                 if let text = CountBadge.text(count) { Text(text).monospacedDigit() }
             }
@@ -902,10 +949,11 @@ struct AssistantActionBar: View {
         return nil
     }
 
-    /// A Needs You row that opens in place: folded it is a line (mark, words, a chevron), opened it is the card that answers
-    /// it, right under the line. Another row opening does not close it (except a plan, there is one plan bar), and a message or
-    /// brief card drawn once stays in the tree, folded to nothing, so its edit is still there.
-    private func opening<Mark: View, Card: View>(_ id: String, title: String, detail: String, subtitle: String?,
+    /// A Needs You or To Verify row that opens in place: folded it is a line (mark, words, a chevron), opened it is the
+    /// card that answers it, right under the line. Another row opening does not close it (except a plan, there is one
+    /// plan bar), and a message or brief card drawn once stays in the tree, folded to nothing, so its edit is still there.
+    private func opening<Mark: View, Card: View>(_ id: String, title: String, detail: String,
+                                                 tint: Color? = AgentState.needsYou.tone.text, subtitle: String?,
                                                  @ViewBuilder mark: () -> Mark, @ViewBuilder card: () -> Card) -> some View {
         let isOpen = expanded.contains(id)
         return VStack(alignment: .leading, spacing: 0) {
@@ -929,7 +977,7 @@ struct AssistantActionBar: View {
                     }
                 }
             } label: {
-                line(title: title, detail: detail, tint: AgentState.needsYou.tone.text, subtitle: isOpen ? nil : subtitle, trail: isOpen ? .expanded : .folded, mark: mark)
+                line(title: title, detail: detail, tint: tint, subtitle: isOpen ? nil : subtitle, trail: isOpen ? .expanded : .folded, mark: mark)
             }
             .buttonStyle(.plain)
             .accessibilityValue(isOpen ? String(localized: "Expanded") : String(localized: "Collapsed"))
@@ -953,7 +1001,25 @@ struct AssistantActionBar: View {
                 let state = status.taskState
                 let isStarting = starting.contains(id)
                 let activity = AssistantTrayActivity(sessions: store.sessions(todo))
-                if let ask = todo.openAsk, todo.doneAt == nil {
+                if AssistantEntries.isCalmUserCheck(todo) {
+                    // Calm To Verify row (#23511): warm indicator dot, real conclusion subtitle, shared DisclosureChevron,
+                    // opening in place into summary + deliverables preview + folded criteria + Open / Return / Pass.
+                    let ask = todo.openAsk
+                    let summary = ToVerifyPresentation.summary(todo: todo, ask: ask, row: ask?.row(for: todo)).text
+                    opening(row.id, title: todo.title, detail: String(localized: "To Verify"), tint: nil, subtitle: summary,
+                            mark: {
+                                Circle()
+                                    .fill(Theme.caution)
+                                    .scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)
+                                    .accessibilityIdentifier("action-tray.verify-mark")
+                            }) {
+                        ToVerifyCardView(todo: todo, ask: ask, group: AppModel.shared.hub?.group ?? "", open: {
+                            open = nil
+                            store.detailTask = id
+                        }, showsTitle: false)
+                        .padding(.horizontal, Theme.Space.m)
+                    }
+                } else if let ask = todo.openAsk, todo.doneAt == nil {
                     // an owner decision or a to-do to verify: folded to a line, opened it is its Accept row, or the answerable
                     // decision row when the hub sent its options (`TodoAskRow`)
                     let brief = ask.row(for: todo)

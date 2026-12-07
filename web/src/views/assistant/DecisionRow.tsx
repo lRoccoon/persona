@@ -20,6 +20,7 @@ import { hubHas, refreshTodos, useStore } from "../../lib/store";
 import { askOptions, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
 import { parseTodoDecisionOutsideKind } from "../../lib/todo-board-wire";
 import type { TodoDecisionOption } from "../../lib/todo-board-wire";
+import { CardHead } from "../../ui/CardHead";
 import { Button, cx, IconButton, Loading, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { DisclosureButton } from "../../ui/Disclosure";
@@ -210,18 +211,9 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
 
   return (
     <div data-needs-row={rowKey} data-decision-row={ask.why_owner || ""} className={cx("flex min-w-0 flex-col gap-1.5 px-3 py-2.5", dock ? "rounded-card bg-surface shadow-card" : "rounded-control bg-field")}>
-      {!hideTitle && (
-        <div className="flex min-w-0 items-center gap-1.5 text-label text-ink-2">
-          <span className="flex shrink-0 items-center gap-1 font-semibold text-status-needs-ink">
-            <Icon name="hand" size={13} className="shrink-0" />
-            {t("assistant-tasks.review_needs_user")}
-          </span>
-          <span aria-hidden className="shrink-0 text-ink-3">·</span>
-          <button type="button" onClick={open} className="block min-w-0 flex-1 truncate text-left hover:underline" title={t("assistant-brief.open_row", { title: todo.title })}>
-            {todo.title}
-          </button>
-        </div>
-      )}
+      {/* the shell every waiting card has (card audit P1): what it waits on you for and the task, on one line (the task
+          is what the question is about, so it is cut when long), then the question */}
+      {!hideTitle && <CardHead word={t("assistant-tasks.review_needs_user")} name={todo.title} onName={open} nameTitle={t("assistant-brief.open_row", { title: todo.title })} />}
       <p ref={questionClamp.ref} data-decision-question className={`text-card-title leading-snug font-semibold select-text whitespace-pre-wrap [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`}>
         {question}
       </p>

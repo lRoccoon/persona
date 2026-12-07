@@ -1,14 +1,18 @@
 package inboxview
 
 import (
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 func ExternalNode(kind, id string) assistantwire.ExternalRefNode {
@@ -175,6 +179,111 @@ func ThingTag(tags []connector.Tag, key string) string {
 	return ""
 }
 
+// BuildExternalPath resolves the canonical external entity path for an Inbox item or connector thing.
+func BuildExternalPath(
+	source, via, postSource string,
+	hasMail bool, mailAccountID, mailMailbox, mailThread string,
+	hasLark bool, larkFeedID string, larkAccountID int,
+	thing connector.InboxThing,
+) []assistantwire.ExternalRef {
+	var ref assistantwire.ExternalRef
+	provider := source
+	// A recipe that retains a provider's own inbox envelope can report the
+	// same object as its direct connector. Recipe-generated rows have their own source.
+	thread, subscription := strings.CutPrefix(thing.Thread, "sub:"+source+":")
+	if !subscription && via != "" {
+		provider = via
+	}
+	switch {
+	case hasMail:
+		ref = assistantwire.ExternalRef{
+			Provider:  "mail",
+			Channel:   assistantwire.ExternalChannelID(mailAccountID),
+			Container: ExternalNode("mailbox", mailMailbox),
+			Item:      ExternalNode("thread", mailThread),
+		}
+	case hasLark || provider == "lark" || provider == "feishu" || provider == "larkcli":
+		ref = LarkRef(larkFeedID, larkAccountID, thing)
+	case provider == "github":
+		ref = GitHubRef(thing)
+	default:
+		if provider == "gitlab" {
+			ref = GitLabRef(thing)
+		}
+		if ref.Provider == "" && source != postSource && thread != "" {
+			if subscription {
+				provider = "subscription"
+			}
+			ref = assistantwire.ExternalRef{
+				Provider:  assistantwire.ExternalProvider(provider),
+				Container: ExternalNode("source", source),
+				Item:      ExternalNode("item", thread),
+			}
+		}
+	}
+	path, _ := externalbindingadapt.Path(ref)
+	return path
+}
+
+// ExternalEventIDs returns stable source event identifiers for an Inbox arrival, falling back to last.
+// GitHub's notification cursor can hold multiple comments at the same timestamp and an account epoch
+// used for reply authorization; neither is a comment id.
+func ExternalEventIDs(path []assistantwire.ExternalRef, last, mailMessageID string, mailGeneration uint32, larkReplyTo, connectorURL string) []string {
+	if len(path) == 0 {
+		return nil
+	}
+	switch path[0].Provider {
+	case "mail":
+		if id := strings.Trim(mailMessageID, "<> \r\n\t"); id != "" {
+			return []string{"message:" + id}
+		}
+		if last != "" {
+			return []string{"uid:" + strconv.FormatUint(uint64(mailGeneration), 10) + ":" + last}
+		}
+	case "lark":
+		if strings.HasPrefix(larkReplyTo, "om_") {
+			return []string{larkReplyTo}
+		}
+	case "github":
+		if cursor, epoch, ok := strings.Cut(last, "#"); ok {
+			if _, err := strconv.ParseUint(epoch, 10, 64); err == nil {
+				last = cursor
+			}
+		}
+		if raw, ok := strings.CutPrefix(last, "gh-message:"); ok {
+			var head struct{ IDs []string }
+			if json.Unmarshal([]byte(raw), &head) == nil && len(head.IDs) != 0 {
+				slices.Sort(head.IDs)
+				return slices.Compact(head.IDs)
+			}
+		}
+		if connectorURL != "" {
+			if u, err := url.Parse(connectorURL); err == nil {
+				if id := githubExternalCommentID(u.Fragment); id != "" {
+					return []string{id}
+				}
+			}
+		}
+	}
+	if last == "" {
+		return nil
+	}
+	return []string{last}
+}
+
+func githubExternalCommentID(fragment string) string {
+	for _, part := range []struct{ prefix, kind string }{
+		{"issuecomment-", "comment:"}, {"pullrequestreview-", "review:"}, {"discussion_r", "review-comment:"},
+	} {
+		if raw, ok := strings.CutPrefix(fragment, part.prefix); ok {
+			if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
+				return part.kind + strconv.FormatUint(id, 10)
+			}
+		}
+	}
+	return ""
+}
+
 // ReadErrorsAfterRound retains the read errors still applicable after a collection
 // round and reports whether the set changed. Mail account errors are tracked separately.
 func ReadErrorsAfterRound(previous map[string]string, r assistantwire.InboxRound) (map[string]string, bool) {
@@ -252,4 +361,87 @@ func WithoutCounts(things []connector.InboxThing) []connector.InboxThing {
 		return things
 	}
 	return out
+}
+
+// LarkBatchStart computes the Feishu position of a received batch's first message.
+func LarkBatchStart(startPos, lastStr, prevLast string, n int, fresh bool) string {
+	if fresh && startPos != "" {
+		return startPos
+	}
+	last, err1 := strconv.ParseInt(lastStr, 10, 64)
+	before, err2 := strconv.ParseInt(prevLast, 10, 64)
+	if err1 == nil && err2 == nil && last > before {
+		return strconv.FormatInt(max(last-int64(n)+1, before+1), 10)
+	}
+	if prevLast != "" {
+		return prevLast
+	}
+	return lastStr
+}
+
+var larkContextLine = lazyre.New(`^\[[^\]]{1,20}\] ([^：]{1,60}?)(（@了我）)?：(.*?)(?: \(id=[^()]*\))?$`) // i18n-ignore
+
+// ParseContextMessages extracts the newest n message lines from a chat's context as [sender, text] pairs.
+func ParseContextMessages(context string, n, maxRunes int) [][2]string {
+	if context == "" || n <= 0 {
+		return nil
+	}
+	var out [][2]string
+	for _, line := range strings.Split(context, "\n") {
+		if m := larkContextLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			out = append(out, [2]string{m[1], textfmt.Clip(strings.TrimSpace(m[3]), maxRunes)})
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out[max(len(out)-n, 0):]
+}
+
+// MigratedDocumentIDAccount recovers the account key encoded in a legacy doc:<account>:<notice>:<last> id.
+func MigratedDocumentIDAccount(itemID, noticeID string) int {
+	if noticeID == "" {
+		return 0
+	}
+	parts := strings.Split(itemID, ":")
+	if len(parts) != 4 || parts[0] != "doc" || parts[2] != noticeID {
+		return 0
+	}
+	account, err := strconv.Atoi(parts[1])
+	if err != nil || account <= 0 {
+		return 0
+	}
+	return account
+}
+
+// AppendMigratedThread appends the migrated Feishu thread key ("chat:...", "doc:...", "moment:...") to b.
+func AppendMigratedThread(
+	b []byte,
+	hasLark bool, larkAccountID int, larkFeedID string,
+	hasDoc bool, docAccountID int, docNoticeID, itemID string,
+	hasMoment bool, momentPostID string,
+) []byte {
+	switch {
+	case hasLark:
+		b = append(b, "chat:"...)
+		if larkAccountID > 1 {
+			b = append(strconv.AppendInt(b, int64(larkAccountID), 10), ':')
+		}
+		return append(b, larkFeedID...)
+	case hasDoc:
+		account := docAccountID
+		if account == 0 {
+			account = MigratedDocumentIDAccount(itemID, docNoticeID)
+		}
+		if account > 0 {
+			b = append(b, "doc:"...)
+			b = strconv.AppendInt(b, int64(account), 10)
+			b = append(b, ':')
+			return append(b, docNoticeID...)
+		}
+		return append(append(b, "doc:"...), docNoticeID...)
+	case hasMoment:
+		return append(append(b, "moment:"...), momentPostID...)
+	}
+	return b
 }

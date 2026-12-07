@@ -7,6 +7,7 @@ import { field, useFeed } from "../../lib/feed";
 import { clearFinishedBatch, unclearFinishedBatch } from "../../lib/finished-cleared";
 import { sessionTitle } from "../../lib/format";
 import { openAgent, openTask } from "../../lib/handoff";
+import { navigate } from "../../lib/router";
 import { interactionKicker } from "../../lib/row-line";
 import { EDITABLE } from "../../lib/shortcuts";
 import { stateName } from "../../lib/state-labels";
@@ -15,8 +16,9 @@ import { buildChildrenByParent } from "../../lib/todo-list-filter";
 import { openAsk, personalVerificationAsk, type Todo } from "../../lib/todos";
 import { latestReview, reviewState } from "../../lib/supervision";
 import { useCachedDirectionNames } from "../../lib/direction-names";
+import type { InboxItem } from "../../lib/inbox";
 import type { Interaction, Session } from "../../lib/types";
-import { Button, cx, IconButton, Loading, toast } from "../../ui/atoms";
+import { Button, cx, IconButton, Loading, pillClass, toast } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
 import { ACCEPT_ALL_MIN, acceptAllItems, acceptVerifications } from "../../lib/accept-verifications";
 import { useShownManager } from "../../lib/manager-choice";
@@ -26,7 +28,7 @@ import { StatusMark } from "../../ui/StatusMark";
 import { cardLine } from "../chat/dock";
 import { TaskActivityDetail } from "./TaskActivityDetail";
 import type { AssistantTray } from "./Tasks";
-import { AssistantReviewRow, FinishedTasks, isDecision, NeedsYouBody, OpenEntry, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel } from "./TaskRows";
+import { AssistantReviewRow, FinishedTasks, isDecision, NeedsYouBody, OpenEntry, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "./TaskRows";
 import { DisclosureChevron } from "../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { conversationTitle } from "./conversations";
@@ -163,7 +165,7 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
   const line = !open && folded.line && folded.line !== folded.kicker ? folded.line : undefined;
   const time = !open ? needsYouTime(shown) : undefined;
   const directionPill = (cls: string) => directionLabel ? (
-    <span data-needs-direction={directionId} title={directionLabel} className={cx("max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-line px-1.5 text-xs text-ink-2", cls)}>
+    <span data-needs-direction={directionId} title={directionLabel} className={cx(pillClass({ tone: "outline" }), "max-w-full text-ink-2", cls)}>
       {shortSourceName(directionLabel)}
     </span>
   ) : null;
@@ -446,7 +448,7 @@ function useTrayDismiss(panel: React.RefObject<HTMLElement | null>, close: () =>
 /** The tray loads when one of the assistant's capsules is opened. */
 export function AssistantTrayContents({ tray, id, label, count, openBoard, close,
                                        conversation, entries, waiting, directWaiting, needsCount, ownAsks, openRows,
-                                       toggleRow, openOwn, showShelved, toggleShelved, clearerReview, replying }: {
+                                       toggleRow, openOwn, showShelved, toggleShelved, clearerReview, replying, wrapUp }: {
   tray: AssistantTray;
   id: string;
   label: string;
@@ -467,6 +469,8 @@ export function AssistantTrayContents({ tray, id, label, count, openBoard, close
   toggleShelved: () => void;
   clearerReview?: boolean;
   replying?: boolean;
+  /** The Inbox items handed to this conversation that still want a write-back (#24989). */
+  wrapUp?: readonly InboxItem[];
 }) {
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -542,11 +546,19 @@ export function AssistantTrayContents({ tray, id, label, count, openBoard, close
         </h2>
         {selectedVerify && <Button tone="quiet" size="sm" icon="arrowUpRight" className="touch-hit" onClick={expandVerify}>{t("assistant-tasks.verify_expand_panel")}</Button>}
         {tray === "finished" && <ClearSeenButton items={entries.finished} onClear={() => heading.current?.focus({ preventScroll: true })} />}
-        {/* one way out of the tray (#24596, S08): the verify drawer's is Expand in side panel */}
-        {!verifyPreview && <Button tone="quiet" size="sm" testId="tray-all-tasks" aria-haspopup="dialog" className="touch-hit pr-1 pl-2" onClick={openBoard}>
-          {t("assistant-tasks.all_tasks")}
-          <Icon name="chevronRight" size={12} />
-        </Button>}
+        {/* one way out of the tray (#24596, S08): the verify drawer's is Expand in side panel. Wrap up's is the
+            Inbox, not the task board: its rows are Inbox items, which the board does not hold (#24989). */}
+        {!verifyPreview && (tray === "wrapup" ? (
+          <Button tone="quiet" size="sm" testId="tray-open-inbox" className="touch-hit pr-1 pl-2" onClick={() => { close(); navigate({ name: "inbox" }); }}>
+            {t("assistant-tasks.tray_inbox")}
+            <Icon name="chevronRight" size={12} />
+          </Button>
+        ) : (
+          <Button tone="quiet" size="sm" testId="tray-all-tasks" aria-haspopup="dialog" className="touch-hit pr-1 pl-2" onClick={openBoard}>
+            {t("assistant-tasks.all_tasks")}
+            <Icon name="chevronRight" size={12} />
+          </Button>
+        ))}
         <IconButton icon="x" label={t("ui-atoms.close")} size={28} iconSize={14} onClick={close} />
       </div>
       {verifyPreview ? <div data-tray-verify className="flex min-h-0 flex-col">
@@ -594,6 +606,10 @@ export function AssistantTrayContents({ tray, id, label, count, openBoard, close
             ? <AssistantReviewRow key={item.key} item={item} waitingForReply={Boolean(replying && item.todo.supervision?.supervisor === conversation)} />
             : <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} countsOpen={item.countsOpen} supervisorReview />))}
           {!entries.review.length && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_review")}</p>}
+        </div>}
+        {tray === "wrapup" && <div data-tray-wrapup className="divide-y divide-line">
+          <Suspense fallback={<Loading />}><WrapUpTasks items={wrapUp ?? []} /></Suspense>
+          {!wrapUp?.length && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_wrapup")}</p>}
         </div>}
         {tray === "parked" && <div className="divide-y divide-line">
           <Suspense fallback={<Loading />}><ParkedTasks items={entries.parked} todos={todos} /></Suspense>

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // A room meeting keeps its role in meeting.json, never in meta.json: after an upload, a role change and the trim,
@@ -329,4 +331,131 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestCapturePersistenceAndActiveCaptures(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	e := goldenEngine(t, nil)
+	e.TranscriptionReady = func() bool { return true }
+
+	var changed [][]string
+	e.MeetingChanged = func(_ string, parts []string) { changed = append(changed, parts) }
+
+	activeID := "11111111-1111-4111-8111-111111111111"
+	completeID := "22222222-2222-4222-8222-222222222222"
+	stoppedID := "33333333-3333-4333-8333-333333333333"
+	endedID := "44444444-4444-4444-8444-444444444444"
+	plainID := "55555555-5555-4555-8555-555555555555"
+
+	joined := now.Add(-2 * time.Minute)
+	u := RecordingUpload{
+		Revision:      1,
+		StartedAt:     joined,
+		Duration:      30,
+		Language:      "en-US",
+		Device:        recordingwire.DeviceLark,
+		Title:         "Sprint planning",
+		Kind:          RecordingMeeting,
+		Calendar:      &RecordingCalendar{Title: "Sprint planning", Attendees: []string{"Alice", "Bo"}},
+		Segments:      []RecordingSegment{{Start: 1, End: 4, Text: "Initial caption."}},
+		Transcription: TranscriptionHub,
+		Capture: &recordingwire.MeetingCapture{
+			Kind:      recordingwire.CaptureKindLark,
+			MeetingID: "7123456789",
+			MeetingNo: "123456789",
+			BotOpenID: "ou_bot_1",
+			PageToken: "tok_1",
+			JoinedAt:  joined,
+		},
+	}
+	u.SetRoom(AttendanceListener)
+
+	if put, err := e.PutRecording(activeID, u, now); err != nil || put.Status != RecordingStored || put.Transcription != TranscriptionHub {
+		t.Fatalf("put active lark meeting: %+v %v", put, err)
+	}
+	raw, err := os.ReadFile(ws(e.Store).path(KindRecording, activeID, meetingFile))
+	if err != nil {
+		t.Fatalf("read meeting.json: %v", err)
+	}
+	for _, want := range []string{`"capture"`, `"kind": "lark"`, `"meeting_id": "7123456789"`, `"meeting_no": "123456789"`, `"bot_open_id": "ou_bot_1"`, `"page_token": "tok_1"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("meeting.json missing %s:\n%s", want, raw)
+		}
+	}
+
+	// Updating page_token persists without bumping live-view revisions.
+	changedBefore := len(changed)
+	if err := e.UpdateCapturePageToken(activeID, "tok_2"); err != nil {
+		t.Fatalf("UpdateCapturePageToken: %v", err)
+	}
+	if len(changed) != changedBefore {
+		t.Fatalf("UpdateCapturePageToken unexpectedly notified apps: %v", changed[changedBefore:])
+	}
+	m, rec, err := e.MeetingRead(activeID)
+	if err != nil || m.Capture == nil || m.Capture.PageToken != "tok_2" || rec.Device != recordingwire.DeviceLark {
+		t.Fatalf("after page_token update: m=%+v rec.Device=%q err=%v", m.Capture, rec.Device, err)
+	}
+
+	// Subsequent upload without Capture preserves existing capture metadata and page_token.
+	u2 := u
+	u2.Revision = 2
+	u2.Capture = nil
+	u2.Segments = append(slices.Clone(u.Segments), RecordingSegment{Start: 5, End: 8, Text: "Second caption."})
+	if put, err := e.PutRecording(activeID, u2, now); err != nil || put.Status != RecordingStored {
+		t.Fatalf("second put: %+v %v", put, err)
+	}
+	m, _, err = e.MeetingRead(activeID)
+	if err != nil || m.Capture == nil || m.Capture.PageToken != "tok_2" || m.Capture.MeetingID != "7123456789" {
+		t.Fatalf("capture lost on subsequent upload: %+v %v", m.Capture, err)
+	}
+
+	// Invalid capture kind is refused.
+	bad := u
+	bad.Revision = 3
+	bad.Capture = &recordingwire.MeetingCapture{Kind: "other"}
+	if _, err := e.PutRecording(activeID, bad, now); !errors.Is(err, ErrBadRecording) {
+		t.Fatalf("invalid capture kind: got %v, want ErrBadRecording", err)
+	}
+
+	// Seed completed, stopped, ended-at, and non-capture recordings to verify ActiveCaptures filters them out.
+	uComp := u
+	uComp.Complete = true
+	if _, err := e.PutRecording(completeID, uComp, now); err != nil {
+		t.Fatalf("put complete: %v", err)
+	}
+	if _, err := e.PutRecording(stoppedID, u, now); err != nil {
+		t.Fatalf("put stopped: %v", err)
+	}
+	if _, _, err := e.StopRecording(stoppedID, now); err != nil {
+		t.Fatalf("StopRecording: %v", err)
+	}
+	endAt := now.Add(-10 * time.Second)
+	uEnded := u
+	uEnded.EndedAt = &endAt
+	if _, err := e.PutRecording(endedID, uEnded, now); err != nil {
+		t.Fatalf("put ended: %v", err)
+	}
+	uPlain := u
+	uPlain.Device = "computer"
+	uPlain.Capture = nil
+	if _, err := e.PutRecording(plainID, uPlain, now); err != nil {
+		t.Fatalf("put plain: %v", err)
+	}
+	if err := e.UpdateCapturePageToken(plainID, "tok"); !errors.Is(err, recordingwire.ErrNoCapture) {
+		t.Fatalf("UpdateCapturePageToken without capture: got %v, want ErrNoCapture", err)
+	}
+
+	active := e.ActiveCaptures(recordingwire.CaptureKindLark)
+	if len(active) != 1 {
+		t.Fatalf("ActiveCaptures returned %d entries, want 1: %+v", len(active), active)
+	}
+	got := active[0]
+	if string(got.ID) != activeID || got.Revision != 2 || got.Device != recordingwire.DeviceLark ||
+		got.Capture.Kind != recordingwire.CaptureKindLark || got.Capture.MeetingID != "7123456789" ||
+		got.Capture.MeetingNo != "123456789" || got.Capture.BotOpenID != "ou_bot_1" ||
+		got.Capture.PageToken != "tok_2" || got.Transcription != TranscriptionHub ||
+		got.Attendance != AttendanceListener || len(got.Segments) != 2 ||
+		got.Calendar == nil || !slices.Equal(got.Calendar.Attendees, []string{"Alice", "Bo"}) {
+		t.Fatalf("unexpected ActiveCapture: %+v", got)
+	}
 }

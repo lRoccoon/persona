@@ -1242,8 +1242,8 @@ func TestNotLoggedInKeepsRuntimesAndAllowsManagedChannelInJudgeMachine(t *testin
 }
 
 // #24277: a default launcher a sign-in check found signed out leaves New Agent's launchers for unavailable, a signed-in
-// one of its kind is the default and the start a person makes with it; words alone hide nothing, an agent's start that
-// names it is refused, and with launcher health off the rounds still check it, so signing in brings it back.
+// one of its kind is the default and any start that names none runs it, saying so; words alone hide nothing, a start
+// that names it is refused, and with launcher health off the rounds still check it, so signing in brings it back.
 func TestSignedOutDefaultLeavesThePickersUntilSignIn(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx, path := context.Background(), "/api/v1/machines/worker/launchers"
@@ -1271,8 +1271,8 @@ func TestSignedOutDefaultLeavesThePickersUntilSignIn(t *testing.T) {
 	if params, err := s.AgentStartParams(nctx, AgentStartParams{MachineID: "worker", Params: map[string]any{"cwd": "/home/me", "launcher": ""}}); err != nil || params["launcher"] != "aster" || !strings.Contains(*note, "aster") {
 		t.Fatalf("New Agent kept the default: %v %q %v", params, *note, err)
 	}
-	if _, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"worker","cwd":"/home/me","prompt":"hi"}`)); err != nil || startsOf(f)[0]["launcher"] != "aster" {
-		t.Fatalf("an agent's start: %v %v", startsOf(f), err)
+	if res, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"worker","cwd":"/home/me","prompt":"hi"}`)); err != nil || startsOf(f)[0]["launcher"] != "aster" || !strings.Contains(res, "aster") {
+		t.Fatalf("an agent's start ran %v, said %q (%v)", startsOf(f), res, err)
 	}
 	if _, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"worker","cwd":"/home/me","prompt":"hi","launcher":"claude"}`)); err == nil {
 		t.Fatalf("an agent's start named the signed-out launcher and ran: %v", startsOf(f))

@@ -108,6 +108,16 @@ describe("recordingView", () => {
   ])("reads trimmed_at of %j", (meta, trimmedAt) => {
     expect(recordingView("recordings", meta, [])!.trimmedAt).toBe(trimmedAt);
   });
+  it("renders lark and unknown devices like computer while keeping phone and watch distinct", () => {
+    const computer = recordingView("recordings", { device: "computer" }, [])!.device;
+    const phone = recordingView("recordings", { device: "phone" }, [])!.device;
+    const watch = recordingView("recordings", { device: "watch" }, [])!.device;
+    expect(computer).not.toBe(phone);
+    expect(computer).not.toBe(watch);
+    expect(recordingView("recordings", { device: "lark" }, [])!.device).toBe(computer);
+    expect(recordingView("recordings", { device: "unknown-bot" }, [])!.device).toBe(computer);
+    expect(recordingView("recordings", {}, [])!.device).toBe(computer);
+  });
 });
 
 describe("minutesKeptUntil", () => {

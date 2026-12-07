@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/nodeupdate"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
@@ -44,6 +45,7 @@ import (
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -418,7 +420,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Detached:               func(machine string) { svc.NodeDetached(machine) },
 		HiddenAgentDirsChanged: func(machine string) { svc.HiddenAgentDirsChanged(machine) },
 		Location:               func() *time.Location { return svc.location(context.Background()) },
-		UpdateHandoffGrace:     func() time.Duration { return nodeUpdateHandoffGraceOf(svc.hello(context.Background())) },
+		UpdateHandoffGrace:     func() time.Duration { return nodeupdate.HandoffGrace(svc.hello(context.Background())) },
 		PromptLanguage:         func() string { return answerLanguage(svc.hello(context.Background()).Locale) },
 		// The extensions' part of a node's connection and its events (internal/extmgr).
 		Own: func(ctx context.Context, machine string) map[string]json.RawMessage { return ext.Own(ctx, machine) },
@@ -436,6 +438,9 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		OnEvent: func(machine, event string, params json.RawMessage) bool { return ext.NodeEvent(machine, event, params) },
 		// The messages held for a machine's Agents changed (devices held.go): its rows again, nothing else of a list.
 		HeldChanged: func(machine string) { svc.publishSessions(machine) },
+		NodeUpdateFailed: func(machine, name, from, target string) { // an automatic update failed for good (#24921): the owner is pushed
+			svc.deliverCard(cardNodeUpdateFailed, nodeupdate.FailedNotice(svc.lang(context.Background()), machine, name, from, target))
+		},
 		// Manager-side checks appended to node.doctor / node.doctor.fix (execution_doctor.go).
 		DoctorChecks: func(ctx context.Context, machine string, lang i18n.Lang, fix bool) []devicewire.DoctorCheck {
 			if svc == nil {
@@ -513,7 +518,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			return svc.models().WebBundleReviewCatalog(ctx, devs).Select(selection)
 		},
 		// A meeting's audio socket (assistantwire.SocketRoutes): svc is made below, before the extensions run.
-		AssistantSocket: func(w http.ResponseWriter, r *http.Request) { svc.ServeSocket(w, r) },
+		AssistantSocket:  func(w http.ResponseWriter, r *http.Request) { svc.ServeSocket(w, r) },
+		RecordingCapture: func() recordinghost.Capture { return svc.RecordingCapture() },
 		TranscriptionChanged: func() {
 			if svc != nil {
 				svc.transcriptionReadinessChanged()

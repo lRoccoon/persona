@@ -30,5 +30,11 @@
   "group_access_invalid": "群访问设置的 {field} 缺失或无效",
   "group_access_tool_bad": "{tool} 不是只读的连接器工具",
   "group_access_needs_owner": "先配对机器人：群访问是主人的",
-  "group_access_conflict": "群访问在别处被改过了。重新加载后再试。"
+  "group_access_conflict": "群访问在别处被改过了。重新加载后再试。",
+  "meeting_config_patch_scope": "无法自动更新应用配置：应用尚未开通「修改应用信息」权限（application:application:patch）。请通过申请链接开通会议权限，并在开发者后台订阅会议事件后发布版本。",
+  "meeting_config_under_review": "会议权限配置已保存，但应用版本需要企业管理员审核通过后才能生效。请前往开发者后台查看审核进度或提交审批。",
+  "meeting_config_bot_capability": "请先在开发者后台为应用开启机器人能力，然后再开通会议权限。",
+  "meeting_config_incompatible": "当前应用无法通过接口自动开通会议能力。请尝试使用申请链接，或在开发者后台手工创建一个企业自建应用重新配对。",
+  "meeting_config_unreachable": "暂时无法连接开放平台更新会议权限，请稍后重试，或使用申请链接在开发者后台手动开通。",
+  "meeting_config_skipped": "私有部署环境不支持自动配置应用权限。请在你的开放平台后台手动添加会议权限和事件并发布版本。"
 }

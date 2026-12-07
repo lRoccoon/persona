@@ -235,3 +235,55 @@ func TestUnicodePickerImmediatelyBelowHistoryHoldsInput(t *testing.T) {
 		t.Fatal("a Unicode picker immediately below history must hold input")
 	}
 }
+
+func TestReadTraexComposer(t *testing.T) {
+	const rule = "────────────────────────────\n"
+	const title = "──────────────────── Task ─\n"
+	const model = "  model · ~/project · Context 28% left\n"
+	const mode = "  ☢ Full Access (shift+tab to cycle) · "
+	const footer = model + mode + "? for shortcuts · ← for agents\n"
+	const prompt = "\x1b[0m\x1b[1m\x1b[38;2;166;227;161m❯\x1b[0m "
+	for _, tc := range []struct {
+		name, text, draft string
+		working           bool
+	}{
+		{"solid dim placeholder", rule + prompt + "\x1b[2mImplement {feature}\x1b[0m\n" + rule + footer, "", false},
+		{"labeled dim placeholder", title + prompt + "\x1b[2mImprove documentation in @filename\x1b[0m\n" + rule + footer, "", false},
+		{"bright placeholder words", title + prompt + "Implement {feature}\n" + rule + footer, "Implement {feature}", false},
+		{"plain placeholder words", rule + "❯ Summarize recent commits\n" + rule + footer, "Summarize recent commits", false},
+		{"plain bare", title + "❯\n" + rule + footer, "", false},
+		{"multiline", title + prompt + "first\n\n  second\n" + rule + footer, "first\n\nsecond", false},
+		{"numbered boxed", rule + "❯ 1. Keep this\n" + rule + footer, "1. Keep this", false},
+		{"numbered multiline", title + "❯ 1. First line\n  keep the rest\n" + rule + footer, "1. First line\nkeep the rest", false},
+		{"unruled blank first line", title + "❯\n\n  keep this paragraph", "\nkeep this paragraph", false},
+		{"queue", rule + "❯\n" + rule + mode + "tab to queue message\n", "", true},
+		{"interrupt", rule + "❯\n" + rule + mode + "esc to interrupt\n", "", true},
+		{"agents", title + prompt + "\n" + rule + mode + "← for agents\n", "", false},
+		{"without rules", "• Done\n" + prompt + "\x1b[2mSummarize recent commits\x1b[0m\n" + footer, "", false},
+		{"unindented status", rule + "❯ 1. Keep this\nmodel · ~/project", "1. Keep this", false},
+		{"without bottom rule", rule + "❯\n" + model, "", false},
+		{"without rules with draft", "❯ keep\n  both lines\n" + footer, "keep\nboth lines", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ReadCodex(tc.text)
+			if s.View != CodexComposer || s.Draft != tc.draft || s.Working != tc.working {
+				t.Fatalf("view %q, draft %q, working %t; want composer, %q, %t", s.View, s.Draft, s.Working, tc.draft, tc.working)
+			}
+		})
+	}
+}
+
+func TestTraexDialogCursorIsNotAComposer(t *testing.T) {
+	for _, text := range []string{
+		"────────────\n❯ 1. First\n  2. Second",
+		"────────────\n❯ 1. Workspace\n  Select the default profile",
+		"• Done\n❯ 1. Continue\n  2. Cancel",
+		"────────────\n❯ 1. First\n  2. Second\n────────────\n  model · ~/project",
+		"────────────\n❯ Accept\n  Cancel\n  ↑/↓ Navigate · enter Confirm",
+		"  Select checks\n❯ [ ] 1. Unit tests\n  [x] 2. Lint\n  Enter to select · Esc to cancel",
+	} {
+		if s := ReadCodex(text); s.View != CodexDialog {
+			t.Errorf("view %q for %q, want dialog", s.View, text)
+		}
+	}
+}

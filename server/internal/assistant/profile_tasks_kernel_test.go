@@ -115,6 +115,9 @@ func TestSettingsV2ProfileLifecycle(t *testing.T) {
 		if got := string(view["settings_v2"]); got != want {
 			t.Fatalf("%s %s: settings_v2 = %q, want %q", method, body, got, want)
 		}
+		if got := string(view["tasks_kernel"]); got != "false" {
+			t.Fatalf("%s %s: tasks_kernel = %q, want false", method, body, got)
+		}
 		if got := s.SettingsV2Enabled(ctx); got != (want == "true") {
 			t.Fatalf("%s %s: effective settings_v2 = %t", method, body, got)
 		}
@@ -141,30 +144,38 @@ func TestSettingsV2ProfileLifecycle(t *testing.T) {
 		}
 	}
 
-	check(s, http.MethodGet, "", "false")
+	check(s, http.MethodGet, "", "true")
 	checkStored("")
-	cursor, changed := s.mcpChanges.Snapshot()
-	check(s, http.MethodPut, `{"settings_v2":true}`, "true")
+	check(s, http.MethodPut, `{"settings_v2":false}`, "false")
+	checkStored("false")
+
+	reloaded := newServiceOn(t, hub, store)
+	check(reloaded, http.MethodGet, "", "false")
+	check(reloaded, http.MethodPut, `{}`, "false")
+	check(reloaded, http.MethodPut, `{"settings_v2":null}`, "false")
+	checkStored("false")
+
+	cursor, changed := reloaded.mcpChanges.Snapshot()
+	hub.mu.Lock()
+	eventsBefore := len(hub.events)
+	hub.mu.Unlock()
+	check(reloaded, http.MethodPut, `{"settings_v2":true}`, "true")
 	select {
 	case <-changed:
 	default:
 		t.Fatal("enabling settings_v2 did not wake tool discovery")
 	}
-	if next, _ := s.mcpChanges.Snapshot(); next == cursor {
+	if next, _ := reloaded.mcpChanges.Snapshot(); next == cursor {
 		t.Fatal("enabling settings_v2 kept the old discovery cursor")
 	}
 	checkStored("true")
-	if !slices.Contains(hub.events, string(assistantwire.SettingsChangedEventType)) {
+	hub.mu.Lock()
+	broadcast := slices.Contains(hub.events[eventsBefore:], string(assistantwire.SettingsChangedEventType))
+	hub.mu.Unlock()
+	if !broadcast {
 		t.Fatal("enabling settings_v2 did not broadcast a settings change")
 	}
-	reloaded := newServiceOn(t, hub, store)
-	check(reloaded, http.MethodGet, "", "true")
-	check(reloaded, http.MethodPut, `{}`, "true")
-	check(reloaded, http.MethodPut, `{"settings_v2":null}`, "true")
-	checkStored("true")
-	check(reloaded, http.MethodPut, `{"settings_v2":false}`, "false")
-	checkStored("false")
-	check(newServiceOn(t, hub, store), http.MethodGet, "", "false")
+	check(newServiceOn(t, hub, store), http.MethodGet, "", "true")
 }
 
 func TestSettingsV2ProfileWriteRequiresExplicitManagerAndBoolean(t *testing.T) {

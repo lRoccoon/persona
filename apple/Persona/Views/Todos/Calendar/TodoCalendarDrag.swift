@@ -130,21 +130,38 @@ nonisolated struct MonthDropMap: Equatable {
     var top: CGFloat = 0
 }
 
+/// A page's own way of saving a to-do's new due date, for to-dos that are not the to-dos store's (Personal To-dos'
+/// calendar, #24892): drawn there at once by the page, and whether it saved, a failed save put back by the page.
+typealias TodoCalendarWrite = (TodoItem, APIClient.TodoPlanChange.Due) -> Task<Bool, Never>
+
 /// Saving a moved to-do: drawn there at once (the store), a toast that says where it went with Undo, and a failed save
 /// put back with its error.
 @MainActor enum TodoCalendarMove {
     static func save(_ id: String, to due: APIClient.TodoPlanChange.Due, store: TodoStore = .shared) {
         guard let todo = store.todo(id: id) else { return }
+        save(todo, to: due) { store.reschedule($0.id, to: $1) }
+    }
+
+    /// `todo` saved due as `due` says through `write`, the store's or a page's own (`TodoCalendarWrite`); Undo writes
+    /// the date it had back the same way.
+    static func save(_ todo: TodoItem, to due: APIClient.TodoPlanChange.Due, write: @escaping TodoCalendarWrite) {
         let back = TodoCalendar.due(of: todo)
         guard back != due else { return }
         let words = TodoPlanText.due(TodoCalendar.moved(todo, to: due)) ?? ""
-        let saving = store.reschedule(id, to: due)
+        let saving = write(todo, due)
         Task {
             guard await saving.value else { return }
             Haptics.success()
             AppModel.shared.toast = Toast(String(localized: "Moved to \(words)"), style: .success,
-                                          action: Toast.Action(title: String(localized: "Undo")) { _ = store.reschedule(id, to: back) })
+                                          action: Toast.Action(title: String(localized: "Undo")) {
+                                              _ = write(TodoCalendar.moved(todo, to: due), back)
+                                          })
         }
+    }
+
+    /// A move from the calendar: through the page's `write` when it gave one, else the to-dos store.
+    static func save(_ todo: TodoItem, to due: APIClient.TodoPlanChange.Due, write: TodoCalendarWrite?) {
+        if let write { save(todo, to: due, write: write) } else { save(todo.id, to: due) }
     }
 }
 
@@ -433,11 +450,14 @@ struct CalendarCarryStyle: PrimitiveButtonStyle {
 struct TodoRescheduleSheet: View {
     @Environment(\.dismiss) private var dismiss
     var todo: TodoItem
+    /// The page's own save (`TodoCalendarWrite`); nil saves through the to-dos store.
+    var write: TodoCalendarWrite? = nil
     @State private var allDay: Bool
     @State private var due: Date
 
-    init(todo: TodoItem) {
+    init(todo: TodoItem, write: TodoCalendarWrite? = nil) {
         self.todo = todo
+        self.write = write
         // As the to-do's page starts its due date: an all-day one at 18:00 should it become a moment.
         let draft = TodoPlanDraft(todo)
         _allDay = State(initialValue: draft.allDay)
@@ -465,7 +485,7 @@ struct TodoRescheduleSheet: View {
             .toolbar {
                 SheetClose { dismiss() }
                 SheetConfirm(id: "todo.calendar.rescheduleSave", name: String(localized: "Save")) {
-                    TodoCalendarMove.save(todo.id, to: allDay ? .day(TodosLogic.dayKey(due)) : .at(due))
+                    TodoCalendarMove.save(todo, to: allDay ? .day(TodosLogic.dayKey(due)) : .at(due), write: write)
                     dismiss()
                 }
             }

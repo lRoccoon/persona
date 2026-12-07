@@ -53,6 +53,10 @@ class AssistantSettingsManagerTest {
                 recentTaskChats = update.recentTaskChats ?: previous.recentTaskChats,
                 dashboards = update.dashboards ?: previous.dashboards,
                 autoSupervisionMode = update.autoSupervisionMode ?: previous.autoSupervisionMode,
+                supervisionDigestEnabled = update.supervisionDigestEnabled ?: previous.supervisionDigestEnabled,
+                supervisionBatchMinutes = update.supervisionBatchMinutes ?: previous.supervisionBatchMinutes,
+                supervisionTodoIntervalMinutes = update.supervisionTodoIntervalMinutes ?: previous.supervisionTodoIntervalMinutes,
+                supervisionDedupWindowMinutes = update.supervisionDedupWindowMinutes ?: previous.supervisionDedupWindowMinutes,
                 autoSupervisionMessages = when {
                     update.autoSupervisionMode != null -> update.autoSupervisionMode != AutoSupervisionMode.Off
                     update.autoSupervisionMessages != null -> update.autoSupervisionMessages

@@ -34,6 +34,8 @@ export interface BotFeatures {
   read_group?: boolean;
   /** A /read's answer goes straight under the owner's message in the group, as before #14437; off (the default), it goes to the owner's private chat first and into the group only when they post it. A hub from before leaves it out. */
   read_group_direct?: boolean;
+  /** Allow the bot to accept online meeting invitations from the paired owner; off by default, and a hub from before leaves it out. */
+  meetings?: boolean;
 }
 
 export type TopicTodoMode = "answer_only" | "main_decides" | "always_todo";
@@ -104,7 +106,7 @@ export interface FeishuBotUpdate {
   larkcli_profile?: string;
 }
 
-export const DEFAULT_FEATURES: BotFeatures = { main: true, cards: true, all_cards: false, pushes: false, agent_done: false, sync: false, agents: false, reports: true, board: false, only_conclusions: false, workbench: false, report_steps: false, answer_new_card: false, topic_cot: true, dm_cot: false, cot_answer: false, read_group: false, read_group_direct: false };
+export const DEFAULT_FEATURES: BotFeatures = { main: true, cards: true, all_cards: false, pushes: false, agent_done: false, sync: false, agents: false, reports: true, board: false, only_conclusions: false, workbench: false, report_steps: false, answer_new_card: false, topic_cot: true, dm_cot: false, cot_answer: false, read_group: false, read_group_direct: false, meetings: false };
 
 /** What a hub from before the setting does: nudge after an hour. */
 export const DEFAULT_NUDGE_AFTER = 60;
@@ -121,12 +123,26 @@ export function nudgeLabel(minutes: number): string {
   return minutes % 60 === 0 ? t("lib-feishu-bot.nudge_hours", { hours: minutes / 60 }) : t("lib-feishu-bot.nudge_minutes", { minutes });
 }
 
+export interface MeetingConfigureResult {
+  ok: boolean;
+  configured: boolean;
+  published: boolean;
+  skipped?: boolean;
+  version_id?: string;
+  issue?: string;
+  reason?: string;
+  apply_url?: string;
+  console_url?: string;
+}
+
 export const botStatus = (client?: ScopedAssistantClient) => (client?.request ?? api)<FeishuBotStatus>("/bots/feishu");
 export const updateBot = (u: FeishuBotUpdate, client?: ScopedAssistantClient) =>
   (client?.request ?? api)<FeishuBotStatus>("/bots/feishu", { method: "PUT", json: u });
 export const pairBot = (client?: ScopedAssistantClient) => (client?.request ?? api)<FeishuBotStatus>("/bots/feishu/pair", { method: "POST" });
 export const unpairBot = (client?: ScopedAssistantClient) => (client?.request ?? api)<FeishuBotStatus>("/bots/feishu/owner", { method: "DELETE" });
 export const testBot = (client?: ScopedAssistantClient) => (client?.request ?? api)<{ ok: boolean }>("/bots/feishu/test", { method: "POST" });
+export const configureBotMeeting = (client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<MeetingConfigureResult>("/bots/feishu/meetings/configure", { method: "POST" });
 
 /** The platform picker's choice for what the hub resolved: feishu, lark, or the custom URL itself. */
 export function domainChoice(resolved: string): string {

@@ -26,6 +26,7 @@ export async function startFakeNode(t, opts = {}) {
   const dir = opts.path || usePipe ? undefined : mkdtempSync('/tmp/jrt-') // unix socket paths are short on macOS: not under $TMPDIR
   const path = opts.path ?? (usePipe ? `\\\\.\\pipe\\jrt-${randomBytes(6).toString('hex')}` : join(dir, 'runtime.sock'))
   const n = { path, events: [], hello: undefined, peer: undefined, peers: new Set(), asked: [], refused: [], resolve: () => ({ dismiss: true }), hub: opts.hub ?? true, hellos: 0,
+    keepSessions: Array.isArray(opts.keepSessions) ? [...opts.keepSessions] : undefined,
     tools: opts.tools ?? [], toolCalls: [], callTool: (params) => ({ content: [{ type: 'text', text: `${params.name} ran` }], is_error: false }),
     attestations: [], attestOrigin: () => ({ ok: true }),
     guestAttestations: [], attestGuest: () => ({ ok: true }),
@@ -44,7 +45,10 @@ export async function startFakeNode(t, opts = {}) {
           n.hello = params
           n.peer = p
           setImmediate(connected)
-          const res = { protocol: 1, node_version: 'fake', hub: n.hub, features: opts.features ?? ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live'] }
+          const res = { protocol: 1, node_version: 'fake', hub: n.hub, features: opts.features ?? ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'keep_sessions'] }
+          if (Array.isArray(n.keepSessions) && n.keepSessions.length > 0) {
+            res.keep_sessions = [...n.keepSessions]
+          }
           if (n.offerUpdates !== false && n.offer && params?.package?.name === n.offer.name && params.package.hash !== n.offer.hash) {
             res.update = { name: n.offer.name, hash: n.offer.hash, version: n.offer.version ?? 'fake' }
           }
@@ -93,6 +97,11 @@ export async function startFakeNode(t, opts = {}) {
   n.setHub = (connected) => {
     n.hub = connected
     n.peer?.notify('runtime.hub', { connected })
+  }
+  /** The node's keep_sessions list updates: the runtime is told via runtime.keep. */
+  n.setKeep = (sessions) => {
+    n.keepSessions = Array.isArray(sessions) ? [...sessions] : []
+    n.peer?.notify('runtime.keep', { sessions: n.keepSessions })
   }
   /** Answer the next hellos as a node does when another process holds the runtime id (undefined: accept again). */
   n.conflict = (on = true) => {

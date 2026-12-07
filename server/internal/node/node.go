@@ -378,7 +378,11 @@ type Node struct {
 	// The pi family's panes listed by their fallback id, and omp's stopped sessions (pifamily.go, ompdisk.go).
 	familySeen map[string]familySeenPane // omp pane -> first seen (zero: there when the node started), last session
 	ompDisk    *ompDiskState
-	ompFiles   map[string]string // omp session id -> the session file herdr's omp integration reported (ompresume.go)
+	// ompFullIndex is the uncapped catalog of every omp session file (sessions.history and old stopped sessions);
+	// ompTranscripts caches the parsed pi-compatible JSONL of stopped omp sessions for session.items paging.
+	ompFullIndex   *ompFullIndex
+	ompTranscripts *ompTranscriptCache
+	ompFiles       map[string]string // omp session id -> the session file herdr's omp integration reported (ompresume.go)
 
 	// usageRetried: when a conversation's message was last sent again after its transcript's usage was repaired
 	// (assistant_usage.go): once in a while at most. Under mu; nil until the first.
@@ -1956,7 +1960,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			transcript.LocalMachine.Store(c.MachineID)
 		}
 		if c.Keep != nil {
-			n.setKept(*c.Keep)
+			if n.setKept(*c.Keep) && c.MachineID == "" {
+				n.notifySessionsSoon()
+			}
 		}
 		if c.Botmux != nil {
 			n.useBotmux(*c.Botmux, false)

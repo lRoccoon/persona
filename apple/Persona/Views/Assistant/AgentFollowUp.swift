@@ -33,6 +33,10 @@ import SwiftUI
         case workspace(String)
         case orchestrationPolicy(String)
         case mainSupervises(Bool)
+        case digestEnabled(Bool)
+        case digestBatch(Int)
+        case digestTodoInterval(Int)
+        case digestDedupWindow(Int)
         case agentTasks(Bool)
         case closeEndedTerminals(Bool)
         case idleHours(Int)
@@ -41,7 +45,7 @@ import SwiftUI
         case namingMax(Int)
         case namingInterval(Int)
 
-        enum Field: Hashable { case startRequested, defaultPermission, workspace, orchestrationPolicy, mainSupervises, agentTasks, closeEndedTerminals, idleHours, archiveDays, naming, namingMax, namingInterval }
+        enum Field: Hashable { case startRequested, defaultPermission, workspace, orchestrationPolicy, mainSupervises, digestEnabled, digestBatch, digestTodoInterval, digestDedupWindow, agentTasks, closeEndedTerminals, idleHours, archiveDays, naming, namingMax, namingInterval }
 
         var field: Field {
             switch self {
@@ -50,6 +54,10 @@ import SwiftUI
             case .workspace: .workspace
             case .orchestrationPolicy: .orchestrationPolicy
             case .mainSupervises: .mainSupervises
+            case .digestEnabled: .digestEnabled
+            case .digestBatch: .digestBatch
+            case .digestTodoInterval: .digestTodoInterval
+            case .digestDedupWindow: .digestDedupWindow
             case .agentTasks: .agentTasks
             case .closeEndedTerminals: .closeEndedTerminals
             case .idleHours: .idleHours
@@ -69,6 +77,10 @@ import SwiftUI
             case .workspace(let value): b.taskWorkspacePreference = value
             case .orchestrationPolicy(let value): b.orchestrationPolicy = value
             case .mainSupervises(let on): b.mainSupervisesOwnTasks = on
+            case .digestEnabled(let on): b.supervisionDigestEnabled = on
+            case .digestBatch(let n): b.supervisionBatchMinutes = n
+            case .digestTodoInterval(let n): b.supervisionTodoIntervalMinutes = n
+            case .digestDedupWindow(let n): b.supervisionDedupWindowMinutes = n
             case .agentTasks(let on): b.agentTasks = on
             case .closeEndedTerminals(let on): b.closeEndedTerminals = on
             case .idleHours(let hours): b.idleCloseHours = hours
@@ -87,6 +99,10 @@ import SwiftUI
             case .workspace(let value): s.taskWorkspacePreference = value
             case .orchestrationPolicy(let value): s.orchestrationPolicy = value
             case .mainSupervises(let on): s.mainSupervisesOwnTasks = on
+            case .digestEnabled(let on): s.supervisionDigestEnabled = on
+            case .digestBatch(let n): s.supervisionBatchMinutes = n
+            case .digestTodoInterval(let n): s.supervisionTodoIntervalMinutes = n
+            case .digestDedupWindow(let n): s.supervisionDedupWindowMinutes = n
             case .agentTasks(let on): s.agentTasks = on
             case .closeEndedTerminals(let on): s.closeEndedTerminals = on
             case .idleHours(let hours): s.idleCloseHours = hours
@@ -106,6 +122,10 @@ import SwiftUI
         case .workspace: if let v = source.taskWorkspacePreference { target.taskWorkspacePreference = v }
         case .orchestrationPolicy: if let v = source.orchestrationPolicy { target.orchestrationPolicy = v }
         case .mainSupervises: if let v = source.mainSupervisesOwnTasks { target.mainSupervisesOwnTasks = v }
+        case .digestEnabled: if let v = source.supervisionDigestEnabled { target.supervisionDigestEnabled = v }
+        case .digestBatch: if let v = source.supervisionBatchMinutes { target.supervisionBatchMinutes = v }
+        case .digestTodoInterval: if let v = source.supervisionTodoIntervalMinutes { target.supervisionTodoIntervalMinutes = v }
+        case .digestDedupWindow: if let v = source.supervisionDedupWindowMinutes { target.supervisionDedupWindowMinutes = v }
         case .agentTasks: if let v = source.agentTasks { target.agentTasks = v }
         case .closeEndedTerminals: if let v = source.closeEndedTerminals { target.closeEndedTerminals = v }
         case .idleHours: if let v = source.idleCloseHours { target.idleCloseHours = v }
@@ -153,7 +173,7 @@ import SwiftUI
     static func offered(_ s: APIClient.AssistantState?) -> Bool {
         guard let s else { return false }
         return s.startRequestedTasks != nil || s.taskWorkspacePreference != nil || !(s.orchestrationPolicy ?? "").isEmpty || s.mainSupervisesOwnTasks != nil || s.agentTasks != nil
-            || s.idleCloseHours != nil || s.archiveClosedDays != nil || s.agentAutoNaming != nil || s.closeEndedTerminals != nil
+            || s.supervisionDigestEnabled != nil || s.idleCloseHours != nil || s.archiveClosedDays != nil || s.agentAutoNaming != nil || s.closeEndedTerminals != nil
     }
 
     func load() async {
@@ -289,6 +309,7 @@ enum AgentFollowUpText {
     /// 1000 is the hub's most, shown as Unlimited.
     static let namePresets = [1, 3, 5, 10, maxNames]
     static let intervalPresets = [6, 12, 24, 48, 168]
+    static let digestMinutePresets = [0, 5, 10, 30, 60, 120, 1440]
     static let orchestrationPolicies = ["guided", "model_led"]
 
     static func orchestrationPolicyLabel(_ value: String) -> String {
@@ -316,6 +337,10 @@ enum AgentFollowUpText {
         n >= maxNames ? String(localized: "Unlimited [Agent Follow-Up]") : n.formatted()
     }
 
+    static func minutes(_ n: Int) -> String {
+        n == 0 ? String(localized: "Off / no extra wait [Agent Follow-Up minutes]") : String.localizedStringWithFormat(String(localized: "%lld min [Agent Follow-Up minutes]"), n)
+    }
+
     /// A menu's choices: the presets, and a value set elsewhere (the web, the assistant) where it sorts among them.
     static func choices(_ presets: [Int], current: Int?) -> [Int] {
         guard let current, !presets.contains(current) else { return presets }
@@ -333,7 +358,7 @@ struct AgentFollowUpView: View {
 
     /// The value a menu's Custom… asks for.
     struct Custom: Identifiable {
-        enum Kind { case idleHours, archiveDays, namingMax, namingInterval }
+        enum Kind { case idleHours, archiveDays, namingMax, namingInterval, digestBatch, digestTodoInterval, digestDedupWindow }
         var kind: Kind
         var id: Kind { kind }
 
@@ -342,6 +367,7 @@ struct AgentFollowUpView: View {
             case .idleHours, .namingInterval: 1...AgentFollowUpText.maxHours
             case .archiveDays: 1...AgentFollowUpText.maxDays
             case .namingMax: 1...AgentFollowUpText.maxNames
+            case .digestBatch, .digestTodoInterval, .digestDedupWindow: 0...1440
             }
         }
 
@@ -351,6 +377,9 @@ struct AgentFollowUpView: View {
             case .archiveDays: String(localized: "Archive After How Many Days?")
             case .namingMax: String(localized: "How Many Name Changes?")
             case .namingInterval: String(localized: "Update Every How Many Hours?")
+            case .digestBatch: String(localized: "Routine Message Window in Minutes?")
+            case .digestTodoInterval: String(localized: "Minimum Task Gap in Minutes?")
+            case .digestDedupWindow: String(localized: "Reminder Dedup Window in Minutes?")
             }
         }
 
@@ -363,6 +392,9 @@ struct AgentFollowUpView: View {
             case .archiveDays: .archiveDays(n)
             case .namingMax: .namingMax(n)
             case .namingInterval: .namingInterval(n)
+            case .digestBatch: .digestBatch(n)
+            case .digestTodoInterval: .digestTodoInterval(n)
+            case .digestDedupWindow: .digestDedupWindow(n)
             }
         }
     }
@@ -376,6 +408,7 @@ struct AgentFollowUpView: View {
                 startingSection(s)
                 orchestrationSection(s)
                 followUpSection(s)
+                digestSection(s)
                 tidyingSection(s)
                 terminalsSection(s)
                 if page.namesShown { namesSection(s) }
@@ -477,6 +510,37 @@ struct AgentFollowUpView: View {
                 Text("Follow-up [Agent Follow-Up]")
             } footer: {
                 Text("Both off by default. While the first is off, the background supervisor follows up the tasks Persona hands out, so the main chat answers you first. The second also follows up Agents started outside the main chat, and uses extra model calls.")
+            }
+        }
+    }
+
+    @ViewBuilder private func digestSection(_ s: APIClient.AssistantState) -> some View {
+        if let on = s.supervisionDigestEnabled {
+            Section {
+                SettingsSwitchRow(title: String(localized: "Combine Routine Supervision Reminders"), symbol: Theme.Icon.supervised, titleLines: 2,
+                                  accessibilityID: "assistant-supervision-digest", isOn: binding(on) { .digestEnabled($0) })
+                    .disabled(page.saving.contains(.digestEnabled))
+                if on {
+                    if let minutes = s.supervisionBatchMinutes {
+                        menu(String(localized: "Combined Message Window"), Theme.Icon.time, id: "followup-digest-batch", value: minutes,
+                             choices: AgentFollowUpText.choices(AgentFollowUpText.digestMinutePresets, current: minutes), custom: .digestBatch,
+                             saving: page.saving.contains(.digestBatch)) { AgentFollowUpText.minutes($0) } change: { .digestBatch($0) }
+                    }
+                    if let minutes = s.supervisionTodoIntervalMinutes {
+                        menu(String(localized: "Minimum Gap for the Same Task"), Theme.Icon.time, id: "followup-digest-todo-interval", value: minutes,
+                             choices: AgentFollowUpText.choices(AgentFollowUpText.digestMinutePresets, current: minutes), custom: .digestTodoInterval,
+                             saving: page.saving.contains(.digestTodoInterval)) { AgentFollowUpText.minutes($0) } change: { .digestTodoInterval($0) }
+                    }
+                    if let minutes = s.supervisionDedupWindowMinutes {
+                        menu(String(localized: "Similar Reminder Dedup Window"), Theme.Icon.time, id: "followup-digest-dedup", value: minutes,
+                             choices: AgentFollowUpText.choices(AgentFollowUpText.digestMinutePresets, current: minutes), custom: .digestDedupWindow,
+                             saving: page.saving.contains(.digestDedupWindow)) { AgentFollowUpText.minutes($0) } change: { .digestDedupWindow($0) }
+                    }
+                }
+            } header: {
+                Text("Routine reminders [Agent Follow-Up]")
+            } footer: {
+                Text("Off by default. Only routine progress waits for one combined message. Completed work, acceptance, settled Agent replies, parked-time reminders, decisions, failures and uncertain urgency still wake the supervisor at once. Times are whole minutes from 0 to 1440.")
             }
         }
     }

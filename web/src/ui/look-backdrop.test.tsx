@@ -400,7 +400,7 @@ beforeAll(async () => {
       cssMinify: true,
       // Match Vite's cssTarget preserving -webkit-backdrop-filter alongside backdrop-filter.
       cssTarget: ["chrome87", "safari14"],
-      rollupOptions: { input: stylesPath },
+      rolldownOptions: { input: stylesPath },
     },
   });
   const outputs = Array.isArray(built) ? built : [built];

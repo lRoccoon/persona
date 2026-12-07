@@ -13,7 +13,7 @@ import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isCancelled, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, stoppedReason, todoStatus, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
+import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isCancelled, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoStatus, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
 import { errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { openAgent, openTask, taskChatAgents } from "../../lib/handoff";
@@ -23,7 +23,7 @@ import { backgroundSupervisorTitle } from "../../lib/background-supervisor";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { getState, putTodo, refreshTodos, taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
-import { Button, cx, Menu, toast, useNow } from "../../ui/atoms";
+import { Button, cx, Menu, Pill, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { acceptanceStands, checkCount, latestReview, parkedLine, progressLine, reviewState } from "../../lib/supervision";
@@ -37,13 +37,14 @@ import { byTime } from "../../lib/times";
 import { useStoreRows } from "../../lib/store-rows";
 import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
 import { stateName, waitSummary, type WaitReason } from "../../lib/state-labels";
-import { statusWord, todoLook } from "../../lib/todo-wait-reason";
+import { statusWord, todoLook, waitOf } from "../../lib/todo-wait-reason";
 import { TaskResultStatus } from "./TaskResultStatus";
 import { DOCK_CAPSULE, MessageCard, NeedsYouPart, PlanCard, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, useTaskNow, useTodo, type TaskNow } from "./Tasks";
 import { taskPlacementWait } from "../../lib/start-retry";
 import { VerifyDrawerLayout } from "./VerifyDrawerLayout";
 import { CriterionReviewActions } from "./CriterionReviewActions";
 import { RowStepsBody } from "./RowSteps";
+import { ROW_END_HIDDEN, TaskRowFrame } from "./TaskRowFrame";
 import { DisclosureBody } from "../../ui/DisclosureSection";
 import { DisclosureChevron } from "../../ui/Disclosure";
 
@@ -56,6 +57,9 @@ const TaskBoard = lazyPage(() => import("./TaskBoard").then((m) => m.TaskBoard))
 export const ParkedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows));
 // the Finished tray's rows, seeing one and its empty line come with its first opening, in the Parked rows' chunk (#10922)
 export const FinishedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.FinishedTaskRows));
+// The Wrap up tray's rows (#24989), in the hand-off card's own chunk: the capsule row counts the items from the
+// Inbox store (views/assistant/Tasks.tsx), so the entry and its number cost the first screen nothing of this.
+export const WrapUpTasks = lazyPage(() => import("./HandoffCard").then((m) => m.WrapUpRows));
 
 // ── a task's actions ──
 
@@ -243,43 +247,46 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, subt
   // (#24551); a usage limit's row keeps its ⓘ end and opens the task, where the limit is explained
   const opens = !!steps && !!todo && !usageLimitMark && (steps.steps.length > 0 || (steps.planItems?.length ?? 0) > 0 || !!original);
   const row = (
-    <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} aria-expanded={opens ? open : undefined} aria-controls={opens && open ? stepsId : undefined} disabled={!todo && !card.plan_id} onClick={() => {
-      if (opens) {
-        setOpen((shown) => !shown);
-        return;
-      }
-      onOpen?.();
-      if (card.todo_id) openTask(card.todo_id);
-      else window.dispatchEvent(new CustomEvent("persona:task-start", { detail: conversation }));
-    }} className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left hover:bg-hover disabled:cursor-default">
-      <span data-task-mark={isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "follow_up" : agentKey} className="flex w-4 shrink-0 justify-center">
-        {isNew ? <StatusMark state="idle" finished size="sm" /> : rowIsFinished ? <TaskMark status="done" size={8} /> : reviewing ? <TaskMark status="follow_up" size={8} /> : <StatusMark state={agentRowMark(agentKey)} size="sm" />}
-      </span>
-      <div className="@container/task-row min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate text-sm font-semibold" title={title}>{title}</span>
-          {sourceTodo && <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} /></Suspense>}
-          {chip && (!rowIsFinished || chip !== stateLabel) && <span data-task-todo-state className="max-w-1/2 shrink-0 truncate rounded-full bg-field px-1.5 text-xs text-ink-2">{todoChipLabel(chip)}</span>}
-        </div>
-        {/* too narrow for it beside the title, the source label leads the subtitle line instead (#18618) */}
-        {sourceTodo ? <div className="flex min-w-0 items-start gap-1.5">
-          <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /></Suspense>
-          <div className="min-w-0 flex-1">{subtitle}</div>
-        </div> : subtitle}
-        {shownMeter && <TaskProgressMeter meter={shownMeter} blocked={blocked} title={title} labelled={!subtitle} />}
-      </div>
-      {/* the status in its own right-aligned column (the rows' states scan down it), then the row's end: › where it opens
-          something (turning down once a row that opens in place is open), ⓘ for a usage limit (#5569) */}
-      <span data-task-status={isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "review" : agentKey} data-task-wait={!isNew && agentKey === "waiting" ? task?.wait ?? "unknown" : undefined} className={cx("max-w-[40%] shrink-0 truncate text-right text-xs", isNew ? "text-green" : rowIsFinished || reviewing ? "text-ink-2" : agentRowTone(agentKey, task?.wait))}>
-        {stateLabel}
-      </span>
-      <span className="flex w-4 shrink-0 justify-center">
-        {endSlotTaken ? <Icon name="chevronRight" className="text-ink-3 group-hover/finished:opacity-0 [@media(hover:none)]:opacity-0" />
-          : usageLimitMark ? <Icon name="info" className="text-orange" />
-          : opens ? <DisclosureChevron open={open} size={15} className="text-ink-3" />
-          : <Icon name="chevronRight" className="text-ink-3" />}
-      </span>
-    </button>
+    <TaskRowFrame
+      data-task-slot={card.id}
+      data-counts-open={countsOpen ? "true" : "false"}
+      aria-expanded={opens ? open : undefined}
+      aria-controls={opens && open ? stepsId : undefined}
+      disabled={!todo && !card.plan_id}
+      onClick={() => {
+        if (opens) {
+          setOpen((shown) => !shown);
+          return;
+        }
+        onOpen?.();
+        if (card.todo_id) openTask(card.todo_id);
+        else window.dispatchEvent(new CustomEvent("persona:task-start", { detail: conversation }));
+      }}
+      markAttrs={{ "data-task-mark": isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "follow_up" : agentKey }}
+      mark={isNew ? <StatusMark state="idle" finished size="sm" /> : rowIsFinished ? <TaskMark status="done" size={8} /> : reviewing ? <TaskMark status="follow_up" size={8} /> : <StatusMark state={agentRowMark(agentKey)} size="sm" />}
+      textClass="@container/task-row"
+      title={title}
+      titleTooltip={title}
+      titleAfter={<>
+        {sourceTodo && <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} /></Suspense>}
+        {chip && (!rowIsFinished || chip !== stateLabel) && <Pill data-task-todo-state="" className="max-w-1/2 truncate">{todoChipLabel(chip)}</Pill>}
+      </>}
+      /* too narrow for it beside the title, the source label leads the subtitle line instead (#18618) */
+      line={sourceTodo ? <div className="flex min-w-0 items-start gap-1.5">
+        <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /></Suspense>
+        <div className="min-w-0 flex-1">{subtitle}</div>
+      </div> : subtitle}
+      below={shownMeter && <TaskProgressMeter meter={shownMeter} blocked={blocked} title={title} labelled={!subtitle} />}
+      stateAttrs={{ "data-task-status": isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "review" : agentKey, "data-task-wait": !isNew && agentKey === "waiting" ? task?.wait ?? "unknown" : undefined }}
+      stateClass={isNew ? "text-green" : rowIsFinished || reviewing ? "text-ink-2" : agentRowTone(agentKey, task?.wait)}
+      state={stateLabel}
+      /* the row's end: › where it opens something (turning down once a row that opens in place is open), ⓘ for a
+         usage limit (#5569), and nothing of its own where the list draws its × over the slot (#24596) */
+      end={endSlotTaken ? <Icon name="chevronRight" className={cx("text-ink-3", ROW_END_HIDDEN)} />
+        : usageLimitMark ? <Icon name="info" className="text-orange" />
+        : opens ? <DisclosureChevron open={open} size={15} className="text-ink-3" />
+        : undefined}
+    />
   );
   const waitInfo = todo && (todo.wait != null || todo.result_report) ? (
     <div className="px-3 pb-2.5">
@@ -328,6 +335,18 @@ export function waitsLabel(todo: Todo, status: TodoStatus, wait?: WaitReason): s
   if (todo.supervision?.state === "pending_review") return t("assistant-tasks.review_pending");
   if (todo.supervision?.state === "needs_user") return t("assistant-tasks.review_needs_user");
   return TODO_STATUS_INFO[status] ? statusWord(status, wait) : t("assistant-tasks.review_needs_user");
+}
+
+/** A task's state for the lists that hold to-dos rather than live Agents — the task board and the side panel's tasks
+ *  (#24888): its supervisor's word first, then a parked review, else what it waits on or its own status, in the tone
+ *  the trays' rows use. The trays' own rows say what their Agent is doing instead, which they read from its session. */
+export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLookup): { label: string; tone: string } {
+  const supervisor = todoSupervisorLabel(todo, status, lookup);
+  const parked = todo.wait == null && reviewState(todo) === "parked";
+  const wait = waitOf(todo, status, lookup);
+  return supervisor || parked
+    ? { label: supervisor ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
+    : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
 }
 
 /** A decision or review the task waits on, as the row has it (a decision with options, or a review only the user can settle). */

@@ -31,9 +31,10 @@ describe("a message card", () => {
     const html = renderToStaticMarkup(<MessageDraft tasks={draftTasks} item={card()} />);
     const by = html.match(/<textarea[^>]*aria-labelledby="([^"]+)"/)?.[1];
     expect(by).toBeTruthy();
-    const at = html.indexOf(`<span id="${by}"`);
+    // the reply block's label (card audit P1: the shell's neutral block, its label over the editor)
+    const at = html.indexOf(`id="${by}"`);
     expect(at).toBeGreaterThanOrEqual(0);
-    expect(html.slice(at, html.indexOf("</span>", at))).toContain("根据任务进度起草的回复");
+    expect(html.slice(at, html.indexOf("</div>", at))).toContain("根据任务进度起草的回复");
   });
 
   it("draws a token focus ring on the draft's editor, since the global ring covers only buttons and links", () => {

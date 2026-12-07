@@ -314,8 +314,12 @@ struct TodoAskRow: View {
 
     var body: some View {
         if ask.decisionOptions.isEmpty {
-            BriefAcceptRow(row: ask.row(for: todo), group: group, open: open, decision: deferrable ? todo : nil, card: ask.card,
-                           showsTitle: showsTitle)
+            if AssistantEntries.isCalmUserCheck(todo) {
+                ToVerifyCardView(todo: todo, ask: ask, group: group, open: open, showsTitle: showsTitle)
+            } else {
+                BriefAcceptRow(row: ask.row(for: todo), group: group, open: open, decision: deferrable ? todo : nil, card: ask.card,
+                               showsTitle: showsTitle)
+            }
         } else {
             DecisionRow(todo: todo, ask: ask, group: group, open: open, showsTitle: showsTitle, deferrable: deferrable,
                         openedChat: openedChat)

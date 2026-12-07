@@ -3,7 +3,7 @@
 // - Hierarchy tree & parent set/detach (GET/PUT/DELETE /hierarchy/{task_id})
 // - Split & Merge forms with validation, confirmation, and receipts (POST /tasks/{id}/split, /merge)
 // - On-demand causal trace view with cycle/branch/truncation safety (GET /tasks/{id}/trace)
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { type TaskDetailsResponse } from "../../features/tasks";
 import { formatDate, t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
@@ -11,7 +11,7 @@ import { Button, PageLoading, toast } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { CheckMark } from "../../ui/CheckMark";
 import { Icon } from "../../ui/icons";
-import { SegmentedTrack } from "../../ui/Segmented";
+import { TabPanel, Tabs } from "../../ui/Tabs";
 import { Tag } from "../../views/assistant/parts";
 import { settingsFieldClass, settingsInputClass } from "../../views/settings/SettingsParts";
 import {
@@ -250,6 +250,8 @@ export function TaskWorkspaceOrchestration({
     [detail.gates],
   );
 
+  // the tools' tab bar names the panel it shows and the panel its tab (ui/Tabs.tsx)
+  const toolBase = useId();
   const selectTool = (tool: OrchestrationTool) => {
     setActiveTool(tool);
     setHierarchyError(null);
@@ -572,36 +574,18 @@ export function TaskWorkspaceOrchestration({
             </span>
           )}
         </span>
-
-        <SegmentedTrack
-          role="tablist"
-          label={t("task-workspace.orch_toolbar_label")}
-          className="tw-relations-tablist"
-          thumbClassName="tw-relations-tab-thumb"
-        >
-          {availableTabs.map((tab) => {
-            const selected = effectiveTool === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-selected={selected ? "true" : "false"}
-                data-testid={tab.testId}
-                onClick={() => selectTool(tab.id)}
-                className="tw-relations-tab-btn"
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </SegmentedTrack>
       </div>
+      <Tabs
+        idBase={toolBase}
+        label={t("task-workspace.orch_toolbar_label")}
+        value={effectiveTool}
+        onChange={selectTool}
+        items={availableTabs.map((tab) => ({ id: tab.id, label: tab.label, testId: tab.testId }))}
+      />
 
       {/* 1. Unified Hierarchy Tree (Default active: Direction -> Parent -> Current -> Subtasks + quick-add) */}
       {effectiveTool === "hierarchy" && (
-        <section className="tw-orch-panel" role="tabpanel" data-testid="tw-hierarchy-panel">
+        <TabPanel idBase={toolBase} id="hierarchy" className="tw-orch-panel" data-testid="tw-hierarchy-panel">
           {explicitProjectLabel && (
             <div className="flex flex-wrap items-center gap-1.5 text-submeta text-ink-3" data-testid="tw-detail-project">
               <span>{t("task-workspace.detail_kb_project")}</span>
@@ -777,12 +761,12 @@ export function TaskWorkspaceOrchestration({
               </div>
             )}
           </div>
-        </section>
+        </TabPanel>
       )}
 
       {/* 2. Split Task Form */}
       {effectiveTool === "split" && canWrite && (
-        <section className="tw-orch-panel" data-testid="tw-split-panel">
+        <TabPanel idBase={toolBase} id="split" className="tw-orch-panel" data-testid="tw-split-panel">
           <p className="text-submeta text-ink-2">{t("task-workspace.split_description")}</p>
 
           {splitReceipt && (
@@ -931,12 +915,12 @@ export function TaskWorkspaceOrchestration({
               </Button>
             </div>
           </form>
-        </section>
+        </TabPanel>
       )}
 
       {/* 3. Merge Task Form */}
       {effectiveTool === "merge" && canWrite && (
-        <section className="tw-orch-panel" data-testid="tw-merge-panel">
+        <TabPanel idBase={toolBase} id="merge" className="tw-orch-panel" data-testid="tw-merge-panel">
           <p className="text-submeta text-ink-2">{t("task-workspace.merge_description")}</p>
 
           {mergeReceipt && (
@@ -1063,12 +1047,12 @@ export function TaskWorkspaceOrchestration({
               </div>
             )}
           </div>
-        </section>
+        </TabPanel>
       )}
 
       {/* 4. Causal Trace View */}
       {effectiveTool === "trace" && (
-        <section className="tw-orch-panel" data-testid="tw-trace-panel" aria-label={t("task-workspace.trace_title")}>
+        <TabPanel idBase={toolBase} id="trace" className="tw-orch-panel" data-testid="tw-trace-panel">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-meta font-semibold text-ink">{t("task-workspace.trace_title")}</span>
@@ -1224,7 +1208,7 @@ export function TaskWorkspaceOrchestration({
               </ol>
             </div>
           )}
-        </section>
+        </TabPanel>
       )}
     </div>
   );

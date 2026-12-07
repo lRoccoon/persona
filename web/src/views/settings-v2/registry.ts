@@ -271,7 +271,7 @@ export function detectModifiedCategories(assistant?: Record<string, unknown> | n
     if (assistant.owner_reply_approval === true) modified.add("safety");
     if (assistant.meeting_attendance_default && assistant.meeting_attendance_default !== "off") modified.add("modules");
     if (typeof assistant.main_compact_window === "number" && assistant.main_compact_window !== 400_000) modified.add("models");
-    if (assistant.todos_v2 === true || assistant.tasks_kernel === true || assistant.settings_v2 === true) modified.add("labs");
+    if (assistant.todos_v2 === true || assistant.tasks_kernel === true || assistant.settings_v2 === false) modified.add("labs");
   }
   return modified;
 }

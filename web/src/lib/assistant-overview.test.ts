@@ -116,7 +116,7 @@ describe("assistant-overview", () => {
       expect(rowSteps.has(ask.id)).toBe(false);
     });
 
-    it("lists a task's direct subtasks as its steps, done first, with their state, line and Agent", () => {
+    it("lists a task's direct subtasks as its steps, done first, with their state and line", () => {
       const root = makeTodo({ id: "goal-1", title: "Upgrade tray", kind: "concern" });
       const stepDone = makeTodo({
         id: "step-1",
@@ -158,13 +158,10 @@ describe("assistant-overview", () => {
         ["step-3", "queued"],
       ]);
       expect(steps[1].statusText).toBe("Wiring the row's steps");
-      // Both historical and live bound agents remain directly reachable.
-      expect(steps[0].agent).toEqual({ machineId: "m1", sessionId: "s-hist", live: false });
-      expect(steps[1].agent).toEqual({ machineId: "m1", sessionId: "s-live", live: true });
       expect(steps[2].waitingOnTitles).toEqual(["Build UI"]);
       expect(rowSteps.get("goal-1")!.planItems).toBeUndefined();
-      // a subtask's own row has no steps of its own, only its Agent
-      expect(rowSteps.get("step-2")).toEqual({ steps: [], agent: { machineId: "m1", sessionId: "s-live", live: true } });
+      // a subtask's own row has no steps of its own
+      expect(rowSteps.get("step-2")).toEqual({ steps: [] });
     });
 
     it("shows the live Agent's checklist only for a task without subtasks", () => {

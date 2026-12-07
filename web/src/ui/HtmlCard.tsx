@@ -41,7 +41,7 @@ import { useLinkManager } from "../lib/manager-choice";
 import { useStore } from "../lib/store";
 import { openTargetOf } from "./AssistantCard";
 import { CardDisplayPortal, DetachedDesktopFrame } from "./HtmlCardOverlay";
-import { Button, cx, Dialog, toast } from "./atoms";
+import { Button, cx, Dialog, IconButton, toast } from "./atoms";
 import { Icon } from "./icons";
 import "./intelligent-card.css";
 
@@ -716,6 +716,20 @@ export default function HtmlCard({
             <h3 className="p-v14-title truncate">{displayTitle}</h3>
           ) : (
             <span className="min-w-0 flex-1" aria-hidden="true" />
+          )}
+          {/* a card that is running can be stopped (#25014): the only control beside Expand, so the header stays
+              as #24508 left it */}
+          {live && (
+            // the wrapper carries the marks: an exported picture leaves out everything inside one (ExportImage's keep)
+            <span data-html-stop="" data-html-card-actions="" className="contents">
+              <IconButton
+                icon="stop"
+                label={t("ui-htmlcard.stop")}
+                iconSize={14}
+                onClick={() => halt({ kind: "stopped", reason: "user" })}
+                className="p-html-expand-btn"
+              />
+            </span>
           )}
           <button
             type="button"

@@ -53,7 +53,7 @@ afterEach(() => {
 
 async function openTree() {
   act(() => root.render(<><KnowledgeMap onToggleSidebar={() => {}} /><Toasts /></>));
-  const tab = [...host.querySelectorAll('[role="tab"]')].find((b) => b.textContent === "Project tree")!;
+  const tab = [...host.querySelectorAll('[role="radio"]')].find((b) => b.textContent === "Project tree")!;
   await act(async () => (tab as HTMLElement).click());
   await answer(get("/kb/projects"), { items, tags: ["home"] });
 }

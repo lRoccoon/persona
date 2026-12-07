@@ -215,15 +215,6 @@ func (c ownConfig) over(h Hello) Hello {
 	return h
 }
 
-// nodeUpdateHandoffGraceOf is how long the hub waits for a node that is updating to hand its sessions over
-// (assistant.node_update_handoff_grace_seconds in h, within its bounds; else the default).
-func nodeUpdateHandoffGraceOf(h Hello) time.Duration {
-	if seconds := h.Assistant.NodeUpdateHandoffGraceSeconds; seconds != nil && *seconds >= 0 && *seconds <= proto.MaxNodeUpdateHandoffGraceSeconds {
-		return time.Duration(*seconds) * time.Second
-	}
-	return time.Duration(proto.DefaultNodeUpdateHandoffGraceSeconds) * time.Second
-}
-
 // readCommandGatePolicy reads the file-only assistant.command_gate policy from manager.json.
 // A missing file or omitted section returns the zero policy (all flags false).
 func readCommandGatePolicy(file string) (proto.CommandGatePolicy, error) {

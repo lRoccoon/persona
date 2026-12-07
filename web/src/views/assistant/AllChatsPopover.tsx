@@ -5,15 +5,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { useCloseOnBack } from "../../lib/back-close";
+import { autoOrigin } from "../../lib/conversation-origins";
 import { conversationTitle, groupByDay } from "../../lib/conversations";
-import { shortTime } from "../../lib/format";
+import { activityOf, shortTime } from "../../lib/format";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib/mesh";
 import { href, navigate, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { cx, useExit } from "../../ui/atoms";
+import { OriginMark } from "../../ui/ChannelMark";
 import { Icon } from "../../ui/icons";
 import { useEscapeClose } from "../../ui/overlay";
+import { StatusMark } from "../../ui/StatusMark";
 
 const WIDTH = 340;
 const GAP = 6;
@@ -141,6 +144,10 @@ export function AllChatsPopover({ open, onClose, anchor, chats, activeKey, route
               index++;
               const i = index;
               const current = activeKey === `j:${s.session_id}`;
+              // the same marks the sidebar row beside it carries (#25035): its state, and what opened it. The row stays
+              // one line, so a scheduled task's clock mark and the time say what the phone's second line says.
+              const st = activityOf(s);
+              const origin = autoOrigin(s);
               return (
                 <a
                   key={s.session_id}
@@ -156,7 +163,13 @@ export function AllChatsPopover({ open, onClose, anchor, chats, activeKey, route
                   onMouseMove={() => setAt(i)}
                   className={cx("flex h-8 items-center gap-2 rounded-[7px] px-2 text-meta", current ? "bg-hover-2 font-medium text-ink" : i === at ? "bg-hover text-ink" : "text-ink")}
                 >
-                  <span className="min-w-0 flex-1 truncate">{conversationTitle(s)}</span>
+                  {/* the state in the sidebar row's place, read down the left edge: working, unread or needing you draws
+                      its mark, everything else the grey dot, so every title starts in the same column */}
+                  <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
+                  </span>
+                  <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
+                  {origin && <OriginMark origin={origin} size={16} session={s} />}
                   {isSwitchedMachine(s, assistantMachine) && (
                     <span
                       data-execution-machine={s.execution_machine_id}

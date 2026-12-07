@@ -761,23 +761,43 @@ func (s *Service) findingsTakeoverSupervisor(ctx context.Context, self string, t
 	if decided, allowed := taskapp.FindingsTakeoverStoreUnavailable(false, false, false, delErr == nil && deleted, inboxKnown && inbox, asideKnown && aside); decided {
 		return origSup, allowed
 	}
+	invMachine, invID, invRuntime := machine, sup, ""
+	if st, ok := s.store().(logicalConversationStore); ok {
+		lc, lcErr := s.physicalLogicalConversation(ctx, st, machine, sup)
+		decided, allowed, checkZeroTurn, m, id, rt := taskapp.ResolveLogicalTakeoverTarget(lc, lcErr, machine, sup)
+		if decided {
+			return origSup, allowed
+		}
+		if checkZeroTurn {
+			if seg, hasActive := lc.Active(); hasActive && s.isZeroTurnPreparedSegment(ctx, lc, seg) {
+				return origSup, false
+			}
+		}
+		invMachine, invID, invRuntime = m, id, rt
+	}
 	if c, ok := s.session(ctx, machine, sup); ok {
-		return origSup, taskapp.FindingsTakeoverSessionUnavailable(true, listedSideStatus(c) == "", false, false, false, false, false, false, false)
+		if listedSideStatus(c) != "" {
+			return origSup, true
+		}
+		ns, nsOK := s.nodeSession(machine, sup)
+		if !c.LogicalPlaceholder && (!nsOK || !ns.LogicalPlaceholder) {
+			return origSup, false
+		}
 	}
 	if arch, ok, err := s.archivedRow(ctx, machine, sup); err == nil && ok && arch.Archived {
 		return origSup, true
 	}
 	var online, readOK, listed, rowLive, ready bool
-	if dev, ok := s.device(ctx, machine); ok && dev.Online && dev.Reachable {
-		online = true
-		if list, err := s.sessions(ctx, machine); err == nil {
-			readOK, ready = true, sideRuntimeInventoryReady(sup, list)
-			for _, c := range list {
-				if c.SessionID == sup {
-					listed, rowLive = true, listedSideStatus(c) == ""
-					break
-				}
-			}
+	if physical := s.physicalDevices(); physical != nil {
+		sum, found := physical.Summary(invMachine)
+		online = found && sum.Online && sum.Reachable
+	} else if dev, ok := s.device(ctx, invMachine); ok {
+		online = dev.Online && dev.Reachable
+	}
+	if online {
+		if list, err := s.sessions(ctx, invMachine); err == nil {
+			readOK = true
+			listed, rowLive, ready = taskapp.FindingsTakeoverInventoryCheck(sup, invID, invRuntime, list)
 		}
 	}
 	return origSup, taskapp.FindingsTakeoverSessionUnavailable(false, false, false, online, readOK, listed, rowLive, s.isLeader(ctx, sup), ready)

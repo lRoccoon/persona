@@ -175,7 +175,18 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 			}
 		}
 	}
-	n.writeLarkCLIWrapper(bin, cfg.CLI) // lark-cli, when hub.json has lark.cli (larkcligate.go)
+	shimReady := n.writeLarkCLIWrapper(bin, cfg.CLI)
+	// The capability belongs to the process/session, never to the shared wrapper directory.
+	if shimReady {
+		if sessionScoped && session != "" {
+			if base, err := gp.openSession("lark-cli", session, inSpace, remote); err == nil {
+				env = append(env, "PERSONA_LARK_CLI_GATE="+base)
+			}
+		} else if base, done, err := gp.openIn("lark-cli", session, inSpace, remote); err == nil {
+			env = append(env, "PERSONA_LARK_CLI_GATE="+base)
+			released, bases = append(released, done), append(bases, base)
+		}
+	}
 	// The profile goes in the environment too, which lark-cli reads as --profile: Claude Code runs each Bash command
 	// through the user's shell snapshot, which puts the login shell's PATH back, and that may find another lark-cli
 	// before the wrapper (#9123). The snapshot exports PATH alone; the gate refuses a command that sets this one.

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 )
 
@@ -24,8 +23,6 @@ type dbExec interface {
 type NodeGraphStore struct {
 	pool *guardedPool
 }
-
-var _ nodegraph.GraphIndexBacking = (*NodeGraphStore)(nil)
 
 // NodeGraph returns a store backed by the unified L0 nodegraph tables.
 func (d *DB) NodeGraph() *NodeGraphStore {
@@ -174,7 +171,7 @@ func upsertGraphNodeTx(ctx context.Context, exec dbExec, node nodegraphwire.Node
 }
 
 func upsertGraphNodeAt(ctx context.Context, exec dbExec, node nodegraphwire.Node, now time.Time) (nodegraphwire.Node, error) {
-	if err := nodegraph.CheckNode(node); err != nil {
+	if err := nodegraphwire.CheckNode(node); err != nil {
 		return nodegraphwire.Node{}, err
 	}
 	norm := normalizeNodeForIndex(node, now)
@@ -205,11 +202,11 @@ func putGraphConnectionTx(ctx context.Context, exec dbExec, conn nodegraphwire.C
 }
 
 func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.Connection, now time.Time) (nodegraphwire.Connection, error) {
-	if err := nodegraph.CheckConnection(conn); err != nil {
+	if err := nodegraphwire.CheckConnection(conn); err != nil {
 		return nodegraphwire.Connection{}, err
 	}
 	if conn.Epoch < 0 {
-		return nodegraphwire.Connection{}, fmt.Errorf("%w: negative edge epoch", nodegraph.ErrFenced)
+		return nodegraphwire.Connection{}, fmt.Errorf("%w: negative edge epoch", nodegraphwire.ErrFenced)
 	}
 	if err := ensureGraphNodeEndpointTx(ctx, exec, conn.Src, now); err != nil {
 		return nodegraphwire.Connection{}, err
@@ -242,7 +239,7 @@ func putGraphConnectionAt(ctx context.Context, exec dbExec, conn nodegraphwire.C
 		case epoch == 0:
 			epoch = prev.Epoch
 		case epoch < prev.Epoch:
-			return nodegraphwire.Connection{}, fmt.Errorf("%w: connection %s epoch %d is behind %d", nodegraph.ErrFenced, prev.ID, epoch, prev.Epoch)
+			return nodegraphwire.Connection{}, fmt.Errorf("%w: connection %s epoch %d is behind %d", nodegraphwire.ErrFenced, prev.ID, epoch, prev.Epoch)
 		}
 		rev = prev.Revision + 1
 		if !prev.CreatedAt.IsZero() {

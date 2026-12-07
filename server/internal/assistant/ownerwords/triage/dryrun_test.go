@@ -74,7 +74,7 @@ func TestDryRunSortsAWindowWritingNothing(t *testing.T) {
 	}
 	text := out.String()
 	for _, want := range []string{
-		"triage of 4 lines (dry run: read-only, nothing written; prompt version 2; one batch after another)",
+		"triage of 4 lines (dry run: read-only, nothing written; prompt version 3; one batch after another)",
 		"attached  opened  not a task  not sure  of those, answer did not hold  left unsorted\n2         1       0           1         0                              0",
 		"model calls: 1, input tokens 1000 (cache read 0), output tokens 100",
 		`"triage":"task:todo_login","title":"Fix the login page"`,

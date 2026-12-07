@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -641,8 +642,36 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 	// No rollback here (#4366): the batch is spent once its events are written (a connector with meta stops sending
 	// what group.append took, and a repeated batch is related once), so an undone event would never come back and an
 	// existing one would hand the connector stale meta. Memory keeps the events; the row catches up at their next save.
+	rc := s.entityReconContext(ctx)
 	b.mu.Lock()
-	saved = b.followMerged(saved, time.Now())
+	now := time.Now()
+	saved = b.followMerged(saved, now)
+	savedIDs := make(map[string]bool, len(saved))
+	for _, it := range saved {
+		savedIDs[it.ID] = true
+	}
+	saved = b.reconcileExternalEntityStateItemsLocked(saved, savedIDs, now, false, rc)
+	if rc.ok {
+		ti := inboxVisibilityThingItem(c.ID, t)
+		if ti.Lark == nil {
+			for _, it := range saved {
+				if it.Lark != nil {
+					ti.Lark = it.Lark
+					break
+				}
+			}
+		}
+		setInboxExternalPath(ti, c.Via, t)
+		if ref, st, ok := inboxview.ExtractTerminalEntityState(ti.ExternalPath, t.ThreadState, t.Tags); ok &&
+			rc.providerAllowed != nil && rc.providerAllowed(c.ID) && !inboxVisibilityExcluded(ti, rc.visCfg) && mutedBy(b.mutes, ti) == nil {
+			extra, _ := b.reconcileExternalEntityStateLocked(savedIDs, ref, st, now, false, rc, nil)
+			for _, x := range extra {
+				if !containsItem(saved, x) {
+					saved = append(saved, x)
+				}
+			}
+		}
+	}
 	b.mu.Unlock()
 	s.prepareExternalInbox(ctx, saved)
 	for id := range s.saveInbox(ctx, saved) {

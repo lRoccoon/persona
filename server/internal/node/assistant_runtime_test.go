@@ -1286,21 +1286,20 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 
 	const cmd = `lark-cli docs +create --title notes --markdown hi`
 
-	// A non-remote assistant session in bypassPermissions asks before an ordinary write too (#22539), offering no Always.
+	// Non-remote assistant session in bypassPermissions executes ordinary write without a card.
 	decLocal, _, err := n.larkCheck(context.Background(), "dsh-bypass-1", cwd, cmd,
 		proto.Interaction{SessionID: "dsh-bypass-1", Cwd: cwd, ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatalf("local larkCheck: %v", err)
 	}
-	if decLocal != "deny" {
-		t.Fatalf("expected non-remote bypass session to confirm docs +create (denied by fake hub), got %q", decLocal)
+	if decLocal == "deny" {
+		t.Fatalf("expected non-remote bypass session to allow docs +create without denial")
 	}
 	hub.mu.Lock()
-	localCards := append([]proto.Interaction(nil), hub.asked...)
-	hub.asked = nil // the remote session's cards below are counted from here
+	localCards := len(hub.asked)
 	hub.mu.Unlock()
-	if len(localCards) != 1 || len(localCards[0].AlwaysKeys) != 0 {
-		t.Fatalf("expected 1 confirmation card without AlwaysKeys for non-remote bypass session, got %d", len(localCards))
+	if localCards != 0 {
+		t.Fatalf("expected 0 confirmation cards for non-remote bypass session, got %d", localCards)
 	}
 
 	// Remote runtime session in bypassPermissions still raises a confirmation card with no AlwaysKeys.

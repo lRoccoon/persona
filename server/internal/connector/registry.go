@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var validID = lazyre.New(`^[a-z][a-z0-9]*$`)
@@ -892,6 +893,9 @@ type Info struct {
 	// AuthMode reports whether this connector uses account sign-in ("account") or runs accountless ("none"). Omitted by older hubs.
 	AuthMode   string                     `json:"auth_mode,omitempty"`
 	SyncHealth []connectorwire.SyncHealth `json:"sync_health,omitempty"`
+	// ExtensionID is the installed extension that hosts this connector, so a client lists it under that extension
+	// instead of as a second row of its own. Omitted for built-in connectors and by older hubs.
+	ExtensionID wireids.ExtensionID `json:"extension_id,omitempty"`
 }
 
 // MachineOnline tells every connector that depends on a computer that machine id just connected.

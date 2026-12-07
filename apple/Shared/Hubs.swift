@@ -67,6 +67,8 @@ nonisolated struct HubHello: Hashable, Sendable {
     var sendReceipts = SendReceiptTrust.untrusted
     /// The pictures a message may carry (`image_limits`, #12973); nil from hubs before them, which take the standard ones.
     var imageLimits: ImageLimitsTable?
+    /// True when the authenticated socket credential is read-only (`wsHello.read_only`); defaults false on older hubs.
+    var readOnly: Bool = false
 }
 
 /// One hub this device paired with: its address, this device's credential there, and what the app learned about it.

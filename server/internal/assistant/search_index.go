@@ -8,20 +8,16 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The chat search index (#6282, docs/design/proposals/assistant-search.md "Keeping it current"): the messages of the
-// conversations "All chats" lists, read from their transcripts after each one's cursor and kept in the manager's
-// database (db.SearchItemRow). A sweep finds the conversations whose rev moved since they were read (woken by the
-// nodes' session lists, else every searchIdle) and reads them one at a time: a working one at most every
-// searchWorkingEvery, a new one (the backfill) newest first with a pause between pages. A transcript that was
-// rewritten (its history token changed) is read again from the start, as is one whose read failed because its
-// history moved under it; other failures keep the cursor and wait searchRetryAfter. A conversation gone from the
-// list for searchGoneAfter leaves the index. An index emptied under it (`assistant search-reindex`,
-// db.ResetSearch) is read again from the start too: each sweep first looks whether the resets' count moved since
-// its cursors were read.
+// The chat search index (#6282, docs/design/proposals/assistant-search.md "Keeping it current"): every assistant
+// conversation's messages (searchConversations), read after each one's cursor into db.SearchItemRow. A sweep reads the
+// ones whose rev moved (a working one at most every searchWorkingEvery, new ones newest first); a rewritten transcript
+// is read from the start, a failed read waits searchRetryAfter, one gone for searchGoneAfter leaves, a reset rereads.
 
 // searchStore is what the index keeps in the database; a store without it has no index (search answers titles only).
 type searchStore interface {
@@ -65,10 +61,11 @@ type searchIndex struct {
 	loaded  bool
 	reset   int64 // the resets' count its cursors are from (db.SearchReset)
 	cursors map[searchKey]searchCursor
-	readRev map[searchKey]int64     // each conversation's searchVersion when it was last read through
-	readAt  map[searchKey]time.Time // when it was last read
-	retry   map[searchKey]time.Time // a failed read waits until then
-	gone    map[searchKey]time.Time // since when it has been missing from the list
+	readRev map[searchKey]int64       // each conversation's searchVersion when it was last read through
+	readAt  map[searchKey]time.Time   // when it was last read
+	retry   map[searchKey]time.Time   // a failed read waits until then
+	gone    map[searchKey]time.Time   // since when it has been missing from the list
+	history conversationhistory.Cache // the machines' assistant history, past the live list's week (#24999)
 	wake    chan struct{}
 	// For tests: the page reader and the store, instead of the node and the database.
 	fetch func(ctx context.Context, machine, session string, afterSeq int) (searchPage, error)
@@ -415,12 +412,15 @@ func searchVersion(c proto.Session) int64 { return aisearch.SessionVersion(c) }
 
 func searchRows(items []proto.Item) ([]db.SearchItemRow, int) { return aisearch.IndexRows(items) }
 
-// searchConversations is what the index reads and a search looks in: the conversations "All chats" lists (the archived
-// ones too, never the health space's), each with its computer (a node's list may not name it: the assistant's).
+// searchConversations: what the index reads and a search looks in, "All chats" and the older history (#24999).
 func (s *Service) searchConversations(ctx context.Context) ([]proto.Session, string) {
 	list, main := s.conversations(ctx, true, "")
 	aisearch.FillMachineID(list, s.settings(ctx).MachineID)
-	return list, main
+	listed := func(ctx context.Context, c proto.Session) bool {
+		sp := spaceOf(c)
+		return !s.crossSpaceDenied(ctx, "", sp) && listScopeIncludes(spaceprofileadapt.DefaultScope(""), sp)
+	}
+	return s.search.history.Sessions(ctx, s.conversationHistoryOptions(ctx, true).Keep(listed), list), main
 }
 
 // searchProgress is how many of list are indexed (read at least once).

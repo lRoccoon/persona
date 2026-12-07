@@ -114,6 +114,7 @@
   "scope_conversations_quiet_write": "Persona の会話にモデルを起こさず静かな記録メモを残す（会話の開始・読み取りや非公開スペースへのアクセスは不可）",
   "scope_lark_messages_read": "Lark 同期で取得した新着メッセージのメタデータ通知を受け取る（バインディング、チャット ID、メッセージ ID、送信者 open_id、時刻、種類。本文は含みません）",
   "scope_call": "拡張機能「{id}」の API を呼び出し",
+  "scope_device_relay": "ペアリング済みデバイスとチャンネル「{channel}」経由で通信",
   "slot_nav_page": "メインナビゲーションの項目",
   "slot_overview_card": "概要ページのカード",
   "slot_capsule_card": "Android のアプリ横断フローティングカプセルのカード（アプリ外）",

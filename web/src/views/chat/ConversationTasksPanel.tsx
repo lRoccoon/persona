@@ -2,17 +2,17 @@ import { useMemo } from "react";
 import { t } from "../../i18n";
 import { assistantEntries } from "../../lib/assistant-entries";
 import { useFeed } from "../../lib/feed";
-import { openAgent, openTask } from "../../lib/handoff";
+import { openTask } from "../../lib/handoff";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
-import { reviewState, reportText } from "../../lib/supervision";
-import { mostUrgentAgent, todoSupervisorLabel, type SessionLookup, type Todo } from "../../lib/todos";
-import { todoLook, waitOf } from "../../lib/todo-wait-reason";
+import { reportText } from "../../lib/supervision";
+import { mostUrgentAgent, type Todo } from "../../lib/todos";
 import { Button, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { Empty } from "../assistant/parts";
-import { progressOf, statusOf, useTaskLookup } from "../assistant/Tasks";
-import { NeedsYouBody } from "../assistant/TaskRows";
+import { progressOf, statusOf, TaskMark, useTaskLookup } from "../assistant/Tasks";
+import { NeedsYouBody, taskStateLook } from "../assistant/TaskRows";
+import { TaskRowFrame, TaskRowLine } from "../assistant/TaskRowFrame";
 
 export function conversationTasks(todos: readonly Todo[], sid: string, manager: string, fallbackManager: string) {
   return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager &&
@@ -44,37 +44,36 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
         <Empty icon="todo" title={t("todos.load_failed")} action={
           <Button tone="secondary" icon="retry" onClick={() => void refreshTodos()}>{t("todos.retry")}</Button>
         }>{error}</Empty> : rows.length === 0 && needsYou.length === 0 ? <p className="text-sm text-ink-3">{t("sidepanel.conversation_tasks_empty")}</p> :
-        <ul className="flex flex-col gap-2">
-          {needsYou.map((item) => <li key={item.key}>
+        <div className="flex flex-col gap-2">
+          {needsYou.map((item) => <div key={item.key}>
             <NeedsYouBody item={item} onOpenChat={onClose} />
-            {item.kind === "task" && <TaskAgentLink todo={item.todo} lookup={lookup} />}
-          </li>)}
-          {rows.map((todo) => {
-            const status = statusOf(todo, lookup, plans);
-            const session = mostUrgentAgent(todo, lookup)?.session;
-            const summary = todo.wait != null ? todo.wait.reason : reportText(todo.supervision, false) || progressOf(session)?.text || todo.start_error;
-            const label = todoSupervisorLabel(todo, status, lookup) ??
-              (todo.wait == null && reviewState(todo) === "parked" ? t("assistant-tasks.review_parked") : todoLook(todo, status, waitOf(todo, status, lookup)).label);
-            return <li key={todo.id} className="rounded-control bg-field p-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <button type="button" className="touch-hit min-w-0 truncate text-left text-sm font-semibold hover:underline" title={todo.title} onClick={() => openTask(todo.id)}>{todo.title}</button>
-                <span className="shrink-0 text-xs text-ink-2">{label}</span>
-              </div>
-              {summary && <p className="truncate text-xs text-ink-2" title={summary}>{summary}</p>}
-              <TaskAgentLink todo={todo} lookup={lookup} />
-            </li>;
-          })}
-        </ul>}
+          </div>)}
+          {/* the trays' row, so the panel's two halves are one list and not two shapes (#24888): the row opens the
+              task, and the task panel is that Agent's own chat, so the Agent needs no link of its own */}
+          {rows.length > 0 && <ul className="divide-y divide-line overflow-hidden rounded-control bg-field">
+            {rows.map((todo) => {
+              const status = statusOf(todo, lookup, plans);
+              const session = mostUrgentAgent(todo, lookup)?.session;
+              const summary = todo.wait != null ? todo.wait.reason : reportText(todo.supervision, false) || progressOf(session)?.text || todo.start_error;
+              const look = taskStateLook(todo, status, lookup);
+              return <li key={todo.id}>
+                <TaskRowFrame
+                  data-conversation-task={todo.id}
+                  onClick={() => openTask(todo.id)}
+                  markAttrs={{ "data-task-mark": status }}
+                  mark={<TaskMark status={status} />}
+                  title={todo.title}
+                  titleTooltip={todo.title}
+                  line={summary ? <TaskRowLine title={summary}>{summary}</TaskRowLine> : undefined}
+                  stateAttrs={{ "data-task-status": status }}
+                  stateClass={look.tone}
+                  state={look.label}
+                />
+              </li>;
+            })}
+          </ul>}
+        </div>}
     </div>
   </>;
 }
 
-
-function TaskAgentLink({ todo, lookup }: { todo: Todo; lookup: SessionLookup }) {
-  const agent = mostUrgentAgent(todo, lookup)?.agent ??
-    todo.agents?.find((agent) => agent.session_id && !agent.released_at) ??
-    todo.agents?.find((agent) => agent.session_id);
-  if (!agent) return null;
-  return <button type="button" className="touch-hit text-xs text-accent hover:underline"
-    onClick={() => openAgent(agent.machine_id, agent.session_id)}>{t("sidepanel.agent")}</button>;
-}

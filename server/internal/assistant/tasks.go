@@ -217,9 +217,10 @@ type PlanTask struct {
 	// PartOf and After: the request the task's to-do is a piece of and the pieces of it the to-do waits for
 	// (todo_pieces.go), checked when the plan is made and written on the to-do when the task starts; left out, a task on
 	// a to-do (todo_id) keeps that to-do's own. Not what the apps send back with an edit.
-	PartOf      string   `json:"part_of,omitempty"`
-	After       []string `json:"after,omitempty"`
-	BlockedByPR []string `json:"blocked_by_pr,omitempty"`
+	PartOf        string                               `json:"part_of,omitempty"`
+	After         []string                             `json:"after,omitempty"`
+	Prerequisites []assistantwire.PlanTaskPrerequisite `json:"prerequisites,omitempty"`
+	BlockedByPR   []string                             `json:"blocked_by_pr,omitempty"`
 	// UnlockStage and UnlockContracts retain historical Agent context on saved plans.
 	UnlockStage     string   `json:"unlock_stage,omitempty"`
 	UnlockContracts []string `json:"unlock_contracts,omitempty"`
@@ -650,6 +651,7 @@ func marshalPlanTasks(tasks []PlanTask) json.RawMessage {
 	if tasks != nil {
 		stored = make([]storedPlanTask, len(tasks))
 		for i, task := range tasks {
+			task.Prerequisites = nil
 			stored[i] = storedPlanTask{PlanTask: task, Run: task.run, AutomaticStartFailed: task.automaticStartFailed, StartAttempt: task.startAttempt}
 		}
 	}

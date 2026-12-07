@@ -55,6 +55,7 @@ type Store interface {
 	CorrectOwnerUtterance(ctx context.Context, c db.OwnerUtteranceCorrection) error
 	TaskOwnerUtterances(ctx context.Context, task string) ([]db.OwnerUtteranceRow, error)
 	SeeTaskWordsTask(ctx context.Context, task string, at time.Time) error
+	ConversationOrigins(ctx context.Context) (map[string]db.ConversationOrigin, error)
 }
 
 var _ Store = (*db.DB)(nil)
@@ -143,8 +144,8 @@ func (w Words) put(ctx context.Context, st Store, r utteranceadapt.Record, evide
 // left out: the index reads a new conversation's whole history.
 func (w Words) ConversationLines(ctx context.Context, c proto.Session, title func() string, rows []db.SearchItemRow, items []proto.Item, since time.Time) {
 	st := w.store()
-	if st == nil {
-		return
+	if st == nil || source.ExtensionOpened(c.Origin, c.OpenedBy) {
+		return // nothing of the owner's: a conversation an extension opened holds the extension's words
 	}
 	name := ""
 	var sent map[string]string // item id → client message id
@@ -157,6 +158,12 @@ func (w Words) ConversationLines(ctx context.Context, c proto.Session, title fun
 			continue
 		}
 		if sent == nil {
+			// Who opened it, from the origins book (the index's conversation list carries no origin), read once a page
+			// has a line to keep; a book that cannot be read keeps nothing of the page, as a write that failed.
+			origins, err := st.ConversationOrigins(ctx)
+			if o := origins[c.SessionID]; err != nil || source.ExtensionOpened(o.Origin, o.Ext) {
+				return
+			}
 			name = title()
 			sent = make(map[string]string, len(items))
 			for _, it := range items {

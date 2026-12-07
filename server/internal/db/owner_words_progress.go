@@ -250,3 +250,60 @@ func (d *DB) WriteProgress(ctx context.Context, w ProgressWrite) error {
 	}
 	return err
 }
+
+// TaskWorkspaceProgressRow holds a task's latest rolling progress and lane session from task_workspace_tasks.
+type TaskWorkspaceProgressRow struct {
+	TaskID          string
+	ProgressSummary string
+	ProgressState   string
+	ProgressOn      string
+	ProgressAt      time.Time
+	LaneMachineID   string
+	LaneSessionID   string
+}
+
+// ListTaskWorkspaceProgress reads task_workspace_tasks rows for the listed task IDs in one batched query.
+func (d *DB) ListTaskWorkspaceProgress(ctx context.Context, taskIDs []string) (map[string]TaskWorkspaceProgressRow, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT task_id, coalesce(progress_summary, ''), coalesce(progress_state, ''),
+			coalesce(progress_on, ''), progress_at, coalesce(lane_machine_id, ''), coalesce(lane_session_id, '')
+		FROM task_workspace_tasks WHERE task_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]TaskWorkspaceProgressRow, len(ids))
+	for rows.Next() {
+		var r TaskWorkspaceProgressRow
+		var progressAt *time.Time
+		if err := rows.Scan(&r.TaskID, &r.ProgressSummary, &r.ProgressState, &r.ProgressOn,
+			&progressAt, &r.LaneMachineID, &r.LaneSessionID); err != nil {
+			return nil, err
+		}
+		if progressAt != nil {
+			r.ProgressAt = progressAt.UTC()
+		}
+		out[r.TaskID] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -1468,7 +1468,7 @@
   },
   {
     "name": "inbox_suggest",
-    "description": "Submit recap \u0026 one suggestion (replaces prior; runs verbatim after user confirms). `kind`: `reply` send-ready draft in user's voice (no 【…】; omit unknowns, explain in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet/Base `changes`: ref/field/listed value); `agent` prompt in `text` (opt `machine`,`cwd`); `handoff` to own main/active leader/linked task (`machine`,`session`,`text`; processing chat only; no archived/unknown/other-manager); `todo` verb title in `text`, `due` stated deadline (`2006-01-02`/zoned RFC 3339), confirm files it; `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Include `recap` (≤600c), `title` (no chats/people; ignored for mail/docs/PRs/issues), `summary` (1 sentence), `note` (1-2 sentences), `related` (ids). Without `kind`, `follow` waits: `target_kind` (`counterparty`|`task`|`external_entity`), `task_id` (open confirmed task; default `72h`), `external_ref`, `who`, `next`, `check_at` (zoned RFC 3339)/`check_in` (`4h`,`2d`; default `24h`, 30m-14d). `reported` `{text,by}`: done external action, not plans (`agent`|`assistant`, ≤120c, open only, deduped). `task_link` (processing chat only, alone/combined): `confirm`/`reject` (`task_id`) or `rebind` (`to_task_id`, opt `task_id`). Handed-off chats pass `item`. Call at turn end.",
+    "description": "Submit recap \u0026 one suggestion (replaces prior; runs verbatim on confirm). `kind`: `reply` ready draft in user's voice (no 【…】; omit unknowns, put in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet/Base `changes`: ref/field/listed value); `agent` prompt in `text` (opt `machine`,`cwd`); `handoff` to own main/active leader/linked task (`machine`,`session`,`text`; processing chat only; no archived/unknown/other-manager); `todo` verb title in `text`, `due` stated deadline (`2006-01-02`/RFC3339+tz), confirm files it; `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Include `recap` (≤600c; progress goes here), `title` (no chats/people; not mail/docs/PRs/issues), `summary` (1 sentence, external arrival only), `note` (1-2 lines), `related` (ids). No `kind`: `follow` waits (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` open confirmed, default `72h`; `external_ref`, `who`, `next`, `check_at` RFC3339+tz/`check_in` `4h`,`2d`, default `24h`, 30m-14d). `reported` `{text,by}`: done external action, not plans (`agent`|`assistant`, ≤120c, open only, deduped). `task_link` (processing chat only, alone/combined): `confirm`/`reject` (`task_id`) or `rebind` (`to_task_id`, opt `task_id`). Handed-off chats pass `item`. Call at turn end.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2146,7 +2146,7 @@
   },
   {
     "name": "persona_settings",
-    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets there, never in chat). Batch changes (incl. `tasks.trust`) via `changes`/`batch` in one card (omit single-item fields); for `model_led`, `get` `assistant.model_led_bundle` first. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.",
+    "description": "读取或更改 Persona 设置。用 `list` 按 `category` 或 `query` 查找，再用 `get` 读取。只更改用户要求的设置，变更须经所有者确认，密钥在手机上填写。设备设置用 `list` 和 `scope: \"device\"` 查找，将选定的 `target` 用于 `get`、`set` 或 `reset`。遇到 `unconfirmed` 先读取当前值再重试。批量修改、模型和长期授权参见 `persona-settings` 技能。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2159,13 +2159,33 @@
             "test",
             "add",
             "remove",
-            "batch"
+            "batch",
+            "reset"
           ],
           "description": "default list"
         },
         "key": {
           "type": "string",
           "description": "key from list"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "device"
+          ],
+          "description": "浏览器或桌面应用的本地设置。"
+        },
+        "target": {
+          "type": "string",
+          "description": "从设备设置列表中选定的目标 ID。"
+        },
+        "category": {
+          "type": "string",
+          "description": "仅用于 list：使用列表中显示的分类名。省略时搜索所有分类。"
+        },
+        "query": {
+          "type": "string",
+          "description": "仅用于 list：按设置的键、名称或说明搜索。结果过多时可增加关键词。"
         },
         "value": {
           "type": [
@@ -2232,7 +2252,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "secret_run",

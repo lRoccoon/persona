@@ -307,6 +307,13 @@ final class TasksKernelSession {
         await coreStore?.send(.refresh)
     }
 
+    /// The Personal To-dos module's switch on the assistant this place shows, for its page while the module is not up
+    /// (#24893, `PersonalTodosStartingView`); nil before discovery picked an assistant.
+    func personalModuleSwitch() -> PersonalTodosModuleSwitch? {
+        guard let transport, let manager = resolvedManager else { return nil }
+        return PersonalTodosModuleSwitch(transport: transport, manager: manager)
+    }
+
     // MARK: - Personal To-dos Commands, Calendar & Delegation
 
     func loadPersonalCalendar(from: String, to: String, showDone: Bool) async {

@@ -5,7 +5,7 @@
 //   2. Rules & connected work (with live active-work badge): global PR/Issue forwarding, PolicySummaryRow per channel,
 //      ConnectedWorkGroup (Phase 2B done_only + completed/cancelled), and Audit & records ("Records sent as you")
 //   3. All subscription sources: embedded declarative SourcesUI list without inner Segmented
-import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Suspense, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import { hubServes, moduleFeature } from "../../../core/module-host";
 import type { MailAccount } from "../../../lib/agent-settings";
@@ -27,8 +27,9 @@ import { ConnectedWorkGroup, useExternalBindingSummary } from "../../../features
 import { channelInput, refKey } from "../../../features/external-sources/draft";
 import { PolicySummaryGroup } from "../../../features/external-sources/PolicySummaryRow";
 import { externalRefLabel, providerLabel } from "../../../features/external-sources/ReferenceFields";
-import { cx, Loading } from "../../../ui/atoms";
+import { Loading } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
+import { tabElementId as sharedTabId, tabPanelElementId, Tabs } from "../../../ui/Tabs";
 import { usePersona } from "../../assistant/Persona";
 import { LazySourcesUI } from "../../subscriptions/lazy-sources";
 import { askAssistant } from "../ExtensionView";
@@ -136,7 +137,6 @@ function ScopedIntegrationsFlow({
   const [mailAccounts, setMailAccounts] = useState<MailAccount[]>([]);
 
   const tabIdBase = useId();
-  const tabRefs = useRef<Partial<Record<FlowTabId, HTMLButtonElement | null>>>({});
 
   // Single summary request powers both the Tab 2 active count badge and the Connected work card.
   const summary = useExternalBindingSummary(client.managerId, undefined, undefined, reloadKey);
@@ -218,21 +218,8 @@ function ScopedIntegrationsFlow({
     [onOpenSource],
   );
 
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    if (e.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") nextIndex = 0;
-    else if (e.key === "End") nextIndex = tabs.length - 1;
-    if (nextIndex < 0) return;
-    e.preventDefault();
-    const target = tabs[nextIndex]!;
-    selectTab(target.id);
-    tabRefs.current[target.id]?.focus();
-  };
-
-  const tabElementId = (id: FlowTabId) => `${tabIdBase}-tab-${id}`;
-  const panelElementId = (id: FlowTabId) => `${tabIdBase}-panel-${id}`;
+  const tabElementId = (id: FlowTabId) => sharedTabId(tabIdBase, id);
+  const panelElementId = (id: FlowTabId) => tabPanelElementId(tabIdBase, id);
 
   return (
     <div data-integrations-flow>
@@ -242,50 +229,15 @@ function ScopedIntegrationsFlow({
         </div>
       )}
 
-      <div
-        role="tablist"
-        aria-label={t("subscriptions.flow_tabs")}
+      <Tabs
+        idBase={tabIdBase}
+        label={t("subscriptions.flow_tabs")}
         data-flow-tabs
-        className="mb-5 flex gap-5 overflow-x-auto border-b border-line"
-      >
-        {tabs.map((tab, index) => {
-          const active = resolvedTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              ref={(el) => { tabRefs.current[tab.id] = el; }}
-              id={tabElementId(tab.id)}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={panelElementId(tab.id)}
-              tabIndex={active ? 0 : -1}
-              data-flow-tab={tab.id}
-              onClick={() => selectTab(tab.id)}
-              onKeyDown={(e) => handleTabKeyDown(e, index)}
-              className={cx(
-                "inline-flex min-h-10 shrink-0 items-center gap-1.5 border-b-2 pt-1 pb-2.5 text-meta whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
-                active
-                  ? "border-ink font-semibold text-ink"
-                  : "border-transparent font-medium text-ink-3 hover:text-ink-2",
-              )}
-            >
-              <span>{tab.label}</span>
-              {tab.id === "rules" && activeCount > 0 && (
-                <span
-                  data-flow-active-count
-                  className={cx(
-                    "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-submeta font-medium tabular-nums",
-                    active ? "bg-ink text-surface" : "bg-inset text-ink-2 shadow-hairline",
-                  )}
-                >
-                  {activeCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+        className="mb-5"
+        value={resolvedTab}
+        onChange={selectTab}
+        items={tabs.map((tab) => ({ ...tab, count: tab.id === "rules" ? activeCount : undefined }))}
+      />
 
       {resolvedTab === "overview" && hasGraph && (
         <div

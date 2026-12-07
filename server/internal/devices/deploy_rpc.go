@@ -266,6 +266,11 @@ type nodeDeployRecord struct {
 	// Resent: an automatic update sent once more because the machine answered on another build after this target had
 	// succeeded (updateOnConnect); a machine back on another build after this one waits for Redeploy.
 	Resent bool `json:"resent,omitempty"`
+	// Auto: the manager made this attempt by itself (after the hub's update, on a reconnect, queued for an offline
+	// machine), not a Redeploy; From: the build the machine ran when it started ("" when not known). A failed automatic
+	// attempt is told to the owner once (deploy_notice.go). Records from before both read as a Redeploy's.
+	Auto bool   `json:"auto,omitempty"`
+	From string `json:"from,omitempty"`
 	// Legacy Claude-only hot-update state (isolated in deploy_legacy.go, removed in E2).
 	HotUpdate        bool                 `json:"hot_update,omitempty"`
 	PreviousInstance proto.NodeInstanceID `json:"previous_instance,omitempty"`
@@ -422,12 +427,12 @@ func (m *Machine) startRPCDeployment(pkg nodePackage, saved *nodeDeployRecord) e
 }
 
 func (m *Machine) startRPCDeploymentRun(pkg nodePackage, saved *nodeDeployRecord) (*deployRun, error) {
-	return m.startRPCDeploymentRunOf(pkg, saved, false)
+	return m.startRPCDeploymentRunOf(pkg, saved, false, false)
 }
 
-// startRPCDeploymentRunOf is startRPCDeploymentRun; resent marks a new record as updateOnConnect's second automatic
-// attempt (nodeDeployRecord.Resent). A resumed record keeps its own.
-func (m *Machine) startRPCDeploymentRunOf(pkg nodePackage, saved *nodeDeployRecord, resent bool) (*deployRun, error) {
+// startRPCDeploymentRunOf is startRPCDeploymentRun; auto marks a new record as an update the manager makes by itself,
+// resent as updateOnConnect's second automatic attempt (nodeDeployRecord.Auto, Resent). A resumed record keeps its own.
+func (m *Machine) startRPCDeploymentRunOf(pkg nodePackage, saved *nodeDeployRecord, auto, resent bool) (*deployRun, error) {
 	m.mu.Lock()
 	if m.deploying {
 		run := m.deployRun
@@ -454,6 +459,7 @@ func (m *Machine) startRPCDeploymentRunOf(pkg nodePackage, saved *nodeDeployReco
 	if sessionHost {
 		prevGen, expectedGen = observedHandoverGeneration(m.info)
 	}
+	from := m.info.Version
 	run := m.beginDeployLocked(initialPhase)
 	if initialPhase == "switching" {
 		m.switching.active = true
@@ -467,6 +473,8 @@ func (m *Machine) startRPCDeploymentRunOf(pkg nodePackage, saved *nodeDeployReco
 		At:                 time.Now().UTC(),
 		Fallback:           pkg.Fallback,
 		Resent:             resent,
+		Auto:               auto,
+		From:               from,
 		PreviousInstance:   prevInstance,
 		SessionHost:        sessionHost,
 		PreviousGeneration: prevGen,
@@ -550,6 +558,7 @@ func (m *Machine) runRPCDeploymentWith(ctx context.Context, pkg nodePackage, rec
 		m.d.logf("[%s] node update confirmed: %s", m.cfg.ID, record.Target)
 	}
 	m.d.changed()
+	m.tellAutoUpdateFailed(ctx, record)
 }
 
 func (m *Machine) performRPCDeployment(ctx context.Context, bin string, record *nodeDeployRecord) error {
@@ -1038,7 +1047,16 @@ func (m *Machine) nodeUpdateConnected(ctx context.Context, peer *rpc.Peer, info 
 		m.deployFailedInstance = failedInstance
 		m.mu.Unlock()
 		m.d.changed()
+		if !hubMovedOn(err) { // a newer build replaces it: updateOnConnect sends that one, nothing to tell
+			m.tellAutoUpdateFailed(ctx, record) // a queued automatic update that cannot go on
+		}
 	}
+}
+
+// hubMovedOn: err is a queued update's target left behind by the hub's version (devices-deploy.hub_changed).
+func hubMovedOn(err error) bool {
+	var msg *i18n.Message
+	return errors.As(err, &msg) && msg.Key == "devices-deploy.hub_changed"
 }
 
 func (m *Machine) queueOfflineNodeUpdate(ctx context.Context) error {
@@ -1073,6 +1091,8 @@ func (m *Machine) queueOfflineNodeUpdate(ctx context.Context) error {
 		State:              "queued",
 		Phase:              phase,
 		At:                 time.Now().UTC(),
+		Auto:               true, // only the fleet update after the hub's queues one (updateNodes)
+		From:               info.Version,
 		PreviousInstance:   prevInstance,
 		SessionHost:        sessionHost,
 		PreviousGeneration: prevGen,

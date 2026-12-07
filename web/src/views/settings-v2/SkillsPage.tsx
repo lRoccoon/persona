@@ -4,7 +4,7 @@
 //    (exact same source of truth as chat @skill) with dynamic CLI launcher switcher & inline detail inspection.
 // 2. Persona Shared Skills (anchor="skills"): cross-CLI builtin/extension/ZIP-imported skills via SkillsGroup.
 // 3. Saved / Prompts (anchor="saved-prompts"): cross-CLI, cross-device / prompt templates via SavedPrompts.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { api, credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { runsAssistant } from "../../lib/assistant-chat";
@@ -16,6 +16,7 @@ import type { MentionSkill, SkillCatalog } from "../../lib/skill-mentions";
 import { useStore } from "../../lib/store";
 import type { Launcher } from "../../lib/types";
 import { Button, Loading } from "../../ui/atoms";
+import { Tabs } from "../../ui/Tabs";
 import { Icon } from "../../ui/icons";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { SavedPrompts } from "../settings/SavedPrompts";
@@ -111,6 +112,9 @@ function SkillsPageInner({ manager }: { manager: string }) {
     </div>
   );
 }
+
+// The launchers' tabs and the panel keep the ids the page has always used.
+const SKILLS_IDS = { tab: (name: string) => `skills-cli-tab-${name}`, panel: (name: string) => `skills-cli-panel-${name}` };
 
 function CliSkillsCard({ manager }: { manager: string }) {
   const machines = useStore((s) => s.machines);
@@ -283,20 +287,6 @@ function CliSkillsCard({ manager }: { manager: string }) {
     }));
   }, [catalog]);
 
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (launchers.length <= 1) return;
-    let nextIndex = -1;
-    if (e.key === "ArrowRight") nextIndex = (index + 1) % launchers.length;
-    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + launchers.length) % launchers.length;
-    else if (e.key === "Home") nextIndex = 0;
-    else if (e.key === "End") nextIndex = launchers.length - 1;
-    if (nextIndex < 0) return;
-    e.preventDefault();
-    const next = launchers[nextIndex];
-    setActiveLauncher(next.name);
-    document.getElementById(`skills-cli-tab-${next.name}`)?.focus();
-  };
-
   const totalCount = catalog?.skills.length ?? 0;
 
   return (
@@ -332,30 +322,20 @@ function CliSkillsCard({ manager }: { manager: string }) {
     >
       {launchers.length > 0 && (
         <div className="sv2-engine-bar">
-          <div role="tablist" aria-label={t("settings-v2.skills_cli_tablist")} className="sv2-engine-tabs">
-            {launchers.map((opt, index) => {
-              const selected = activeLauncher === opt.name;
-              const isDefault = opt.name === defaultLauncher && launchers.length > 1;
-              return (
-                <button
-                  key={opt.name}
-                  id={`skills-cli-tab-${opt.name}`}
-                  type="button"
-                  role="tab"
-                  tabIndex={selected ? 0 : -1}
-                  aria-selected={selected}
-                  aria-controls={`skills-cli-panel-${opt.name}`}
-                  data-skills-cli-tab={opt.name}
-                  onClick={() => setActiveLauncher(opt.name)}
-                  onKeyDown={(e) => handleTabKeyDown(e, index)}
-                  className="sv2-engine-tab"
-                >
-                  <span>{providerTitle(opt)}</span>
-                  {isDefault && <span className="sv2-skill-default-tag">{t("settings-v2.skills_cli_default_badge")}</span>}
-                </button>
-              );
-            })}
-          </div>
+          <Tabs
+            label={t("settings-v2.skills_cli_tablist")}
+            value={activeLauncher}
+            onChange={setActiveLauncher}
+            elementIds={SKILLS_IDS}
+            items={launchers.map((opt) => ({
+              id: opt.name,
+              label: providerTitle(opt),
+              testId: `skills-cli-tab-${opt.name}`,
+              trailing: opt.name === defaultLauncher && launchers.length > 1
+                ? <span className="sv2-skill-default-tag">{t("settings-v2.skills_cli_default_badge")}</span>
+                : undefined,
+            }))}
+          />
           <p className="sv2-engine-hint">
             {machineName
               ? t("settings-v2.skills_cli_hint_on", { machine: machineName })

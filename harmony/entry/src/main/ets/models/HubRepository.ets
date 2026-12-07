@@ -556,6 +556,72 @@ export class HubRepository {
     const result = await this.call('/api/v1/inbox/' + segment(row.id) + '/done?manager=' + segment(row.manager), 'POST', Wire.payload(['done'], [!row.isDone()]));
     const item = Wire.object(result, 'item'); const next = ResourceRow.from(Object.keys(item).length ? item : result, 'inbox'); next.manager = row.manager; return next;
   }
+  private taskInboxHeaders(manager: string = '', defaultOwner: string = this.defaultOwner): Record<string, string> | undefined {
+    const clean = (manager || '').trim();
+    if (!clean) {
+      return undefined;
+    }
+    const defaultMgr = (defaultOwner || '').trim();
+    const headers: Record<string, string> = {};
+    if (defaultMgr && clean === defaultMgr) {
+      headers['X-Persona-Manager'] = '';
+      return headers;
+    }
+    headers['X-Persona-Manager'] = clean;
+    return headers;
+  }
+  async confirmInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    if (!cleanTask || !cleanInbox) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox) + '/confirm';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async unlinkInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    if (!cleanTask || !cleanInbox) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox);
+    return this.call(path, 'DELETE', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async rebindInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    toTaskId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    const cleanTarget = (toTaskId || '').trim();
+    if (!cleanTask || !cleanInbox || !cleanTarget) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox) + '/rebind';
+    return this.call(path, 'POST', Wire.payload(['to_task_id'], [cleanTarget]), '', admit, false, undefined, false, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async deleteExternalBinding(
+    bindingId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanId = (bindingId || '').trim();
+    if (!cleanId) throw new Error('invalid_path');
+    const path = '/api/v1/assistant/external-source-bindings/' + segment(cleanId);
+    return this.call(path, 'DELETE', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
   async sessionLaunchers(machine: string): Promise<SessionLauncher[]> {
     const result = await this.call('/api/v1/machines/' + segment(machine) + '/launchers');
     return SessionLauncher.choices(Wire.rows(result, 'launchers'));

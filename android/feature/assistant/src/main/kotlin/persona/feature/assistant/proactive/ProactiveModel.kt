@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import persona.core.contracts.api.AssistantManagement
+import persona.core.contracts.api.CronPreview
 import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduledTask
 import persona.feature.assistant.R
@@ -45,6 +46,11 @@ internal interface ProactiveApi {
     suspend fun runs(): List<Run>
     /** Where assistant conversations run, for a task's last run (tasks do not say which machine). */
     suspend fun assistantMachine(): String
+    /** Assistant hub time zone used to evaluate cron schedules, when known. */
+    suspend fun assistantTimezone(): String? = null
+    suspend fun previewCron(expression: String): CronPreview = throw UnsupportedOperationException("Cron preview unavailable")
+    suspend fun revokeTaskStartGrant(id: String, kind: String? = null): ScheduledTask =
+        throw UnsupportedOperationException("Start grant unavailable")
 }
 
 internal fun AssistantManagement.proactive(): ProactiveApi = object : ProactiveApi {
@@ -56,6 +62,15 @@ internal fun AssistantManagement.proactive(): ProactiveApi = object : ProactiveA
     override suspend fun freshTask(id: String) = api.freshTask(id)
     override suspend fun runs() = api.runs()
     override suspend fun assistantMachine() = api.notes().machineId
+    override suspend fun assistantTimezone(): String? = try {
+        api.config().timezone?.takeIf(String::isNotBlank)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+    override suspend fun previewCron(expression: String) = api.previewCron(expression)
+    override suspend fun revokeTaskStartGrant(id: String, kind: String?) = api.revokeTaskStartGrant(id, kind)
 }
 
 
@@ -291,6 +306,7 @@ internal data class ProactiveState(
     val busy: Set<String> = emptySet(),
     val refreshing: Boolean = false,
     val assistantMachine: String? = null,
+    val hubTimezone: String? = null,
     /** When the tasks were last read: what is due after this is worth reading again for. */
     val readAt: Instant? = null,
 ) {
@@ -309,6 +325,7 @@ internal data class ProactiveState(
     fun running(id: String) = "run:$id" in busy
     fun busy(id: String) = "task:$id" in busy || running(id)
     fun freshening(id: String) = "fresh:$id" in busy
+    fun revokingGrant(id: String, kind: String) = "grant:$id:$kind" in busy
     /** True once something has been read, so the page can tell "nothing scheduled" from "not loaded yet". */
     val loaded: Boolean get() = tasks.value != null
 
@@ -388,6 +405,25 @@ internal class ProactiveStore(
 
     private suspend fun loadMachine() {
         attempt { api.assistantMachine() }.onSuccess { id -> mutable.update { it.copy(assistantMachine = id.ifBlank { null }) } }
+        attempt { api.assistantTimezone() }.onSuccess { tz -> mutable.update { it.copy(hubTimezone = tz?.takeIf(String::isNotBlank)) } }
+    }
+
+    /** Validates and previews a cron expression via the hub (`GET /api/v1/assistant/tasks/cron`). */
+    suspend fun previewCron(expression: String): Result<CronPreview> = attempt { api.previewCron(expression) }
+
+    /** Revokes one pre-authorized start-grant kind; updates only the saved task so unsaved editor changes stay intact. */
+    suspend fun revokeStartGrant(id: String, kind: String): Result<ScheduledTask> {
+        val key = "grant:$id:$kind"
+        mutable.update { it.copy(busy = it.busy + key) }
+        val result = try {
+            withContext(NonCancellable) {
+                writes.withLock { attempt { api.revokeTaskStartGrant(id, kind) } }
+            }
+        } finally {
+            mutable.update { it.copy(busy = it.busy - key) }
+        }
+        result.onSuccess(::put).onFailure { report(R.string.assistant_proactive_not_saved, it) }
+        return result
     }
 
     /** The switch moves at once; the write follows, and a failure puts back what the hub has. */

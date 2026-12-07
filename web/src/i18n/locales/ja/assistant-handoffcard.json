@@ -25,5 +25,8 @@
   "current_suggestion": "現在の提案",
   "retry_after": "送信元は {seconds} 秒後の再試行を推奨しています。",
   "mentions_will": "メンション予定：",
-  "mentions_sent": "メンション済み："
+  "mentions_sent": "メンション済み：",
+  "head_reply": "送信の確認待ち",
+  "head_other": "確認待ち",
+  "question_send_back": "これを送り返しますか？"
 }

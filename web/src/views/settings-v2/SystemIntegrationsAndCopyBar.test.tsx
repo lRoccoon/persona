@@ -196,7 +196,7 @@ describe("Settings v2 System & Integrations pages", () => {
     registerModule({
       id: "task-workspace",
       title: () => "Task Workspace",
-      description: () => "Workspace rules and repositories",
+      description: () => "Workspace rules and direction notes",
       settingsTabs: [
         {
           key: "task-workspace",

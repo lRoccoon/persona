@@ -6,7 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasNoClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -178,6 +183,38 @@ class AssistantHubPreferencesTest {
         rule.onNodeWithTag("assistant-standing-memory").assertDoesNotExist()
         rule.onNodeWithTag("assistant-orchestration-policy").assertDoesNotExist()
         rule.onNodeWithTag("assistant-follow-up-behavior").assertDoesNotExist()
+    }
+
+    @Test fun digestSwitchAndMinutesWriteThroughAndOlderHubHidesThem() {
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(
+                manager = "assistant", machineId = "server", autoSupervisionMode = AutoSupervisionMode.All,
+                supervisionDigestEnabled = false, supervisionBatchMinutes = 10,
+                supervisionTodoIntervalMinutes = 10, supervisionDedupWindowMinutes = 30,
+            ),
+        )
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(AssistantSettingsManagerTest.Hub(values), emptyList(), onBack = {})
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-supervision-digest").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("assistant-digest-batch").assertDoesNotExist()
+        rule.onNodeWithTag("assistant-supervision-digest").performClick()
+        rule.waitForIdle()
+        assertEquals(true, values.getValue("assistant").supervisionDigestEnabled)
+        rule.onNodeWithTag("assistant-digest-batch").performScrollTo().performClick()
+        rule.waitForIdle()
+        val minutesInput = rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("assistant-digest-minutes-input")))
+        minutesInput.performTextClearance()
+        minutesInput.performTextInput("15")
+        rule.onNodeWithTag("assistant-digest-minutes-save").performClick()
+        rule.waitForIdle()
+        assertEquals(15, values.getValue("assistant").supervisionBatchMinutes)
     }
 
     @Test fun unknownFutureValuesStayVisibleWithoutCoercionAndAllowSwitchingToKnownOptions() {
