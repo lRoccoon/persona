@@ -440,7 +440,11 @@ const (
 	ErrKindScope        = "scope"         // a scope is missing (not granted or not approved)
 	ErrKindRateLimited  = "rate_limited"  // still limited after the backoff
 	ErrKindTransient    = "transient"     // a network or 5xx failure
-	ErrKindOther        = "other"
+	// ErrKindUnreadable: the open platform never hands out this resource's content through the API, whatever the
+	// scopes (a group chat in restricted mode, which forbids copying and forwarding messages). The resource is skipped,
+	// not failed: the run goes on and the binding's health stays as it is.
+	ErrKindUnreadable = "unreadable"
+	ErrKindOther      = "other"
 )
 
 // Error is an open-platform failure.
@@ -542,6 +546,8 @@ type ResourceError struct {
 	Resource string `json:"resource"` // a cursor key
 	Kind     string `json:"kind"`     // ErrKind*
 	Detail   string `json:"detail,omitempty"`
+	// Name is the resource's display name where it has one (a chat's name), so the owner can tell which it is.
+	Name string `json:"name,omitempty"`
 }
 
 // Result is what one run read. Messages and Docs are only what is new or newer (the Index decided); Cursors are the

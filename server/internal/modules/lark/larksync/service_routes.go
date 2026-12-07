@@ -74,6 +74,9 @@ type bindingView struct {
 	LastMessages  int       `json:"last_messages"`
 	LastDocs      int       `json:"last_docs"`
 	Running       bool      `json:"running"`
+	// UnreadableChats are the chats the sync passes over because the platform never hands out their messages (a group
+	// in restricted mode); they do not change Health.
+	UnreadableChats []unreadableChat `json:"unreadable_chats,omitempty"`
 }
 
 // bindingMissingScopes returns the canonical preferred scopes required by tier that b is known to lack:
@@ -162,7 +165,7 @@ func (s *Service) view(ctx context.Context) (syncView, error) {
 		bv := bindingView{Key: b.Key, BotID: b.BotID, AccountID: b.AccountID, Label: label, Tier: b.Tier,
 			Enabled: b.Enabled, Health: health, Error: b.LastError, GrantedScopes: b.GrantedScopes, AuthorizedAt: b.AuthorizedAt,
 			LastRunAt: b.LastRunAt, NextRunAt: b.NextRunAt, LastMessages: b.LastMessages, LastDocs: b.LastDocs,
-			Running: s.runtime(b.Key).running.Load()}
+			Running: s.runtime(b.Key).running.Load(), UnreadableChats: b.UnreadableChats}
 		if bv.Tier == "" {
 			bv.Tier = st.tierOf(b.BotID)
 		}

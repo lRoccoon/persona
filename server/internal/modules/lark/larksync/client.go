@@ -22,6 +22,9 @@ const (
 	codeRateLimited              = 99991400 // the gateway's frequency limit (often on an HTTP 400)
 	codeChatRateLimited          = 230020   // a chat's own limit
 	codeDriveDownloadRateLimited = 1061045  // drive/v1/files/:file_token/download frequency limit (5 QPS)
+	// codeChatUnreadable: the chat's type does not allow reading its messages, such as a group in restricted mode
+	// that forbids copying and forwarding them (https://open.feishu.cn/document/server-docs/im-v1/message/list).
+	codeChatUnreadable = 231203
 )
 
 // tokenGoneCodes are answers that mean the user access token itself was refused (expired, invalid, revoked or for
@@ -234,6 +237,8 @@ func classify(op string, a answer, raw bool, out any) *larksyncwire.Error {
 		return fail(larksyncwire.ErrKindTransient)
 	case scopeCodes[env.Code]:
 		return fail(larksyncwire.ErrKindScope)
+	case env.Code == codeChatUnreadable:
+		return fail(larksyncwire.ErrKindUnreadable)
 	case jerr != nil:
 		e := fail(larksyncwire.ErrKindOther)
 		e.Msg = "HTTP " + strconv.Itoa(a.status) + ": not JSON"

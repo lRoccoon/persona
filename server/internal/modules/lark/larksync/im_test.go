@@ -2071,3 +2071,99 @@ func TestResolveNamesWithFallbackCoversExternalGroupsP2PAndMessageInfo(t *testin
 		t.Fatalf("unexpected names: %v", got2.UserNames)
 	}
 }
+
+// A group in restricted mode (it forbids copying and forwarding messages) answers its history with 231203 on every
+// call. The run passes it over as unreadable, without a retry: nothing of it counts and its cursor stays, while the
+// other chats, the minutes linked from them and the documents in Drive are all still read, and the run is complete.
+func TestIMRestrictedChatIsSkippedAndDocumentsStillSync(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	f := newFakeOpen(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(f, "primary~a1", larksyncwire.TierFull)
+	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{
+		map[string]any{"chat_id": "oc_restricted", "name": "Restricted group", "chat_mode": "group"},
+		map[string]any{"chat_id": "oc_good", "name": "Good", "chat_mode": "group"},
+	}})
+	var restrictedHits atomic.Int32
+	f.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("container_id") {
+		case "oc_restricted":
+			restrictedHits.Add(1)
+			writeCode(w, http.StatusBadRequest, codeChatUnreadable,
+				"The chat type is not supported, ext=Chat open Restricted Mode, don't allow copying or forwarding messages")
+		case "oc_good":
+			writeData(w, map[string]any{"items": []any{
+				textMsg("om_g1", "oc_good", "ou_peer", "notes: https://tenant.feishu.cn/minutes/obcnM1.", testNow.Add(-time.Hour)),
+			}})
+		default:
+			t.Errorf("messages of %q", r.URL.Query().Get("container_id"))
+		}
+	})
+	emptySearch(f)
+	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{
+		map[string]any{"token": "obcnM2", "name": "Standup", "type": "minutes", "url": "https://tenant.feishu.cn/minutes/obcnM2", "modified_time": secs(testNow.Add(-time.Hour))},
+	}})
+	f.data("/open-apis/wiki/v2/spaces", map[string]any{"items": []any{}})
+	for _, tok := range []string{"obcnM1", "obcnM2"} {
+		f.data("/open-apis/minutes/v1/minutes/"+tok, map[string]any{"minute": map[string]any{"title": "Meeting " + tok, "create_time": msgTime(testNow.Add(-2 * time.Hour)), "url": "https://tenant.feishu.cn/minutes/" + tok}})
+		f.handle("/open-apis/minutes/v1/minutes/"+tok+"/transcript", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("Speaker 1: hello\n"))
+		})
+	}
+
+	old := msgTime(testNow.Add(-2 * time.Hour))
+	res, err := s.Run(t.Context(), b, staticToken("u-token"), map[string]string{"im:oc_restricted": old}, newMemIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Partial {
+		t.Errorf("partial run, want complete")
+	}
+	if len(res.Messages) != 1 || res.Messages[0].ID != "om_g1" {
+		t.Fatalf("messages = %+v, want only oc_good's", res.Messages)
+	}
+	if _, moved := res.Cursors["im:oc_restricted"]; moved {
+		t.Errorf("the restricted chat's cursor moved: %v", res.Cursors)
+	}
+	if res.Cursors["im:oc_good"] == "" {
+		t.Errorf("oc_good's cursor did not move: %v", res.Cursors)
+	}
+	if got := restrictedHits.Load(); got != 1 {
+		t.Errorf("restricted chat asked %d times, want once (no retry)", got)
+	}
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors = %+v, want only the restricted chat", res.Errors)
+	}
+	if e := res.Errors[0]; e.Resource != "im:oc_restricted" || e.Kind != larksyncwire.ErrKindUnreadable || e.Name != "Restricted group" ||
+		!strings.Contains(e.Detail, "Restricted Mode") {
+		t.Errorf("error = %+v, want oc_restricted unreadable with its name", e)
+	}
+	for _, tok := range []string{"obcnM1", "obcnM2"} {
+		if d, ok := docByKey(res.Docs, larksyncwire.KeyMinute+tok); !ok || d.Body == "" {
+			t.Errorf("minute %s = %+v (found %v), want read despite the restricted chat", tok, d, ok)
+		}
+	}
+}
+
+// A search hit in a restricted group cannot be fetched (231203): the message is skipped like a deleted one, and the
+// search resource does not fail.
+func TestSearchHitInRestrictedChatIsSkipped(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	f := newFakeOpen(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(f, "primary~a1", larksyncwire.TierFull)
+	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{}})
+	f.data("/open-apis/search/v2/message", map[string]any{"items": []any{"om_hidden"}})
+	f.handle("/open-apis/im/v1/messages/om_hidden", func(w http.ResponseWriter, _ *http.Request) {
+		writeCode(w, http.StatusBadRequest, codeChatUnreadable, "The chat type is not supported")
+	})
+	emptyDocs(f)
+
+	res, err := s.Run(t.Context(), b, staticToken("u-token"), nil, newMemIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 0 || len(res.Errors) != 0 {
+		t.Fatalf("messages %+v errors %+v, want the hit skipped without an error", res.Messages, res.Errors)
+	}
+}

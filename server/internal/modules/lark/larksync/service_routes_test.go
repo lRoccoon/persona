@@ -358,6 +358,84 @@ func TestLarkSyncNewSheetsScopeNameSatisfiesTheSheetsReaders(t *testing.T) {
 	}
 }
 
+// A restricted group (it forbids copying and forwarding messages) that the run passed over as unreadable leaves the
+// binding healthy, with its real counts and no error, and the view lists the chat by name. An IM run that does not
+// reach the chat keeps it listed; a run that reads it again (the restricted mode was turned off) drops it.
+func TestLarkSyncRestrictedChatKeepsHealthAndIsListed(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	key, acc := w.adopt(t, larksyncwire.PrimaryBot, "ou_owner", "example-access", "example-refresh", 24*time.Hour)
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryTier = larksyncwire.TierFull
+		b := st.binding(key)
+		b.Tier, b.GrantedScopes = larksyncwire.TierFull, larksyncwire.ScopesFor(larksyncwire.TierFull)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restricted := larksyncwire.ResourceError{Resource: "im:oc_restricted", Kind: larksyncwire.ErrKindUnreadable, Name: "Restricted group",
+		Detail: "lark list messages: unreadable The chat type is not supported, ext=Chat open Restricted Mode, don't allow copying or forwarding messages"}
+	result := larksyncwire.Result{
+		Messages: []larksyncwire.Message{{ID: "om_g1", ChatID: "oc_good", Text: "fine", At: w.now()}},
+		Docs:     []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "doxA", Kind: "docs", ObjToken: "doxA", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
+		Cursors:  map[string]string{"im:oc_good": "100", "drive": "100"},
+		Errors:   []larksyncwire.ResourceError{restricted},
+	}
+	w.script(larksyncwire.PrimaryBot, acc, func(context.Context, larksyncwire.Binding, func(context.Context) (string, error), map[string]string, larksyncwire.Index) (larksyncwire.Result, error) {
+		return result, nil
+	})
+
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	b := w.binding(t, key)
+	if b.Health != larksyncwire.HealthOK || b.LastError != "" || b.Failures != 0 || b.LastMessages != 1 || b.LastDocs != 1 {
+		t.Fatalf("health %q error %q failures %d messages %d docs %d, want ok, none, 0, 1, 1",
+			b.Health, b.LastError, b.Failures, b.LastMessages, b.LastDocs)
+	}
+	want := []unreadableChat{{ChatID: "oc_restricted", Name: "Restricted group"}}
+	if !slices.Equal(b.UnreadableChats, want) {
+		t.Fatalf("unreadable chats = %+v, want %+v", b.UnreadableChats, want)
+	}
+	if got := w.store.cursorsOf(key); got["drive"] != "100" || got["im:oc_restricted"] != "" {
+		t.Fatalf("cursors = %v, want Drive's kept and none for the restricted chat", got)
+	}
+	if !slices.ContainsFunc(w.host.logged(), func(l string) bool { return strings.Contains(l, "im:oc_restricted skipped (unreadable)") }) {
+		t.Errorf("log = %v, want the skipped chat", w.host.logged())
+	}
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	bView := view["bindings"].([]any)[0].(map[string]any)
+	if bView["health"] != larksyncwire.HealthOK || bView["error"] != nil || bView["last_messages"] != float64(1) || bView["last_docs"] != float64(1) {
+		t.Fatalf("binding view = %v", bView)
+	}
+	chats, _ := bView["unreadable_chats"].([]any)
+	if len(chats) != 1 || chats[0].(map[string]any)["chat_id"] != "oc_restricted" || chats[0].(map[string]any)["name"] != "Restricted group" {
+		t.Fatalf("view unreadable_chats = %v", bView["unreadable_chats"])
+	}
+
+	// An IM run that does not reach the chat keeps it listed.
+	result = larksyncwire.Result{Cursors: map[string]string{"im:oc_good": "200"}}
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeIM); err != nil {
+		t.Fatal(err)
+	}
+	if b := w.binding(t, key); !slices.Equal(b.UnreadableChats, want) || b.Health != larksyncwire.HealthOK {
+		t.Fatalf("after an IM run: unreadable chats %+v health %q", b.UnreadableChats, b.Health)
+	}
+
+	// A run that reads the chat drops it.
+	result = larksyncwire.Result{Cursors: map[string]string{"im:oc_restricted": "300"}}
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if b := w.binding(t, key); len(b.UnreadableChats) != 0 {
+		t.Fatalf("after the chat was read: unreadable chats %+v", b.UnreadableChats)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if _, has := view["bindings"].([]any)[0].(map[string]any)["unreadable_chats"]; has {
+		t.Fatalf("view still lists unreadable chats: %v", view["bindings"])
+	}
+}
+
 func TestLarkSyncAddScopesCurrentTierDocsStandardAndValidation(t *testing.T) {
 	w := newServiceWorld(t)
 	ctx := context.Background()

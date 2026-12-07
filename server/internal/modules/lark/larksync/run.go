@@ -225,7 +225,11 @@ func (r *run) fail(resource string, err error) {
 	if e := asSyncError(err); e != nil {
 		kind = e.Kind
 	}
-	r.errs = append(r.errs, larksyncwire.ResourceError{Resource: resource, Kind: kind, Detail: detail})
+	re := larksyncwire.ResourceError{Resource: resource, Kind: kind, Detail: detail}
+	if id, ok := strings.CutPrefix(resource, chatResourceStem); ok {
+		re.Name = r.chats[id].name
+	}
+	r.errs = append(r.errs, re)
 }
 
 // noteScopeGap reports a missing scope for one kind of document (kind: a document type, or "meta"), once per

@@ -714,15 +714,15 @@ func (r *run) discoverP2PChats(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// fetchRawMessage reads one API message by id. ok is false for one that cannot be read (deleted, or no longer visible
-// to the owner): it is skipped, not a failure.
+// fetchRawMessage reads one API message by id. ok is false for one that cannot be read (deleted, no longer visible to
+// the owner, or in a chat whose restricted mode forbids reading it): it is skipped, not a failure.
 func (r *run) fetchRawMessage(ctx context.Context, id string) (apiMessage, bool, error) {
 	var data struct {
 		Items []apiMessage `json:"items"`
 	}
 	err := r.sess.getJSON(ctx, request{family: famIM, op: "get message", path: "/open-apis/im/v1/messages/" + pathEsc(id), query: map[string]string{"user_id_type": "open_id"}}, &data)
 	if err != nil {
-		if e := asSyncError(err); e != nil && e.Kind == larksyncwire.ErrKindOther {
+		if e := asSyncError(err); e != nil && (e.Kind == larksyncwire.ErrKindOther || e.Kind == larksyncwire.ErrKindUnreadable) {
 			return apiMessage{}, false, nil
 		}
 		return apiMessage{}, false, err
