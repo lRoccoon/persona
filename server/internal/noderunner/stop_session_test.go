@@ -19,7 +19,7 @@ import (
 // bash) starts it in a process group of its own. These tests run the same shape: bash with job control (set -m), its
 // job in a group of its own holding the pipes the shell was given. A stop used to signal the shell's group alone and
 // leave stdin open: the job lived on, the runner read its pipes forever and never reaped the shell, reported the end
-// or exited, and the node kept the conversation running.
+// or exited, and the node kept the conversation running. Now term closes stdin and kill reaches the whole session.
 
 // jobShell starts a runner whose child is bash running job in the background with job control, and returns the job's
 // pid, which the shell prints first, and its identity.
@@ -74,14 +74,8 @@ func TestTermEndsAShellJobWaitingForInput(t *testing.T) {
 	awaitExit(t, c, done, pid, id, "term")
 }
 
-// term reaches every process group of the child's session: a job that reads nothing ends on SIGTERM.
-func TestTermReachesAShellJobInAGroupOfItsOwn(t *testing.T) {
-	c, done, pid, id := jobShell(t, `sleep 600`)
-	send(t, c, runnerproto.Request{Type: runnerproto.RequestSignal, Signal: "term"})
-	awaitExit(t, c, done, pid, id, "term")
-}
-
-// kill is the fallback: a job that reads nothing and ignores SIGTERM outlives term, and kill ends it.
+// kill is the fallback and reaches every process group of the child's session: a job that reads nothing and ignores
+// SIGTERM outlives term (which signals the shell's group only), and kill ends it.
 func TestKillReachesAShellJobThatIgnoresTerm(t *testing.T) {
 	c, done, pid, id := jobShell(t, `(trap "" TERM; exec sleep 600)`)
 	send(t, c, runnerproto.Request{Type: runnerproto.RequestSignal, Signal: "term"})

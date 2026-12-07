@@ -80,15 +80,22 @@ type host struct {
 
 func (h *host) requestStop() { h.stopOnce.Do(func() { close(h.stop) }) }
 
-// stopChild stops the child as a node stops a direct one: its stdin closes first, so a CLI waiting for input ends on
-// EOF, then every process group of its session is signalled (osproc.StopSession). The CLI a shell runs is not
-// necessarily in the shell's group: with job control, an interactive zsh or bash starts it in a group of its own. A
-// signal to the shell's group alone left it running, holding the stdin this runner never closed and the output pipes
-// the runner reads to EOF before it waits for the child, so the runner never reaped the shell, never reported the end
-// and never exited, and the node kept the conversation running. Call it only before the child is reaped.
+// stopChild stops the child. The CLI a shell runs is not necessarily in the shell's group: with job control, an
+// interactive zsh or bash starts it in a group of its own. A stop that signalled the shell's group alone and left stdin
+// open let that CLI run on, holding the output pipes the runner reads to EOF before it waits for the child: the runner
+// never reaped the shell, never reported the end and never exited, and the node kept the conversation running.
+//
+// So stdin always closes first, and a CLI waiting for input ends on EOF, as it does when a node stops a direct child.
+// Then term signals the shell's group (SIGTERM), as a node's stop does; kill, the fallback a stop sends when term was
+// not enough, signals every process group of the child's session (SIGKILL, osproc.StopSession), so a CLI that neither
+// read EOF nor ended is still reached. Term does not reach the other groups: a CLI killed by SIGTERM under an
+// interactive shell left the shell running until that kill, seconds later. Call it only before the child is reaped.
 func (h *host) stopChild(force bool) error {
 	_ = h.stdin.Close()
-	return osproc.StopSession(h.child.Process.Pid, force)
+	if force {
+		return osproc.StopSession(h.child.Process.Pid, true)
+	}
+	return osproc.StopGroup(h.child.Process.Pid, false)
 }
 
 // Run owns the CLI pipes and its private rendezvous until graceful shutdown.
