@@ -18,8 +18,6 @@ import (
 
 // Decisions that can wait (#4930, decision_wait.go). All names, ids and texts are placeholders.
 
-const rolloutReason = "先灰度还是直接全量"
-
 // A decision that can wait is raised without a push and without a card, and is in Needs you at once with its default.
 func TestDecisionThatCanWaitIsNotPushed(t *testing.T) {
 	s, f, todo, posts, _ := conclusionService(t, false)

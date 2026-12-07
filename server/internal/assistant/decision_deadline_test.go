@@ -19,18 +19,6 @@ import (
 // deadline; past it unanswered, a reversible one takes the default and records so on its to-do, one that cannot be
 // undone is only reminded. Without a deadline nothing changes. All ids are placeholders.
 
-func deadlinePushes(f *fakeHub, id string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, p := range f.pushes {
-		if p.Todo != nil && p.Todo.ID == id {
-			n++
-		}
-	}
-	return n
-}
-
 // A reversible decision past its deadline takes the recommendation as the owner's OK would: it goes to the task's agent
 // (saying it was taken by default), the ask is passed, and the task no longer waits for the user.
 func TestReversibleDecisionTakesTheDefaultAtTheDeadline(t *testing.T) {

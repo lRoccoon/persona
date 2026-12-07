@@ -4275,3 +4275,17 @@ func releaseDecision() map[string]any {
 		"cost_of_waiting": "Release train slips by three days",
 	}
 }
+
+const rolloutReason = "先灰度还是直接全量" // a decision's placeholder reason, for every shard
+
+func deadlinePushes(f *fakeHub, id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.pushes {
+		if p.Todo != nil && p.Todo.ID == id {
+			n++
+		}
+	}
+	return n
+}
