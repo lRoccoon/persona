@@ -63,7 +63,7 @@ struct DigestSection<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Theme.Space.flush) {
             DigestSectionLine(title: title, count: count, empty: empty)
             if !empty { DigestRows(content: content) }
         }
@@ -78,12 +78,12 @@ struct DigestRows<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) { content() }
+        VStack(alignment: .leading, spacing: Theme.Space.flush) { content() }
             .padding(.horizontal, -Theme.Space.m)
     }
 }
 
-/// "and 3 more": the rows past what a section shows, in line with the rows' words.
+/// "and 3 more": the rows past what a section shows, in line with the rows' words (inside `DigestRows`).
 struct DigestMore: View {
     var n: Int
 
@@ -91,7 +91,6 @@ struct DigestMore: View {
         if n > 0 {
             Text("and \(n) more").font(Theme.Font.caption).foregroundStyle(.secondary)
                 .padding(.leading, Theme.Space.m + Theme.Size.markM + Theme.Space.s)
-                .padding(.horizontal, -Theme.Space.m)
                 .padding(.vertical, Theme.Space.xxs)
         }
     }
@@ -131,7 +130,7 @@ struct DigestRow<Below: View, Action: View>: View {
 
     var body: some View {
         if let open {
-            HStack(spacing: 0) {
+            HStack(spacing: Theme.Space.flush) {
                 Button(action: open) { line(trail: remove == nil ? .open : .none) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier(identifier ?? "digest.row")
@@ -155,7 +154,7 @@ struct DigestRow<Below: View, Action: View>: View {
                 }
             }
         } else {
-            HStack(spacing: 0) {
+            HStack(spacing: Theme.Space.flush) {
                 line(trail: .none)
                 action().padding(.trailing, Theme.Space.m)
             }
@@ -166,7 +165,7 @@ struct DigestRow<Below: View, Action: View>: View {
 
     private func line(trail: TaskRowTrail) -> some View {
         TaskRowLine(title: title, detail: state ?? WhenText.text(of: at), subtitle: detail, subtitleLines: detailLines,
-                    subtitleID: "digest.row.detail", trail: trail) {
+                    subtitleID: "digest.row.detail", trail: trail, hugsDetail: true) {
             switch mark {
             case .dot(let color):
                 Circle().fill(color).scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)

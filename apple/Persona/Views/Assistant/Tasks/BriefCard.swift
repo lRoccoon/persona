@@ -114,8 +114,8 @@ struct BriefCard: View {
                         DigestRow(mark: .icon(Theme.Icon.successFilled, Theme.positive), title: d.title, at: d.at,
                                   open: { TasksStore.shared.detailTask = d.id }, identifier: "brief.done.\(d.id)")
                     }
+                    DigestMore(n: brief.pastMore)
                 }
-                DigestMore(n: brief.pastMore)
             }
         }
         .padding(.top, Theme.Space.xs)

@@ -4,7 +4,8 @@ import XCTest
 /// scripts/mock/mock_hub.py with MOCK_TASKS=1 MOCK_MANAGERS=0 MOCK_TASKS_NO_ASKS=1 MOCK_TODAY_FAILED=1
 /// MOCK_TASKS_PENDING_REVIEW=1 MOCK_TODAY_AT=1 (PERSONA_DIGEST_HUB). `testShots` only finds and shows the two cards, so it
 /// also takes the "before" pictures on a build from before #25225; each look in PERSONA_LOOKS (`light,dark` by default) is
-/// shot, and PERSONA_SHOTS=<dir> keeps `brief-<look>.png`, `brief-open-<look>.png` and `today-<look>.png`.
+/// shot, and PERSONA_SHOTS=<dir> keeps `brief-<look>.png`, `brief-open-<look>.png`, `brief-end-<look>.png`,
+/// `today-<look>.png` and (after #25225) `today-end-<look>.png`.
 final class DigestCardsUITests: XCTestCase {
     private var app: XCUIApplication!
     private var hub = ""
@@ -41,12 +42,20 @@ final class DigestCardsUITests: XCTestCase {
                 bringTop(brief)
                 shot("brief-open-\(look)")
             }
+            bringBottom(brief)
+            shot("brief-end-\(look)")
             // The Today card is the day's first line, far up the chat.
             let today = todayCard
             for _ in 0..<30 where !(today.exists && today.isHittable) { app.swipeDown(velocity: .fast) }
             XCTAssertTrue(today.exists, "\(look): no Today card:\n\(app.debugDescription)")
             bringTop(today)
             shot("today-\(look)")
+            // Its last sections (after #25225 the card is taller than a screen).
+            let whole = app.descendants(matching: .any)["today.card"].firstMatch
+            if whole.exists {
+                bringBottom(whole)
+                shot("today-end-\(look)")
+            }
         }
     }
 
@@ -114,6 +123,20 @@ final class DigestCardsUITests: XCTestCase {
         for _ in 0..<12 where element.exists && !band.contains(element.frame.minY) {
             let down = element.frame.minY < band.lowerBound
             let distance = min(abs(element.frame.minY - (band.lowerBound + band.upperBound) / 2), window.height * 0.4)
+            let to = middle.withOffset(CGVector(dx: 0, dy: down ? distance : -distance))
+            middle.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        sleep(1)
+    }
+
+    /// Drags the chat until `element`'s bottom sits above the action bar and the composer.
+    @MainActor private func bringBottom(_ element: XCUIElement) {
+        let window = app.windows.firstMatch.frame
+        let band = (window.minY + window.height * 0.6)...(window.minY + window.height * 0.78)
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<12 where element.exists && !band.contains(element.frame.maxY) {
+            let down = element.frame.maxY < band.lowerBound
+            let distance = min(abs(element.frame.maxY - (band.lowerBound + band.upperBound) / 2), window.height * 0.4)
             let to = middle.withOffset(CGVector(dx: 0, dy: down ? distance : -distance))
             middle.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }

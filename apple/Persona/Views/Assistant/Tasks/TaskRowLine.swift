@@ -18,6 +18,9 @@ struct TaskRowLine<Mark: View, Below: View>: View {
     var subtitleID = "action-tray.subtitle"
     var trail: TaskRowTrail = .open
     var activity: AssistantTrayActivity = .init()
+    /// The state column as wide as its words (a digest's times, always short); else up to `box160`, which a tray's
+    /// long wait words need.
+    var hugsDetail = false
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var below: () -> Below
 
@@ -28,12 +31,19 @@ struct TaskRowLine<Mark: View, Below: View>: View {
                 HStack(spacing: Theme.Space.s) {
                     Text(title).font(Theme.Font.body).lineLimit(1)
                     Spacer(minLength: Theme.Space.s)
-                    // Its words, never wider than a part of the row: a long wait line cut at the tail, not the row (and the
-                    // tray with it) wider than the screen (#13656).
-                    Text(detail).font(Theme.Font.caption).lineLimit(1).truncationMode(.tail)
-                        .scaledFrame(maxWidth: Theme.Size.box160, alignment: .trailing)
-                        .layoutPriority(1)
-                        .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                    if hugsDetail {
+                        if !detail.isEmpty {
+                            Text(detail).font(Theme.Font.caption).lineLimit(1).fixedSize()
+                                .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                        }
+                    } else {
+                        // Its words, never wider than a part of the row: a long wait line cut at the tail, not the row (and
+                        // the tray with it) wider than the screen (#13656).
+                        Text(detail).font(Theme.Font.caption).lineLimit(1).truncationMode(.tail)
+                            .scaledFrame(maxWidth: Theme.Size.box160, alignment: .trailing)
+                            .layoutPriority(1)
+                            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                    }
                 }
                 if let subtitle {
                     Text(subtitle).font(Theme.Font.caption).lineLimit(subtitleLines)
@@ -66,9 +76,9 @@ struct TaskRowLine<Mark: View, Below: View>: View {
 extension TaskRowLine where Below == EmptyView {
     init(title: String, detail: String, tint: Color? = nil, subtitle: String? = nil, subtitleTint: Color? = nil,
          subtitleLines: Int? = 1, subtitleID: String = "action-tray.subtitle", trail: TaskRowTrail = .open,
-         activity: AssistantTrayActivity = .init(), @ViewBuilder mark: @escaping () -> Mark) {
+         activity: AssistantTrayActivity = .init(), hugsDetail: Bool = false, @ViewBuilder mark: @escaping () -> Mark) {
         self.init(title: title, detail: detail, tint: tint, subtitle: subtitle, subtitleTint: subtitleTint,
                   subtitleLines: subtitleLines, subtitleID: subtitleID, trail: trail, activity: activity,
-                  mark: mark, below: { EmptyView() })
+                  hugsDetail: hugsDetail, mark: mark, below: { EmptyView() })
     }
 }

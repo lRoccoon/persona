@@ -103,7 +103,9 @@ final class BriefCardUITests: XCTestCase {
         open.tap()
         // The Agents page comes up on that chat (the mock's Agent is at work, so its composer queues). The Persona page stays
         // mounted under it: the card is covered, not gone, and still counts as hittable.
-        let queued = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", "补充说明（会排队发送）")).firstMatch
+        // The shell's composer carries its prompt as the field's label, the older one as its placeholder.
+        let queued = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@ OR label == %@",
+                                                                          "补充说明（会排队发送）", "补充说明（会排队发送）")).firstMatch
         XCTAssertTrue(queued.waitForExistence(timeout: 10), "Open did not go to the card's chat")
         try shot(app, "opened")
     }
