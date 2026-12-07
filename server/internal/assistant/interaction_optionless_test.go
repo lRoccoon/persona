@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -80,7 +81,7 @@ func TestOptionlessAnswersRejectEmptyAndMultipleTexts(t *testing.T) {
 
 func TestOptionlessAnswerDoesNotExpandUnattendedDelegation(t *testing.T) {
 	ix := askOn("text-delegate", "Explain the scope", false)
-	got := delegateResult(ix, delegateOut{Decision: "answer", Answers: map[string]json.RawMessage{"Explain the scope": json.RawMessage(`"Invent a new scope"`)}}, time.Now())
+	got := delegateResult(ix, delegateOut{Decision: "answer", Answers: map[string]json.RawMessage{"Explain the scope": json.RawMessage(`"Invent a new scope"`)}}, time.Now(), i18n.Default)
 	if got.Answer || got.Ask == nil {
 		t.Fatalf("unattended delegation authored free text: %+v", got)
 	}

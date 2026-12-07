@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -47,7 +48,7 @@ func TestDelegateResult(t *testing.T) {
 		{"holding off", mergeQuestion(), `{"decision":"answer","answers":{"CI 过了，现在合并 PR 吗？":"先不合并"},"reason":"等用户看"}`, "先不合并", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := delegateResult(tc.ix, delegateOutOf(t, tc.out), now)
+			res := delegateResult(tc.ix, delegateOutOf(t, tc.out), now, i18n.Default)
 			q := tc.ix.Questions[0].Question
 			if tc.answer != "" {
 				if !res.Answer || res.Answers[q] != tc.answer || res.Reason == "" || res.Ask != nil {
@@ -66,7 +67,7 @@ func TestDelegateResult(t *testing.T) {
 	// A card that lasts longer is due in 24 hours.
 	long := branchQuestion()
 	long.ExpiresAt = now.Add(72 * time.Hour)
-	if res := delegateResult(long, delegateOut{Decision: "ask"}, now); !res.Ask.Deadline.Equal(now.Add(24 * time.Hour).UTC()) {
+	if res := delegateResult(long, delegateOut{Decision: "ask"}, now, i18n.Default); !res.Ask.Deadline.Equal(now.Add(24 * time.Hour).UTC()) {
 		t.Fatalf("deadline %v", res.Ask.Deadline)
 	}
 }
@@ -214,7 +215,7 @@ func TestDelegateResultTakesAnOptionWrittenOut(t *testing.T) {
 			q := tc.ix.Questions[0].Question
 			out := delegateOut{Decision: "answer", Reason: "和现有的一致", Answers: map[string]json.RawMessage{}}
 			out.Answers[q], _ = json.Marshal(tc.answer)
-			res := delegateResult(tc.ix, out, now)
+			res := delegateResult(tc.ix, out, now, i18n.Default)
 			if tc.want != "" {
 				if !res.Answer || res.Answers[q] != tc.want || res.Ask != nil {
 					t.Fatalf("got %+v, want the answer %q", res, tc.want)
@@ -225,6 +226,27 @@ func TestDelegateResultTakesAnOptionWrittenOut(t *testing.T) {
 				t.Fatalf("got %+v, want it left to the user recommending %q", res, tc.rec)
 			}
 		})
+	}
+}
+
+// Picks on a red line are left to the user, recommended in one line: the hub joins them with the answer separator of
+// the user's language (assistant-answered.answer_sep), never a fixed full-width one (#25351).
+func TestDelegateResultJoinsRecommendedPicksInTheUsersLanguage(t *testing.T) {
+	now := time.Now()
+	ix := proto.Interaction{ID: "ix_5", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{
+			{Question: "现在部署吗？", Options: []proto.QuestionOption{{Label: "部署", Description: "推到线上"}, {Label: "先不部署"}}},
+			{Question: "要回滚上一个版本吗？", Options: []proto.QuestionOption{{Label: "回滚"}, {Label: "不回滚"}}},
+		},
+		CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC()}
+	out := delegateOut{Decision: "answer", Reason: "按计划", Answers: map[string]json.RawMessage{}}
+	out.Answers["现在部署吗？"], _ = json.Marshal("部署")
+	out.Answers["要回滚上一个版本吗？"], _ = json.Marshal("回滚")
+	for lang, want := range map[i18n.Lang]string{i18n.ZhHans: "部署；回滚", i18n.En: "部署; 回滚", i18n.Ja: "部署；回滚"} {
+		res := delegateResult(ix, out, now, lang)
+		if res.Answer || res.Ask == nil || res.Ask.Recommend != want {
+			t.Fatalf("%s: got %+v, want it left to the user recommending %q", lang, res, want)
+		}
 	}
 }
 
@@ -395,7 +417,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 				t.Fatalf("s.Delegate must hard-block P0 question %q: res=%+v err=%v calls=%d", q, res, err, len(f.delegateAsked)-before)
 			}
 			out := delegateOut{Decision: "answer", Reason: "model tried to say yes", Answers: map[string]json.RawMessage{q: json.RawMessage(`"Yes"`)}}
-			if r := delegateResult(ix, out, now); r.Answer {
+			if r := delegateResult(ix, out, now, i18n.Default); r.Answer {
 				t.Fatalf("picksRisky allowed affirmative answer for P0 question %q: %+v", q, r)
 			}
 		})
@@ -409,7 +431,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 			Questions: []proto.Question{{Question: "Which shard?", Options: []proto.QuestionOption{{Label: "4 shards", Action: "approve_plan"}, {Label: "2 shards"}}}},
 			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
 		}
-		if res := delegateResult(ix, delegateOut{Decision: "answer", Reason: "pick", Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)}}, now); res.Answer {
+		if res := delegateResult(ix, delegateOut{Decision: "answer", Reason: "pick", Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)}}, now, i18n.Default); res.Answer {
 			t.Fatalf("delegateResult allowed option with Action: %+v", res)
 		}
 	})

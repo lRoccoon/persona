@@ -174,7 +174,7 @@ func HoldsOff(label string, isRisky func(...string) bool) bool {
 	if l == "" || utf8.RuneCountInString(l) > 16 || holdOffCompoundPattern.MatchString(l) {
 		return false
 	}
-	trimmed := strings.TrimRight(l, ".!。！?？ ")
+	trimmed := strings.TrimRight(l, ".!。！?？ ") // i18n-ignore: the end punctuation a hold-off label may carry, trimmed before matching, never shown
 	for _, exact := range holdOffExactNegations {
 		if trimmed == exact {
 			return true
@@ -238,15 +238,16 @@ func PicksRisky(ix proto.Interaction, answers map[string]string, isRisky func(..
 	return false
 }
 
-// AnswerLine formats selected answers in question order joined by a full-width semicolon.
-func AnswerLine(ix proto.Interaction, answers map[string]string, clipFn func(string, int) string) string {
+// AnswerLine formats selected answers in question order, joined by sep: the owner's answer separator, as the caller
+// words it in their language (assistant-answered.answer_sep).
+func AnswerLine(ix proto.Interaction, answers map[string]string, sep string, clipFn func(string, int) string) string {
 	var parts []string
 	for _, q := range ix.Questions {
 		if a := answers[q.Question]; a != "" {
 			parts = append(parts, a)
 		}
 	}
-	joined := strings.Join(parts, "；")
+	joined := strings.Join(parts, sep)
 	if clipFn != nil {
 		return clipFn(joined, 120)
 	}
