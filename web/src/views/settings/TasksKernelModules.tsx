@@ -13,6 +13,7 @@ import { sameManager, shownManager } from "../../lib/manager-choice";
 import { currentRoster, loadRoster, managerOf, subscribeRoster, useRoster, type ManagerList } from "../../lib/managers";
 import { navigate, parse } from "../../lib/router";
 import { showTurnedOnPage } from "../../lib/sidebar-pages";
+import { syncPersonalTodosModuleView } from "../../lib/todos-split";
 import { isOpen, onHubEvent, reconnectNow, refreshAssistant, useStore } from "../../lib/store";
 import { Button, Pill, Spinner, cx } from "../../ui/atoms";
 import {
@@ -358,6 +359,7 @@ function TasksKernelModulesBody({ manager }: { manager: string }) {
       try {
         const view = await getAssistantModules(manager, opts);
         if (!mountedRef.current || seq !== loadSeqRef.current) return null;
+        syncPersonalTodosModuleView(manager, view);
         setServerMode("ready");
         setServerView(view);
         return view;
@@ -434,6 +436,7 @@ function TasksKernelModulesBody({ manager }: { manager: string }) {
       if (cancelled || !mountedRef.current) return;
       if (refreshed) {
         loadSeqRef.current++;
+        syncPersonalTodosModuleView(manager, refreshed);
         setServerMode("ready");
         setServerView(refreshed);
       }
@@ -503,6 +506,7 @@ function TasksKernelModulesBody({ manager }: { manager: string }) {
       const updated = await setAssistantModuleState(manager, spec.id, nextOn ? "enabled" : "disabled");
       if (!mountedRef.current) return;
       loadSeqRef.current++;
+      syncPersonalTodosModuleView(manager, updated);
       setServerMode("ready");
       setServerView(updated);
       setSavingModule(null);

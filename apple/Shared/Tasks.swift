@@ -715,6 +715,33 @@ nonisolated enum TodoRevisionAnswer: Equatable, Sendable {
     case changed(String?)
 }
 
+/// Read-only goal review for a task with no formal criteria (`goal_review`, schema/wire/criterion-evidence.schema.json).
+nonisolated struct TodoGoalReview: Codable, Hashable, Sendable {
+    var text: String
+    var checked: Bool?
+    var met: Bool?
+    var evidence: String?
+    var artifacts: [TaskSupervision.Artifact]?
+
+    init(text: String, checked: Bool? = nil, met: Bool? = nil, evidence: String? = nil,
+         artifacts: [TaskSupervision.Artifact]? = nil) {
+        self.text = text
+        self.checked = checked
+        self.met = met
+        self.evidence = evidence
+        self.artifacts = artifacts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        checked = try? c.decodeIfPresent(Bool.self, forKey: .checked)
+        met = try? c.decodeIfPresent(Bool.self, forKey: .met)
+        evidence = try? c.decodeIfPresent(String.self, forKey: .evidence)
+        artifacts = (try? c.decodeIfPresent([TaskSupervision.Artifact].self, forKey: .artifacts)) ?? nil
+    }
+}
+
 /// A todo (docs/assistant/todos.md); a task is one whose `origin` is an assistant conversation.
 nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     nonisolated struct Space: Codable, Hashable, Sendable {
@@ -739,14 +766,16 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         var linkedAt: Date?
         var source: String?
         var via: String?
+        var dismissedAt: Date? = nil
 
         enum CodingKeys: String, CodingKey {
             case title, cwd, agent, source, via
             case machineID = "machine_id", sessionID = "session_id", startError = "start_error",
-                 releasedAt = "released_at", linkedAt = "linked_at"
+                 releasedAt = "released_at", linkedAt = "linked_at", dismissedAt = "dismissed_at"
         }
 
         var isActive: Bool { releasedAt == nil }
+        var isDismissed: Bool { dismissedAt != nil }
     }
 
     var id: String
@@ -844,11 +873,13 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     /// Strongly-typed waiting reason computed by the server (`wait`, #16168): non-nil while the task is projected into
     /// Waiting, nil otherwise and on older hubs. Clients render it directly without deriving waiting state themselves.
     var wait: TodoWait?
+    /// Read-only goal review for tasks without formal `done_when` criteria (`goal_review`); nil on older hubs.
+    var goalReview: TodoGoalReview?
 
     enum CodingKeys: String, CodingKey {
         case id, title, notes, origin, kind, agents, spaces, quiet, stage, supervision, priority, ask, delivery, lineage, manager, orphaned, project, check, after, wait
         case audience, brief
-        case decisionReview = "decision_review", itemType = "item_type"
+        case decisionReview = "decision_review", itemType = "item_type", goalReview = "goal_review"
         case doneAt = "done_at", createdAt = "created_at", updatedAt = "updated_at", reopenedAt = "reopened_at", seenAt = "seen_at", planID = "plan_id", startError = "start_error",
              doneBy = "done_by", doneReason = "done_reason", cancelledAt = "cancelled_at", cancelledReason = "cancelled_reason", prURL = "pr_url", dueAt = "due_at", dueDate = "due_date",
              prStatus = "pr_status", otherPRs = "other_prs", remindAt = "remind_at", remindedAt = "reminded_at", partOf = "part_of", restoredAt = "restored_at",
@@ -865,7 +896,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
          delivery: TodoDelivery? = nil, lineage: [TodoLineageStep]? = nil, manager: String? = nil, seenAt: Date? = nil,
          decisionReview: DecisionReview? = nil, orphaned: TodoOrphaned? = nil, project: String? = nil, kind: String? = nil, check: TodoCheck? = nil,
          partOf: String? = nil, after: [String]? = nil, restoredAt: Date? = nil, somedayUntil: Date? = nil,
-         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil) {
+         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -910,6 +941,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         self.stageKind = stageKind
         self.stageDone = stageDone
         self.wait = wait
+        self.goalReview = goalReview
     }
 
     init(from decoder: Decoder) throws {
@@ -975,6 +1007,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         stageDone = (try? c.decodeIfPresent(Bool.self, forKey: .stageDone)) ?? false
         // New (#16168): server-computed waiting reason; absent on non-waiting rows and older hubs.
         wait = (try? c.decodeIfPresent(TodoWait.self, forKey: .wait)) ?? nil
+        goalReview = (try? c.decodeIfPresent(TodoGoalReview.self, forKey: .goalReview)) ?? nil
     }
 
     /// An ended task cannot keep an old decision card alive.

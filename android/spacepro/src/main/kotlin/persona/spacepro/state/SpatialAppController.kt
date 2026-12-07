@@ -67,6 +67,7 @@ import persona.core.contracts.api.HubExtension
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.hubCodedFailure
+import persona.core.contracts.api.InboxFolded
 import persona.core.contracts.api.MessageRequest
 import persona.core.contracts.api.MessageTransport
 import persona.core.contracts.api.MessageTransportResult
@@ -3388,7 +3389,7 @@ class SpatialAppController(
             coroutineScope {
                 val inboxDeferred = async {
                     if (inbox == null) null
-                    else runCatching { parseInboxItems(inbox.inbox()) }.getOrNull()
+                    else runCatching { parseInboxItems(inbox.inbox("0", InboxFolded.Include)) }.getOrNull()
                 }
                 val todosDeferred = async {
                     if (tasks == null) null
@@ -3922,10 +3923,15 @@ class SpatialAppController(
                     ?: (obj["from"] as? JsonPrimitive)?.contentOrNull
                 val updatedAt = (obj["updated_at"] as? JsonPrimitive)?.contentOrNull
                     ?: (obj["ts"] as? JsonPrimitive)?.contentOrNull
+                val event = persona.core.contracts.inboxEventFields(obj)
+                val doneAt = (obj["done_at"] as? JsonPrimitive)?.contentOrNull
                 val done = (obj["done"] as? JsonPrimitive)?.booleanOrNull == true ||
-                    !(obj["done_at"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+                    persona.core.domain.inbox.isInboxItemDone(doneAt, event.now)
                 val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull ?: !done
                 val manager = (obj["manager"] as? JsonPrimitive)?.contentOrNull
+                val rawThreadState = ((obj["connector"] as? JsonObject)?.get("thread_state") as? JsonPrimitive)?.contentOrNull
+                val threadState = persona.core.domain.inbox.terminalThreadState(rawThreadState)?.wire
+                val primaryTask = persona.core.domain.inbox.primaryConfirmedTaskProgress(event.linkedTasks)
                 InboxItemSummary(
                     id = id,
                     title = title.trim(),
@@ -3936,6 +3942,12 @@ class SpatialAppController(
                     unread = unread,
                     done = done,
                     manager = manager,
+                    now = event.now,
+                    doneBy = event.doneBy,
+                    threadState = threadState,
+                    linkedStatusLine = primaryTask?.statusLine?.trim()?.takeIf(String::isNotEmpty),
+                    linkedLeaderName = primaryTask?.leaderName?.trim()?.takeIf(String::isNotEmpty),
+                    linkedProgressState = primaryTask?.progressState?.trim()?.takeIf(String::isNotEmpty),
                 )
             }
         }

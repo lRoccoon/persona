@@ -59,6 +59,58 @@ class GroupRoutingTest {
         assertFalse(primary.owns("macbook~g0a1b2c3d"))
     }
 
+    @Test fun cronPreviewStartGrantAndStartServiceTierRouteThroughGroupTranslation() = runBlocking {
+        var capturedCron = ""
+        var capturedGrant: Pair<String, String?>? = null
+        val source = object : AssistantManagement {
+            override suspend fun warm() {}
+            override suspend fun endConversation(session: SessionKey) {}
+            override suspend fun tasks(): List<ScheduledTask> = emptyList()
+            override suspend fun saveTask(task: ScheduledTask) = task
+            override suspend fun deleteTask(id: String) {}
+            override suspend fun runTask(id: String) = SessionKey("mac", "r1")
+            override suspend fun freshTask(id: String) = ScheduledTask(id = id)
+            override suspend fun previewCron(expression: String): CronPreview {
+                capturedCron = expression
+                return CronPreview(cron = expression, text = "Every day", timezone = "UTC")
+            }
+            override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
+                capturedGrant = id to kind
+                return ScheduledTask(id = id, machineId = "mac", runMachineId = "mac")
+            }
+            override suspend fun runs(): List<Run> = emptyList()
+            override suspend fun notes() = AssistantNotes(machineId = "mac")
+            override suspend fun setNotes(text: String) {}
+            override suspend fun memory(): List<MemoryFile> = emptyList()
+            override suspend fun saveMemory(name: String, content: String) {}
+            override suspend fun deleteMemory(name: String) {}
+        }
+        val grouped = source.inGroup(other)
+        val preview = grouped.previewCron("0 9 * * *")
+        assertEquals("0 9 * * *", capturedCron)
+        assertEquals("Every day", preview.text)
+        val revoked = grouped.revokeTaskStartGrant("t1", "mac|/repo|edit")
+        assertEquals("t1" to "mac|/repo|edit", capturedGrant)
+        assertEquals("mac~g0a1b2c3d", revoked.machineId)
+        assertEquals("mac~g0a1b2c3d", revoked.runMachineId)
+
+        var capturedTier: String? = null
+        val convoSource = object : AssistantConversations {
+            override val assistant = MutableStateFlow(AssistantSnapshot())
+            override val pinned = MutableStateFlow(emptySet<SessionKey>())
+            override suspend fun refresh() {}
+            override suspend fun startConversation() = SessionKey("mac", "c0")
+            override suspend fun startConversation(pick: ModelPick, serviceTier: String?): SessionKey {
+                capturedTier = serviceTier
+                return SessionKey("mac", "c-fast")
+            }
+        }
+        val groupedConvo = convoSource.inGroup(other, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val started = groupedConvo.startConversation(ModelPick("codex", "gpt-5.4"), "priority")
+        assertEquals("priority", capturedTier)
+        assertEquals(SessionKey("mac~g0a1b2c3d", "c-fast"), started)
+    }
+
     @Test fun anotherGroupsIdsCarryItsSuffixUpAndLoseItDown() {
         assertEquals(Machine("macbook~g0a1b2c3d", "macbook"), other.machine(Machine("macbook", "")))
         assertEquals("macbook~g0a1b2c3d", other.session(Session("macbook", "s1")).key.machineId)
@@ -122,6 +174,57 @@ class GroupRoutingTest {
         wrapped.sendEditedMessage(merged, "updated", "op-1", "bg_1", "u1#0", null)
         assertEquals("macbook", editedSession?.machineId)
         assertEquals("bg_1", editedGroupId)
+    }
+
+    @Test fun inboxRecordAndSnapshotInGroupTranslateLinkedTaskLeaderAndHandlingMachines() {
+        val rawRecord = persona.core.inbox.InboxRecord(
+            item = persona.core.domain.inbox.InboxItem("item-1"),
+            agent = persona.core.inbox.InboxAgent("running", "", "", "", machineId = "mac-a", sessionId = "s-agent"),
+            event = InboxEventFields(
+                handling = InboxHandling(state = "looking", machineId = "mac-h", sessionId = "s-handling"),
+                chain = listOf(
+                    InboxChainEntry(
+                        id = "c1",
+                        kind = "handling",
+                        link = InboxChainLink(type = "session", machineId = "mac-c", sessionId = "s-chain"),
+                    ),
+                    InboxChainEntry(
+                        id = "c2",
+                        kind = "received",
+                        link = InboxChainLink(type = "source", url = "https://example.invalid/pr/1"),
+                    ),
+                ),
+                linkedTasks = listOf(
+                    InboxLinkedTask(
+                        id = "t-1",
+                        title = "Ship",
+                        leaderMachineId = "mac-leader",
+                        leaderSessionId = "s-leader",
+                    ),
+                    InboxLinkedTask(
+                        id = "t-2",
+                        title = "No leader",
+                        leaderMachineId = null,
+                    ),
+                ),
+            ),
+        )
+
+        // Primary (plain) group passes record and snapshot through unchanged.
+        assertSame(rawRecord, rawRecord.inGroup(primary))
+        val rawSnapshot = persona.core.inbox.InboxSnapshot(records = listOf(rawRecord))
+        assertSame(rawSnapshot, rawSnapshot.inGroup(primary))
+
+        // Secondary group namespaces agent, handling, session chain link, and linkedTasks[].leaderMachineId.
+        val translated = rawRecord.inGroup(other)
+        assertEquals("mac-a~g0a1b2c3d", translated.agent?.machineId)
+        assertEquals("mac-h~g0a1b2c3d", translated.event.handling?.machineId)
+        assertEquals("mac-c~g0a1b2c3d", translated.event.chain[0].link?.machineId)
+        assertNull(translated.event.chain[1].link?.machineId)
+        assertEquals("mac-leader~g0a1b2c3d", translated.event.linkedTasks[0].leaderMachineId)
+        assertEquals("s-leader", translated.event.linkedTasks[0].leaderSessionId)
+        assertNull(translated.event.linkedTasks[1].leaderMachineId)
+        assertEquals(translated, rawSnapshot.inGroup(other).records.single())
     }
 
     @Test fun receiptEventsAndMainSendersKeepTheirHubNamespaceWithoutChangingOperationIds() = runBlocking<Unit> {

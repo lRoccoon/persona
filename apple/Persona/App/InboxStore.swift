@@ -92,10 +92,11 @@ final class InboxStore {
     /// Hubs that answered without a cursor (older ones): they are asked with the tag instead.
     @ObservationIgnored private var withoutDeltas: Set<URL> = []
 
-    init(saved: Saved, cacheFolder: URL?, cacheOwner: @escaping () -> String? = { nil }) {
+    init(saved: Saved, cacheFolder: URL?, cacheOwner: @escaping () -> String? = { nil }, history: [InboxItem] = []) {
         self.cacheFolder = cacheFolder
         self.cacheOwner = cacheOwner
         items = saved.items
+        self.history = history
         if !saved.items.isEmpty, let stored = saved.storedCursor {
             cursor = stored
             cursorRevision = itemsRevision
@@ -307,6 +308,7 @@ final class InboxStore {
         marks = InboxMarks()
         sending.removeAll()
         moving.removeAll()
+        taskLinkBusy.removeAll()
         unsentReplies.removeAll()
         cursor = nil
         cursorRevision = nil
@@ -935,6 +937,154 @@ final class InboxStore {
 
     /// Status moves being written, by "<item key>|<row>|<field>" (the menu shows a spinner).
     private(set) var moving: Set<String> = []
+
+    /// Fine-grained per-`(inboxItemKey, taskID)` lock for Inbox task-link governance actions.
+    private(set) var taskLinkBusy: Set<String> = []
+
+    /// Lock key isolating concurrent task-link mutations to one `(inbox item, task)` pair.
+    nonisolated static func taskLinkLockKey(itemKey: String, taskID: String) -> String {
+        "\(itemKey)\u{0}\(taskID)"
+    }
+
+    /// True while a governance mutation is in flight for `(item, taskID)`.
+    func isTaskLinkBusy(itemKey: String, taskID: String) -> Bool {
+        taskLinkBusy.contains(Self.taskLinkLockKey(itemKey: itemKey, taskID: taskID))
+    }
+
+    /// Outcome of one Inbox task-link governance mutation.
+    struct TaskLinkActionOutcome: Equatable, Sendable {
+        var succeeded: Bool
+        var refreshedItem: InboxItem?
+        /// Preserved verbatim server error message when the mutation failed; nil on success.
+        var errorMessage: String?
+    }
+
+    /// Confirms a suggested Inbox-to-Task link and always refreshes the latest item projection afterward.
+    @discardableResult
+    func confirmTaskLink(
+        _ task: InboxLinkedTask,
+        on item: InboxItem,
+        api injected: APIClient? = nil,
+        targetManager: String? = nil
+    ) async -> TaskLinkActionOutcome? {
+        await runTaskLinkAction(task: task, item: item, api: injected, targetManager: targetManager) { api, manager in
+            try await api.confirmInboxTaskLink(taskID: task.id, inboxID: item.id, manager: manager)
+        }
+    }
+
+    /// Unlinks a confirmed task link, dismisses a suggested link, or stops following an entity-bound task link
+    /// (treating 404 on `deleteExternalBinding` as idempotent) and always refreshes the latest item projection afterward.
+    @discardableResult
+    func unlinkTaskLink(
+        _ task: InboxLinkedTask,
+        on item: InboxItem,
+        api injected: APIClient? = nil,
+        targetManager: String? = nil
+    ) async -> TaskLinkActionOutcome? {
+        await runTaskLinkAction(task: task, item: item, api: injected, targetManager: targetManager) { api, manager in
+            try await api.removeInboxTaskLink(task, inboxID: item.id, manager: manager)
+        }
+    }
+
+    /// Rebinds an Inbox-to-Task link to `toTaskID` and always refreshes the latest item projection afterward.
+    @discardableResult
+    func rebindTaskLink(
+        _ task: InboxLinkedTask,
+        to toTaskID: String,
+        on item: InboxItem,
+        api injected: APIClient? = nil,
+        targetManager: String? = nil
+    ) async -> TaskLinkActionOutcome? {
+        await runTaskLinkAction(task: task, item: item, api: injected, targetManager: targetManager) { api, manager in
+            try await api.rebindInboxTaskLink(taskID: task.id, inboxID: item.id, toTaskID: toTaskID, manager: manager)
+        }
+    }
+
+    private func runTaskLinkAction(
+        task: InboxLinkedTask,
+        item: InboxItem,
+        api injected: APIClient?,
+        targetManager explicitManager: String?,
+        perform: (APIClient, String?) async throws -> Void
+    ) async -> TaskLinkActionOutcome? {
+        guard let baseAPI = injected ?? AppModel.shared.api else {
+            return TaskLinkActionOutcome(
+                succeeded: false,
+                refreshedItem: nil,
+                errorMessage: String(localized: "Task service is temporarily unavailable [Inbox Task Links]")
+            )
+        }
+        let lockKey = Self.taskLinkLockKey(itemKey: item.key, taskID: task.id)
+        guard !taskLinkBusy.contains(lockKey) else { return nil }
+        let visit = hubVisit
+        taskLinkBusy.insert(lockKey)
+        defer { if visit == hubVisit { taskLinkBusy.remove(lockKey) } }
+
+        let resolvedManager: String?
+        if let explicitManager {
+            let trimmed = explicitManager.trimmingCharacters(in: .whitespacesAndNewlines)
+            resolvedManager = trimmed.isEmpty ? nil : trimmed
+        } else if injected != nil {
+            let trimmed = item.manager?.trimmingCharacters(in: .whitespacesAndNewlines)
+            resolvedManager = trimmed?.isEmpty == false ? trimmed : nil
+        } else {
+            resolvedManager = AppModel.shared.itemManager(item.manager)
+        }
+
+        var errorMessage: String?
+        var skipRefresh = false
+        do {
+            try await perform(baseAPI, resolvedManager)
+        } catch {
+            // Preserve the verbatim server error message; never swallow failures.
+            errorMessage = Self.preservedTaskLinkErrorMessage(for: error)
+            if (error as? APIError)?.status == 401 {
+                skipRefresh = true
+            }
+        }
+
+        guard visit == hubVisit, !skipRefresh else {
+            return TaskLinkActionOutcome(succeeded: errorMessage == nil, refreshedItem: nil, errorMessage: errorMessage)
+        }
+
+        // Always re-read the authoritative item projection after success, failure, or 409 conflict.
+        let scopedRefreshAPI = baseAPI.manager(resolvedManager)
+        var freshItem: InboxItem?
+        if let fetched = try? await scopedRefreshAPI.inboxItem(item.id), visit == hubVisit {
+            put(fetched, manager: item.manager)
+            freshItem = items.first(where: { $0.key == item.key })
+                ?? history.first(where: { $0.key == item.key })
+                ?? fetched
+        } else if injected == nil, visit == hubVisit {
+            reload()
+        }
+
+        return TaskLinkActionOutcome(
+            succeeded: errorMessage == nil,
+            refreshedItem: freshItem,
+            errorMessage: errorMessage
+        )
+    }
+
+    nonisolated static func preservedTaskLinkErrorMessage(for error: Error) -> String {
+        if let apiError = error as? APIError {
+            if let preferred = apiError.userMessage ?? apiError.businessMessage, !preferred.isEmpty {
+                return preferred
+            }
+            let trimmed = apiError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            if let shown = apiError.shown, !shown.isEmpty {
+                return shown
+            }
+        }
+        if let shown = error.shown, !shown.isEmpty {
+            return shown
+        }
+        let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return desc.isEmpty ? String(localized: "This task link action is not valid [Inbox Task Links]") : desc
+    }
 
     /// Moves a row's status in its document: shown at once, written by the hub, the item replaced by the hub's fresh
     /// read; a failure puts the old value back.

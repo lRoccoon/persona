@@ -98,7 +98,16 @@ func parseLarkCLI(args []string, risk larkRisk, remote bool) (c larkCall, deny s
 	return parseLarkCLIWithOpts(args, risk, larkDownloadOpts{remote: remote})
 }
 
+// parseLarkCLIArgs skips shell-expansion heuristics only for actual runtime argv.
+func parseLarkCLIArgs(args []string, risk larkRisk, remote, actual bool) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, larkDownloadOpts{remote: remote}, actual)
+}
+
 func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, opts, false)
+}
+
+func parseLarkCLIArgsWithOpts(args []string, risk larkRisk, opts larkDownloadOpts, actual bool) (c larkCall, deny string, ok bool) {
 	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
 	var words, flags []string
 	for _, f := range args {
@@ -130,7 +139,7 @@ func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (
 		}
 		words = append(words, a)
 	}
-	if strings.Contains(strings.Join(words, " "), "$") || larkCLIDynamicFlagsUnsafe(flags) {
+	if !actual && (strings.Contains(strings.Join(words, " "), "$") || larkCLIDynamicFlagsUnsafe(flags)) {
 		return c, "", false // a variable names the command, a sensitive flag, or a flag/positional slot: risk or actor is unknown
 	}
 	c.Path = "/" + strings.Join(words, "/")
@@ -407,7 +416,12 @@ func safeRelaxedLarkDownloadOutput(val string, opts larkDownloadOpts) bool {
 	if opts.secretCheck != nil && opts.secretCheck(val, opts.cwd) {
 		return false
 	}
-	return safeDownloadFilesystemTarget(clean)
+	for _, cand := range candidates {
+		if !safeDownloadFilesystemTarget(cand) {
+			return false
+		}
+	}
+	return true
 }
 
 var downloadSystemDirs = []string{
@@ -433,29 +447,34 @@ func isSystemOrShellStartupPath(cand, home string) bool {
 		homes = append(homes, realHome)
 	}
 	for _, h := range homes {
-		if !within(clean, h) {
+		hSlash := strings.ToLower(filepath.ToSlash(h))
+		if lowerSlash == hSlash {
+			return true
+		}
+		prefix := hSlash
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
+		if !strings.HasPrefix(lowerSlash, prefix) {
 			continue
 		}
-		if clean == h {
-			return true
-		}
-		rel, err := filepath.Rel(h, clean)
-		if err != nil || rel == "." {
-			return true
-		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) == 0 {
+		rel := strings.TrimPrefix(lowerSlash, prefix)
+		parts := strings.Split(rel, "/")
+		if len(parts) == 0 || parts[0] == "" {
 			return true
 		}
 		// Reject top-level hidden dotfiles under $HOME (~/.bashrc, ~/.zshrc, ~/.profile, ~/.gitconfig, ...).
 		if len(parts) == 1 && strings.HasPrefix(parts[0], ".") {
 			return true
 		}
-		// Reject ~/.config/** and ~/.local/bin/**.
+		// Reject ~/.config/**, ~/.local/bin/**, and macOS ~/Library/LaunchAgents/** (case-insensitively).
 		if parts[0] == ".config" {
 			return true
 		}
 		if len(parts) >= 2 && parts[0] == ".local" && parts[1] == "bin" {
+			return true
+		}
+		if len(parts) >= 2 && parts[0] == "library" && parts[1] == "launchagents" {
 			return true
 		}
 	}
@@ -464,31 +483,97 @@ func isSystemOrShellStartupPath(cand, home string) bool {
 
 var downloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp", "/tmp"}
 
+const maxDownloadSymlinkHops = 16
+
+func downloadTempRoots() []string {
+	return downloadTempRootsFor(downloadSharedTempRoots, os.TempDir())
+}
+
+func downloadTempRootsFor(base []string, envTempDir string) []string {
+	roots := make([]string, 0, len(base)+2)
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !filepath.IsAbs(clean) {
+			return
+		}
+		slash := filepath.ToSlash(clean)
+		if slash == "/" {
+			return
+		}
+		if !slices.Contains(roots, slash) {
+			roots = append(roots, slash)
+		}
+	}
+	for _, root := range base {
+		add(root)
+	}
+	if envTempDir != "" {
+		cleanTmp := filepath.Clean(envTempDir)
+		add(cleanTmp)
+		if realTmp := realPath(cleanTmp); realTmp != "" {
+			add(realTmp)
+		}
+	}
+	return roots
+}
+
 func sharedTempRootOf(clean string) string {
-	slash := filepath.ToSlash(clean)
-	for _, root := range downloadSharedTempRoots {
-		if slash == root || strings.HasPrefix(slash, root+"/") {
-			return filepath.FromSlash(root)
+	return sharedTempRootOfWith(clean, downloadTempRoots())
+}
+
+func sharedTempRootOfWith(clean string, roots []string) string {
+	slash := filepath.ToSlash(filepath.Clean(clean))
+	for _, root := range roots {
+		if len(slash) < len(root) {
+			continue
+		}
+		if !strings.EqualFold(slash[:len(root)], root) {
+			continue
+		}
+		if len(slash) == len(root) || slash[len(root)] == '/' {
+			return filepath.FromSlash(slash[:len(root)])
 		}
 	}
 	return ""
 }
 
+func isNonStickyWorldWritable(info os.FileInfo) bool {
+	return info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0
+}
+
 func safeDownloadFilesystemTarget(clean string) bool {
-	if !filepath.IsAbs(clean) {
+	return safeDownloadFilesystemTargetWith(clean, os.Geteuid(), fileInfoSys, downloadTempRoots())
+}
+
+func safeDownloadFilesystemTargetWith(clean string, uid int, ownerOf func(os.FileInfo, string) fileOwner, tempRoots []string) bool {
+	return safeDownloadFilesystemTargetVisit(clean, uid, ownerOf, tempRoots, map[string]uint8{}, 0)
+}
+
+func safeDownloadFilesystemTargetVisit(clean string, uid int, ownerOf func(os.FileInfo, string) fileOwner, tempRoots []string, state map[string]uint8, depth int) bool {
+	clean = filepath.Clean(clean)
+	if !filepath.IsAbs(clean) || depth > maxDownloadSymlinkHops {
 		return false
 	}
+	if st := state[clean]; st == 2 {
+		return true
+	} else if st == 1 {
+		return false
+	}
+	state[clean] = 1
 	if info, err := os.Lstat(clean); err == nil {
 		if !info.Mode().IsRegular() {
 			return false
 		}
-		if owner := fileInfoSys(info, clean); !owner.ok || owner.uid != os.Geteuid() {
+		if owner := ownerOf(info, clean); !owner.ok || owner.uid != uid {
 			return false
 		}
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	tmpRoot := sharedTempRootOf(clean)
+	tmpRoot := sharedTempRootOfWith(clean, tempRoots)
 	for dir := filepath.Dir(clean); ; {
 		info, err := os.Lstat(dir)
 		if err == nil {
@@ -497,15 +582,30 @@ func safeDownloadFilesystemTarget(clean string) bool {
 				if !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
 					return false
 				}
-				if owner := fileInfoSys(info, dir); !owner.ok || owner.uid != os.Geteuid() {
+				if owner := ownerOf(info, dir); !owner.ok || owner.uid != uid {
 					return false
 				}
 			} else if info.Mode()&os.ModeSymlink != 0 {
 				targetInfo, statErr := os.Stat(dir)
-				if statErr != nil || !targetInfo.IsDir() {
+				if statErr != nil || !targetInfo.IsDir() || isNonStickyWorldWritable(targetInfo) {
 					return false
 				}
-			} else if !info.IsDir() {
+				linkTarget, readErr := os.Readlink(dir)
+				if readErr != nil {
+					return false
+				}
+				if !filepath.IsAbs(linkTarget) {
+					linkTarget = filepath.Join(filepath.Dir(dir), linkTarget)
+				}
+				rel, relErr := filepath.Rel(dir, clean)
+				if relErr != nil {
+					return false
+				}
+				hopPath := filepath.Clean(filepath.Join(linkTarget, rel))
+				if hopPath != clean && !safeDownloadFilesystemTargetVisit(hopPath, uid, ownerOf, tempRoots, state, depth+1) {
+					return false
+				}
+			} else if !info.IsDir() || isNonStickyWorldWritable(info) {
 				return false
 			}
 		} else if !os.IsNotExist(err) {
@@ -517,12 +617,17 @@ func safeDownloadFilesystemTarget(clean string) bool {
 		}
 		dir = parent
 	}
+	state[clean] = 2
 	return true
 }
 
 // /tmp can be a system symlink (macOS). The resource directory beneath it and an existing output must be direct
 // entries. lark-cli creates a missing directory privately and validates the final path again when saving.
 func safeLarkCLITempOutput(name string) bool {
+	return safeLarkCLITempOutputForUID(name, os.Geteuid(), fileInfoSys)
+}
+
+func safeLarkCLITempOutputForUID(name string, uid int, ownerOf func(os.FileInfo, string) fileOwner) bool {
 	if !filepath.IsAbs(name) {
 		return false
 	}
@@ -534,12 +639,19 @@ func safeLarkCLITempOutput(name string) bool {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
 		return false
 	}
-	owner := fileInfoSys(info, dir)
-	if !owner.ok || owner.uid != os.Geteuid() {
+	dirOwner := ownerOf(info, dir)
+	if !dirOwner.ok || dirOwner.uid != uid {
 		return false
 	}
 	info, err = os.Lstat(name)
-	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular()
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	fileOwner := ownerOf(info, name)
+	return fileOwner.ok && fileOwner.uid == uid
 }
 
 // cliRead: a lark-cli call that only reads (its own risk level, or a GET through `lark-cli api`).
@@ -916,7 +1028,7 @@ func larkCLIEnv(bin string) []string {
 
 // writeLarkCLIWrapper puts `lark-cli` on the assistant's PATH (dir): the configured binary with the configured
 // profile. Without lark-cli in the config, or when it cannot be found, there is none.
-func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
+func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) bool {
 	path := filepath.Join(dir, "lark-cli")
 	bin := ""
 	if c != nil {
@@ -924,7 +1036,7 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	if bin == "" || bin == path {
 		_ = os.Remove(path)
-		return
+		return false
 	}
 	args := ""
 	for _, a := range larkCLIProfile(c) {
@@ -932,5 +1044,9 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	wrapper := "#!/bin/sh\n# lark-cli as manager.json lark.cli says (node/larkcligate.go), on the assistant's PATH.\nPATH=" +
 		shellQuote(filepath.Dir(bin)) + ":\"$PATH\" exec " + shellQuote(bin) + args + " \"$@\"\n"
-	_ = os.WriteFile(path, []byte(wrapper), 0o755)
+	if n.bin != "" {
+		wrapper = "#!/bin/sh\n# lark-cli runtime approval; not a credential sandbox.\nexec " +
+			shellQuote(n.bin) + " lark-cli-run -- \"$@\"\n"
+	}
+	return os.WriteFile(path, []byte(wrapper), 0o755) == nil && n.bin != ""
 }

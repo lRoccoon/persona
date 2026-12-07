@@ -84,4 +84,24 @@ class SessionSpeedTest {
         assertFalse(SessionSpeed.canSwitch(codex().copy(assistant = true)))
         assertFalse(SessionSpeed.canSwitch(codex(tiers = listOf(ServiceTier("default", "Standard")))))
     }
+
+    @Test fun assistantLiveSpeedAndStartSpeedHelpersAlignWithWireContract() {
+        val assistant = codex().copy(assistant = true)
+        assertTrue(SessionSpeed.canSwitchAssistant(assistant))
+        assertFalse(SessionSpeed.canSwitchAssistant(codex()))
+        assertFalse(SessionSpeed.canSwitchAssistant(assistant.copy(status = "offline")))
+        assertFalse(SessionSpeed.canSwitchAssistant(assistant.copy(serviceTiers = emptyList())))
+        assertEquals(ModeStep.Speed("priority"), SessionSpeed.assistantStep(assistant, "fast"))
+        assertEquals(ModeStep.Speed("ultrafast"), SessionSpeed.assistantStep(assistant, "ultrafast"))
+        assertNull(SessionSpeed.assistantStep(assistant, "standard"))
+        assertEquals(ModeStep.Speed("default"), SessionSpeed.assistantStep(assistant.copy(serviceTier = "priority"), "standard"))
+
+        assertEquals(listOf("standard", "fast", "ultrafast"), SessionSpeed.startOptions(codexTiers).map { it.id })
+        assertTrue(SessionSpeed.startOptions(listOf(ServiceTier("default", "Standard"))).isEmpty())
+        assertEquals("priority", SessionSpeed.startTier(codexTiers, "fast"))
+        assertEquals("priority", SessionSpeed.startTier(codexTiers, "priority"))
+        assertEquals("ultrafast", SessionSpeed.startTier(codexTiers, "ultrafast"))
+        assertNull(SessionSpeed.startTier(codexTiers, "standard"))
+        assertNull(SessionSpeed.startTier(emptyList(), "fast"))
+    }
 }

@@ -41,13 +41,14 @@ test("the command runs with the cap and its exit status passes through", () => {
 
 test("typecheck and every tsc and vite step of the builds go through the launcher", () => {
   const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
-  assert.equal(scripts.typecheck, "node scripts/heap.mjs tsc -b");
+  // typecheck.mjs runs each project of the type check with the launcher's cap (typecheck.node-test.mjs)
+  assert.equal(scripts.typecheck, "node scripts/typecheck.mjs");
   for (const name of ["build", "build:development"]) {
     const steps = scripts[name].split("&&").map((s) => s.trim());
     for (const step of steps.filter((s) => /^(tsc|vite)\b/.test(s) || s.includes("heap.mjs"))) {
       assert.match(step, /^node scripts\/heap\.mjs (tsc|vite) /, `${name}: ${step}`);
     }
-    assert.ok(steps.some((s) => s.startsWith("node scripts/heap.mjs tsc -b")), `${name} type-checks`);
+    assert.equal(steps[0], "node scripts/typecheck.mjs", `${name} type-checks first`);
     assert.doesNotMatch(scripts[name], /NODE_OPTIONS|max-old-space-size/, `${name} sets no cap of its own`);
   }
 });

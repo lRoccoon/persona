@@ -210,7 +210,10 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
       omissionRelayed: "Relayed messages and their replies",
       autoWarn: /automated scheduled summary/i,
       emptyHeading: /Nothing left to share/i,
-      unboundGuide: /Sharing owners/,
+      unboundGuide: /Sharing owners › Assistants/,
+      unboundAdmin: /administrator/i,
+      refreshBtn: "Refresh",
+      lifetimeLabel: "Link lifetime",
       healthRefusal: "This kind of conversation can't be shared",
       clearedPause: /\/clear/,
       archivedPause: /archived/i,
@@ -225,7 +228,10 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
       omissionRelayed: "中继消息及其回复",
       autoWarn: /定时汇报|自动生成/,
       emptyHeading: /没有可公开的内容/,
-      unboundGuide: /分享所有者/,
+      unboundGuide: /分享所有者 › 助手归属/,
+      unboundAdmin: /管理员/,
+      refreshBtn: "刷新",
+      lifetimeLabel: "链接有效期",
       healthRefusal: "这类会话不支持分享",
       clearedPause: /\/clear/,
       archivedPause: /归档/,
@@ -240,7 +246,10 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
       omissionRelayed: "中継されたメッセージとその返信",
       autoWarn: /定期レポート|自動生成/,
       emptyHeading: /公開できる内容がありません/,
-      unboundGuide: /共有所有者/,
+      unboundGuide: /共有所有者 › アシスタントの帰属/,
+      unboundAdmin: /管理者/,
+      refreshBtn: "更新",
+      lifetimeLabel: "有効期間",
       healthRefusal: "この種類の会話は共有できません",
       clearedPause: /\/clear/,
       archivedPause: /アーカイブ/,
@@ -258,6 +267,9 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
       autoWarn,
       emptyHeading,
       unboundGuide,
+      unboundAdmin,
+      refreshBtn,
+      lifetimeLabel,
       healthRefusal,
       clearedPause,
       archivedPause,
@@ -376,11 +388,14 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
         host2.remove();
       }
 
-      // 3. manager_owner_unbound guidance box
+      // 3. manager_owner_unbound guidance box via share-catalog can_share:false (with Refresh button and hidden policy controls)
+      //    and via 409 error response.
+      let catalogCalls = 0;
       vi.stubGlobal(
         "fetch",
         vi.fn<typeof globalThis.fetch>(async (url) => {
           if (String(url).includes("/share-catalog")) {
+            catalogCalls++;
             return response({ can_share: false, reason: "manager_owner_unbound", can_include_future: false, messages: [] });
           }
           return response({ shares: [] });
@@ -398,9 +413,47 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
         const guide = document.querySelector('[data-sharing-guidance="manager_owner_unbound"]');
         expect(guide).toBeTruthy();
         expect(guide?.textContent).toMatch(unboundGuide);
+        expect(guide?.textContent).toMatch(unboundAdmin);
+        // Unusable policy controls and Preview button are hidden while blocked.
+        expect(document.body.textContent).not.toContain(lifetimeLabel);
+        expect([...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === previewBtn)).toBeUndefined();
+        // Refresh button inside guidance re-fetches share-catalog.
+        const refreshInGuide = [...(guide?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === refreshBtn);
+        expect(refreshInGuide).toBeTruthy();
+        await act(async () => refreshInGuide!.click());
+        await flush();
+        expect(catalogCalls).toBe(2);
       } finally {
         await act(async () => root3.unmount());
         host3.remove();
+      }
+
+      // 3b. manager_owner_unbound 409 error response renders guidance alert with exact Hub Admin path.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof globalThis.fetch>(async (url) => {
+          if (String(url).includes("/share-catalog")) {
+            return response({ code: "manager_owner_unbound", error: "manager unbound" }, 409);
+          }
+          return response({ shares: [] });
+        }),
+      );
+      const host3b = document.createElement("div");
+      document.body.append(host3b);
+      const root3b = createRoot(host3b);
+      try {
+        await act(async () => root3b.render(createElement(SharingDialog, { session: sess, targetKind: "assistant", onClose: () => {} })));
+        await flush();
+        const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === newBtn)!;
+        await act(async () => btn.click());
+        await flush();
+        const alertGuide = document.querySelector('[role="alert"] [data-sharing-guidance="manager_owner_unbound"]');
+        expect(alertGuide).toBeTruthy();
+        expect(alertGuide?.textContent).toMatch(unboundGuide);
+        expect(alertGuide?.textContent).toMatch(unboundAdmin);
+      } finally {
+        await act(async () => root3b.unmount());
+        host3b.remove();
       }
 
       // 4. Paused share displays specific reason for conversation_cleared and conversation_archived.

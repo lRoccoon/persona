@@ -124,7 +124,7 @@ func (t *Triage) sortWindow(loop context.Context, st Store, lease *db.ManagerBac
 	ctx, stop := context.WithCancelCause(loop)
 	kept := make(chan struct{})
 	go t.keep(ctx, st, lease, stop, kept)
-	g := &windowGround{liveGround: liveGround{st: st, host: t.host}, lines: map[int64]db.OwnerUtteranceRow{},
+	g := &windowGround{liveGround: liveGround{st: st, host: t.host}, started: time.Now().Add(-time.Minute), lines: map[int64]db.OwnerUtteranceRow{},
 		titles: map[string]string{}, projects: map[string]string{}}
 	j := judge{model: t.host.PurposeModel(Purpose), lang: t.host.Lang(ctx), spent: &spending{}, limit: &newLimit{left: w.MaxNew}}
 	var report modapi.OwnerUtteranceTriageReport
@@ -260,6 +260,7 @@ const windowCountPage = 500
 type windowGround struct {
 	liveGround
 	now      time.Time // the latest line of the batch in hand
+	started  time.Time // when the run began: the tasks it opens are made after it
 	lines    map[int64]db.OwnerUtteranceRow
 	titles   map[string]string // the tasks offered and opened, by id
 	projects map[string]string
@@ -277,8 +278,10 @@ func (g *windowGround) batch(lines []db.OwnerUtteranceRow) {
 	}
 }
 
-func (g *windowGround) openTasks(ctx context.Context) ([]db.TriageTask, error) {
-	tasks, err := g.liveGround.openTasks(ctx)
+// openTasks are the tasks open while the batch's lines were written, those done since included, and the ones this
+// run opened.
+func (g *windowGround) openTasks(ctx context.Context, from, to time.Time) ([]db.TriageTask, error) {
+	tasks, err := g.liveGround.tasksOf(ctx, db.TriageTaskSpan{From: from, To: to.Add(taskMadeAfter), OpenedSince: g.started})
 	for _, t := range tasks {
 		g.titles[t.ID], g.projects[t.ID] = t.Title, t.Project
 	}

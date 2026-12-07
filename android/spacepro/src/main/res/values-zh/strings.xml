@@ -335,4 +335,9 @@
     <string name="spacepro_quick_prompt_pending">有哪些需要我处理的事项？</string>
     <string name="spacepro_quick_prompt_agents">总结各电脑上正在跑的 Agent</string>
     <string name="spacepro_composer_dictate_desc">开始语音听写</string>
+    <string name="spacepro_inbox_projection_heading">关联任务进展</string>
+    <string name="spacepro_inbox_thread_merged">已合并</string>
+    <string name="spacepro_inbox_thread_closed">已关闭</string>
+    <string name="spacepro_inbox_done_superseded">已被取代</string>
+    <string name="spacepro_inbox_done_aged_out">已自动归档</string>
 </resources>

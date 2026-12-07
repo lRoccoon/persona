@@ -27,6 +27,10 @@ type managerOwnerStore interface {
 	OwnerSubjectActiveCredentials(context.Context, string, string) ([]string, error)
 }
 
+type managerOwnerAutoBindStore interface {
+	EnsureSingleOwnerBuiltinManagerBinding(context.Context, string, string) (*db.ManagerOwnerBinding, error)
+}
+
 func (h *Hub) shareRoutingStore() shareRoutingStore { s, _ := h.store.(shareRoutingStore); return s }
 func (h *Hub) managerShareHandleStore() managerShareHandleStore {
 	s, _ := h.store.(managerShareHandleStore)

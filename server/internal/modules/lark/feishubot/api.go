@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 )
 
 // Client makes the app's REST calls with a tenant access token it keeps fresh.
@@ -535,4 +537,535 @@ func (c *Client) resourceOnce(ctx context.Context, u, tok string, limit int64) (
 		return nil, "", false, 0, fmt.Errorf("%w: larger than %d MB", ErrTooLarge, limit>>20)
 	}
 	return b, resp.Header.Get("Content-Type"), false, 0, nil
+}
+
+// --- video conferencing (VC) bot meeting APIs ---
+
+const (
+	codeMeetingNotExist    = 121005 // transient invite->join race: retry up to meetingJoinMaxAttempts
+	codeMeetingNotFound    = 131006 // meeting already ended / not found on leave: treat as success
+	codeBotNotInMeeting    = 121104 // bot not in meeting on leave: treat as success
+	codeMeetingEnded       = 20001  // bots/events sentinel when the meeting has ended
+	meetingJoinMaxAttempts = 4
+	meetingJoinRetryWait   = 1500 * time.Millisecond
+)
+
+// BotJoin joins a live meeting by meeting number (join_type 1), echoing back callID from the invite event when
+// supplied, and returns the live meeting_id required by BotEvents, MeetingGet, RealtimeEndpoint and BotLeave.
+// Code 121005 (transient invite-to-join race) is retried up to 4 attempts, 1.5s apart; other errors fail fast.
+func (c *Client) BotJoin(ctx context.Context, meetingNo, callID string) (string, error) {
+	meetingNo = strings.TrimSpace(meetingNo)
+	if meetingNo == "" {
+		return "", errors.New("feishu bot join: meeting_no is required")
+	}
+	in := map[string]any{
+		"join_identify": map[string]string{"meeting_no": meetingNo},
+		"join_type":     1,
+	}
+	if cid := strings.TrimSpace(callID); cid != "" {
+		in["call_id"] = cid
+	}
+	var lastErr error
+	for attempt := 1; attempt <= meetingJoinMaxAttempts; attempt++ {
+		var out struct {
+			MeetingID string `json:"meeting_id"`
+			ID        string `json:"id"`
+			Meeting   struct {
+				ID string `json:"id"`
+			} `json:"meeting"`
+		}
+		err := c.call(ctx, "bot join", http.MethodPost, "/open-apis/vc/v1/bots/join", in, &out)
+		if err == nil {
+			id := firstNonEmptyString(out.MeetingID, out.Meeting.ID, out.ID)
+			if id == "" {
+				return "", errors.New("feishu bot join: response did not contain meeting_id")
+			}
+			return id, nil
+		}
+		lastErr = err
+		if errorCode(err) == codeMeetingNotExist && attempt < meetingJoinMaxAttempts {
+			if sleepErr := callSleep(ctx, meetingJoinRetryWait); sleepErr != nil {
+				return "", sleepErr
+			}
+			continue
+		}
+		return "", err
+	}
+	return "", lastErr
+}
+
+// BotLeave removes the bot from a meeting. Codes 131006 (meeting not found / already ended) and 121104 (bot not in
+// meeting) are treated as benign success.
+func (c *Client) BotLeave(ctx context.Context, meetingID string) error {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return errors.New("feishu bot leave: meeting_id is required")
+	}
+	err := c.call(ctx, "bot leave", http.MethodPost, "/open-apis/vc/v1/bots/leave", map[string]string{"meeting_id": meetingID}, nil)
+	if err == nil {
+		return nil
+	}
+	if isBenignLeaveError(err) {
+		return nil
+	}
+	return err
+}
+
+func isBenignLeaveError(err error) bool {
+	switch errorCode(err) {
+	case codeMeetingNotFound, codeBotNotInMeeting:
+		return true
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	msg := strings.ToLower(apiErr.Msg)
+	return strings.Contains(msg, "not in meeting") ||
+		(strings.Contains(msg, "meeting") && (strings.Contains(msg, "not found") || strings.Contains(msg, "ended"))) ||
+		(strings.Contains(msg, "not") && strings.Contains(msg, "participant")) ||
+		strings.Contains(apiErr.Msg, "已结束") // i18n-ignore: third-party Feishu error text
+}
+
+// BotEvents polls one page of in-meeting events from GET /open-apis/vc/v1/bots/events.
+// It accepts both the top-level event_type shape seen live and the documented payload.activity_event_type shape.
+// When Feishu reports code 20001 or "meeting has ended", it returns an error matching larkmeetingwire.ErrMeetingEnded.
+func (c *Client) BotEvents(ctx context.Context, meetingID, pageToken string, pageSize int) (larkmeetingwire.EventsPage, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.EventsPage{}, errors.New("feishu bot events: meeting_id is required")
+	}
+	q := url.Values{"meeting_id": {meetingID}}
+	if tok := strings.TrimSpace(pageToken); tok != "" {
+		q.Set("page_token", tok)
+	}
+	if pageSize > 0 {
+		q.Set("page_size", strconv.Itoa(pageSize))
+	}
+	var raw json.RawMessage
+	err := c.call(ctx, "bot events", http.MethodGet, "/open-apis/vc/v1/bots/events?"+q.Encode(), nil, &raw)
+	if err != nil {
+		if isMeetingEndedAPIError(err) {
+			return larkmeetingwire.EventsPage{Ended: true}, fmt.Errorf("%w: %w", larkmeetingwire.ErrMeetingEnded, err)
+		}
+		return larkmeetingwire.EventsPage{}, err
+	}
+	return parseMeetingEventsPage(raw)
+}
+
+func isMeetingEndedAPIError(err error) bool {
+	if errorCode(err) == codeMeetingEnded {
+		return true
+	}
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && larkmeetingwire.IsMeetingEndedMessage(apiErr.Msg)
+}
+
+// MeetingGet reads a meeting's status (3 = ended), topic, and participants from GET /open-apis/vc/v1/meetings/{id}.
+func (c *Client) MeetingGet(ctx context.Context, meetingID string) (larkmeetingwire.MeetingInfo, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.MeetingInfo{}, errors.New("feishu meeting get: meeting_id is required")
+	}
+	var out struct {
+		Meeting *rawMeetingDetail `json:"meeting"`
+		rawMeetingDetail
+	}
+	path := "/open-apis/vc/v1/meetings/" + url.PathEscape(meetingID) + "?with_participants=true&user_id_type=open_id"
+	if err := c.call(ctx, "meeting get", http.MethodGet, path, nil, &out); err != nil {
+		return larkmeetingwire.MeetingInfo{}, err
+	}
+	d := out.rawMeetingDetail
+	if out.Meeting != nil {
+		d = *out.Meeting
+	}
+	participants := make([]larkmeetingwire.MeetingParticipant, 0, len(d.Participants))
+	for _, p := range d.Participants {
+		name := firstNonEmptyString(p.UserName, p.Name)
+		oid := p.openID()
+		if name == "" && oid == "" {
+			continue
+		}
+		participants = append(participants, larkmeetingwire.MeetingParticipant{
+			UserName:  name,
+			OpenID:    larkmeetingwire.OpenID(oid),
+			UserType:  int(p.UserType.int64()),
+			JoinTime:  p.JoinTime.int64(),
+			LeaveTime: p.LeaveTime.int64(),
+		})
+	}
+	return larkmeetingwire.MeetingInfo{
+		MeetingID:    larkmeetingwire.MeetingID(firstNonEmptyString(d.ID, d.MeetingID, meetingID)),
+		MeetingNo:    strings.TrimSpace(d.MeetingNo),
+		Topic:        strings.TrimSpace(d.Topic),
+		Status:       larkmeetingwire.MeetingStatus(d.Status.int64()),
+		StartTime:    d.StartTime.int64(),
+		EndTime:      d.EndTime.int64(),
+		Participants: participants,
+	}, nil
+}
+
+// RealtimeEndpoint fetches the pre-authenticated realtime WebSocket endpoint for a live meeting from
+// GET /open-apis/vc/v1/realtime/endpoint. The returned RealtimeEndpoint redacts itself when formatted or marshaled;
+// callers must never log WebSocketURL().
+func (c *Client) RealtimeEndpoint(ctx context.Context, meetingID string) (larkmeetingwire.RealtimeEndpoint, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, errors.New("feishu realtime endpoint: meeting_id is required")
+	}
+	var out struct {
+		WebsocketURL      string `json:"websocket_url"`
+		WebsocketURLCamel string `json:"websocketUrl"`
+		WSURL             string `json:"ws_url"`
+		URL               string `json:"url"`
+	}
+	path := "/open-apis/vc/v1/realtime/endpoint?meeting_id=" + url.QueryEscape(meetingID)
+	if err := c.call(ctx, "realtime endpoint", http.MethodGet, path, nil, &out); err != nil {
+		return larkmeetingwire.RealtimeEndpoint{}, err
+	}
+	wsURL := firstNonEmptyString(out.WebsocketURL, out.WebsocketURLCamel, out.WSURL, out.URL)
+	if wsURL == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, errors.New("feishu realtime endpoint: response did not contain websocket_url")
+	}
+	return larkmeetingwire.NewRealtimeEndpoint(wsURL), nil
+}
+
+type rawMeetingDetail struct {
+	ID           string                  `json:"id"`
+	MeetingID    string                  `json:"meeting_id"`
+	MeetingNo    string                  `json:"meeting_no"`
+	Topic        string                  `json:"topic"`
+	Status       flexInt64               `json:"status"`
+	StartTime    flexInt64               `json:"start_time"`
+	EndTime      flexInt64               `json:"end_time"`
+	Participants []rawMeetingParticipant `json:"participants"`
+}
+
+type rawMeetingParticipant struct {
+	ID        flexID    `json:"id"`
+	OpenID    string    `json:"open_id"`
+	UserName  string    `json:"user_name"`
+	Name      string    `json:"name"`
+	UserType  flexInt64 `json:"user_type"`
+	JoinTime  flexInt64 `json:"join_time"`
+	LeaveTime flexInt64 `json:"leave_time"`
+}
+
+func (p rawMeetingParticipant) openID() string {
+	return firstNonEmptyString(p.ID.value, p.OpenID)
+}
+
+type rawMeetingUser struct {
+	ID       flexID `json:"id"`
+	OpenID   string `json:"open_id"`
+	UserName string `json:"user_name"`
+	Name     string `json:"name"`
+}
+
+func (u rawMeetingUser) openID() string {
+	return firstNonEmptyString(u.ID.value, u.OpenID)
+}
+
+type rawMeetingEventPayload struct {
+	ActivityEventType      string `json:"activity_event_type"`
+	TranscriptReceivedItem []struct {
+		Speaker     rawMeetingUser `json:"speaker"`
+		Text        string         `json:"text"`
+		StartTimeMs flexInt64      `json:"start_time_ms"`
+		EndTimeMs   flexInt64      `json:"end_time_ms"`
+		SentenceID  string         `json:"sentence_id"`
+	} `json:"transcript_received_items"`
+	ChatReceivedItems []struct {
+		Sender    rawMeetingUser `json:"sender"`
+		Operator  rawMeetingUser `json:"operator"`
+		Text      string         `json:"text"`
+		Content   string         `json:"content"`
+		Time      flexInt64      `json:"time"`
+		TimeMs    flexInt64      `json:"time_ms"`
+		MsgID     string         `json:"msg_id"`
+		MessageID string         `json:"message_id"`
+	} `json:"chat_received_items"`
+	MagicShareStartedItems []rawMagicShareItem          `json:"magic_share_started_items"`
+	MagicShareEndedItems   []rawMagicShareItem          `json:"magic_share_ended_items"`
+	ParticipantJoinedItems []rawParticipantActivityItem `json:"participant_joined_items"`
+	ParticipantLeftItems   []rawParticipantActivityItem `json:"participant_left_items"`
+}
+
+type rawMagicShareItem struct {
+	ShareID  string         `json:"share_id"`
+	Title    string         `json:"title"`
+	URL      string         `json:"url"`
+	Operator rawMeetingUser `json:"operator"`
+	User     rawMeetingUser `json:"user"`
+	ShareDoc struct {
+		Title string `json:"title"`
+		URL   string `json:"url"`
+	} `json:"share_doc"`
+}
+
+type rawParticipantActivityItem struct {
+	Participant rawMeetingUser `json:"participant"`
+	User        rawMeetingUser `json:"user"`
+	ID          flexID         `json:"id"`
+	UserName    string         `json:"user_name"`
+}
+
+func (p rawMeetingEventPayload) hasItems() bool {
+	return len(p.TranscriptReceivedItem) > 0 ||
+		len(p.ChatReceivedItems) > 0 ||
+		len(p.MagicShareStartedItems) > 0 ||
+		len(p.MagicShareEndedItems) > 0 ||
+		len(p.ParticipantJoinedItems) > 0 ||
+		len(p.ParticipantLeftItems) > 0
+}
+
+type rawMeetingEvent struct {
+	EventType         string                  `json:"event_type"`
+	ActivityEventType string                  `json:"activity_event_type"`
+	Payload           *rawMeetingEventPayload `json:"payload"`
+	rawMeetingEventPayload
+}
+
+func parseMeetingEventsPage(raw json.RawMessage) (larkmeetingwire.EventsPage, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return larkmeetingwire.EventsPage{}, nil
+	}
+	var data struct {
+		Meeting struct {
+			Status flexString `json:"status"`
+		} `json:"meeting"`
+		Status    flexString        `json:"status"`
+		PageToken string            `json:"page_token"`
+		HasMore   bool              `json:"has_more"`
+		Events    []rawMeetingEvent `json:"events"`
+		Items     []rawMeetingEvent `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return larkmeetingwire.EventsPage{}, fmt.Errorf("feishu bot events: %w", err)
+	}
+	events := data.Events
+	if len(events) == 0 && len(data.Items) > 0 {
+		events = data.Items
+	}
+	page := larkmeetingwire.EventsPage{
+		PageToken: strings.TrimSpace(data.PageToken),
+		HasMore:   data.HasMore,
+	}
+	for _, ev := range events {
+		payload := ev.rawMeetingEventPayload
+		if ev.Payload != nil && (ev.Payload.hasItems() || ev.Payload.ActivityEventType != "") {
+			payload = *ev.Payload
+		}
+		evType := firstNonEmptyString(payload.ActivityEventType, ev.EventType, ev.ActivityEventType)
+		switch evType {
+		case "transcript_received":
+			for _, it := range payload.TranscriptReceivedItem {
+				text := strings.TrimSpace(it.Text)
+				if text == "" {
+					continue
+				}
+				page.Transcripts = append(page.Transcripts, larkmeetingwire.TranscriptItem{
+					Speaker:       firstNonEmptyString(it.Speaker.UserName, it.Speaker.Name),
+					SpeakerOpenID: larkmeetingwire.OpenID(it.Speaker.openID()),
+					Text:          text,
+					StartTimeMs:   it.StartTimeMs.int64(),
+					EndTimeMs:     it.EndTimeMs.int64(),
+					SentenceID:    larkmeetingwire.SentenceID(strings.TrimSpace(it.SentenceID)),
+				})
+			}
+		case "chat_received":
+			for _, it := range payload.ChatReceivedItems {
+				text := firstNonEmptyString(it.Text, it.Content)
+				if text == "" {
+					continue
+				}
+				page.Chats = append(page.Chats, larkmeetingwire.ChatItem{
+					Sender:       firstNonEmptyString(it.Sender.UserName, it.Sender.Name, it.Operator.UserName, it.Operator.Name),
+					SenderOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sender.openID(), it.Operator.openID())),
+					Text:         text,
+					TimeMs:       firstNonZeroInt64(it.TimeMs.int64(), it.Time.int64()),
+					MessageID:    larkmeetingwire.MessageID(firstNonEmptyString(it.MsgID, it.MessageID)),
+				})
+			}
+		case "magic_share_started":
+			for _, it := range payload.MagicShareStartedItems {
+				shareURL := firstNonEmptyString(it.ShareDoc.URL, it.URL)
+				if shareURL == "" {
+					continue
+				}
+				page.Shares = append(page.Shares, larkmeetingwire.ShareItem{
+					Action:         larkmeetingwire.ShareStarted,
+					ShareID:        larkmeetingwire.ShareID(strings.TrimSpace(it.ShareID)),
+					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
+					URL:            shareURL,
+					SharedBy:       firstNonEmptyString(it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Operator.openID(), it.User.openID())),
+				})
+			}
+		case "magic_share_ended":
+			for _, it := range payload.MagicShareEndedItems {
+				shareURL := firstNonEmptyString(it.ShareDoc.URL, it.URL)
+				shareID := strings.TrimSpace(it.ShareID)
+				if shareURL == "" && shareID == "" {
+					continue
+				}
+				page.Shares = append(page.Shares, larkmeetingwire.ShareItem{
+					Action:         larkmeetingwire.ShareEnded,
+					ShareID:        larkmeetingwire.ShareID(shareID),
+					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
+					URL:            shareURL,
+					SharedBy:       firstNonEmptyString(it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Operator.openID(), it.User.openID())),
+				})
+			}
+		case "participant_joined":
+			for _, it := range payload.ParticipantJoinedItems {
+				name := firstNonEmptyString(it.Participant.UserName, it.Participant.Name, it.User.UserName, it.User.Name, it.UserName)
+				oid := firstNonEmptyString(it.Participant.openID(), it.User.openID(), it.ID.value)
+				if name == "" && oid == "" {
+					continue
+				}
+				page.Participants = append(page.Participants, larkmeetingwire.ParticipantEvent{
+					Action:   larkmeetingwire.ParticipantJoined,
+					UserName: name,
+					OpenID:   larkmeetingwire.OpenID(oid),
+				})
+			}
+		case "participant_left":
+			for _, it := range payload.ParticipantLeftItems {
+				name := firstNonEmptyString(it.Participant.UserName, it.Participant.Name, it.User.UserName, it.User.Name, it.UserName)
+				oid := firstNonEmptyString(it.Participant.openID(), it.User.openID(), it.ID.value)
+				if name == "" && oid == "" {
+					continue
+				}
+				page.Participants = append(page.Participants, larkmeetingwire.ParticipantEvent{
+					Action:   larkmeetingwire.ParticipantLeft,
+					UserName: name,
+					OpenID:   larkmeetingwire.OpenID(oid),
+				})
+			}
+		case "participant_meeting_ended", "meeting_ended":
+			page.Ended = true
+		}
+	}
+	if status := firstNonEmptyString(data.Meeting.Status.value, data.Status.value); larkmeetingwire.IsEndedStatus(status) {
+		page.Ended = true
+	}
+	return page, nil
+}
+
+// flexInt64 unmarshals either a JSON number or a decimal JSON string into an int64.
+type flexInt64 struct {
+	value int64
+}
+
+func (f *flexInt64) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" || string(b) == `""` {
+		f.value = 0
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			f.value = 0
+			return nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil
+		}
+		f.value = n
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		f.value = n
+		return nil
+	}
+	var fl float64
+	if err := json.Unmarshal(b, &fl); err == nil {
+		f.value = int64(fl)
+	}
+	return nil
+}
+
+func (f flexInt64) int64() int64 { return f.value }
+
+// flexString unmarshals either a JSON string or a JSON integer into a string.
+type flexString struct {
+	value string
+}
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		f.value = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		f.value = strings.TrimSpace(s)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		f.value = strconv.FormatInt(n, 10)
+		return nil
+	}
+	return nil
+}
+
+// flexID unmarshals either a plain JSON string ("ou_...") or a nested {"open_id": "ou_..."} object.
+type flexID struct {
+	value string
+}
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		f.value = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		f.value = strings.TrimSpace(s)
+		return nil
+	}
+	var obj struct {
+		OpenID string `json:"open_id"`
+		ID     string `json:"id"`
+	}
+	if err := json.Unmarshal(b, &obj); err == nil {
+		f.value = firstNonEmptyString(obj.OpenID, obj.ID)
+	}
+	return nil
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func firstNonZeroInt64(values ...int64) int64 {
+	for _, v := range values {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
 }

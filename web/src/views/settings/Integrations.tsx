@@ -1179,7 +1179,7 @@ function IntegrationsForManager({
   return (
     <div data-integrations-list>
       {crossAssistantNav}
-      <div data-integrations-toolbar className="mb-4">
+      <div id="integrations" data-integrations-toolbar className="mb-4">
         {topBar}
         {controlsBar}
       </div>

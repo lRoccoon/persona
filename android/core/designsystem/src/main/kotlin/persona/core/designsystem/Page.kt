@@ -50,6 +50,7 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import persona.core.designsystem.icons.PhIcons
 import java.time.LocalTime
@@ -117,7 +118,7 @@ fun JPage(
      */
     edges: Boolean = true,
     /** The edge style on both bars unless [topScrollEdgeStyle] overrides the top. */
-    scrollEdgeStyle: ScrollEdgeStyle = ScrollEdgeStyle.Blurred,
+    scrollEdgeStyle: ScrollEdgeStyle = ScrollEdgeStyle.Gradient,
     topScrollEdgeStyle: ScrollEdgeStyle = scrollEdgeStyle,
     /**
      * Whether content sits under the top bar right now; null (the default) keeps the top edge on. A page whose top
@@ -217,11 +218,8 @@ private fun PageFrame(
                         CompositionLocalProvider(LocalReadingInset provides inset) { content(PaddingValues(top = top, bottom = floor)) }
                     }
                 }.map { it.measure(constraints.copy(minHeight = bodyHeight, maxHeight = bodyHeight)) }
-                // Scroll edges: content sliding under the floating bars (and the gaps between their pieces) goes soft
-                // instead of showing raw text next to the glass. They wash towards the page's own light, so with
-                // nothing under the bars they cannot be seen (no band at the top or bottom of an empty page). List
-                // pages drop them while nothing is under the bars, which also saves the blur. A page without a top bar
-                // is embedded below other chrome (the link card): no edge at its top.
+                // Wash content under the floating bars toward the page background. List pages drop the wash
+                // while nothing is under the bars. Pages embedded below other chrome have no top edge.
                 val edgeStrips = if (!edges) emptyList() else subcompose(PageSlot.Edges) {
                     Box(Modifier.fillMaxSize()) {
                         val topEdge = if (topScrollEdgeStyle.blur) maxOf(statusBar + 20.dp, top) else top
@@ -231,11 +229,11 @@ private fun PageFrame(
                             dock.isNotEmpty() -> floor
                             else -> Tokens.Space.flush
                         }
-                        if (top > 0.dp) EdgeWhen(underTop, Modifier.align(Alignment.TopCenter)) {
-                            ScrollEdge(it, topEdge, top = true, light = light, style = topScrollEdgeStyle)
+                        if (top > 0.dp) EdgeWhen(underTop, Modifier.align(Alignment.TopCenter), topScrollEdgeStyle) {
+                            ScrollEdge(it, topEdge, top = true, style = topScrollEdgeStyle)
                         }
-                        if (split == null && bottomEdge > Tokens.Space.flush) EdgeWhen(underBottom, Modifier.align(Alignment.BottomCenter)) {
-                            ScrollEdge(it, bottomEdge, top = false, light = light, style = bottomScrollEdgeStyle)
+                        if (split == null && bottomEdge > Tokens.Space.flush) EdgeWhen(underBottom, Modifier.align(Alignment.BottomCenter), bottomScrollEdgeStyle) {
+                            ScrollEdge(it, bottomEdge, top = false, style = bottomScrollEdgeStyle)
                         }
                     }
                 }.map { it.measure(constraints.copy(minHeight = bodyHeight, maxHeight = bodyHeight)) }
@@ -359,36 +357,40 @@ private enum class PageSlot { Top, Bottom, Content, Edges, Lower }
 
 /** Fades [edge] in while [under] holds (always, when null) and drops it entirely when it is gone. */
 @Composable
-private fun EdgeWhen(under: (() -> Boolean)?, modifier: Modifier, edge: @Composable (Modifier) -> Unit) {
+private fun EdgeWhen(under: (() -> Boolean)?, modifier: Modifier, style: ScrollEdgeStyle, edge: @Composable (Modifier) -> Unit) {
     if (under == null) { edge(modifier); return }
     val show by remember(under) { derivedStateOf(under) }
     val alpha by animateFloatAsState(if (show) 1f else 0f, tween(180), label = "edge")
-    if (alpha > 0f) edge(modifier.graphicsLayer { this.alpha = alpha })
+    if (alpha > 0f) edge(modifier.graphicsLayer {
+        this.alpha = alpha
+        if (!style.blur) compositingStrategy = CompositingStrategy.ModulateAlpha
+    })
 }
 
 /**
- * Softens content as it scrolls behind a bar. Both treatments wash toward the page's own light ([PageBackdrop]),
- * so empty space has no visible band. A gradient without blur looks the same at every glass level.
+ * Softens content behind a bar with one background-colored gradient. Explicitly blurred edges also sample
+ * the shared page source. The gradient-only treatment looks the same at every glass level.
  */
 @Composable
 internal fun ScrollEdge(
-    modifier: Modifier, height: Dp, top: Boolean, light: Ambience, style: ScrollEdgeStyle = ScrollEdgeStyle.Blurred,
+    modifier: Modifier, height: Dp, top: Boolean, style: ScrollEdgeStyle,
 ) {
     val state = LocalGlassSource.current
     val edgeHeight = height + style.overlap
-    val strip = modifier.fillMaxWidth().height(edgeHeight)
+    val background = PersonaTheme.palette.background
     val density = LocalDensity.current
     val full = with(density) { edgeHeight.toPx() }
     val soft = with(density) { style.fade.toPx() }.coerceAtMost(full)
     val blurOn = style.blur && state != null && PersonaTheme.glass != GlassLevel.Solid
     val washStrength = if (blurOn) 0.5f else 0.92f
-    val mask = remember(top, full, soft, washStrength) {
-        val solid = Color.Black.copy(alpha = washStrength)
+    val wash = remember(top, full, soft, background, washStrength) {
+        val solid = background.copy(alpha = washStrength)
+        val clear = background.copy(alpha = 0f)
         val stop = if (full > 0f) (full - soft) / full else 0f
-        if (top) Brush.verticalGradient(0f to solid, stop to solid, 1f to Color.Transparent)
-        else Brush.verticalGradient(0f to Color.Transparent, (1f - stop) to solid, 1f to solid)
+        if (top) Brush.verticalGradient(0f to solid, stop to solid, 1f to clear)
+        else Brush.verticalGradient(0f to clear, (1f - stop) to solid, 1f to solid)
     }
-    if (blurOn) {
+    val effect = if (blurOn) {
         val blurStyle = remember(top, full, soft) {
             HazeBlurStyle {
                 blurRadius(18.dp)
@@ -399,12 +401,9 @@ internal fun ScrollEdge(
                 )
             }
         }
-        Box(strip.hazeBlur(HazeInput.Sources(state), style = blurStyle)) {
-            AmbientLight(light, Modifier.matchParentSize(), inWindow = true, mask = mask)
-        }
-    } else {
-        Box(strip) { AmbientLight(light, Modifier.matchParentSize(), inWindow = true, mask = mask) }
-    }
+        Modifier.hazeBlur(HazeInput.Sources(state), style = blurStyle)
+    } else Modifier
+    Box(modifier.fillMaxWidth().height(edgeHeight).then(effect).background(wash))
 }
 
 /**
@@ -580,7 +579,7 @@ fun JListPage(
     bottomBar: (@Composable () -> Unit)? = null,
     /** False when the list should stop above the bottom inset instead of drawing a scroll edge over it. */
     scrollUnderBottom: Boolean = true,
-    scrollEdgeStyle: ScrollEdgeStyle = ScrollEdgeStyle.Blurred,
+    scrollEdgeStyle: ScrollEdgeStyle = ScrollEdgeStyle.Gradient,
     /** The content takes the pane's whole width rather than [ReadingWidth]: a grid of cards (an extension's dashboard page). */
     fullWidth: Boolean = false,
     /** The list's scroll, so a tap spring can ignore a drag (`listTapScroll`). */
@@ -588,6 +587,7 @@ fun JListPage(
     content: LazyListScope.() -> Unit,
 ) {
     val style = PersonaTheme.style
+    TrackGlassScroll(remember(state) { { state.isScrollInProgress } })
     val large = largeTitle && style != AppStyle.Board
     // iOS keeps this title inline (InboxView.swift:152-153). Ending a selection inserts nothing and
     // does not shift the list (the same withAnimation as the row close, :632). The large title just

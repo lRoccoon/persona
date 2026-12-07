@@ -54,6 +54,10 @@ func (b busClientAdapter) ArtifactsDraftWithdraw(ctx context.Context, p assistan
 	return buswire.Call(ctx, b.client, assistantwire.MethodArtifactsDraftWithdraw, p)
 }
 
+func (b busClientAdapter) ArtifactsUnpublish(ctx context.Context, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error) {
+	return buswire.Call(ctx, b.client, assistantwire.MethodArtifactsUnpublish, p)
+}
+
 func (b busClientAdapter) ArtifactsConversationList(ctx context.Context, p assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error) {
 	return buswire.Call(ctx, b.client, assistantwire.MethodArtifactsConversationList, p)
 }

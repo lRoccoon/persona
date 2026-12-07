@@ -200,7 +200,7 @@ enum LarkSyncText {
     static func statusLine(_ b: LarkSyncView.Binding, now: Date = .now) -> String {
         var parts: [String] = []
         if let last = date(b.lastRunAt) {
-            parts.append(String(localized: "Synced \(Fmt.relative(last, now: now)) [Lark Sync]"))
+            parts.append(String(localized: "Synced \(WhenText.text(of: last, now: now)) [Lark Sync]"))
             parts.append(String(localized: "Messages: \(b.lastMessages ?? 0) [Lark Sync]"))
             parts.append(String(localized: "Documents: \(b.lastDocs ?? 0) [Lark Sync]"))
         } else {

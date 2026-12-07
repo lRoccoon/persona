@@ -113,7 +113,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// A guest (a meeting's room too) starts as on any resume: spawnClaude reads its tools and kind from its record
 		// (no built-in tools, strict MCP config, project setting sources, its own settings and profile), and
 		// spawnAssistant refuses one whose launcher runs another agent by now.
-		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, Origin: st.Origin, OriginKnown: st.OriginKnown}
+		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, Origin: st.Origin, OriginKnown: st.OriginKnown}
 		resolved, current, _ := n.assistantModelDecision(ctx, id)
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
@@ -161,6 +161,9 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if current.SupervisionResolved {
 			execution.SupervisionInstructions = current.SupervisionInstructions
 		}
+		if current.SupervisionRoleResolved {
+			execution.SupervisionRole = current.SupervisionRole
+		}
 		// It starts as a send would: in interactive Claude Code while the setting is on (#10058; tuiWanted leaves guests
 		// and plan mode in print mode), so neither the compaction nor the next message runs a process of the other kind.
 		execution.Interactive = current.Interactive
@@ -189,9 +192,10 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if p, err = n.spawnAssistant(id, cwd, launcher, agentKind == "codex" || n.transcriptPath(id) != "", false, execution); err != nil {
 			return err
 		}
-		if st.SupervisionInstructions != execution.SupervisionInstructions {
+		if st.SupervisionInstructions != execution.SupervisionInstructions || st.SupervisionRole != execution.SupervisionRole {
 			n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: cwd}, func(v *sessionState) bool {
 				v.SupervisionInstructions = execution.SupervisionInstructions
+				v.SupervisionRole = execution.SupervisionRole
 				v.Cwd = cmp.Or(v.Cwd, cwd)
 				return true
 			})

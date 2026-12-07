@@ -167,7 +167,9 @@ type SessionHierarchy struct {
 	// its summary alone ("Running tests", "Reading tasks.go"); a step quoting the Agent (a command's description or the
 	// command, a subtask's description, a web search, a search pattern) says what kind of step it is ("Running a
 	// command") and keeps the words apart. Set by the manager, only on a row with an activity; no summary for a line it
-	// does not know. Use Session.ActivitySummary / ActivityOriginal / SetActivityParts.
+	// does not know. The line clips the words at 40 characters: a node sends them whole as ActivityOriginal, its first
+	// line up to 400 characters (transcript.ActivityWords, #24758), and the manager keeps those; an older node's row has
+	// none and the manager takes the line's. Use Session.ActivitySummary / ActivityOriginal / SetActivityParts.
 	ActivitySummary  string `json:"activity_summary,omitempty"`
 	ActivityOriginal string `json:"activity_original,omitempty"`
 }

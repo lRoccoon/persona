@@ -27,6 +27,7 @@ func TestProvide(t *testing.T) {
 	if _, ok := New(moduleswitch.Off("rec"), nil); ok || made != 1 || InBuild(moduleswitch.Off("rec")) {
 		t.Fatalf("made %d", made)
 	}
+	var _ func(Layer) Capture = Layer.Capture
 	defer func() {
 		if recover() == nil {
 			t.Fatal("provided twice without a panic")

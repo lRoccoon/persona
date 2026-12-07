@@ -963,7 +963,7 @@ struct TodoRow: View {
                     }
                     Spacer(minLength: Theme.Space.xs)
                     if let d = todo.updatedAt ?? todo.createdAt {
-                        Text(Fmt.relative(d))
+                        Text(WhenText.text(of: d))
                             .font(Theme.Font.label)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -995,7 +995,7 @@ struct TodoRow: View {
                         .foregroundStyle(Theme.accent)
                         .buttonStyle(.borderless)
                         if let last = triage?.last, last > .distantPast {
-                            Text("Last moved \(Fmt.relative(last))")
+                            Text("Last moved \(WhenText.text(of: last))")
                                 .font(Theme.Font.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

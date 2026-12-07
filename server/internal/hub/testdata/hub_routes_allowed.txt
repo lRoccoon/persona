@@ -327,8 +327,10 @@ GET /api/v1/artifacts/{id}/versions
 POST /api/v1/artifacts/{id}/restore
 PATCH /api/v1/artifacts/{id}
 DELETE /api/v1/artifacts/{id}
+POST /api/v1/artifacts/{id}/permanent-delete
 POST /api/v1/artifacts/{id}/republish
 POST /api/v1/artifacts/{id}/preview-token
 GET /api/v1/admin/artifacts
 PUT /api/v1/admin/artifacts/pause
 POST /api/v1/admin/artifacts/{id}/revoke
+POST /api/v1/admin/artifacts/{id}/permanent-delete

@@ -6,7 +6,7 @@ import { openTask } from "../../lib/handoff";
 import { conversationManager } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
-import { Collapse, cx } from "../../ui/atoms";
+import { Collapse, cx, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { formatDate, t } from "../../i18n";
 import { HandoffGroupStateContext } from "./Handoff";
@@ -109,12 +109,6 @@ export function inboxForwardStatusLabel(status: InboxForwardStatus): string {
     default:
       return t("assistant-tasks.inbox_forward_status_unknown");
   }
-}
-
-function statusChipClass(status: InboxForwardStatus): string {
-  if (status === "failed") return "bg-surface text-red";
-  if (status === "fallback") return "bg-surface text-orange";
-  return "bg-surface text-ink-2";
 }
 
 function statusTextClass(status: InboxForwardStatus): string {
@@ -224,9 +218,9 @@ function InboxForwardRow({
         ) : (
           <span className="min-w-0 max-w-full truncate font-medium text-ink">{title}</span>
         )}
-        <span className={cx("shrink-0 rounded-chip px-1.5 py-0.5 text-xs font-medium whitespace-nowrap", statusChipClass(entry.status))}>
+        <Pill tone={entry.status === "failed" ? "red" : entry.status === "fallback" ? "orange" : undefined}>
           {inboxForwardStatusLabel(entry.status)}
-        </span>
+        </Pill>
         {entry.sender && (
           <span data-testid="inbox-forward-sender" className="min-w-0 truncate text-ink-2">
             {t("assistant-tasks.inbox_forward_from", { sender: entry.sender })}
@@ -420,9 +414,9 @@ export const InboxForwardLine = memo(function InboxForwardLine({
       <Collapse open={open} lazy>
         <div id={detailId} data-testid="inbox-forward-detail" className="flex flex-col gap-1.5 border-t border-line px-3 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={cx("shrink-0 rounded-chip px-1.5 py-0.5 text-xs font-medium whitespace-nowrap", statusChipClass(entry.status))}>
+            <Pill tone={entry.status === "failed" ? "red" : entry.status === "fallback" ? "orange" : undefined}>
               {statusLabel}
-            </span>
+            </Pill>
             {entry.sender && (
               <span data-testid="inbox-forward-sender" className="min-w-0 truncate text-ink">
                 {t("assistant-tasks.inbox_forward_from", { sender: entry.sender })}

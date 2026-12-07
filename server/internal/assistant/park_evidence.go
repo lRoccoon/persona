@@ -96,6 +96,12 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	e.NextActor = strings.TrimSpace(e.NextActor)
 	switch e.NextActor {
 	case nextActorExternal:
+	case nextActorInternal:
+		// Only a date wait can be the supervisor's own postponement. Admission turns it into an explicit owner
+		// consent card (park_delay_consent.go); it is not treated as an external dependency.
+		if e.Kind != "date" {
+			missing = append(missing, "evidence.next_actor: internal applies only to a date wait; use external for a third party, a system or an observable event")
+		}
 	case "owner":
 		missing = append(missing, "evidence.next_actor: only the owner can take the next step: use needs_user with why_owner, reason, recommend, options and cost_of_waiting")
 	default:

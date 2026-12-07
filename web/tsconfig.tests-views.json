@@ -1,0 +1,15 @@
+{
+  // The tests directly in src/views and in src/views/settings,
+  // checked against the source's declarations (tsconfig.src.json) rather than its code. The handwritten declaration
+  // files are listed too: they declare globals and modules, and a project reads only what it lists.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "tsBuildInfoFile": "node_modules/.cache/tsc/tests-views.tsbuildinfo" },
+  "include": [
+    "src/views/*.test.ts",
+    "src/views/*.test.tsx",
+    "src/views/settings/**/*.test.ts",
+    "src/views/settings/**/*.test.tsx",
+    "src/**/*.d.ts"
+  ],
+  "references": [{ "path": "./tsconfig.src.json" }]
+}

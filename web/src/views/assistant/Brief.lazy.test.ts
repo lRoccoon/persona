@@ -23,12 +23,12 @@ describe("Brief.tsx stays off the first screen", () => {
     expect(briefStartup).toEqual(["assistant-brief.failed_"]);
 
     const inStartup = startupMatcher(startup);
-    expect(inStartup("assistant-brief.failed_task")).toBe(true);
-    expect(inStartup("assistant-brief.failed_run")).toBe(true);
-    expect(inStartup("assistant-brief.failed_skipped")).toBe(true);
+    expect(inStartup("assistant-brief.failed_task_how")).toBe(true);
+    expect(inStartup("assistant-brief.failed_run_how")).toBe(true);
+    expect(inStartup("assistant-brief.failed_skipped_how")).toBe(true);
     for (const deferred of [
       "assistant-brief.title",
-      "assistant-brief.waiting_head",
+      "assistant-brief.sec_accept",
       "assistant-brief.past_head",
       "assistant-brief.accept",
       "assistant-brief.accept_failed",

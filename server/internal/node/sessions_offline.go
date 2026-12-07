@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -69,9 +70,13 @@ func (n *Node) appendOffline(dst []proto.Session, live map[string]bool) []proto.
 	return dst
 }
 
+// maxRuntimeKeepSessions caps the kept session list forwarded to runtime companions.
+const maxRuntimeKeepSessions = 512
+
 // setKept replaces the sessions that are always listed; the next list has them. A runtime's session ("agy-<uuid>")
-// is one too: its rows are bounded by the same keep (agyassistants_bound.go, agy_idle_compact.go).
-func (n *Node) setKept(ids []string) {
+// is one too: its rows are bounded by the same keep (agyassistants_bound.go, agy_idle_compact.go) and forwarded to
+// connected runtimes so their recent-session caps do not evict active conversations.
+func (n *Node) setKept(ids []string) bool {
 	m := map[string]bool{}
 	for _, id := range ids {
 		if validID(id) || runtimeSessionID(id) {
@@ -79,9 +84,34 @@ func (n *Node) setKept(ids []string) {
 		}
 	}
 	n.mu.Lock()
+	changed := n.kept == nil || !maps.Equal(n.kept, m)
 	n.kept = m
+	rh := n.runtimeHost
 	n.mu.Unlock()
 	forgetOfflineScan()
+	if changed && rh != nil {
+		rh.setKeepSessions(n.keptSessionList())
+	}
+	return changed
+}
+
+// keptSessionList returns a deterministic, bounded slice of the node's kept session IDs.
+func (n *Node) keptSessionList() []string {
+	n.mu.Lock()
+	if len(n.kept) == 0 {
+		n.mu.Unlock()
+		return nil
+	}
+	out := make([]string, 0, len(n.kept))
+	for id := range n.kept {
+		out = append(out, id)
+	}
+	n.mu.Unlock()
+	slices.Sort(out)
+	if len(out) > maxRuntimeKeepSessions {
+		out = out[:maxRuntimeKeepSessions]
+	}
+	return out
 }
 
 // offlineDesktop is what the last offline scan of this node's home read of the desktop app's index: the side sessions'
@@ -299,7 +329,7 @@ func (n *Node) scanOffline() []proto.Session {
 			Subagents: subagentsIn(id, filepath.Join(strings.TrimSuffix(c.path, ".jsonl"), "subagents")),
 			LastText:  snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		n.setSessionContext(&s, m)
 		m.turnErr.set(&s) // Preserve the full gateway error and its reset after the terminal Agent exits.
 		s.ModelFallback = m.modelFallback
@@ -379,7 +409,7 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 			SessionID: c.id, Title: m.title, Cwd: c.cwd, Status: proto.StatusOffline, Model: m.model, Agent: "codex",
 			LastText: snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		setContext(&s, m)
 		s.ModelFallback = m.modelFallback
 		s.PermissionMode, s.Effort = n.currentModes(c.id, m)

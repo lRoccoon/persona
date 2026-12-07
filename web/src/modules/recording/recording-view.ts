@@ -143,6 +143,15 @@ export function transcriptTarget(lines: RecordingView["lines"], seconds: number)
 }
 
 /** A recording's facts and transcript (meta.json and the detail's segments); null for the other kinds. */
+/** Display name for a recording's capture device: phone and watch keep their own names; computer, lark and any unknown
+ *  device render as computer. */
+export function recordingDeviceLabel(device?: string): string {
+  if (device === "watch") return t("recording.device_watch");
+  if (device === "phone") return t("recording.device_phone");
+  return t("recording.meet_device_computer");
+}
+
+/** Projects a recording detail response into the view model shown by RecordingDetail. */
 export function recordingView(kind: string, meta?: Record<string, unknown> | null, segments?: KBSegment[] | null): RecordingView | null {
   if (kind !== "recordings") return null;
   const started = str(meta?.started_at);
@@ -180,7 +189,7 @@ export function recordingView(kind: string, meta?: Record<string, unknown> | nul
   at.sort((x, y) => x.sec - y.sec); // stable: a bookmark after the segment that starts with it
   const lines = at.map((x) => x.line);
   const secs = Number(meta?.duration);
-  const device = str(meta?.device) === "watch" ? t("recording.device_watch") : str(meta?.device) === "computer" ? t("recording.meet_device_computer") : t("recording.device_phone");
+  const device = recordingDeviceLabel(str(meta?.device));
   const role = str(meta?.attendance);
   const attending = meta?.attending_session as { machine_id?: unknown; session_id?: unknown } | null | undefined;
   const machineId = nonBlank(attending?.machine_id), sessionId = nonBlank(attending?.session_id);

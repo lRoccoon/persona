@@ -61,8 +61,7 @@ type PlanViewProps = {
 };
 type TodayViewProps = {
   body: TodayBody;
-  board: boolean;
-  setBoard: Dispatch<SetStateAction<boolean>>;
+  waitingAsks: string[];
 };
 
 function PlanView(props: PlanViewProps) {
@@ -86,12 +85,11 @@ function PlanView(props: PlanViewProps) {
   </div>;
 }
 
-function TodayView({ body, board, setBoard }: TodayViewProps) {
+function TodayView({ body, waitingAsks }: TodayViewProps) {
   if (chunks.today.renderError) throw chunks.today.renderError;
   return <div data-today-view>
     <span data-today-date>{body.date}</span>
-    <span data-today-board>{String(board)}</span>
-    <button type="button" data-today-toggle onClick={() => setBoard((value) => !value)}>toggle</button>
+    <span data-today-asks>{waitingAsks.length}</span>
   </div>;
 }
 
@@ -222,7 +220,8 @@ it("keeps a rejected Plan chunk local, retries it, and preserves every choice", 
   expect(chunks.plan.requests).toBe(2);
 });
 
-it("keeps a rejected Today chunk local, retries it, and preserves its board state", async () => {
+// The Today card no longer owns a board ("N in progress" opens the In progress tray, S16): what stays is the chunk's retry.
+it("keeps a rejected Today chunk local and retries it", async () => {
   expect(chunks.today.requests).toBe(0);
   await draw(<FeedLineView item={todayItem("2026-12-01")} />);
   expect(chunks.today.requests).toBe(1);
@@ -241,9 +240,6 @@ it("keeps a rejected Today chunk local, retries it, and preserves its board stat
   chunks.today.resolve({ TodayCardView: TodayView });
   await flush();
   expect(host.querySelector("[data-today-date]")?.textContent).toBe("2026-12-01");
-  expect(host.querySelector("[data-today-board]")?.textContent).toBe("false");
-  act(() => host.querySelector<HTMLButtonElement>("[data-today-toggle]")!.click());
-  expect(host.querySelector("[data-today-board]")?.textContent).toBe("true");
 
   chunks.today.renderError = new Error("force a card-local retry");
   await draw(<FeedLineView item={todayItem("2026-12-02")} />);
@@ -251,6 +247,5 @@ it("keeps a rejected Today chunk local, retries it, and preserves its board stat
   chunks.today.renderError = null;
   await retry();
   expect(host.querySelector("[data-today-date]")?.textContent).toBe("2026-12-02");
-  expect(host.querySelector("[data-today-board]")?.textContent).toBe("true");
   expect(chunks.today.requests).toBe(2);
 });

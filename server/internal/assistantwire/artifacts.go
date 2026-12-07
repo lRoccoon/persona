@@ -14,7 +14,9 @@ import (
 // turning auto-update on, widening the network level, and enabling downloads)
 // intentionally have NO bus RPCs: they are accepted exclusively from a live
 // interactive human device over the Hub HTTP API (including direct human
-// confirmation of a pending question card).
+// confirmation of a pending question card). Taking down (unpublishing) an active
+// page only reduces public exposure and is exposed as artifacts.unpublish,
+// strictly scoped to interactive calls from the originating conversation.
 const (
 	ArtifactToolName = "web_publish"
 
@@ -116,6 +118,7 @@ var (
 	MethodArtifactsDraftSubmit      = buswire.Method[ArtifactDraftSubmitParams, ArtifactDraftSubmitResult]{Name: "artifacts.draft.submit"}
 	MethodArtifactsDraftBindCard    = buswire.Method[ArtifactDraftBindCardParams, buswire.None]{Name: "artifacts.draft.bind_interaction"}
 	MethodArtifactsDraftWithdraw    = buswire.Method[ArtifactDraftWithdrawParams, ArtifactDraftWithdrawResult]{Name: "artifacts.draft.withdraw"}
+	MethodArtifactsUnpublish        = buswire.Method[ArtifactUnpublishParams, ArtifactUnpublishResult]{Name: "artifacts.unpublish"}
 	MethodArtifactsConversationList = buswire.Method[ArtifactConversationListParams, ArtifactConversationListResult]{Name: "artifacts.conversation.list"}
 )
 
@@ -224,6 +227,20 @@ type ArtifactDraftWithdrawResult struct {
 	DraftID   ArtifactDraftID     `json:"draft_id"`
 	Status    ArtifactDraftStatus `json:"status"`
 	Withdrawn bool                `json:"withdrawn"`
+}
+
+type ArtifactUnpublishParams struct {
+	ArtifactID     ArtifactID             `json:"artifact_id"`
+	MachineID      wireids.MachineID      `json:"machine_id"`
+	ConversationID wireids.ConversationID `json:"conversation_id"`
+	Interactive    bool                   `json:"interactive"`
+	Reason         string                 `json:"reason,omitempty"`
+}
+
+type ArtifactUnpublishResult struct {
+	ArtifactID  ArtifactID     `json:"artifact_id"`
+	Status      ArtifactStatus `json:"status"`
+	Unpublished bool           `json:"unpublished"`
 }
 
 type ArtifactConversationListParams struct {

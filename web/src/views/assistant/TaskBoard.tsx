@@ -16,7 +16,7 @@ import { openByView, openMergePRs, supersededFailedStartTargets, triage } from "
 import { supersededSummary } from "../../lib/todo-details";
 import { t } from "../../i18n";
 import { TaskWaitInfo } from "./TaskWaitInfo";
-import { Dialog, IconButton, Menu } from "../../ui/atoms";
+import { cx, Dialog, Menu } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { answeredSessions } from "./answered-lookup";
@@ -24,7 +24,8 @@ import { Empty } from "./parts";
 import { openAgent, openTask } from "../../lib/handoff";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { place, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, useTaskLookup } from "./Tasks";
-import { removeTaskNow } from "./TaskRows";
+import { removeTaskNow, taskStateLook } from "./TaskRows";
+import { ROW_END_GROUP, ROW_END_HIDDEN, RowEndRemove, TaskRowFrame, TaskRowLine } from "./TaskRowFrame";
 
 const NO_FEED: FeedItem[] = [];
 const NO_CARDS: TaskCardMetadata[] = [];
@@ -128,66 +129,85 @@ export function TaskBoard({ open, conversation, onClose }: { open: boolean; conv
         <div className="flex flex-col gap-4" data-testid="task-board">
           {sections.map((sec) => (
             <section key={sec.key} data-board-section={sec.key} aria-label={BOARD_TITLE[sec.key]}>
-              <h3 className="mb-1 px-1 text-[12px] font-medium text-ink-3">
+              <h3 className="mb-1 px-1 text-label font-medium text-ink-3">
                 {t("assistant-task-actions.board_section", { title: BOARD_TITLE[sec.key], count: sec.rows.length + sec.agents.length })}
               </h3>
               <div className="divide-y divide-line overflow-hidden rounded-card bg-field">
-                {sec.rows.map(({ todo, status }) => (
-                  <div key={todo.id} className="min-w-0 hover:bg-hover">
-                    <div className="flex items-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        openTask(todo.id);
-                      }}
-                      onContextMenu={(e) => {
-                        if (!isRemovable(status)) return;
-                        e.preventDefault();
-                        setMenuFor({ todo, el: e.currentTarget });
-                      }}
-                      className={`flex min-w-0 flex-1 items-center gap-3 px-3 text-left ${sec.key === "parked" ? "pt-2.5 pb-1" : "py-2.5"}`}
-                    >
-                      <span className="flex w-4 shrink-0 justify-center">
-                        <TaskMark status={sec.key === "parked" ? "waiting" : status} />
-                      </span>
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-[13.5px] font-medium text-ink">{todo.title}</span>
-                        {todo.wait == null && sec.key !== "parked" && <span className="truncate text-[12px] text-ink-3">{subtitle(todo, status)}</span>}
-                      </span>
-                      <Icon name="chevronRight" size={13} className="shrink-0 text-ink-3" />
-                    </button>
-                    {isRemovable(status) && (
-                      <IconButton icon="trash" label={t("assistant-task-actions.board_remove", { title: todo.title })} onClick={() => removeTaskNow(todo)} className="mr-1.5" />
-                    )}
+                {sec.rows.map(({ todo, status }) => {
+                  // the section says where the task is, but several states share a section (Needs you holds an
+                  // interrupted one and a usage limit, Working a waiting one), so the row still says its own.
+                  // Only where it differs (#24888, the owner's option B): a state column that repeats its own
+                  // section heading is left blank, so the column marks the exceptions instead of every row.
+                  const look = taskStateLook(todo, status, lookup);
+                  const state = look.label === BOARD_TITLE[sec.key] ? undefined : look.label;
+                  const parked = sec.key === "parked";
+                  const line = todo.wait == null && !parked ? subtitle(todo, status) : undefined;
+                  const removable = isRemovable(status);
+                  return (
+                  <div key={todo.id} data-board-row={todo.id} className="min-w-0">
+                    <div className={ROW_END_GROUP}>
+                      <div className="min-w-0 flex-1">
+                        <TaskRowFrame
+                          onClick={() => {
+                            onClose();
+                            openTask(todo.id);
+                          }}
+                          onContextMenu={(e) => {
+                            if (!removable) return;
+                            e.preventDefault();
+                            setMenuFor({ todo, el: e.currentTarget });
+                          }}
+                          padClass={parked ? "pt-2.5 pb-1" : undefined}
+                          markAttrs={{ "data-task-mark": parked ? "waiting" : status }}
+                          mark={<TaskMark status={parked ? "waiting" : status} />}
+                          title={todo.title}
+                          titleTooltip={todo.title}
+                          line={line ? <TaskRowLine title={line}>{line}</TaskRowLine> : undefined}
+                          stateAttrs={{ "data-task-status": parked ? "waiting" : status }}
+                          stateClass={look.tone}
+                          state={state}
+                          end={removable ? <Icon name="chevronRight" className={cx("text-ink-3", ROW_END_HIDDEN)} /> : undefined}
+                        />
+                      </div>
+                      {/* removing the task shares the row's end column with its › (#24596), so the row ends in one thing */}
+                      {removable && (
+                        <RowEndRemove
+                          data-board-remove={todo.id}
+                          icon="trash"
+                          label={t("assistant-task-actions.board_remove", { title: todo.title })}
+                          onClick={() => removeTaskNow(todo)}
+                        />
+                      )}
                     </div>
-                    {(todo.wait != null || sec.key === "parked") &&
+                    {(todo.wait != null || parked) &&
                       <div className="px-3 pb-2.5"><TaskWaitInfo todo={todo} merges={todo.wait == null ? openMergePRs(todo, Date.now()) : undefined} /></div>}
                   </div>
-                ))}
-                {sec.agents.map(({ session: s, state }) => (
-                  <button
+                  );
+                })}
+                {sec.agents.map(({ session: s, state }) => {
+                  const label = stateName(state === "needs_you" ? "needs_you" : "working");
+                  return (
+                  <TaskRowFrame
                     key={`${s.machine_id}/${s.session_id}`}
-                    type="button"
+                    data-board-agent={`${s.machine_id}/${s.session_id}`}
                     onClick={() => {
                       onClose();
                       openAgent(s.machine_id, s.session_id);
                     }}
-                    className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left hover:bg-hover"
-                  >
-                    <span className="flex w-4 shrink-0 justify-center">
-                      <StatusMark state={state} />
-                    </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-[13.5px] font-medium text-ink">{sessionTitle(s)}</span>
-                      <span className="flex min-w-0 items-center gap-1 text-[12px] text-ink-3">
+                    mark={<StatusMark state={state} />}
+                    title={sessionTitle(s)}
+                    titleTooltip={sessionTitle(s)}
+                    line={
+                      <div className="flex min-w-0 items-center gap-1 text-xs text-ink-2" title={agentLine(s)}>
                         <Icon name="agent" size={11} className="shrink-0" />
                         <span className="truncate">{agentLine(s)}</span>
-                      </span>
-                    </span>
-                    <Icon name="chevronRight" size={13} className="shrink-0 text-ink-3" />
-                  </button>
-                ))}
+                      </div>
+                    }
+                    stateClass={state === "needs_you" ? "text-status-needs-ink" : "text-ink-2"}
+                    state={label === BOARD_TITLE[sec.key] ? undefined : label}
+                  />
+                  );
+                })}
               </div>
             </section>
           ))}

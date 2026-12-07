@@ -13,7 +13,7 @@ import { answeredLookup, answeredSessions } from "./answered-lookup";
 const EMPTY_FEED: FeedItem[] = [];
 const EMPTY_CARDS: TaskCardMetadata[] = [];
 const EMPTY_ASKS: Interaction[] = [];
-const EMPTY_ENTRIES: AssistantEntries = { needsYou: [], verify: [], running: [], runningCount: 0, shelved: [], parked: [], review: [], finished: [] };
+const EMPTY_ENTRIES: AssistantEntries = { needsYou: [], verify: [], running: [], runningRoots: new Map(), runningCount: 0, shelved: [], parked: [], review: [], finished: [] };
 
 /** The main conversation's own waiting list, shared by its sidebar row and the in-chat tray. */
 export function useMainWaiting(main?: Session) {

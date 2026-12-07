@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
-// Task Workspace lazy Settings page (#19908 P4-8): verifies all 3+1 panels
-// (Workspace preference & naming, Direction notes with notes_at concurrency,
-// Repositories CRUD transport, Attention preferences with /attention-prefs),
-// Manager scoping without cross-manager bleed, and 404/503 recovery UI.
+// Task Workspace settings cover workspace naming, direction notes with notes_at concurrency,
+// and attention preferences, including manager scoping and recovery on 404/503.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -110,26 +108,13 @@ afterEach(() => {
 });
 
 describe("TaskWorkspaceSettings (P4-8)", () => {
-  it("loads and updates all 3+1 panels against /api/v1/modules/task-workspace/*", async () => {
+  it("loads and updates workspace naming, direction notes, and attention preferences", async () => {
     const calls: { method: string; path: string; manager: string | null; body?: unknown }[] = [];
     let preference: "prefer-existing" | "prefer-new" = "prefer-existing";
     let baseDir = "~/work";
     let notes = "Ship clean slices";
     let notesAt = "2026-12-01T10:00:00Z";
     let digestMinutes = 30;
-    let repos = [
-      {
-        id: "repo_1",
-        provider: "github",
-        instance_url: "https://github.com",
-        path: "nwverse/persona",
-        canonical_url: "https://github.com/nwverse/persona",
-        name: "Persona",
-        verification_status: "verified",
-        verified_at: "2026-12-01T09:00:00Z",
-      },
-    ];
-
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), "http://hub.example.com");
       const method = init?.method ?? "GET";
@@ -172,19 +157,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
         notesAt = "2026-12-02T12:00:00Z";
         return json({ notes, notes_at: notesAt });
       }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories" && method === "GET") {
-        return json({ manager: manager ?? "assistant", catalog_revision: 3, repositories: repos });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/providers") {
-        return json({
-          manager: manager ?? "assistant",
-          providers: [{ id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available" }],
-        });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/repo_1" && method === "DELETE") {
-        repos = [];
-        return json({ receipt: "rcpt_1" });
-      }
       if (url.pathname === "/api/v1/modules/task-workspace/attention-prefs") {
         if (method === "PUT") digestMinutes = body.digest_window_minutes;
         return json({ manager: manager ?? "assistant", digest_window_minutes: digestMinutes });
@@ -212,9 +184,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       }
       return json({});
     }));
-
-    // Auto-expand repositories when arriving via #repositories anchor
-    history.replaceState(null, "", "/settings?tab=task-workspace#repositories");
 
     act(() => root.render(<TaskWorkspaceSettings tab="task-workspace" />));
     await flush();
@@ -273,16 +242,7 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       body: { notes: "Updated direction guidance", notes_at: "2026-12-01T10:00:00Z" },
     }));
 
-    // 3. Repositories auto-expanded via #repositories and uses module transport
-    expect(host.querySelector('[data-settings-group="repositories"]')).not.toBeNull();
-    expect(host.querySelector('[data-repository="repo_1"]')).not.toBeNull();
-    expect(calls).toContainEqual(expect.objectContaining({
-      method: "GET",
-      path: "/api/v1/modules/task-workspace/repositories",
-      manager: "assistant",
-    }));
-
-    // 4. Attention preferences: digest window routes to /attention-prefs; other prefs use /assistant
+    // 3. Attention preferences: digest window routes to /attention-prefs; other prefs use /assistant
     const digestGroup = host.querySelector<HTMLElement>('[data-todos-v2-pref="todos_v2_digest_window_minutes"]')!;
     const digest60Btn = [...digestGroup.querySelectorAll<HTMLButtonElement>("button")]
       .find((b) => b.textContent === t("settings-labs.todos_v2_minutes", { minutes: 60 }))!;
@@ -418,12 +378,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       if (url.pathname === "/api/v1/modules/task-workspace/directions") {
         return json({ manager: manager ?? "assistant", directions: [] });
       }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
-        return json({ manager: manager ?? "assistant", catalog_revision: 1, repositories: [] });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/providers") {
-        return json({ manager: manager ?? "assistant", providers: [] });
-      }
       if (url.pathname === "/api/v1/modules/task-workspace/attention-prefs") {
         return json({ manager: manager ?? "assistant", digest_window_minutes: 0 });
       }
@@ -525,12 +479,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       if (url.pathname === "/api/v1/modules/task-workspace/directions") {
         return json({ manager: manager ?? "assistant", directions: [] });
       }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
-        return json({ manager: manager ?? "assistant", catalog_revision: 1, repositories: [] });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/providers") {
-        return json({ manager: manager ?? "assistant", providers: [] });
-      }
       if (url.pathname === "/api/v1/modules/task-workspace/attention-prefs") {
         return json({ manager: manager ?? "assistant", digest_window_minutes: 0 });
       }
@@ -578,12 +526,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       }
       if (url.pathname === "/api/v1/modules/task-workspace/directions") {
         return json({ manager: manager ?? "assistant", directions: [] });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
-        return json({ manager: manager ?? "assistant", catalog_revision: 1, repositories: [] });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/providers") {
-        return json({ manager: manager ?? "assistant", providers: [] });
       }
       if (url.pathname === "/api/v1/modules/task-workspace/attention-prefs") {
         return json({ manager: manager ?? "assistant", digest_window_minutes: 0 });
@@ -646,12 +588,6 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
       if (url.pathname === "/api/v1/modules/task-workspace/directions") {
         return json({ manager, directions: [] });
       }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
-        return json({ manager, catalog_revision: 1, repositories: [] });
-      }
-      if (url.pathname === "/api/v1/modules/task-workspace/repositories/providers") {
-        return json({ manager, providers: [] });
-      }
       if (url.pathname === "/api/v1/modules/task-workspace/attention-prefs") {
         return json({ manager, digest_window_minutes: 0 });
       }
@@ -705,10 +641,10 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("hides duplicate Repositories chapter when settings_v2 is enabled while keeping other chapters intact", async () => {
+  it.each([false, true])("keeps repository management out of Task Workspace with settings_v2=%s", async (settingsV2) => {
     const calls: string[] = [];
     Object.assign(getState(), {
-      assistant: { manager: "assistant", todos_v2: true, tasks_kernel: true, settings_v2: true },
+      assistant: { manager: "assistant", todos_v2: true, tasks_kernel: true, settings_v2: settingsV2 },
     });
 
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -732,11 +668,12 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
         return json({ manager, digest_window_minutes: 30 });
       }
       if (url.pathname === "/api/v1/assistant") {
-        return json({ manager, todos_v2: true, tasks_kernel: true, settings_v2: true });
+        return json({ manager, todos_v2: true, tasks_kernel: true, settings_v2: settingsV2 });
       }
       return json({});
     }));
 
+    history.replaceState(null, "", "/settings?tab=task-workspace#repositories");
     act(() => root.render(<TaskWorkspaceSettings tab="task-workspace" />));
     await flush();
 
@@ -745,9 +682,8 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
     expect(host.querySelector('[data-direction="dir_1"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="attention-prefs"]')).not.toBeNull();
 
-    // Duplicate Repositories chapter is decoupled under settings_v2=on
     expect(host.querySelector('[data-settings-chapter="repositories"]')).toBeNull();
     expect(host.querySelector('[data-settings-group="repositories"]')).toBeNull();
-    expect(calls).not.toContain("/api/v1/modules/task-workspace/repositories");
+    expect(calls).not.toContainEqual(expect.stringMatching(/\/repositories(?:\/|$)/));
   });
 });

@@ -30,7 +30,10 @@ vi.mock("../../lib/inbox", async (load) => {
 
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 
-import { HandoffCard, WrapUpChips } from "./HandoffCard";
+import { HandoffCard, WrapUpRows } from "./HandoffCard";
+import { conversationWrapUps } from "../../lib/handoff-card";
+import { useScope } from "../../lib/current-assistant";
+import { useInbox } from "../../lib/inbox";
 import { t } from "../../i18n";
 
 const feed: FeedItem = {
@@ -65,49 +68,70 @@ afterEach(() => {
 
 const draw = (node: React.ReactNode) => act(() => root.render(node));
 
+/** The Wrap up tray as the capsule row drives it (#24989): views/assistant/Tasks.tsx reads the Inbox store with
+ *  conversationWrapUps and hands the items to the rows, so the tests drive the same selector the product does. */
+function WrapUpTray({ conversation }: { conversation: string }) {
+  const scope = useScope();
+  const items = useInbox((s) => conversationWrapUps(s.items, s.history, scope, conversation));
+  return <WrapUpRows items={items} />;
+}
+
 describe("the hand-off card", () => {
   it("distinguishes same-title handoffs and collapses repeated copies of one item", () => {
     const first = open({ where: "Release operations" });
     const second = open({ id: "lark:f2:100", where: "CLI support" });
     box.items = [first, { ...first }, second];
     box.history = [{ ...second }];
-    draw(<WrapUpChips conversation="m1" />);
-    const chips = [...host.querySelectorAll('[data-testid="wrap-up-chip"]')];
+    draw(<WrapUpTray conversation="m1" />);
+    const chips = [...host.querySelectorAll('[data-testid="wrap-up-row"]')];
     expect(chips).toHaveLength(2);
     expect(chips[0].textContent).toContain("#1 · Release operations");
     expect(chips[1].textContent).toContain("#2 · CLI support");
-    expect(chips[0].parentElement?.classList.contains("px-1")).toBe(true);
+    // the title alone on its line, what tells two of one title apart under it: the tray's name says "Wrap up" once
+    expect(chips[0].querySelector(".text-sm")?.textContent).toBe("示例客户");
   });
 
   it("recovers the card and wrap-up chip by id if an older hub omits a folded hand-off", () => {
-    const view = (key: string) => <div key={key}><HandoffCard item={feed} /><WrapUpChips conversation="m1" /></div>;
+    const view = (key: string) => <div key={key}><HandoffCard item={feed} /><WrapUpTray conversation="m1" /></div>;
     draw(view("loading"));
     expect(box.loadRoutedItem).toHaveBeenCalledWith(feed.ref, undefined);
     box.history = [open({ status: "noise", now: "folded" })];
     draw(view("loaded"));
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="wrap-up-row"]')).not.toBeNull();
   });
 
   it("shows the wrap-up chip for a folded hand-off in the attention list", () => {
     box.items = [open({ status: "noise", now: "folded" })];
-    draw(<WrapUpChips conversation="m1" />);
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')).not.toBeNull();
+    draw(<WrapUpTray conversation="m1" />);
+    expect(host.querySelector('[data-testid="wrap-up-row"]')).not.toBeNull();
     expect(box.loadRoutedItem).not.toHaveBeenCalled();
   });
 
   it("shows the summary and an editable reply while the item waits for it, and Send confirms the item's suggestion with the edit", async () => {
     box.items = [open()];
     draw(<HandoffCard item={feed} />);
+    // the shell (card audit P1): what it waits for, the item on a line of its own, the question; the summary in Details
+    expect(host.querySelector("[data-card-head]")?.textContent).toContain("等你确认发回");
+    expect(host.querySelector("[data-card-head]")?.textContent).toContain("示例客户");
+    expect(host.textContent).toContain("把这段发回去？");
+    // who it goes out as stays on the words that go out (P1: "it still says which identity sends")
+    expect(host.querySelector("[data-card-block]")?.textContent).toContain("以你的名义回复「示例客户」");
+    expect(host.textContent).not.toContain("示例客户要报价，已定周五");
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="handoff-card-recap"] button')!.click());
     expect(host.textContent).toContain("示例客户要报价，已定周五");
-    expect(host.textContent).toContain("以你的名义回复「示例客户」");
     const area = host.querySelector("textarea")!;
     expect(area.value).toBe("周五上午给你");
+    expect(area.classList).toContain("bg-field");
+    expect(area.classList).toContain("resize-y");
+    expect(document.getElementById(area.getAttribute("aria-describedby")!)?.textContent).toBe("可编辑");
+    vi.spyOn(area, "scrollHeight", "get").mockReturnValue(188);
     const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     act(() => {
       set.call(area, "周五上午发你报价");
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    expect(area.style.getPropertyValue("--reply-draft-height")).toBe("188px");
     const send = host.querySelector<HTMLButtonElement>('[data-testid="handoff-card-confirm"]')!;
     expect(send.textContent).toContain("发送");
     await act(async () => send.click());
@@ -135,15 +159,20 @@ describe("the hand-off card", () => {
     expect(host.querySelector('[data-testid="handoff-card"]')?.getAttribute("data-state")).toBe("sent");
     expect(host.textContent).toContain("已以你的名义回复");
     expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).not.toContain("可编辑");
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
   });
 
   it("keeps the text but sends the user to Inbox to recover an outdated draft", () => {
     const item = open();
     box.items = [{ ...item, suggestion: { ...item.suggestion, target_stale: true } }];
-    draw(<><HandoffCard item={feed} /><WrapUpChips conversation="m1" /></>);
-    expect(host.querySelector("textarea")?.value).toBe(item.suggestion.text);
-    expect(host.querySelector("textarea")?.readOnly).toBe(true);
+    draw(<><HandoffCard item={feed} /><WrapUpTray conversation="m1" /></>);
+    const area = host.querySelector("textarea")!;
+    expect(area.value).toBe(item.suggestion.text);
+    expect(area.readOnly).toBe(true);
+    expect(area.classList).not.toContain("bg-field");
+    expect(area.classList).not.toContain("resize-y");
+    expect(host.textContent).not.toContain("可编辑");
     expect(host.querySelector('[role="status"]')?.textContent).toContain("原回复建议已过期");
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
     expect(host.querySelector('[data-testid="wrap-up-wait"]')).toBeNull();
@@ -230,13 +259,13 @@ describe("the hand-off card", () => {
   it("looks up and focuses only the selected manager's card for an identical item id", async () => {
     chooseManager("other"); // before the roster arrives, the persisted pick already scopes the inbox
     box.items = [open({ manager: "assistant", suggestion_attempts: [attempted("sent", { text: "别的助手" })] }), open({ manager: "other" })];
-    draw(<><HandoffCard item={feed} /><WrapUpChips conversation="m1" /></>);
+    draw(<><HandoffCard item={feed} /><WrapUpTray conversation="m1" /></>);
     const card = host.querySelector<HTMLElement>('[data-testid="handoff-card"]')!;
     expect(card.dataset.manager).toBe("other");
     expect(card.dataset.state).toBe("live");
     expect(host.textContent).not.toContain("别的助手");
     card.scrollIntoView = vi.fn();
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-chip"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-row"]')!.click());
     expect(document.activeElement).toBe(card);
     expect(box.handed).toHaveLength(0);
   });
@@ -296,9 +325,9 @@ describe("the hand-off card", () => {
 describe("Wrap up chips", () => {
   it("ask the conversation for the final write-back through the item's hand-off", async () => {
     box.items = [open({ suggestion: undefined })];
-    draw(<WrapUpChips conversation="m1" />);
-    const chip = host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-chip"]')!;
-    expect(chip.textContent).toBe("收尾：示例客户");
+    draw(<WrapUpTray conversation="m1" />);
+    const chip = host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-row"]')!;
+    expect(chip.querySelector(".text-sm")?.textContent).toBe("示例客户");
     await act(async () => chip.click());
     expect(box.handed).toHaveLength(1);
     expect((box.handed[0][0] as InboxItem).id).toBe("lark:f1:100");
@@ -307,10 +336,10 @@ describe("Wrap up chips", () => {
 
   it("reveals the current pending reply instead of starting another hand-off", async () => {
     box.items = [open()];
-    draw(<><HandoffCard item={feed} /><WrapUpChips conversation="m1" /></>);
+    draw(<><HandoffCard item={feed} /><WrapUpTray conversation="m1" /></>);
     const card = host.querySelector<HTMLElement>('[data-testid="handoff-card"]')!;
     card.scrollIntoView = vi.fn();
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-chip"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="wrap-up-row"]')!.click());
     expect(box.handed).toHaveLength(0);
     expect(document.activeElement).toBe(card);
     expect(card.scrollIntoView).toHaveBeenCalled();
@@ -321,7 +350,7 @@ describe("Wrap up chips", () => {
     const redraw = () => {
       act(() => root.unmount()); // the chips are memoized on the conversation: start over for each item state
       root = createRoot(host);
-      draw(<WrapUpChips conversation="m1" />);
+      draw(<WrapUpTray conversation="m1" />);
     };
     box.items = [open({ handling: { state: "done" } })];
     redraw();
@@ -331,25 +360,25 @@ describe("Wrap up chips", () => {
     expect(wait()).toBe("待确认");
     box.items = [open({ suggestion: undefined, handling: { state: "looking" } })];
     redraw();
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')?.textContent).toBe("收尾：示例客户");
+    expect(host.querySelector('[data-testid="wrap-up-row"] .text-sm')?.textContent).toBe("示例客户");
     expect(wait()).toBeNull();
   });
 
   it("does not label an attempted unknown reply as waiting to send", () => {
     box.items = [open({ suggestion_attempts: [{ version: 2, status: "unknown", retryable: false, text: "实际回复", at: "2026-11-18T13:00:00Z" }] })];
-    draw(<WrapUpChips conversation="m1" />);
+    draw(<WrapUpTray conversation="m1" />);
     expect(host.querySelector('[data-testid="wrap-up-wait"]')).toBeNull();
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="wrap-up-row"]')).not.toBeNull();
   });
   it("are gone once the item is handled with nothing waiting for the owner", () => {
     box.items = [open({ suggestion: undefined, handling: { state: "done" } })];
-    draw(<WrapUpChips conversation="m1" />);
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')).toBeNull();
+    draw(<WrapUpTray conversation="m1" />);
+    expect(host.querySelector('[data-testid="wrap-up-row"]')).toBeNull();
   });
 
   it("are not drawn in a conversation nothing was handed to", () => {
     box.items = [open()];
-    draw(<WrapUpChips conversation="m2" />);
-    expect(host.querySelector('[data-testid="wrap-up-chip"]')).toBeNull();
+    draw(<WrapUpTray conversation="m2" />);
+    expect(host.querySelector('[data-testid="wrap-up-row"]')).toBeNull();
   });
 });

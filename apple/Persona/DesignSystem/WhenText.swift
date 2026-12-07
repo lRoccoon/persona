@@ -5,7 +5,7 @@ import PersonaWire
 /// `spec/fixtures/time-rule`): within today "Just now", whole minutes, then whole hours; before today the date, with
 /// the year when it is not this year. Days split by the calendar in the device's time zone, never by 24 hours, so a
 /// day's records all read alike. The exact time is for the long-press and the VoiceOver label (`exact`). Times ahead (a
-/// deadline, a next run) and durations are not covered.
+/// deadline, a next run) say how long is left (`ahead`); durations are not covered.
 enum WhenText {
     /// How a moment reads, before it is put into words: what `spec/fixtures/time-rule` pins.
     enum Form: Equatable, Sendable {
@@ -53,11 +53,31 @@ enum WhenText {
         }
     }
 
+    /// `text` for a date that may be missing or a placeholder (the zero dates some rows carry): "" for those. The app's
+    /// rows, titles and lists say every past moment through this, not `Fmt.relative` ("Yesterday", a weekday, a clock
+    /// time: what 5.8 replaced), which stays only for the targets that cannot see this file (the watch, widgets, the
+    /// share extension, modules; `scripts/test/test_apple_when_text.py`).
+    static func text(of date: Date?, now: Date = AppClock.now) -> String {
+        guard let date, date.isMeaningful else { return "" }
+        return text(date, now: now)
+    }
+
     /// The exact time, to the minute ("Dec 4, 2026 at 2:41 PM"). The long-press shows it and VoiceOver reads it in place
     /// of the short text.
     nonisolated static func exact(_ date: Date, calendar: Calendar = .autoupdatingCurrent, locale: Locale? = nil) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale ?? .interface,
                                         calendar: calendar, timeZone: calendar.timeZone))
+    }
+
+    /// How long until a moment ahead ("in 2 hr."), for a time that asks the owner to act or to wait: a decision's
+    /// deadline, how long a question is kept, when an allowance resets (the owner chose this on 2026-12-06; a span kept
+    /// for the long term says its date instead). A moment already past, or none, reads empty.
+    nonisolated static func ahead(_ date: Date?, now: Date = .now) -> String {
+        guard let date, date.isMeaningful, date > now else { return "" }
+        // `RelativeDateTimeFormatter` is not Sendable, so a shared one cannot be read from here (off the main actor).
+        let formatter = RelativeDateTimeFormatter() // perf-ok: a quota line, drawn once in a while, never per row
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: now)
     }
 
     /// One relative formatter per language and calendar, made once, so a row's `body` never builds one (performance P4).

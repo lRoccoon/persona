@@ -14,5 +14,22 @@
   "switch_pending": "Waits while this conversation moves to another engine; goes in once that is done",
   "queued": "Queued; goes in next",
   "receipt_expired": "No confirmation came in time, so it left the send queue and later messages went on. It may have gone in: check the conversation, then Retry or Delete",
-  "not_expired": "This message is still on its way or was already handled; nothing was changed"
+  "not_expired": "This message is still on its way or was already handled; nothing was changed",
+  "background_tasks_one": "Waiting for {count} background task: {tasks} — will send when it ends",
+  "background_tasks_other": "Waiting for {count} background tasks: {tasks} — will send when they end",
+  "background_tasks_no_desc_one": "Waiting for {count} background task — will send when it ends",
+  "background_tasks_no_desc_other": "Waiting for {count} background tasks — will send when they end",
+  "background_task_running": "{task}, running {duration}",
+  "background_task_unnamed": "background task",
+  "background_tasks_sep": "; ",
+  "background_tasks_more_one": "+{count} more",
+  "background_tasks_more_other": "+{count} more",
+  "duration_under_minute": "<1 min",
+  "duration_minutes_one": "{count} min",
+  "duration_minutes_other": "{count} min",
+  "duration_hours_one": "{count} hr",
+  "duration_hours_other": "{count} hr",
+  "duration_hours_minutes": "{hours} hr {minutes} min",
+  "not_background_blocked": "This message is no longer waiting on background tasks.",
+  "stop_background_unsupported": "Update Persona Link on this computer to stop background tasks from here."
 }

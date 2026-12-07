@@ -134,6 +134,9 @@ type superviseSignal struct {
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.
 	// It is not a turn-end stop, so a native wakeup must not defer it.
 	Handoff bool
+	// P0 is an explicitly supplied top-priority marker from a structured source. It is never inferred from prose.
+	// A P0 notice takes the immediate Decision path and releases its recipient's whole held digest.
+	P0 bool `json:"p0,omitempty"`
 	// PendingPredecessors: keys of earlier stretches of this id replaced before their delivery or queue acknowledgment.
 	// An ACK removes exactly its own Key; a still-present predecessor's dedup reservation is not delivery proof.
 	PendingPredecessors []string
@@ -205,6 +208,9 @@ type superviseSignal struct {
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
 	batchTo    string
 	batchUntil time.Time
+	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
+	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
+	digestUrgency string
 	// Breaker: why the background supervisor's circuit breaker handed this signal once to the main conversation;
 	// digestEntry puts it above the entry in the digest's language (breakerNote).
 	Breaker *breakerFallback `json:"breaker,omitempty"`
@@ -377,6 +383,9 @@ func (g superviseSignal) todoV2Wake() bool {
 // custodyClass is g's custody class (#22427; docs/assistant/unified-entry.md "Custody classes"): Return hands the work,
 // or what became of it, back, Decision asks for one, and every other signal is a Notice, told on the routine spacing.
 func (g superviseSignal) custodyClass() custody.Class {
+	if g.P0 {
+		return custody.ClassDecision()
+	}
 	switch g.Kind {
 	case sigReview, sigIdle, sigAllStopped, sigTimedOut, sigInterrupted, sigFailed, sigStarted, sigOrphaned, sigRecovered,
 		sigAgentSendReplies, sigHandoffResult, sigPRMerged, sigParentCloseout, sigPREvent:
@@ -400,6 +409,12 @@ func (g superviseSignal) custodyClass() custody.Class {
 // immediate: g goes out as soon as it is gathered (Return and Decision), past the shared spacing, the routine cooldown
 // and an optional per-recipient batch, and its recipient's whole digest goes with it.
 func (g superviseSignal) immediate() bool { return g.custodyClass().AtOnce() }
+
+// digestAtOnce also covers a high-priority to-do marked by the enabled digest policy. The verdict is empty on the legacy
+// path, where this is exactly immediate().
+func (g superviseSignal) digestAtOnce() bool {
+	return g.immediate() || g.digestUrgency == supervisionUrgencyImmediate
+}
 
 type superviseBook struct {
 	routingMu  sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
@@ -442,6 +457,7 @@ type superviseBook struct {
 	legacyBackground map[string]bool
 	batchInterval    time.Duration        // last scheduled optional interval, to release it when disabled
 	told             map[string]time.Time // conversation → last accepted supervision message
+	todoTold         map[string]time.Time // conversation + to-do → last wake carrying that to-do's routine news (digest on)
 	timer            *time.Timer
 	timerAt          time.Time
 	lastOutageSince  time.Time      // monotonic outage-episode anchor for distinct recovery digest keys (#13158)
@@ -495,6 +511,9 @@ func (b *superviseBook) init() {
 	}
 	if b.batch == nil {
 		b.batch = map[string]time.Time{}
+	}
+	if b.todoTold == nil {
+		b.todoTold = map[string]time.Time{}
 	}
 	if b.taken == nil {
 		b.taken = map[string]string{}
@@ -1100,18 +1119,28 @@ func superviseGatherAt(g superviseSignal, gather time.Duration) time.Time {
 // digestWait is how long until the pending signals are due (false: none): most wait p.gather after they came, and
 // p.every after the last message (last; zero: none yet), except an immediate one (custodyClass: Return or Decision).
 func digestWait(now, last time.Time, pending []superviseSignal, p superviseTimings) (time.Duration, bool) {
+	return digestWaitWithUrgency(now, last, pending, p, false)
+}
+
+// digestWaitWithUrgency keeps the saved urgency verdicts out of the legacy scheduler. The enabled digest passes true;
+// switching it off therefore restores the exact custody-class timing even when a verdict is still in memory.
+func digestWaitWithUrgency(now, last time.Time, pending []superviseSignal, p superviseTimings, digestEnabled bool) (time.Duration, bool) {
 	var due time.Time
 	for _, g := range pending {
 		at := superviseGatherAt(g, p.gather)
 		if g.NotBefore.After(at) {
 			at = g.NotBefore
 		}
-		if !last.IsZero() && !g.immediate() {
+		atOnce := g.immediate()
+		if digestEnabled {
+			atOnce = g.digestAtOnce()
+		}
+		if !last.IsZero() && !atOnce {
 			if next := last.Add(p.every); next.After(at) {
 				at = next
 			}
 		}
-		if !g.immediate() && g.batchUntil.After(at) {
+		if !atOnce && g.batchUntil.After(at) {
 			at = g.batchUntil // held for its recipient's routine cooldown (gateDigestBatches)
 		}
 		if due.IsZero() || at.Before(due) {
@@ -1414,13 +1443,20 @@ func (s *Service) scheduleDigestLocked(now time.Time) {
 	if b.stopped || s.runCtx().Err() != nil || !s.autoSupervisionOn(context.Background()) {
 		return // stopping, or automatic supervision messages are off: no digest is scheduled
 	}
-	batch := s.supervisionBatchInterval(context.Background())
+	policy := s.supervisionDigestPolicy(context.Background())
+	batch := policy.Batch
 	b.syncBatchInterval(batch)
 	list := make([]superviseSignal, 0, len(b.pending))
 	for _, g := range b.pending {
 		list = append(list, g)
 	}
-	wait, ok := digestWaitWithBatch(now, b.last, list, s.superviseTimings(), batch)
+	var wait time.Duration
+	var ok bool
+	if policy.Enabled {
+		wait, ok = digestWaitForPolicy(now, list, s.superviseTimings())
+	} else {
+		wait, ok = digestWaitWithBatchEnabled(now, b.last, list, s.superviseTimings(), batch, policy.Enabled)
+	}
 	if !ok {
 		return
 	}
@@ -1554,7 +1590,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 				g.Kind, g.Key, g.Minutes = sigNeedsYou, c.SessionID+"@"+since.UTC().Format(time.RFC3339), int(wait.Minutes())
 				out = append(out, g)
 			}
-		case c.Assistant && c.State != proto.StateWorking:
+		case c.Assistant && (c.State != proto.StateWorking || c.BackgroundWorking):
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
 			if cleanlyStoppedAgent(c) || taskprojection.AliveBackgroundWork(c, now) {

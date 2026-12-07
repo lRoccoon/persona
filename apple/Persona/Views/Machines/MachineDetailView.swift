@@ -150,6 +150,7 @@ struct MachineDetailView: View {
                                 .font(Theme.Font.label).foregroundStyle(.secondary)
                                 .padding(.horizontal, Theme.Space.xs)
                         }
+                        MachineRemoveSection(ref: ref, machine: machine)
                     } else if model.machines.isEmpty {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, Theme.Space.xxl)
                     } else {
@@ -309,8 +310,31 @@ struct MachineDetailView: View {
                 .card(padding: 0)
             }
             engineRow(machine)
+            if machine.online && model.supportsHomeTerminal(group: ref.group) { homeTerminalRow }
             if machine.online { terminalsRow }
         }
+    }
+
+    /// One-step entry into this computer's home space (My terminals, #24425) when its hub supports `pane_home_space`.
+    private var homeTerminalRow: some View {
+        NavigationLink(value: HomeTerminalRoute(machine: ref)) {
+            HStack(spacing: Theme.Space.s) {
+                ThemedIcon(Theme.Icon.terminal).font(Theme.Font.body).foregroundStyle(Theme.accent).scaledFrame(width: Theme.Size.icon)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text("Terminal").font(Theme.Font.body).lineLimit(1)
+                    Text(String(localized: "My terminals", comment: "Name of the computer's space for personal shell terminals"))
+                        .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: Theme.Space.s)
+                ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.m)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("machine.homeTerminal")
+        .card(padding: 0)
     }
 
     /// This computer's terminals, plain ones too (#4754), pushed by value as the Agents menu pushes them: a view push in

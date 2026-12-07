@@ -15,6 +15,9 @@ const LIST_EVERY_MS = 30_000
 const CONFIG_EVERY_MS = 10_000
 const KEEP_STARTED = 200
 const SYNC_CONCURRENCY = 4
+// A history page is paged through the SDK cursor by the node's Collect loop, which re-invokes listHistory for each
+// cursor page; the remote catalog is expensive to re-walk, so one short-lived catalog snapshot serves those pages.
+const HISTORY_CATALOG_TTL_MS = 15_000
 
 /**
  * @param {object} o
@@ -56,6 +59,8 @@ export function createManagedAgentsRuntime(o = {}) {
   let rtStarted = false
   let startupReconcile = false
   let rt
+  // pid -> { at, metas: session meta[], complete }: the full-catalog snapshot listHistory pages over.
+  const historyCatalogs = new Map()
 
   const warnOnce = (key, msg) => {
     if (warned.has(key)) return
@@ -553,6 +558,70 @@ export function createManagedAgentsRuntime(o = {}) {
     }
   }
 
+  // --- history catalog (sessions.history, #24036 wave 2) -----------------------------------------------------------
+
+  /**
+   * One profile's full session catalog for listHistory: the list route walked through its pages (no 7-day / 80-row
+   * recent window), plus the configured and Persona-started ids the list omits. Archived sessions are kept here and
+   * flagged on the row; the live list's archived/agent filters are not applied. complete is false when the upstream
+   * list cannot be fully enumerated (route absent/disabled/failed or its page walk hit the bound): the caller reports
+   * that honestly instead of pretending the cached subset is the whole history.
+   */
+  async function historyProfileCatalog(pr) {
+    const cached = historyCatalogs.get(pr.profile.id)
+    if (cached && Date.now() - cached.at < HISTORY_CATALOG_TTL_MS) return cached
+    const p = pr.profile
+    let metas = []
+    let complete = true
+    let listed = false
+    if (p.listEnabled && !pr.listUnsupported) {
+      try {
+        const res = await pr.client.listAllSessions()
+        metas = res.sessions
+        complete = res.complete
+        listed = true
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          pr.listUnsupported = true
+          warnOnce(`list:${p.id}`, `${p.id}: the server has no session list at ${p.prefix}${p.listPath}; history lists only the sessions in "sessions" and those started from Persona`)
+        } else {
+          warnOnce(`histlist:${p.id}:${err.code}`, `${p.id}: listing history sessions: ${err.message}`)
+        }
+        complete = false
+      }
+    }
+    if (!listed) {
+      // The maintained catalog holds the last successful list (refreshList) plus configured/started extras.
+      metas = [...pr.rows.values()]
+      complete = false
+    }
+    const known = new Set(metas.map((m) => m.id))
+    const extraIds = [...p.sessions, ...started.filter((x) => x.profile === p.id).map((x) => x.id)]
+      .filter((id) => !known.has(id))
+    await Promise.all(extraIds.map(async (id) => {
+      try {
+        const meta = await pr.client.getSession(id)
+        if (meta) metas.push(meta)
+      } catch (err) {
+        warnOnce(`histget:${p.id}:${id}:${err.code}`, `${p.id}: history session ${id}: ${err.message}`)
+        const had = pr.rows.get(id)
+        if (had) metas.push(had)
+      }
+    }))
+    const entry = { at: Date.now(), metas, complete }
+    historyCatalogs.set(p.id, entry)
+    return entry
+  }
+
+  /** A history row: the live row's mapping with the persisted last-activity time and the archived flag preserved. */
+  function historyRowOf(pr, meta) {
+    const row = rowOf(pr, meta)
+    const activeMs = Date.parse(meta.updatedAt ?? '')
+    if (Number.isFinite(activeMs)) row.active_at = new Date(activeMs).toISOString()
+    if (meta.archived) row.archived = true
+    return row
+  }
+
   // --- the driver ------------------------------------------------------------------------------------------------
 
   const driver = {
@@ -563,6 +632,23 @@ export function createManagedAgentsRuntime(o = {}) {
         updatedAt: (r) => Date.parse(r.updated_at) || 0,
         pinned: (r) => r.status === 'working' || r.status === 'blocked',
       })
+    },
+    async listHistory(params) {
+      const rows = []
+      let complete = true
+      for (const pr of profiles.values()) {
+        const catalog = await historyProfileCatalog(pr)
+        const agents = pr.profile.agents
+        for (const meta of catalog.metas) {
+          // The configured agent allowlist is a scope choice (one endpoint may host many agents); archived rows stay.
+          if (agents.length > 0 && meta.agentId && !agents.includes(meta.agentId)) continue
+          rows.push(historyRowOf(pr, meta))
+        }
+        complete = complete && catalog.complete
+      }
+      // rt.history applies the since/until window, newest-first order and the opaque cursor over the full catalog;
+      // its complete flag is the AND of every profile's enumeration completeness.
+      return rt.history(rows, params, { complete })
     },
     async items(params) {
       const s = sessionByKey(params.session_id)

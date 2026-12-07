@@ -450,4 +450,223 @@ describe("InboxEvent explicit follow waiting targets", () => {
     act(() => link.click());
     expect(location.pathname + location.search).toBe("/tasks/task-list-1?manager=assistant");
   });
+
+  it("renders the waited-on confirmed task's status_line and Leader session deep-link in EventBody without nested anchors", async () => {
+    publishInboxWorkRoster();
+    const item = baseItem({
+      manager: "assistant",
+      linked_tasks: [{
+        id: taskID("task-stage3-wait"),
+        title: "修复登录竞态",
+        phase: "working",
+        via: "link",
+        link_state: "confirmed",
+        progress_state: "waiting_on_you",
+        status_line: "等待你确认发布窗口",
+        leader_name: "核心负责人",
+        leader_machine_id: "mac-1",
+        leader_session_id: "sess-leader-9",
+      }],
+      follow: { target_kind: "task", task_id: "task-stage3-wait" },
+    });
+
+    await act(async () => root.render(<EventBody item={item} onSource={() => {}} />));
+    const progress = host.querySelector<HTMLElement>('[data-follow-task-progress="task-stage3-wait"]')!;
+    expect(progress).not.toBeNull();
+    expect(progress.querySelector('[data-follow-task-status-line="waiting_on_you"]')?.textContent).toBe("等待你确认发布窗口");
+
+    const leaderLink = progress.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-stage3-wait"]')!;
+    expect(leaderLink).not.toBeNull();
+    expect(leaderLink.textContent).toBe("核心负责人");
+    expect(leaderLink.getAttribute("href")).toBe("/s/mac-1/sess-leader-9");
+    expect(leaderLink.closest(".truncate")).toBeNull();
+    for (const anchor of host.querySelectorAll<HTMLAnchorElement>("a")) {
+      expect(anchor.querySelector("a")).toBeNull();
+      expect(anchor.parentElement?.closest("a")).toBeNull();
+    }
+
+    act(() => leaderLink.click());
+    expect(location.pathname).toBe("/s/mac-1/sess-leader-9");
+    expect(inboxReturnTo(history.state)).toEqual({ id: item.id });
+
+    // Controlled routing callbacks also intercept the Leader session deep-link cleanly.
+    const scope: InboxWorkScope = { manager: "custom", tasksKernel: true, tasksInbox: true, personalTodos: false };
+    const resolveHref = vi.fn((route: Route) => route.name === "session" ? `/panel/s/${route.mid}/${route.sid}` : `/panel/t/${"id" in route ? route.id : ""}`);
+    const onRouteClick = vi.fn((event: ReactMouseEvent) => { event.preventDefault(); });
+    await act(async () => root.render(<EventBody item={item} onSource={() => {}} scope={scope} resolveHref={resolveHref} onRouteClick={onRouteClick} />));
+    const ctrlLeader = host.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-stage3-wait"]')!;
+    expect(ctrlLeader.getAttribute("href")).toBe("/panel/s/mac-1/sess-leader-9");
+    act(() => ctrlLeader.click());
+    expect(onRouteClick).toHaveBeenCalledWith(expect.any(Object), { name: "session", mid: "mac-1", sid: "sess-leader-9" });
+
+    // Unconfirmed suggested link matching task_id never leaks into waiting task progress.
+    const suggestedOnly = baseItem({
+      manager: "assistant",
+      linked_tasks: [{
+        id: taskID("task-stage3-wait"),
+        title: "修复登录竞态",
+        phase: "working",
+        via: "link",
+        link_state: "suggested",
+        status_line: "Unconfirmed status",
+        leader_name: "Unconfirmed leader",
+        leader_machine_id: "mac-1",
+        leader_session_id: "sess-leader-9",
+      }],
+      follow: { target_kind: "task", task_id: "task-stage3-wait" },
+    });
+    await act(async () => root.render(<EventBody item={suggestedOnly} onSource={() => {}} />));
+    expect(host.querySelector("[data-follow-task-progress]")).toBeNull();
+  });
+
+  it("renders done_superseded and external connector thread_state (merged / closed) across locales without noise on open threads", async () => {
+    for (const [lang, supersededText, mergedText, closedText] of [
+      ["zh-Hans", "已被新的一条取代", "已合并", "已关闭"],
+      ["en", "Replaced by a newer item", "Merged", "Closed"],
+      ["ja", "新しい項目に置き換え済み", "マージ済み", "クローズ済み"],
+    ] as const) {
+      await initI18n(lang);
+
+      const supersededMerged = baseItem({
+        source: "github",
+        done_at: "2026-01-01T12:00:00Z",
+        done_by: "superseded",
+        now: "done_superseded",
+        handling: { owner: "manager", state: "done", since: "2026-01-01T09:00:00Z" },
+        connector: { thread: "org/repo#77", thread_state: "merged" },
+      });
+      await act(async () => root.render(
+        <>
+          <EventMark it={supersededMerged} />
+          <EventBody item={supersededMerged} onSource={() => {}} />
+        </>,
+      ));
+      const mark = host.querySelector('[data-event-mark="now"]')!;
+      expect(mark.textContent).toContain(supersededText);
+      expect(mark.querySelector('[data-external-thread-state="merged"]')?.textContent).toBe(mergedText);
+      const detail = host.querySelector('[data-event-now="done_superseded"]')!;
+      expect(detail.textContent).toContain(supersededText);
+      expect(detail.querySelector('[data-external-thread-state="merged"]')?.textContent).toBe(mergedText);
+
+      // Legacy superseded done item without `now` and closed external thread_state.
+      const legacySupersededClosed = baseItem({
+        source: "github",
+        done_at: "2026-01-01T12:00:00Z",
+        done_by: "superseded",
+        now: undefined,
+        handling: undefined,
+        connector: { thread: "org/repo#78", thread_state: "closed" },
+      });
+      await act(async () => root.render(
+        <>
+          <EventMark it={legacySupersededClosed} />
+          <EventBody item={legacySupersededClosed} onSource={() => {}} />
+        </>,
+      ));
+      expect(host.querySelector('[data-event-mark="superseded"]')?.textContent).toContain(supersededText);
+      expect(host.querySelector('[data-event-superseded]')?.textContent).toContain(supersededText);
+      expect(host.querySelectorAll('[data-external-thread-state="closed"]')).toHaveLength(2);
+      expect(host.querySelector('[data-external-thread-state="closed"]')?.textContent).toBe(closedText);
+
+      // Open / unknown thread_state stays silent (zero external terminal badge).
+      const openThread = baseItem({
+        source: "github",
+        now: "done_user",
+        done_at: "2026-01-01T12:00:00Z",
+        done_by: "user",
+        connector: { thread: "org/repo#79", thread_state: "open" },
+      });
+      await act(async () => root.render(
+        <>
+          <EventMark it={openThread} />
+          <EventBody item={openThread} onSource={() => {}} />
+        </>,
+      ));
+      expect(host.querySelector("[data-external-thread-state]")).toBeNull();
+    }
+  });
+
+  it("suppresses waiting task projection under preparing and failed cards and keeps ThreadStateBadge adjacent to status copy", async () => {
+    publishInboxWorkRoster();
+    const sharedTask = {
+      id: taskID("task-proj-guard"),
+      title: "修复竞态",
+      phase: "working" as const,
+      via: "link" as const,
+      link_state: "confirmed" as const,
+      progress_state: "working" as const,
+      status_line: "正在跑回归测试",
+      leader_name: "核心负责人",
+      leader_machine_id: "mac-1",
+      leader_session_id: "sess-1",
+    };
+
+    // Preparing card with stale waiting follow must not render an orphaned task-progress row, and Shimmer must not take flex-1.
+    const preparingItem = baseItem({
+      urgent: true,
+      now: "waiting",
+      handling: { owner: "manager", state: "looking", since: "2026-01-01T09:00:00Z" },
+      follow: { target_kind: "task", task_id: "task-proj-guard" },
+      linked_tasks: [sharedTask],
+      connector: { thread: "org/repo#91", thread_state: "merged" },
+    });
+    await act(async () => root.render(<EventBody item={preparingItem} onSource={() => {}} />));
+    const preparingEl = host.querySelector<HTMLElement>("[data-event-preparing]")!;
+    expect(preparingEl).not.toBeNull();
+    expect(host.querySelector("[data-follow-task-progress]")).toBeNull();
+    const preparingBadge = preparingEl.querySelector<HTMLElement>('[data-external-thread-state="merged"]')!;
+    expect(preparingBadge).not.toBeNull();
+    expect(preparingBadge.previousElementSibling?.className).not.toContain("flex-1");
+
+    // Failed card with stale waiting follow must not render an orphaned task-progress row, and status text must not take flex-1.
+    const failedItem = baseItem({
+      now: "waiting",
+      handling: { owner: "manager", state: "failed", error: "Upstream timeout", since: "2026-01-01T09:00:00Z" },
+      follow: { target_kind: "task", task_id: "task-proj-guard" },
+      linked_tasks: [sharedTask],
+      connector: { thread: "org/repo#92", thread_state: "closed" },
+    });
+    await act(async () => root.render(<EventBody item={failedItem} onSource={() => {}} />));
+    const failedEl = host.querySelector<HTMLElement>("[data-event-failed]")!;
+    expect(failedEl).not.toBeNull();
+    expect(host.querySelector("[data-follow-task-progress]")).toBeNull();
+    const failedBadge = failedEl.querySelector<HTMLElement>('[data-external-thread-state="closed"]')!;
+    expect(failedBadge).not.toBeNull();
+    expect(failedBadge.previousElementSibling?.className).not.toContain("flex-1");
+
+    // Word branch (e.g. done_superseded + merged) keeps status text compact next to ThreadStateBadge while actions stay right-aligned.
+    const supersededItem = baseItem({
+      done_at: "2026-01-01T12:00:00Z",
+      done_by: "superseded",
+      now: "done_superseded",
+      handling: { owner: "manager", state: "done", machine_id: "m1", session_id: "s1" },
+      connector: { thread: "org/repo#93", thread_state: "merged" },
+    });
+    await act(async () => root.render(<EventBody item={supersededItem} onSource={() => {}} />));
+    const wordEl = host.querySelector<HTMLElement>('[data-event-now="done_superseded"]')!;
+    const wordBadge = wordEl.querySelector<HTMLElement>('[data-external-thread-state="merged"]')!;
+    expect(wordBadge).not.toBeNull();
+    expect(wordBadge.previousElementSibling?.className).not.toContain("flex-1");
+    expect(wordEl.querySelector("[data-event-status-actions]")).not.toBeNull();
+
+    // EventMark suggestion branch allows long suggestion labels to shrink so ThreadStateBadge is never pushed off-row.
+    const suggestionItem = baseItem({
+      now: undefined,
+      handling: undefined,
+      suggestion: {
+        version: 1,
+        kind: "handoff",
+        target_title: "Very long session title that must shrink when a terminal badge is present",
+        text: "Hand off the follow-up",
+      },
+      connector: { thread: "org/repo#94", thread_state: "merged" },
+    });
+    await act(async () => root.render(<EventMark it={suggestionItem} />));
+    const suggestionMark = host.querySelector<HTMLElement>('[data-event-mark="suggestion"]')!;
+    const suggestionTitleSpan = suggestionMark.querySelector("span")!;
+    expect(suggestionTitleSpan.className).toContain("min-w-0");
+    expect(suggestionTitleSpan.className).toContain("shrink");
+    expect(suggestionTitleSpan.className).not.toContain("shrink-0");
+    expect(suggestionMark.querySelector('[data-external-thread-state="merged"]')).not.toBeNull();
+  });
 });

@@ -372,13 +372,14 @@ func TestRename(t *testing.T) {
 	}
 }
 
-// persona_settings: the list has the assistant's settings and the hub's; the assistant's own are read, and changed
-// once the user approves on the phone (its own card); the hub's go to the hub.
+// The legacy persona_settings list includes assistant and hub settings. The assistant changes its own settings after
+// phone approval and forwards the hub's settings to the hub.
 func TestSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "fast", Model: "m-fast"}}
 	s := newTestService(t, f)
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "chosen", Effort: "high"})
 	tool := func(args string) string {
 		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})

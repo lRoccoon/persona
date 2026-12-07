@@ -39,6 +39,7 @@ const backfillMax = 200_000
 // BackfillStore is what the backfill reads, and writes without --dry-run (Tables: whether it has the queue's table).
 type BackfillStore interface {
 	SearchUserItemsBetween(ctx context.Context, from, to time.Time, limit int) ([]db.SearchHitRow, error)
+	ConversationOrigins(ctx context.Context) (map[string]db.ConversationOrigin, error)
 	OwnerInputEventsBetween(ctx context.Context, kind string, from, to time.Time) ([]db.WorkEvent, error)
 	PutOwnerUtterance(ctx context.Context, r db.OwnerUtteranceRow) (bool, error)
 	Tables(ctx context.Context) ([]string, error)
@@ -162,10 +163,15 @@ func readWindow(ctx context.Context, st BackfillStore, since, until time.Time) (
 		return w, fmt.Errorf("read the chat search index: %w", err)
 	}
 	w.truncated = len(lines) >= backfillMax
+	origins, err := st.ConversationOrigins(ctx)
+	if err != nil {
+		return w, fmt.Errorf("read the conversations' origins: %w", err)
+	}
 	for _, l := range lines {
 		w.count(chatKey).read++
 		text, ok := ownerWordsLine(l.Body)
-		if !ok || l.TS.IsZero() {
+		// A conversation an extension opened holds its words, not the owner's, as the writer at arrival leaves it out.
+		if o := origins[l.SessionID]; !ok || l.TS.IsZero() || source.ExtensionOpened(o.Origin, o.Ext) {
 			w.count(chatKey).refused++
 			continue
 		}

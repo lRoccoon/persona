@@ -36,6 +36,19 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.TimeZone
 
+/** The three bounded minute windows in the routine supervision digest (#24025). */
+internal enum class SupervisionDigestMinutesField {
+    Batch,
+    TodoInterval,
+    DedupWindow;
+
+    fun value(config: AssistantConfig): Int? = when (this) {
+        Batch -> config.supervisionBatchMinutes
+        TodoInterval -> config.supervisionTodoIntervalMinutes
+        DedupWindow -> config.supervisionDedupWindowMinutes
+    }
+}
+
 /** The calls Settings › Assistant makes: narrower than [AssistantManagement], so it stays put while that one grows. */
 internal interface AssistantSettingsApi {
     suspend fun config(): AssistantConfig
@@ -586,6 +599,30 @@ internal class AssistantSettingsState(
         }
         confirmConfigUpdate(update, SettingsText(R.string.assistant_settings_auto_supervision_mode_unconfirmed)) {
             it.effectiveSupervisionMode == mode
+        }
+    }
+
+    /** Routine supervision digest (#24025): one switch and three 0–1440 minute windows, confirmed by hub echo. */
+    suspend fun setSupervisionDigestEnabled(on: Boolean) {
+        val config = state.value.config ?: return
+        val current = config.supervisionDigestEnabled ?: return
+        if (state.value.busy || current == on) return
+        confirmConfigUpdate(
+            AssistantConfigUpdate(supervisionDigestEnabled = on),
+            SettingsText(R.string.assistant_settings_supervision_digest_unconfirmed),
+        ) { it.supervisionDigestEnabled == on }
+    }
+
+    suspend fun setSupervisionDigestMinutes(field: SupervisionDigestMinutesField, minutes: Int) {
+        val config = state.value.config ?: return
+        if (state.value.busy || minutes !in 0..1440 || field.value(config) == minutes) return
+        val update = when (field) {
+            SupervisionDigestMinutesField.Batch -> AssistantConfigUpdate(supervisionBatchMinutes = minutes)
+            SupervisionDigestMinutesField.TodoInterval -> AssistantConfigUpdate(supervisionTodoIntervalMinutes = minutes)
+            SupervisionDigestMinutesField.DedupWindow -> AssistantConfigUpdate(supervisionDedupWindowMinutes = minutes)
+        }
+        confirmConfigUpdate(update, SettingsText(R.string.assistant_settings_supervision_digest_unconfirmed)) {
+            field.value(it) == minutes
         }
     }
 

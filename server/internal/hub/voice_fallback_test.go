@@ -192,11 +192,85 @@ func (fb *configurableVoiceBackend) nonHealthPaths() []string {
 	return out
 }
 
+func hasRunningVoiceExtension(body []byte, key string) bool {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return false
+	}
+	var items []struct {
+		ID     string `json:"id"`
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(top[key], &items) != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.ID == "voice" && item.Kind == "voice" && item.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHasRunningVoiceExtension(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+		body string
+		want bool
+	}{
+		{
+			name: "other_extension_running_while_voice_starting",
+			key:  "extensions",
+			body: `{"extensions":[{"id":"cache-monitor","kind":"ui","status":"running"},{"id":"voice","kind":"voice","status":"starting"}]}`,
+			want: false,
+		},
+		{
+			name: "voice_running_in_extensions",
+			key:  "extensions",
+			body: `{"extensions":[{"id":"cache-monitor","kind":"ui","status":"running"},{"id":"voice","kind":"voice","status":"running"}]}`,
+			want: true,
+		},
+		{
+			name: "wrong_kind",
+			key:  "extensions",
+			body: `{"extensions":[{"id":"voice","kind":"other","status":"running"}]}`,
+			want: false,
+		},
+		{
+			name: "legacy_plugins_key",
+			key:  "plugins",
+			body: `{"plugins":[{"id":"voice","kind":"voice","status":"running"}]}`,
+			want: true,
+		},
+		{
+			name: "mismatched_key",
+			key:  "extensions",
+			body: `{"plugins":[{"id":"voice","kind":"voice","status":"running"}]}`,
+			want: false,
+		},
+		{
+			name: "invalid_json",
+			key:  "extensions",
+			body: `{not-json`,
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasRunningVoiceExtension([]byte(tc.body), tc.key); got != tc.want {
+				t.Fatalf("hasRunningVoiceExtension(%s, %q) = %v, want %v", tc.body, tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
 func waitLocalVoiceReady(t *testing.T, hub *voiceMeshHub, token string) {
 	t.Helper()
 	eventually(t, 15*time.Second, hub.h.hubName()+" local voice extension running", func() bool {
 		st, b := hub.do(t, http.MethodGet, "/api/v1/extensions", token, "")
-		return st == http.StatusOK && strings.Contains(string(b), `"id":"voice"`) && strings.Contains(string(b), `"status":"running"`)
+		return st == http.StatusOK && hasRunningVoiceExtension(b, "extensions")
 	})
 }
 
@@ -423,17 +497,22 @@ func TestMemberVoiceFallbackWhenCenterUnreachable(t *testing.T) {
 	}
 
 	// Voice discovery returns the member's local running voice extension.
-	for _, path := range []string{"/api/v1/extensions", "/api/v1/plugins"} {
-		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+path, nil)
+	for _, tc := range []struct {
+		path, key string
+	}{
+		{"/api/v1/extensions", "extensions"},
+		{"/api/v1/plugins", "plugins"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+tc.path, nil)
 		req.Header.Set("Authorization", "Bearer "+memberTok)
 		resp, err := h2.Do(req)
 		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
+			t.Fatalf("GET %s: %v", tc.path, err)
 		}
 		b := readVoiceTestBody(t, resp)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"id":"voice"`) || !strings.Contains(string(b), `"status":"running"`) {
-			t.Errorf("GET %s during outage = %d %s, want 200 with running voice", path, resp.StatusCode, b)
+		if resp.StatusCode != http.StatusOK || !hasRunningVoiceExtension(b, tc.key) {
+			t.Errorf("GET %s during outage = %d %s, want 200 with running voice", tc.path, resp.StatusCode, b)
 		}
 	}
 
@@ -535,7 +614,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		}
 		b := readVoiceTestBody(t, resp)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"id":"voice"`) || !strings.Contains(string(b), `"status":"running"`) {
+		if resp.StatusCode != http.StatusOK || !hasRunningVoiceExtension(b, "extensions") {
 			t.Errorf("GET /api/v1/extensions = %d %s, want running local voice supplemented", resp.StatusCode, b)
 		}
 

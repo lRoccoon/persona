@@ -9,7 +9,7 @@ import { extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-g
 import { GrokAcp } from './acp.js'
 import { createMcpProxy } from './mcp.js'
 import { isMemoryWriteToolCall } from './memory-write.js'
-import { addItem, blankItems, modelOptions, parseTranscript, toolName, updateItems, visibleText } from './map.js'
+import { addItem, blankItems, modelOptions, parseTranscript, parseTsMs, toolName, updateItems, visibleText } from './map.js'
 
 const PREFIX = 'grok-chat-'
 const HOOKS = { pre_tool_use: [{ matcher: '.*', hookCallbackIds: ['persona-tools'], timeoutS: 600 }] }
@@ -96,7 +96,7 @@ export function createGrokRuntime(options = {}) {
     },
   })
 
-  const rt = createRuntime({ listSessions, items, cursor, item, image, start, send, interrupt, rename: renameSession, close, models, modes, check }, {
+  const rt = createRuntime({ listSessions, listHistory, items, cursor, item, image, start, send, interrupt, rename: renameSession, close, models, modes, check }, {
     runtime: 'grok-chat', name: 'Grok', agent: 'grok', launcher, launcherModel: defaultModel, launchers: [launcherEntry(defaultModel)],
     assistant: true, answerFirst: 'phone', modelSwitch: true, readonly: true,
     socketPath: options.socketPath, connect: options.connect, log, refreshMs: options.refreshMs || 10_000,
@@ -314,7 +314,10 @@ export function createGrokRuntime(options = {}) {
       const stamp = `${info.mtimeMs}:${info.size}`
       if (stamp === s.stamp) return false
       const data = await readFile(file, 'utf8')
-      const parsed = parseTranscript(data)
+      // Records without their own timestamp inherit the session summary's time or the transcript file's stable
+      // mtime, never the moment this replay runs (B5 timestamp fidelity).
+      const fallbackMs = parseTsMs(s.updated) || info.mtimeMs
+      const parsed = parseTranscript(data, fallbackMs)
       // A newly-created chat can be listed before Grok flushes its first response.
       if (!parsed.items.length && s.items.length) return false
       const echoes = new Map()
@@ -331,13 +334,117 @@ export function createGrokRuntime(options = {}) {
   function row(s) {
     return { session_id: s.id, cwd: s.cwd, title: s.title, status: s.running || s.queued ? 'working' : s.items.length ? 'done' : 'idle',
       updated_at: s.updated, rev: s.rev, model: s.model, effort: s.effort, ...(s.modeKnown ? { permission_mode: s.mode } : {}),
-      last_text: s.lastText, launcher, agent_label: 'Grok', space_id: s.cwd, space_name: basename(s.cwd),
+      last_text: s.lastText, launcher, agent: 'grok', agent_label: 'Grok', space_id: s.cwd, space_name: basename(s.cwd),
       ...(s.failure ? { turn_error: `API Error: ${s.failure}` } : {}),
       efforts: modelOptions(catalog, s.model).find((m) => m.id === s.model)?.efforts }
   }
 
   // A conversation a terminal holds stays listed however long ago it was last updated.
   async function listSessions() { await scan(); return rt.recent([...sessions.values()].filter((s) => !s.closed).map(row), { pinned: (r) => r.status === 'working' || terminalHeld.has(sessions.get(r.session_id)?.raw) }) }
+
+  // listHistory (#24036 wave 2) is the uncapped, windowed counterpart of listSessions: it enumerates the full
+  // on-disk Grok catalog instead of rt.recent's 7-day / 80-row live window. It keeps scan()'s ownership gates so
+  // sessions another ACP program opened (Orca, Paseo) stay that program's, and keeps the headless/subagent
+  // exclusion, but it does not apply the TERMINAL_RECENT_MS age cut. Rows carry the summary's real updated_at as
+  // both updated_at and active_at; the shared rt.history helper applies since/until/cursor/limit ordering and paging.
+  // user_messages is intentionally not counted here: history enumeration reads summary.json only and stays light.
+  async function listHistory(params) {
+    let diskRows = []
+    let complete = true
+    try {
+      await readTerminalHeld()
+      diskRows = await historyDiskRows()
+    } catch (error) {
+      // A failed enumeration must not be reported as a complete window; the in-memory rows still answer.
+      complete = false
+      log(`Grok list history sessions: ${error.code || error.name}`)
+    }
+    const byId = new Map()
+    for (const r of diskRows) byId.set(r.session_id, r)
+    for (const s of sessions.values()) {
+      if (s.closed) continue
+      const liveRow = row(s)
+      const disk = byId.get(liveRow.session_id)
+      // The live row is fresher for session state, but it carries no history-only fields; keep the disk summary's
+      // real active/start times and archive mark so windowing and the wire history fields stay faithful.
+      if (disk) {
+        if (!liveRow.active_at && disk.active_at) liveRow.active_at = disk.active_at
+        if (!liveRow.started_at && disk.started_at) liveRow.started_at = disk.started_at
+        if (!liveRow.archived && disk.archived) liveRow.archived = disk.archived
+        // The live list row carries the runtime identity too; keep the disk row's agent as a
+        // fallback so a merge source can never yield a history row without its agent.
+        if (!liveRow.agent && disk.agent) liveRow.agent = disk.agent
+        if (!liveRow.agent_label && disk.agent_label) liveRow.agent_label = disk.agent_label
+      }
+      byId.set(liveRow.session_id, liveRow)
+    }
+    return rt.history([...byId.values()], params, { complete })
+  }
+
+  // historyDiskRows enumerates every owned conversation directory under Grok's sessions root. Read-only and light:
+  // each conversation's summary.json only (never updates.jsonl), so a large catalog stays cheap.
+  async function historyDiskRows() {
+    let dirs = []
+    try { dirs = await readdir(join(grokHome, 'sessions'), { withFileTypes: true }) }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error }
+    const out = []
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue
+      let cwd
+      try { cwd = decodeURIComponent(dir.name) } catch { continue }
+      const base = join(grokHome, 'sessions', dir.name)
+      let entries
+      try { entries = await readdir(base, { withFileTypes: true }) }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error }
+      const conversations = isConversationDir(cwd, home, options.env || process.env)
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !validRaw(entry.name) || probes.has(entry.name)) continue
+        const raw = entry.name
+        try {
+          const dirPath = join(base, raw)
+          const summaryFile = join(dirPath, 'summary.json')
+          const summary = JSON.parse(await readFile(summaryFile, 'utf8'))
+          if (summary?.info?.id !== raw || summary.info?.cwd !== cwd) continue
+          const held = terminalHeld.has(raw)
+          const known = sessions.has(PREFIX + raw)
+          // Same ownership gate as scan(): an unowned ACP session belongs to Orca/Paseo/nobody, not this runtime.
+          if (!conversations && !held && !known && !await hasMetadata(dirPath)) continue
+          if (!conversations && (summary.session_kind === 'headless' || summary.session_kind === 'subagent')) continue
+          const summaryMs = parseTsMs(summary.updated_at)
+          const fileMs = await stat(summaryFile).then((st) => st.mtimeMs).catch(() => 0)
+          const atMs = Number.isFinite(summaryMs) ? summaryMs : fileMs
+          if (!atMs) continue
+          const sessionCwd = typeof summary.info?.cwd === 'string' ? summary.info.cwd : cwd
+          const title = summary.generated_title || summary.title || summary.session_summary || basename(sessionCwd)
+          const historyRow = {
+            session_id: PREFIX + raw,
+            cwd: sessionCwd,
+            title,
+            status: 'offline',
+            updated_at: new Date(atMs).toISOString(),
+            active_at: new Date(atMs).toISOString(),
+            rev: Math.round(atMs),
+            agent: 'grok',
+            agent_label: 'Grok',
+            space_id: sessionCwd,
+            space_name: basename(sessionCwd),
+          }
+          if (summary.current_model_id) historyRow.model = summary.current_model_id
+          if (summary.reasoning_effort) historyRow.effort = summary.reasoning_effort
+          const startedMs = parseTsMs(summary.created_at ?? summary.createdAt ?? summary.info?.created_at)
+          if (Number.isFinite(startedMs)) historyRow.started_at = new Date(startedMs).toISOString()
+          if (summary.archived === true || summary.is_archived === true) historyRow.archived = true
+          out.push(historyRow)
+        } catch (error) {
+          if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+            log(`Grok history summary read: ${error.code || error.name}`)
+          }
+        }
+      }
+    }
+    return out
+  }
+
   const placeholder = (i) => i.image ? { ...i, image: { mime: i.image.mime, data: '', lazy: true, size: Buffer.from(i.image.data, 'base64').length } } : i
   function push(s) { rt.append(s.id, { items: s.items.map(placeholder), fromSeq: 0, toSeq: s.items.length, history: s.history }); rt.sessionsChanged() }
   async function items(params) { await scan(); const s = requireSession(params.session_id); return page(s.items.map(placeholder), params, { history: s.history, toSeq: s.items.length }) }
@@ -616,5 +723,5 @@ export function createGrokRuntime(options = {}) {
   }
 
   return { start: () => rt.start(), stop: async () => { for (const s of sessions.values()) for (const abort of s.asks) abort.abort(); rt.stop(); await acp.stop(); mcp.stop() },
-    runtime: rt, driver: { start, send, interrupt, rename: renameSession, models, modes, items, listSessions, check }, sessions }
+    runtime: rt, driver: { start, send, interrupt, rename: renameSession, models, modes, items, listSessions, listHistory, check }, sessions }
 }

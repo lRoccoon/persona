@@ -4,10 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/externalwatch"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -259,61 +259,15 @@ func (s *Service) deliverExternalWatchWake(ctx context.Context, watch w.External
 }
 
 func externalWatchSourceLabel(l i18n.Lang, ref w.ExternalRef) string {
-	var provider string
-	switch ref.Provider {
-	case "mail":
-		provider = i18n.T(l, "assistant-external_watches.source_mail")
-	case "lark":
-		provider = i18n.T(l, "assistant-external_watches.source_lark")
-	case "github":
-		provider = i18n.T(l, "assistant-external_watches.source_github")
-	case "subscription":
-		provider = i18n.T(l, "assistant-external_watches.source_subscription")
-	default:
-		provider = string(ref.Provider)
-	}
-	parts := []string{provider}
-	for _, part := range []string{string(ref.Channel), string(ref.Container.ID)} {
-		if part != "" {
-			parts = append(parts, clip(oneLine(part), 64))
-		}
-	}
-	return strings.Join(parts, " · ")
+	return inboxview.WatchSourceLabel(l, ref)
 }
 
-func externalWatchSender(senders []string) string {
-	for _, s := range senders {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
+func externalWatchSender(senders []string) string { return inboxview.WatchSender(senders) }
 
 func externalWatchNotifyTitle(watchTitle, eventTitle, fallback string) string {
-	wt, et := strings.TrimSpace(watchTitle), strings.TrimSpace(eventTitle)
-	switch {
-	case wt != "" && et != "" && !strings.EqualFold(wt, et):
-		return clipRunesTo(wt+" · "+et, maxNotificationTitleRunes)
-	case et != "":
-		return clipRunesTo(et, maxNotificationTitleRunes)
-	case wt != "":
-		return clipRunesTo(wt, maxNotificationTitleRunes)
-	default:
-		return clipRunesTo(fallback, maxNotificationTitleRunes)
-	}
+	return inboxview.WatchNotifyTitle(watchTitle, eventTitle, fallback, maxNotificationTitleRunes)
 }
 
 func externalWatchNotifyBody(l i18n.Lang, sender, title, summary, link string) string {
-	var lines []string
-	if sender != "" {
-		lines = append(lines, i18n.T(l, "assistant-external_watches.from", i18n.Args{"sender": sender}))
-	}
-	if sum := strings.TrimSpace(summary); sum != "" && !strings.EqualFold(sum, strings.TrimSpace(title)) {
-		lines = append(lines, clipRunesTo(sum, 320))
-	}
-	if u := strings.TrimSpace(link); u != "" {
-		lines = append(lines, u)
-	}
-	return clipRunesTo(strings.Join(lines, "\n"), maxNotificationBodyRunes)
+	return inboxview.WatchNotifyBody(l, sender, title, summary, link, maxNotificationBodyRunes)
 }

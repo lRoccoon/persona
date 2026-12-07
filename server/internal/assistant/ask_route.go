@@ -1194,8 +1194,8 @@ func (s *Service) toolAskEscalate(ctx context.Context, self string, args json.Ra
 	d := proto.Delegate{Reason: reason, Recommend: recommend, Links: p.Links}
 	esc := escalation{level: escalateLevel(a.WhyOwner, a.P0), whyOwner: a.WhyOwner}
 	esc.held = esc.level != assistantwire.LevelP0 && s.quietModeOn(ctx)
-	if interactionID != "" {
-		return s.escalateStandaloneAsk(ctx, self, interactionID, d, esc)
+	if _, card := s.pendingIx(todoID); card || interactionID != "" { // a card's id passed as todo_id escalates that card
+		return s.escalateStandaloneAsk(ctx, self, interactionID+todoID, d, esc) // parseAskEscalateArgs keeps one of the two
 	}
 	if s.ensureTodosLoaded(ctx) != nil {
 		return "", errTodosUnavailable

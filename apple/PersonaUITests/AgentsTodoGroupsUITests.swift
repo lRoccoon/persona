@@ -57,12 +57,22 @@ final class AgentsTodoGroupsUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", names[0], names[1])).firstMatch
     }
 
-    /// Scrolls the list until the group's header is on screen.
+    /// Scrolls the list until the group's header is on screen, further down first and then back up: a group already
+    /// passed (the ⓘ is read after the groups below it) is above, where swiping up alone never finds it.
     @discardableResult
     private func reveal(_ names: [String]) -> XCUIElement {
         let h = header(names)
-        for _ in 0..<10 where !(h.exists && h.isHittable) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<10 where !onScreen(h) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<12 where !onScreen(h) { app.swipeDown(velocity: .slow) }
         return h
+    }
+
+    /// Drawn and inside the window. `isHittable` throws for a row the list has scrolled away ("Activation point
+    /// invalid"), so a search for one cannot ask it.
+    private func onScreen(_ e: XCUIElement) -> Bool {
+        guard e.exists else { return false }
+        let f = e.frame, window = app.windows.firstMatch.frame
+        return f.height > 0 && f.width > 0 && window.contains(CGPoint(x: f.midX, y: f.midY))
     }
 
     private func save(_ name: String) {
@@ -84,7 +94,8 @@ final class AgentsTodoGroupsUITests: XCTestCase {
             return
         }
         XCTAssertTrue(manual.label.contains("已折叠") || manual.label.contains("Collapsed"), "folded by default: \(manual.label)")
-        XCTAssertTrue(manual.label.contains("终端") || manual.label.contains("terminal"), "says what it holds: \(manual.label)")
+        // What it holds, in the words #19337 gave it: the Agents you opened yourself on your computer.
+        XCTAssertTrue(manual.label.contains("电脑上开的") || manual.label.contains("on your computer"), "says what it holds: \(manual.label)")
         XCTAssertFalse(manual.label.localizedCaseInsensitiveContains("herdr"), "no engine name: \(manual.label)")
         // listed while empty, folded below the to-dos too
         let unassigned = reveal(Self.unassigned)
@@ -97,7 +108,7 @@ final class AgentsTodoGroupsUITests: XCTestCase {
         manual.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 94, dy: manual.frame.height / 2)).tap()
         let words = app.staticTexts.matching(identifier: "infoTip.text").firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 10), "the ⓘ's popover")
-        XCTAssertTrue(words.label.contains("终端") || words.label.contains("terminal"))
+        XCTAssertTrue(words.label.contains("电脑上开的") || words.label.contains("on your computer"), "the ⓘ's words: \(words.label)")
         save("todo-groups-info")
     }
 

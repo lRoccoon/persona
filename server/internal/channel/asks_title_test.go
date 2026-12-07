@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -33,5 +34,25 @@ func TestAskTextTitleWithoutInjectedBlocks(t *testing.T) {
 		if text, _ := AskText(i18n.ZhHans, ix, old); strings.Contains(text, "context") {
 			t.Errorf("kept ask titled %q: text = %q", title, text)
 		}
+	}
+}
+
+func TestAskTextShowsBodyAndAnswersByQuestion(t *testing.T) {
+	const question = "Proceed?"
+	q := proto.Question{Question: question, BodyFormat: "markdown",
+		Body:    "**Draft wording**\n\n" + strings.Repeat("\U0001F4DD", 300) + " hidden-tail",
+		Options: []proto.QuestionOption{{Label: "Wait"}}}
+	ix := proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{q}}
+	ask := NewAsk("examplechat", ix, time.Now())
+	message, answerable := AskText(i18n.En, ix, ask)
+	_, text, headline := strings.Cut(message, question+"\n\n")
+	body, _, options := strings.Cut(text, "\n\n1. Wait")
+	if !answerable || !headline || !options || !strings.HasPrefix(body, "Draft wording\n") ||
+		!strings.HasSuffix(body, "…") || len(body) > maxQuestionBodyBytes || !utf8.ValidString(body) || strings.Contains(message, "hidden-tail") {
+		t.Fatalf("message did not put the bounded body between the headline and options: %q", message)
+	}
+	answer, done, _ := ReadAnswer(i18n.En, ask, "1")
+	if !done || len(answer.Answers) != 1 || answer.Answers[question] != "Wait" {
+		t.Fatalf("channel reply did not resolve the question by its headline: %+v", answer)
 	}
 }

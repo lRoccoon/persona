@@ -71,6 +71,8 @@ type Hello struct {
 	ApprovalMirrors bool `json:"approval_mirrors,omitempty"`
 	// ContextViewPush means input notifications with visual evidence open the question for an answer.
 	ContextViewPush bool `json:"context_view_push,omitempty"`
+	// QuestionBodyPush means input notifications with a question body open the question for an answer.
+	QuestionBodyPush bool `json:"question_body_push,omitempty"`
 	// WebBundleReviewSelection means the Hub binds an optional reviewer choice
 	// to the owner request and supports jobs executed entirely by the manager.
 	WebBundleReviewSelection bool `json:"web_bundle_review_selection,omitempty"`

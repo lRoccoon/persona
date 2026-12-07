@@ -206,11 +206,17 @@ func TestEndToEndDemo(t *testing.T) {
 	fake.Model = fakeModel(t, rec, "triage", func(user string) string {
 		var in prompts.OwnerWordsTriageInput
 		_ = json.Unmarshal([]byte(user), &in)
+		login := "" // the batch's short id of the login task (t1…, #24292)
+		for _, task := range in.Tasks {
+			if task.Title == "Fix the login redirect" {
+				login = task.ID
+			}
+		}
 		var rows []string
 		for _, l := range in.Lines {
 			switch {
 			case strings.Contains(l.Text, "test for the redirect"):
-				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"attach","task":"todo_login","reason":"A test for the login fix."}`, l.ID))
+				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"attach","task":%q,"reason":"A test for the login fix."}`, l.ID, login))
 			case strings.Contains(l.Text, "release notes"):
 				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"new","title":"Write the release notes for 2.3","reason":"New work none of the tasks covers."}`, l.ID))
 			default:

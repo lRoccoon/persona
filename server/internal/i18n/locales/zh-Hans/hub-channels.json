@@ -68,5 +68,7 @@
   "feature_cot_answer": "回答写进智能体消息",
   "feature_cot_answer_description": "这一轮有原生智能体消息时，把回答直接写进去，不再另发进度卡和回答卡；回答较长、被停止或出错、以及没有智能体消息的轮次仍用卡片",
   "feature_agent_done": "常规 Agent 完成也发到飞书",
-  "feature_agent_done_description": "后台 Agent 正常完成一轮时也向飞书私聊发送汇总卡；默认关闭，仅在出错、受阻、需要你回复或主动通知时打断你"
+  "feature_agent_done_description": "后台 Agent 正常完成一轮时也向飞书私聊发送汇总卡；默认关闭，仅在出错、受阻、需要你回复或主动通知时打断你",
+  "feature_meetings": "加入线上会议",
+  "feature_meetings_description": "接受你本人发出的会议邀请，让 Persona 加入并记录会议；默认关闭，他人的邀请会被拒绝"
 }

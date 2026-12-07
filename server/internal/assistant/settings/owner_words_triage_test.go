@@ -61,14 +61,16 @@ func TestOwnerWordsTriageAssistantSettingsHTTP(t *testing.T) {
 	check(http.MethodGet, "full", "", http.StatusOK, "false")
 	list := func() string {
 		t.Helper()
-		out := s.Tool(t.Context(), assistant.ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"list"}`)})
+		out := s.Tool(t.Context(), assistant.ToolCall{Name: "persona_settings",
+			Arguments: json.RawMessage(`{"action":"list","query":"` + modapi.OwnerWordsTriageEnabledKey + `"}`)})
 		if out.IsError || len(out.Content) == 0 {
 			t.Fatalf("persona_settings list = %+v", out)
 		}
 		return out.Content[0].Text
 	}
-	if catalog := list(); !strings.Contains(catalog, modapi.OwnerWordsTriageEnabledKey+" (Create tasks from my messages)") || !strings.Contains(catalog, "null to restore the default (off)") {
-		t.Fatal("persona_settings omitted the automatic task setting or how to reset it")
+	if catalog := list(); !strings.Contains(catalog, modapi.OwnerWordsTriageEnabledKey) ||
+		!strings.Contains(catalog, "Create tasks from my messages") || !strings.Contains(catalog, "null to restore the default (off)") {
+		t.Fatalf("persona_settings omitted the automatic task setting or how to reset it: %s", catalog)
 	}
 	check(http.MethodPatch, "full", `{"owner_words_triage_enabled":true}`, http.StatusOK, "true")
 	check(http.MethodPut, "full", `{"notes":"Trip planning"}`, http.StatusOK, "true")

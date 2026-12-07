@@ -66,7 +66,7 @@ export function RecoverySettings({ onBack }: { onBack: () => void }) {
   const limited = overview && (overview.discovery.state !== "supported" || overview.capabilities.create.state === "unsupported" || overview.capabilities.verify.state === "unsupported");
   return (
     <div data-recovery-page>
-      <div className="mb-4 flex items-center gap-2 px-1">
+      <div id="hub-recovery" className="mb-4 flex items-center gap-2 px-1">
         <IconButton icon="chevronLeft" label={t("settings-recovery.back")} onClick={onBack} />
         <h2 className="min-w-0 truncate text-card-title font-semibold text-ink">{t("settings-recovery.title")}</h2>
       </div>

@@ -24,6 +24,7 @@ func init() {
 	handleTypedBus(assistantwire.MethodArtifactsDraftSubmit, "artifacts draft submit: ", (*Hub).busArtifactsDraftSubmit)
 	handleTypedBus(assistantwire.MethodArtifactsDraftBindCard, "artifacts draft bind card: ", (*Hub).busArtifactsDraftBindCard)
 	handleTypedBus(assistantwire.MethodArtifactsDraftWithdraw, "artifacts draft withdraw: ", (*Hub).busArtifactsDraftWithdraw)
+	handleTypedBus(assistantwire.MethodArtifactsUnpublish, "artifacts unpublish: ", (*Hub).busArtifactsUnpublish)
 	handleTypedBus(assistantwire.MethodArtifactsConversationList, "artifacts conversation list: ", (*Hub).busArtifactsConversationList)
 }
 
@@ -162,6 +163,13 @@ func (h *Hub) busArtifactsBlobPut(ctx context.Context, c *busConn, p assistantwi
 	return assistantwire.ArtifactBlobPutResult{SHA256: p.SHA256, SizeBytes: int64(len(full)), Complete: true}, nil
 }
 
+func errArtifactManagerOwnerUnbound() error {
+	return &rpc.Error{
+		Code:    "manager_owner_unbound",
+		Message: "This assistant isn't bound to a sharing owner yet. Ask an administrator to bind it under Hub Admin › Sharing › Sharing owners › Assistants on the primary hub, then try again.",
+	}
+}
+
 func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assistantwire.ArtifactDraftSubmitParams) (assistantwire.ArtifactDraftSubmitResult, error) {
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactDraftSubmitResult{}, err
@@ -177,7 +185,7 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
 		if errors.Is(err, db.ErrOwnerAdmission) {
-			return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "bind this manager to a trusted owner in Hub Admin first"}
+			return assistantwire.ArtifactDraftSubmitResult{}, errArtifactManagerOwnerUnbound()
 		}
 		return assistantwire.ArtifactDraftSubmitResult{}, err
 	}
@@ -472,7 +480,10 @@ func (h *Hub) busArtifactsDraftWithdraw(ctx context.Context, c *busConn, p assis
 	issuer := h.hubID()
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
-		return assistantwire.ArtifactDraftWithdrawResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "manager owner unbound"}
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactDraftWithdrawResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactDraftWithdrawResult{}, err
 	}
 	draft, err := s.WithdrawArtifactDraftByManager(ctx, issuer, ownerSubject, c.managerID(), string(p.DraftID), time.Now().UTC())
 	if errors.Is(err, db.ErrArtifactNotFound) {
@@ -488,6 +499,48 @@ func (h *Hub) busArtifactsDraftWithdraw(ctx context.Context, c *busConn, p assis
 	}, nil
 }
 
+func (h *Hub) busArtifactsUnpublish(ctx context.Context, c *busConn, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error) {
+	if err := h.requireArtifactManagerBus(c); err != nil {
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	if !p.Interactive {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "forbidden", Message: "only interactive owner conversations can unpublish a live page"}
+	}
+	if p.ArtifactID == "" || p.ConversationID == "" {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "invalid_request", Message: "artifact_id and conversation_id are required"}
+	}
+	s, ok := h.artifactStore()
+	if !ok {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "unavailable", Message: "artifact store unavailable"}
+	}
+	issuer := h.hubID()
+	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
+	if err != nil {
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactUnpublishResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	art, revokedNow, err := s.RevokeArtifactByAssistant(
+		ctx, issuer, ownerSubject, c.managerID(), string(p.MachineID), string(p.ConversationID),
+		string(p.ArtifactID), p.Reason, time.Now().UTC(),
+	)
+	if errors.Is(err, db.ErrArtifactNotFound) {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "not_found", Message: "published page not found"}
+	}
+	if errors.Is(err, db.ErrArtifactOriginMismatch) {
+		return assistantwire.ArtifactUnpublishResult{}, &rpc.Error{Code: "origin_mismatch", Message: "only the conversation that published this page can take it down"}
+	}
+	if err != nil {
+		return assistantwire.ArtifactUnpublishResult{}, err
+	}
+	return assistantwire.ArtifactUnpublishResult{
+		ArtifactID:  assistantwire.ArtifactID(art.ArtifactID),
+		Status:      assistantwire.ArtifactStatus(art.Status),
+		Unpublished: revokedNow,
+	}, nil
+}
+
 func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error) {
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactConversationListResult{}, err
@@ -499,10 +552,17 @@ func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p as
 	issuer := h.hubID()
 	ownerSubject, err := s.ResolveArtifactManagerOwner(ctx, issuer, c.managerID())
 	if err != nil {
-		return assistantwire.ArtifactConversationListResult{}, &rpc.Error{Code: "manager_owner_unbound", Message: "manager owner unbound"}
+		if errors.Is(err, db.ErrOwnerAdmission) {
+			return assistantwire.ArtifactConversationListResult{}, errArtifactManagerOwnerUnbound()
+		}
+		return assistantwire.ArtifactConversationListResult{}, err
 	}
 	now := time.Now().UTC()
 	arts, err := s.ListArtifactsForOwner(ctx, issuer, ownerSubject)
+	if err != nil {
+		return assistantwire.ArtifactConversationListResult{}, err
+	}
+	origins, err := s.ListArtifactOriginConversationsForOwner(ctx, issuer, ownerSubject)
 	if err != nil {
 		return assistantwire.ArtifactConversationListResult{}, err
 	}
@@ -516,6 +576,15 @@ func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p as
 			a.AutoUpdateManager == c.managerID() &&
 			a.AutoUpdateMachine == string(p.MachineID) &&
 			a.AutoUpdateConversation == string(p.ConversationID)
+		if !sameConv && p.ConversationID != "" {
+			if orig, ok := origins[a.ArtifactID]; ok &&
+				orig.SourceKind == "assistant_tool" &&
+				orig.SourceManager == c.managerID() &&
+				orig.SourceConversation == string(p.ConversationID) &&
+				(orig.SourceMachine == "" || p.MachineID == "" || orig.SourceMachine == string(p.MachineID)) {
+				sameConv = true
+			}
+		}
 		var expTime time.Time
 		if a.ExpiresAt != nil {
 			expTime = *a.ExpiresAt

@@ -2,7 +2,8 @@
 // also a card in that conversation (#5932, docs/assistant/inbox.md "Item actions"). The card is the suggestion as it was
 // handed in; the item says whether it can still be sent and how it ended, so nothing here is stored on the card.
 
-import { isDone, type InboxItem } from "./inbox";
+import { isDone, sameItem, type InboxItem } from "./inbox";
+import { scoped, type Scope } from "./current-assistant";
 import type { FeedItem } from "./feed";
 import type { InboxMention, InboxSuggestionAttempt } from "./inbox-events";
 
@@ -106,4 +107,13 @@ export function wrapUpItems(items: InboxItem[], sid: string): InboxItem[] {
     .filter((it) => !isDone(it) && at(it) >= 0 && !(it.handling?.state === "done" && !it.suggestion))
     .sort((a, b) => at(b) - at(a))
     .slice(0, WRAP_UP_MAX);
+}
+
+/** The items the Wrap up entry counts and its tray draws (#24989): the Inbox's own rows plus any routed item only its
+ *  history still holds, scoped to the assistant being shown, each item once, then wrapUpItems. The capsule row and the
+ *  rows read the same list, so the number on the entry is what opening it shows. */
+export function conversationWrapUps(items: InboxItem[], history: InboxItem[], scope: Scope, sid: string): InboxItem[] {
+  const routed = history.filter((it) => !isDone(it) && !items.some((row) => sameItem(row, it)));
+  const rows = scoped(routed.length ? [...items, ...routed] : items, scope);
+  return wrapUpItems(rows.filter((row, i) => rows.findIndex((other) => sameItem(other, row)) === i), sid);
 }

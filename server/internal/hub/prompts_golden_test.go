@@ -348,6 +348,17 @@ func TestTodoOutcomeGolden(t *testing.T) {
 			{Machine: "box", Cwd: "/code/weather/ios", Text: "修好了，PR https://github.com/example/weather/pull/12 已合并。"},
 			{Machine: "laptop", Text: "测试补好了。"},
 		}}))
+	// The done report and the review that accepted the task, read with the replies (#25023), in each language.
+	for _, c := range []struct{ name, language string }{{"legacy", ""}, {"en", "English"}, {"ja", "日本語"}} {
+		golden(t, "todo_outcome_input.review."+c.name, prompts.RenderTodoOutcomeInput(prompts.TodoOutcomeInput{Language: c.language,
+			Title: "修登录页横屏崩溃", Replies: []prompts.TodoOutcomeReply{{Machine: "box", Cwd: "/code/weather/ios", Text: "修好了。"}},
+			Report: "PR https://github.com/example/weather/pull/12 merged; the live check passed.",
+			Review: &prompts.TodoOutcomeReview{Note: "Merged and verified.", Checks: []prompts.TodoOutcomeCheck{
+				{Criterion: "PR merged", Evidence: "pull/12 merged"}, {Criterion: "Live check", Evidence: "login page renders in landscape"},
+			}}}))
+	}
+	golden(t, "todo_outcome_input.review_note_only", prompts.RenderTodoOutcomeInput(prompts.TodoOutcomeInput{Title: "修登录页横屏崩溃",
+		Review: &prompts.TodoOutcomeReview{Note: "Merged and verified."}}))
 }
 
 // The project background a new agent gets (todo/project, #2820): the one line and two outcomes; nothing without either.

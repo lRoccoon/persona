@@ -431,9 +431,10 @@ func TestVoiceForwardedThroughMeshMember(t *testing.T) {
 		ms := center.machines(t, centerTok)
 		return len(ms) == 2 && ms["box"].Online && ms["lap"].Online
 	})
+	waitLocalVoiceReady(t, center, centerTok)
 	eventually(t, 15*time.Second, "voice extension reachable via member with handed-over token", func() bool {
 		st, b := member.do(t, "GET", "/api/v1/extensions", memberTok, "")
-		return st == 200 && strings.Contains(string(b), `"id":"voice"`) && strings.Contains(string(b), `"status":"running"`)
+		return st == 200 && hasRunningVoiceExtension(b, "extensions")
 	})
 
 	h2Client := &http.Client{

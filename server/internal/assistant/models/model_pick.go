@@ -211,6 +211,9 @@ func (c *Component) UpdateModelPick(ctx context.Context, sid string, change func
 	b.mu.Unlock()
 	b.Write.Unlock()    // before publishing: the snapshot reads the book, and the next change need not wait for it
 	c.host.Publish(ctx) // the apps get the conversation with its model_pick now
+	if r, ok := c.host.(interface{ ModelPickChanged(context.Context, string) }); ok {
+		r.ModelPickChanged(ctx, sid)
+	}
 	return nil
 }
 

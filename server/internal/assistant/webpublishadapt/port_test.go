@@ -19,26 +19,30 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type fakeHubClient struct {
-	mu          sync.Mutex
-	cfg         assistantwire.ArtifactBusConfig
-	cfgErr      error
-	blobs       map[string][]byte
-	uploads     map[string][]byte
-	putChunks   int
-	lastSubmit  assistantwire.ArtifactDraftSubmitParams
-	submitRes   assistantwire.ArtifactDraftSubmitResult
-	submitErr   error
-	bindCalls   []assistantwire.ArtifactDraftBindCardParams
-	bindErr     error
-	withdrawRes assistantwire.ArtifactDraftWithdrawResult
-	withdrawErr error
-	listRes     assistantwire.ArtifactConversationListResult
-	listErr     error
-	order       []string
+	mu           sync.Mutex
+	cfg          assistantwire.ArtifactBusConfig
+	cfgErr       error
+	blobs        map[string][]byte
+	uploads      map[string][]byte
+	putChunks    int
+	lastSubmit   assistantwire.ArtifactDraftSubmitParams
+	submitRes    assistantwire.ArtifactDraftSubmitResult
+	submitErr    error
+	bindCalls    []assistantwire.ArtifactDraftBindCardParams
+	bindErr      error
+	withdrawRes  assistantwire.ArtifactDraftWithdrawResult
+	withdrawErr  error
+	unpublishRes assistantwire.ArtifactUnpublishResult
+	unpublishErr error
+	lastUnpub    assistantwire.ArtifactUnpublishParams
+	listRes      assistantwire.ArtifactConversationListResult
+	listErr      error
+	order        []string
 }
 
 func newFakeHubClient() *fakeHubClient {
@@ -130,6 +134,19 @@ func (f *fakeHubClient) ArtifactsDraftWithdraw(_ context.Context, p assistantwir
 		return assistantwire.ArtifactDraftWithdrawResult{DraftID: p.DraftID, Status: assistantwire.ArtifactDraftWithdrawn, Withdrawn: true}, nil
 	}
 	return f.withdrawRes, nil
+}
+
+func (f *fakeHubClient) ArtifactsUnpublish(_ context.Context, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastUnpub = p
+	if f.unpublishErr != nil {
+		return assistantwire.ArtifactUnpublishResult{}, f.unpublishErr
+	}
+	if f.unpublishRes.ArtifactID == "" {
+		return assistantwire.ArtifactUnpublishResult{ArtifactID: p.ArtifactID, Status: assistantwire.ArtifactStatusRevoked, Unpublished: true}, nil
+	}
+	return f.unpublishRes, nil
 }
 
 func (f *fakeHubClient) ArtifactsConversationList(_ context.Context, _ assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error) {
@@ -802,5 +819,98 @@ func TestPortFromViewListAndWithdraw(t *testing.T) {
 	})
 	if err != nil || wdRes.Status != modapi.WebPublishOutcomeWithdrawn {
 		t.Fatalf("withdraw: res=%+v err=%v", wdRes, err)
+	}
+}
+
+func TestWebPublishUnboundManagerLocalizedErrors(t *testing.T) {
+	unboundErr := &rpc.Error{Code: "manager_owner_unbound", Message: "raw unbound"}
+	cases := []struct {
+		lang      i18n.Lang
+		wantPath  string
+		wantAdmin string
+	}{
+		{i18n.En, "Hub Admin › Sharing › Sharing owners › Assistants", "administrator"},
+		{i18n.ZhHans, "管理后台「会话分享 › 分享所有者 › 助手归属」", "管理员"},
+		{i18n.Ja, "管理画面「会話共有 › 共有所有者 › アシスタントの帰属」", "管理者"},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			hub := newFakeHubClient()
+			hub.submitErr = unboundErr
+			hub.listErr = unboundErr
+			hub.withdrawErr = unboundErr
+			hub.unpublishErr = unboundErr
+			host := newFakeHost(hub)
+			host.lang = tc.lang
+			p := webpublishadapt.NewPort(host)
+			caller := modapi.WebPublishCaller{MachineID: "m1", SessionID: "c1"}
+
+			reqs := []modapi.WebPublishRequest{
+				{Title: "Demo", HTML: "<h1>Hi</h1>"},
+				{Action: modapi.WebPublishActionList},
+				{Action: modapi.WebPublishActionWithdraw, DraftID: "drf_1"},
+				{Action: modapi.WebPublishActionUnpublish, TargetArtifactID: "art_1"},
+			}
+			for _, req := range reqs {
+				_, err := p.Execute(context.Background(), caller, req)
+				if err == nil {
+					t.Fatalf("action=%q: expected error, got nil", req.Action)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, tc.wantPath) || !strings.Contains(msg, tc.wantAdmin) {
+					t.Fatalf("action=%q lang=%s error=%q missing path %q or admin %q", req.Action, tc.lang, msg, tc.wantPath, tc.wantAdmin)
+				}
+			}
+		})
+	}
+}
+
+func TestPortUnpublishActionInteractiveOnlyAndScoping(t *testing.T) {
+	caller := modapi.WebPublishCaller{MachineID: "m1", SessionID: "c1"}
+
+	// Interactive unpublish succeeds and forwards conversation + reason.
+	hub := newFakeHubClient()
+	host := newFakeHost(hub)
+	p := webpublishadapt.NewPort(host)
+	res, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Action:           modapi.WebPublishActionUnpublish,
+		TargetArtifactID: "art_live_1",
+		Note:             "No longer needed",
+	})
+	if err != nil || res.Status != modapi.WebPublishOutcomeUnpublished || res.ArtifactID != "art_live_1" {
+		t.Fatalf("interactive unpublish = (%+v, %v)", res, err)
+	}
+	if hub.lastUnpub.ArtifactID != "art_live_1" || hub.lastUnpub.ConversationID != "c1" || !hub.lastUnpub.Interactive || hub.lastUnpub.Reason != "No longer needed" {
+		t.Fatalf("unexpected unpublish params: %+v", hub.lastUnpub)
+	}
+
+	// Missing target_artifact_id fails cleanly.
+	if _, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Action: modapi.WebPublishActionUnpublish,
+	}); err == nil {
+		t.Fatal("expected error for missing target_artifact_id")
+	}
+
+	// Scheduled routine and background supervisor cannot unpublish live pages.
+	for _, tc := range []struct {
+		name                string
+		routine, background bool
+	}{
+		{"routine", true, false},
+		{"background", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h2 := newFakeHost(newFakeHubClient())
+			h2.routine = tc.routine
+			h2.background = tc.background
+			p2 := webpublishadapt.NewPort(h2)
+			if _, err := p2.Execute(context.Background(), caller, modapi.WebPublishRequest{
+				Action:           modapi.WebPublishActionUnpublish,
+				TargetArtifactID: "art_live_1",
+			}); err == nil || !strings.Contains(err.Error(), "interactive") {
+				t.Fatalf("%s unpublish err = %v, want interactive refusal", tc.name, err)
+			}
+		})
 	}
 }

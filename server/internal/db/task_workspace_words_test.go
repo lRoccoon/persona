@@ -26,6 +26,19 @@ func TestTaskWorkspaceWords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Tasks of other times, for the span a batch is offered: a to-do from before item_type was kept (none), one done
+	// before the span, one done during it, and one made after it.
+	doneBefore, doneDuring := base.Add(-3*time.Hour), base.Add(-90*time.Minute)
+	for _, todo := range []TodoRow{
+		{ID: "todo_legacy", Title: "Renew the server", CreatedAt: base.Add(-24 * time.Hour), UpdatedAt: base.Add(-24 * time.Hour)},
+		{ID: "todo_done_before", Title: "Old", ItemType: ItemTypeTask, CreatedAt: base.Add(-24 * time.Hour), UpdatedAt: doneBefore, DoneAt: &doneBefore},
+		{ID: "todo_done_during", Title: "Publish the release", CreatedAt: base.Add(-24 * time.Hour), UpdatedAt: doneDuring, DoneAt: &doneDuring},
+		{ID: "todo_later", Title: "Later", ItemType: ItemTypeTask, CreatedAt: base.Add(30 * time.Minute), UpdatedAt: base.Add(30 * time.Minute)},
+	} {
+		if err := d.CreateTodo(ctx, todo); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := d.pool.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, title, cwd) VALUES
 		('todo_login', 'mac-1', 'agent-1', 'login fix', '/work/web')`); err != nil {
 		t.Fatal(err)
@@ -54,10 +67,25 @@ func TestTaskWorkspaceWords(t *testing.T) {
 		t.Fatalf("pending count %d %v, want 3 (the old line is past the window)", n, err)
 	}
 
-	tasks, err := d.OpenTriageTasks(ctx, 10)
-	if err != nil || len(tasks) != 2 || tasks[0].ID != "todo_docs" || tasks[1].ID != "todo_login" ||
+	ids := func(tasks []TriageTask) []string {
+		var out []string
+		for _, t := range tasks {
+			out = append(out, t.ID)
+		}
+		return out
+	}
+	span := TriageTaskSpan{From: base.Add(-2 * time.Hour), To: base.Add(time.Minute)}
+	tasks, err := d.TriageTasks(ctx, span, 10)
+	if want := []string{"todo_docs", "todo_login", "todo_done_during", "todo_legacy"}; err != nil || !slices.Equal(ids(tasks), want) ||
 		len(tasks[1].Sessions) != 1 || tasks[1].Sessions[0].Dir != "/work/web" || tasks[1].Project != "web" {
-		t.Fatalf("open tasks: %+v %v", tasks, err)
+		t.Fatalf("tasks of the span: %v %+v %v, want %v (no personal one, none done before it or made after it)", ids(tasks), tasks, err, want)
+	}
+	span.OpenedSince = base.Add(20 * time.Minute)
+	if tasks, err := d.TriageTasks(ctx, span, 10); err != nil || !slices.Contains(ids(tasks), "todo_later") {
+		t.Fatalf("a window run is offered the tasks it opened since it began: %v %v", ids(tasks), err)
+	}
+	if tasks, err := d.TriageTasks(ctx, span, 2); err != nil || !slices.Equal(ids(tasks), []string{"todo_later", "todo_docs"}) {
+		t.Fatalf("at most limit, the most recently updated first: %v %v", ids(tasks), err)
 	}
 
 	now := base.Add(time.Hour)

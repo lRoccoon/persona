@@ -32,5 +32,7 @@
   "todo_all_day": "All day",
   "waiting_task": "Waiting on task: {target}",
   "waiting_external": "Waiting on external update: {target}",
-  "waiting_fallback_check": " · fallback check {time}"
+  "waiting_fallback_check": " · fallback check {time}",
+  "thread_state_merged": "Merged",
+  "thread_state_closed": "Closed"
 }

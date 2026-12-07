@@ -51,6 +51,8 @@ type RuntimeHost struct {
 	node                 *Node                           // the Node serving a hub connection now; nil between connections
 	hubSeq               uint64                          // monotonic attach/detach transition counter
 	hubEpoch             uint64                          // monotonic hub-connection epoch incremented on every attach
+	keepSeq              uint64                          // monotonic keep_sessions update counter
+	keepSessions         []string                        // latest sorted kept session IDs from node.configure keep_sessions
 	gp                   *gateProxy                      // last attached Node's gate proxy (resident keeper's) so disconnects between hub links release leases
 	leaseDisconnectGrace time.Duration                   // zero: runtimeLeaseDisconnectGrace (tests shorten it)
 	pendingReleases      map[string]*pendingLeaseRelease // runtime id -> deferred disconnect release while same instance may reconnect
@@ -113,6 +115,7 @@ func (rh *RuntimeHost) current() *Node {
 // attach makes n the Node serving the hub: it lists and drives the runtimes' sessions from now on. What the last hub
 // connection watched is forgotten (the new one watches afresh); runtimes hear that a hub is there.
 func (rh *RuntimeHost) attach(n *Node) {
+	initialKeep := n.keptSessionList()
 	rh.mu.Lock()
 	if n.runtimes != rh.reg {
 		n.runtimes = rh.reg
@@ -128,6 +131,13 @@ func (rh *RuntimeHost) attach(n *Node) {
 	rh.hubSeq++
 	rh.hubEpoch++
 	seq, epoch := rh.hubSeq, rh.hubEpoch
+	var keepSeq uint64
+	var keepList []string
+	if len(initialKeep) > 0 && !slices.Equal(rh.keepSessions, initialKeep) {
+		rh.keepSessions = initialKeep
+		rh.keepSeq++
+		keepSeq, keepList = rh.keepSeq, slices.Clone(rh.keepSessions)
+	}
 	rh.reg.setHostOff(n.engineHostOff)
 	rh.reg.resetWatches()
 	if gp := n.existingGates(); gp != nil {
@@ -135,6 +145,9 @@ func (rh *RuntimeHost) attach(n *Node) {
 	}
 	rh.mu.Unlock()
 	rh.notifyHub(seq, epoch, true)
+	if keepSeq > 0 {
+		rh.notifyKeep(keepSeq, keepList)
+	}
 }
 
 // detach: n no longer serves the hub (its connection ended). A newer Node may have attached already: then nothing.
@@ -295,6 +308,29 @@ func (rh *RuntimeHost) cancelPendingLeaseReleases() {
 	rh.mu.Unlock()
 }
 
+// setKeepSessions records the node's kept session IDs and pushes runtime.keep to connected local runtimes.
+func (rh *RuntimeHost) setKeepSessions(ids []string) {
+	rh.mu.Lock()
+	if rh.keepSeq > 0 && slices.Equal(rh.keepSessions, ids) {
+		rh.mu.Unlock()
+		return
+	}
+	rh.keepSessions = slices.Clone(ids)
+	rh.keepSeq++
+	seq, list := rh.keepSeq, slices.Clone(rh.keepSessions)
+	rh.mu.Unlock()
+	rh.notifyKeep(seq, list)
+}
+
+func (rh *RuntimeHost) notifyKeep(seq uint64, list []string) {
+	for _, h := range rh.reg.ready() {
+		if h.isDaemon() {
+			continue
+		}
+		h.enqueueKeep(seq, list)
+	}
+}
+
 // notifyHub schedules per-connection ordered runtime.hub notifications without blocking
 // healthy runtimes behind a slow/wedged peer and without holding rh.mu across writes.
 func (rh *RuntimeHost) notifyHub(seq, epoch uint64, connected bool) {
@@ -303,28 +339,105 @@ func (rh *RuntimeHost) notifyHub(seq, epoch uint64, connected bool) {
 	}
 }
 
-// releaseHubAfterHello unblocks per-connection runtime.hub delivery once the runtime.hello
-// reply has been written to the wire, reconciling any attach/detach that raced with hello.
+// releaseHubAfterHello unblocks per-connection runtime.hub and runtime.keep delivery once the
+// runtime.hello reply has been written to the wire, reconciling any update that raced with hello.
 func (rh *RuntimeHost) releaseHubAfterHello(h *runtimeConn) {
 	rh.mu.Lock()
 	seq, epoch, connected := rh.hubSeq, rh.hubEpoch, rh.node != nil
+	keepSeq, keepList := rh.keepSeq, slices.Clone(rh.keepSessions)
 	rh.mu.Unlock()
 	h.mu.Lock()
 	if h.hubHolders > 0 {
 		h.hubHolders--
 	}
-	var start bool
+	var startHub, startKeep bool
 	if h.ready && h.hubHolders == 0 {
 		if seq > h.hubTargetSeq {
 			h.hubTargetSeq = seq
 			h.hubTargetEpoch = epoch
 			h.hubTargetConn = connected
 		}
-		start = h.tryStartHubDrainLocked()
+		startHub = h.tryStartHubDrainLocked()
+		if h.daemon == "" && keepSeq > h.keepTargetSeq {
+			h.keepTargetSeq = keepSeq
+			h.keepTarget = keepList
+		}
+		startKeep = h.tryStartKeepDrainLocked()
 	}
 	h.mu.Unlock()
-	if start {
+	if startHub {
 		go h.drainHubNotifications()
+	}
+	if startKeep {
+		go h.drainKeepNotifications()
+	}
+}
+
+func (h *runtimeConn) enqueueKeep(seq uint64, list []string) {
+	if h == nil || h.peer == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.hubClosed || h.daemon != "" || seq <= h.keepTargetSeq {
+		h.mu.Unlock()
+		return
+	}
+	h.keepTargetSeq = seq
+	h.keepTarget = slices.Clone(list)
+	start := h.tryStartKeepDrainLocked()
+	h.mu.Unlock()
+	if start {
+		go h.drainKeepNotifications()
+	}
+}
+
+func (h *runtimeConn) tryStartKeepDrainLocked() bool {
+	if h.keepNotifying || !h.ready || h.hubHolders > 0 || h.hubClosed || h.peer == nil || h.daemon != "" {
+		return false
+	}
+	if h.keepTargetSeq <= h.keepLastSeq {
+		return false
+	}
+	h.keepNotifying = true
+	return true
+}
+
+func (h *runtimeConn) drainKeepNotifications() {
+	done := false
+	defer func() {
+		if !done {
+			h.mu.Lock()
+			h.keepNotifying = false
+			h.mu.Unlock()
+		}
+	}()
+	for {
+		h.mu.Lock()
+		if !h.ready || h.hubHolders > 0 || h.hubClosed || h.peer == nil || h.daemon != "" || h.keepTargetSeq <= h.keepLastSeq {
+			h.keepNotifying = false
+			done = true
+			h.mu.Unlock()
+			return
+		}
+		seq := h.keepTargetSeq
+		list := slices.Clone(h.keepTarget)
+		if list == nil {
+			list = []string{}
+		}
+		peer := h.peer
+		h.mu.Unlock()
+
+		if err := peer.Notify("runtime.keep", map[string]any{"sessions": list}); err != nil {
+			h.mu.Lock()
+			h.keepNotifying = false
+			done = true
+			h.mu.Unlock()
+			return
+		}
+
+		h.mu.Lock()
+		h.keepLastSeq = seq
+		h.mu.Unlock()
 	}
 }
 
@@ -817,7 +930,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// to the runtime (codex_instance_claims.go), a runtime on the socket's only.
 		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		if !h.isDaemon() {
-			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools")
+			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions")
 			if hello.Caps.Assistant {
 				features = append(features, "assistant_pids")
 				if hello.Caps.AssistantEnvironment && !hello.Caps.RemoteAgent {
@@ -847,6 +960,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		rh.mu.Lock()
 		helloSeq, helloEpoch, helloHub := rh.hubSeq, rh.hubEpoch, rh.node != nil
+		helloKeepSeq, helloKeep := rh.keepSeq, slices.Clone(rh.keepSessions)
 		rh.mu.Unlock()
 		h.mu.Lock()
 		h.hubStateInit = true
@@ -857,12 +971,22 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			h.hubTargetEpoch = helloEpoch
 			h.hubTargetConn = helloHub
 		}
+		if h.daemon == "" {
+			h.keepLastSeq = helloKeepSeq
+			if helloKeepSeq > h.keepTargetSeq {
+				h.keepTargetSeq = helloKeepSeq
+				h.keepTarget = helloKeep
+			}
+		}
 		h.mu.Unlock()
 		if !rpc.AfterReply(ctx, func() { rh.releaseHubAfterHello(h) }) {
 			rh.releaseHubAfterHello(h)
 		}
 		res := map[string]any{"protocol": RuntimeProtocol, "node_version": rh.version, "hub": helloHub,
 			"features": features}
+		if !h.isDaemon() && len(helloKeep) > 0 {
+			res["keep_sessions"] = helloKeep
+		}
 		if offer != nil {
 			res["update"] = offer
 		}

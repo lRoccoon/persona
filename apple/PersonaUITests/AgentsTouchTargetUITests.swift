@@ -87,34 +87,35 @@ final class AgentsTouchTargetUITests: XCTestCase {
         launch(grouping: "state", display: "list")
         let window = app.windows.firstMatch
         let column = app.collectionViews.firstMatch
-        let unread = app.buttons.matching(identifier: "agents.section").matching(NSPredicate(format: "label BEGINSWITH 'Unread'")).firstMatch
-        bringUp(unread, column: column)
+        // Unseen finished rows are under Done: By Status has had no Unread section since #18385.
+        let done = app.buttons.matching(identifier: "agents.section").matching(NSPredicate(format: "label BEGINSWITH 'Done'")).firstMatch
+        bringUp(done, column: column)
         // Then high on the screen: rows under it to press, and the notice that comes at the list's foot once a row stays
         // covers neither the heading nor its controls.
-        for _ in 0..<3 where unread.exists && unread.frame.minY > window.frame.height * 0.35 {
+        for _ in 0..<3 where done.exists && done.frame.minY > window.frame.height * 0.35 {
             let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: window.frame.height * 0.25 - unread.frame.minY)),
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: window.frame.height * 0.25 - done.frame.minY)),
                        withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(unread.exists && unread.isHittable, "no Unread heading")
+        XCTAssertTrue(done.exists && done.isHittable, "no Done heading")
         let rows = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["agents.row", "agents.compactRow"])).allElementsBoundByIndex
-        let row = try XCTUnwrap(rows.filter { $0.exists && $0.frame.minY >= unread.frame.maxY - 1 }.min { $0.frame.minY < $1.frame.minY },
-                                "a row under Unread")
+        let row = try XCTUnwrap(rows.filter { $0.exists && $0.frame.minY >= done.frame.maxY - 1 }.min { $0.frame.minY < $1.frame.minY },
+                                "a row under Done")
         row.press(forDuration: 1.0)
         let mark = app.buttons["Mark as Seen"].firstMatch
         XCTAssertTrue(mark.waitForExistence(timeout: 5), "the row's menu offers Mark as Seen")
         mark.tap()
         let clear = app.buttons["agents.clearSeen"].firstMatch
-        XCTAssertTrue(clear.waitForExistence(timeout: 5), "the read row is held, and Unread offers Clear Seen")
+        XCTAssertTrue(clear.waitForExistence(timeout: 5), "the read row is held, and Done offers Clear Seen")
         shot("touch-state-clear-seen")
         XCTAssertGreaterThanOrEqual(clear.frame.height, Self.floor, "Clear Seen is \(clear.frame.height) pt tall")
-        XCTAssertGreaterThanOrEqual(unread.frame.height, Self.floor, "the Unread heading is \(unread.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(done.frame.height, Self.floor, "the Done heading is \(done.frame.height) pt tall")
         // The chevron's square starts just past Clear Seen: 30 pt past it is beyond the glyph's own width.
         let f = clear.frame
         for _ in 0..<2 {
-            let before = unread.label
+            let before = done.label
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.maxX + 30, dy: f.midY)).tap()
-            XCTAssertTrue(waitUntil { unread.exists && unread.label != before }, "a tap by the chevron did nothing (\(before))")
+            XCTAssertTrue(waitUntil { done.exists && done.label != before }, "a tap by the chevron did nothing (\(before))")
         }
     }
 
@@ -137,9 +138,9 @@ final class AgentsTouchTargetUITests: XCTestCase {
         // folding off on the mock to exercise the pre-hierarchy `CodexSubtasksRow` (`agents.subtasks`) fallback (#13575).
         setHierarchyFold(false)
         launch(grouping: "state", display: "list")
-        let state = app.buttons.matching(identifier: "agents.section").matching(NSPredicate(format: "label BEGINSWITH 'Unread'")).firstMatch
+        let state = app.buttons.matching(identifier: "agents.section").matching(NSPredicate(format: "label BEGINSWITH 'Done'")).firstMatch
         bringUp(state, column: column)
-        XCTAssertTrue(state.exists && state.isHittable, "no Unread heading")
+        XCTAssertTrue(state.exists && state.isHittable, "no Done heading")
         foldsByItsEdges(state, "a state's heading")
         // The Codex chat's Subtasks (MOCK_DESKTOP_APPS): by its top edge it opens on its subagents, by its bottom it folds.
         let subtasks = app.buttons.matching(identifier: "agents.subtasks").firstMatch

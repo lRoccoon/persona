@@ -614,7 +614,7 @@ struct FilesPane: View {
                             Text("Link → \(target)")
                         } else {
                             if !e.dir { Text(e.size.storageText) }
-                            if let m = e.mtime { Text(Fmt.relative(m)) }
+                            if let m = e.mtime { Text(WhenText.text(of: m)) }
                         }
                     }
                     .font(Theme.Font.label)

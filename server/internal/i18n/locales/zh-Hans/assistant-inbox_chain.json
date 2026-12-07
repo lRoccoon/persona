@@ -71,5 +71,7 @@
   "task_event_cancelled": "关联任务已取消，需确认后续跟进",
   "task_event_failed_start": "关联任务启动失败，需确认后续跟进",
   "task_event_blocked": "关联任务受阻，需确认后续跟进",
-  "task_event_needs_owner": "关联任务等待你确认"
+  "task_event_needs_owner": "关联任务等待你确认",
+  "done_superseded": "对象已有终态，旧提醒已自动归档",
+  "entity_event_terminal": "关注的外部对象{state}，需确认后续跟进"
 }

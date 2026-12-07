@@ -1,4 +1,5 @@
 {
   "not_a_number": "Must be a number",
+  "phone_settings_on_android": "Open this on your Android phone to change what Persona can do there",
   "unreadable_view": "Can't read the extension's view"
 }

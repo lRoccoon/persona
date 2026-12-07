@@ -10,7 +10,7 @@ import { Section } from "./Brief";
  *  settings page it is turned on at (nothing is turned on from here). */
 export function BriefSetupRows({ setup }: { setup: BriefSetup[] }) {
   return (
-    <Section icon="spark" tint="bg-field text-ink-2" title={t("assistant-brief.setup_head")}>
+    <Section title={t("assistant-brief.setup_head")}>
       <div className="py-1 text-label text-ink-2">{t("assistant-brief.setup_intro")}</div>
       {setup.map((x) => {
         const page = briefSetupPage(x.id);

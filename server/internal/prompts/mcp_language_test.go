@@ -90,7 +90,7 @@ func TestMCPTaskKernelGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_task_kernel.json", taskKernelTools...)
 }
 
-var workspaceConfigTools = []string{"workspace_directions", "workspace_repositories", "workspace_profiles", "workspace_attention_prefs"}
+var workspaceConfigTools = []string{"workspace_directions", "workspace_profiles", "workspace_attention_prefs"}
 
 func TestMCPWorkspaceConfigGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_workspace_config.json", workspaceConfigTools...)

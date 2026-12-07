@@ -56,6 +56,10 @@ const (
 	auditBotGuestEnded = "bot_guest_ended"
 	// {chat_id, reason}: a trigger refused by a limit; at most one per chat per ten minutes.
 	auditBotGuestRefused = "bot_guest_refused"
+	// {ok, configured, published, skipped?, issue?}: owner triggered meeting capability configuration.
+	auditBotMeetingConfigure = "bot_meeting_configure"
+	// {meeting_id, inviter_open_id}: a non-owner tried to invite the bot to a meeting and was declined.
+	auditBotMeetingInviteDeclined = "bot_meeting_invite_declined"
 )
 
 // botRecord is an audit record of the bot's, written once its lock is let go.

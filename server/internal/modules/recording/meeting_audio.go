@@ -258,7 +258,7 @@ func finiteTime(t float64) bool { return !math.IsNaN(t) && !math.IsInf(t, 0) && 
 
 // audioEnd is the phone's end at recording second at on socket p: the recording's end is stored, the audio
 // acknowledged up to it, the job's last sentences sent as lines (within audioEndWait), then the socket closed 1000.
-func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p *phoneSocket, aw *writers.AudioWriter, id string, at float64) {
+func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p audioPeer, aw *writers.AudioWriter, id string, at float64) {
 	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.End = at
 		return nil
@@ -279,7 +279,7 @@ func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p *phoneSocket, aw *wri
 // come (within audioEndWait); a speaking span still open counts as closed at end (expireSpanLocked: the sentences held
 // for it are judged with [from, end] and their line frames go out on p before it closes), then the hub's transcript is
 // written.
-func (r *hubRun) finishLive(p *phoneSocket, end float64) {
+func (r *hubRun) finishLive(p audioPeer, end float64) {
 	r.mu.Lock()
 	if r.phone == p {
 		r.ended = true
@@ -365,6 +365,18 @@ func audioWriteCode(err error) string {
 }
 
 // ---- the socket's writes ----
+
+// audioPeer is the sending side of a meeting audio stream (either the WebSocket phoneSocket or an in-process
+// capturePeer), so hubRun attach/begin/audio/speaking/finishLive/detach/stop share one implementation.
+// Implementations must be comparable (pointer types) and never block or invoke external callbacks synchronously
+// under hubRun.mu.
+type audioPeer interface {
+	send(v any)
+	fail(code string)
+	closeWith(status websocket.StatusCode)
+}
+
+var _ audioPeer = (*phoneSocket)(nil)
 
 // phoneSocket is one audio socket's sending side: frames go out in order through one writer, which closes it after
 // the last one; a phone that does not keep up is closed (it reads what it missed with GET …/live?from=).

@@ -239,6 +239,11 @@ func (s *Service) handOverTask(ctx context.Context, t Todo, from, to string, at 
 			s.logf("task %s: hand over to the main conversation: %v", t.ID, err)
 		case changed:
 			moved, supervised = true, true
+			if cur, ok := s.todoNow(t.ID); ok && cur.Supervision != nil {
+				if terr := s.transferPendingAsks(ctx, cur); terr != nil {
+					s.logf("task %s: transfer pending signals from %s to %s: %v", t.ID, short(from), short(to), terr)
+				}
+			}
 			if pending { // the old conversation was told; the new one has not been
 				g := superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v), Recipient: to, Detail: "主对话换了，这个任务转给你验收"} // i18n-ignore: the supervision message is the assistant's prompt
 				// A handover can keep the same external-PR review key. Its previous supervisor's

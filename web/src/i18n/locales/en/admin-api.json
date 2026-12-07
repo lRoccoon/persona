@@ -45,7 +45,7 @@
   "err_authority_unavailable": "The assistant responsible for this computer is currently unavailable.",
   "err_manager_unsupported": "This assistant doesn't support sharing ownership yet.",
   "err_revision_conflict": "This sharing link changed elsewhere. Refresh and try again.",
-  "err_manager_owner_unbound": "This assistant isn't bound to a sharing owner yet.",
+  "err_manager_owner_unbound": "This assistant isn't bound to a sharing owner yet. Bind it under Hub Admin › Sharing › Sharing owners › Assistants.",
   "rate_limited_seconds_one": "Too many attempts. Try again in {count} second.",
   "rate_limited_seconds_other": "Too many attempts. Try again in {count} seconds.",
   "rate_limited": "Too many attempts. Try again later.",

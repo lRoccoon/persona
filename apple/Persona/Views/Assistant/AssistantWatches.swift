@@ -232,7 +232,7 @@ enum AssistantWatchText {
     /// When it last matched, and how often: "Last matched 14:20 · 3 matches"; "Not matched yet".
     static func lastMatched(_ watch: AssistantWatch, now: Date = .now) -> String {
         guard let at = watch.lastTriggeredAt else { return String(localized: "Not matched yet [Watching for You]") }
-        let when = String(localized: "Last matched \(Fmt.relative(at, now: now)) [Watching for You]")
+        let when = String(localized: "Last matched \(WhenText.text(of: at, now: now)) [Watching for You]")
         guard watch.triggerCount > 1 else { return when }
         return when + " · " + String(localized: "\(watch.triggerCount) matches [Watching for You]")
     }

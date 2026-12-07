@@ -65,14 +65,41 @@ def register(d):
 
     state = {"items": _items(), "enabled": MODE != "off", "up": MODE not in ("off", "restart"), "at": None}
 
+    def flag_managers():
+        """The roster's per-manager module flags, which the iPhone reads before the hello's (TasksDiscovery.module)."""
+        for m in d.hub.MANAGERS["list"]:
+            m["module_features"] = ["modules", "module.personal-todos"] if state["up"] else ["modules"]
+
     def up():
         if not state["up"] and state["at"] is not None and datetime.now().timestamp() >= state["at"]:
             state["up"] = True
+            flag_managers()
         return state["up"]
+
+    def reset():
+        state.update(items=_items(), enabled=MODE != "off", up=MODE not in ("off", "restart"), at=None)
+        flag_managers()
+
+    def ledger():
+        """The items in the hub's one to-do ledger too (`GET /api/v1/todos`), as personal ones (`item_type`), as the real
+        manager keeps them: what the apps read to tell a personal to-do from a task (#24893)."""
+        todos = d.hub.TODOS
+        known = {t.get("id") for t in todos}
+        for item in state["items"]:
+            if item["id"] in known or item.get("schedule_only"):
+                continue
+            row = {"id": item["id"], "title": item["title"], "created_at": item["created_at"],
+                   "updated_at": item["updated_at"], "item_type": "personal", "agents": [], "spaces": []}
+            for key in ("due_at", "due_date", "done_at", "priority", "remind_at"):
+                if item.get(key):
+                    row[key] = item[key]
+            todos.append(row)
 
     d.feature("modules")
     d.feature("module.personal-todos", when=up)
-    d.on_reset(lambda: state.update(items=_items(), enabled=MODE != "off", up=MODE not in ("off", "restart"), at=None))
+    flag_managers()
+    ledger()
+    d.on_reset(lambda: (reset(), ledger()))
 
     def modules_view():
         loaded = ["personal-todos"] if up() else []

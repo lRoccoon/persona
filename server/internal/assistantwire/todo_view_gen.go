@@ -795,8 +795,9 @@ type TodoAskAnswered struct {
 	// The ask answered, as the path named it.
 	Ask     string `json:"ask"`
 	Outcome string `json:"outcome"`
-	// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on. Absent
-	// when it reached the Agent or nothing had to be sent.
+	// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
+	// pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation.
+	// Absent when it reached the Agent or nothing had to be sent.
 	Delivered string `json:"delivered,omitempty"`
 	// With outcome declined: the receipt outcome undo takes.
 	Receipt string `json:"receipt,omitempty"`

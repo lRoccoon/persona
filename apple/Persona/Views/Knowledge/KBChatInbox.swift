@@ -176,7 +176,7 @@ struct KBInboxRow: View {
                     Text(item.title).font(Theme.Font.secondaryMedium).foregroundStyle(done ? .secondary : .primary).lineLimit(2)
                     Spacer(minLength: Theme.Space.xs)
                     if let at = item.doneAt ?? item.updatedAt, at.isMeaningful {
-                        Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                        Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {

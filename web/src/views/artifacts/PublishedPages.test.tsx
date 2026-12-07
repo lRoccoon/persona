@@ -440,4 +440,77 @@ describe("PublishedPages", () => {
     });
     expect(document.body.textContent).toContain("https://pages.example.com/s/live_site_1/");
   });
+
+  it("offers permanent delete only for revoked pages with irreversible confirmation dialog", async () => {
+    const requests: { method: string; path: string; body?: unknown }[] = [];
+    let list = [ACTIVE_ARTIFACT, REVOKED_BY_ADMIN, EXPIRED_ARTIFACT];
+    let drafts = [
+      {
+        draft_id: "drf_target_revoked",
+        source_kind: "assistant_tool",
+        allow_auto_update_opt_in: false,
+        target_artifact_id: "art_2",
+        status: "pending",
+        title: "Pending Update For Old Prototype",
+        network_level: "open",
+        allow_downloads: true,
+        entry_path: "index.html",
+        content_sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        total_bytes: 512,
+        file_count: 1,
+        warnings: [],
+        suggested_expiry_days: 7,
+        revision: 1,
+        expires_at: "2026-12-20T00:00:00Z",
+        created_at: "2026-12-06T00:00:00Z",
+        updated_at: "2026-12-06T00:00:00Z",
+      },
+    ];
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+      requests.push({ method, path: url.pathname, body });
+
+      if (url.pathname === "/api/v1/artifacts/config") return jsonResponse(BASE_CONFIG);
+      if (url.pathname === "/api/v1/artifacts" && method === "GET") return jsonResponse({ artifacts: list, globally_paused: false });
+      if (url.pathname === "/api/v1/artifact-drafts" && method === "GET") return jsonResponse({ drafts });
+      if (url.pathname === "/api/v1/artifacts/art_2/permanent-delete" && method === "POST") {
+        list = list.filter((a) => a.artifact_id !== "art_2");
+        drafts = drafts.filter((d) => d.target_artifact_id !== "art_2");
+        return jsonResponse({ artifact_id: "art_2", deleted: true, audit_id: "17" });
+      }
+      return jsonResponse({});
+    }));
+
+    act(() => root.render(<PublishedPages />));
+    await flush();
+
+    // Permanent delete appears ONLY on the revoked page (art_2), never on active (art_1) or expired (art_3).
+    expect(host.querySelector('[data-action="permanent-delete"][data-artifact-id="art_1"]')).toBeNull();
+    expect(host.querySelector('[data-action="permanent-delete"][data-artifact-id="art_3"]')).toBeNull();
+    const deleteBtn = host.querySelector<HTMLButtonElement>('[data-action="permanent-delete"][data-artifact-id="art_2"]');
+    expect(deleteBtn).not.toBeNull();
+
+    // Clicking opens confirmation dialog explaining deletion cannot be undone and link cannot be republished.
+    act(() => deleteBtn!.click());
+    await flush();
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("Old Prototype");
+    expect(dialog?.textContent).toContain(t("artifacts.permanent_delete_dialog_body", { title: "Old Prototype" }));
+
+    // Confirm sends POST /permanent-delete with expected_revision and removes both page and targeting draft.
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-permanent-delete"]')!;
+    act(() => confirmBtn.click());
+    await flush();
+
+    const deleteReq = requests.find((r) => r.method === "POST" && r.path === "/api/v1/artifacts/art_2/permanent-delete");
+    expect(deleteReq?.body).toEqual({ expected_revision: 3 });
+    expect(host.textContent).not.toContain("Old Prototype");
+    expect(host.textContent).not.toContain("Pending Update For Old Prototype");
+    expect(host.textContent).toContain("Weekly Dashboard");
+  });
 });

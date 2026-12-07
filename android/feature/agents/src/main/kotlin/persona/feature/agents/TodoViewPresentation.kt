@@ -288,6 +288,8 @@ internal fun LazyListScope.todoViewListSections(
     onRestore: (String) -> Unit,
     onSeen: (Todo, Long, Boolean) -> Unit,
     bulk: TodoBulkState? = null,
+    history: TodoHistoryControls? = null,
+    unfilteredDoneCount: Int? = null,
 ) {
     val directionRows = if (tree == null) emptyList() else {
         val placed = projection.sections.values.flatten()
@@ -355,7 +357,8 @@ internal fun LazyListScope.todoViewListSections(
             listSort,
             zone,
         )
-        if (rows.isEmpty()) continue
+        val closedHistory = history.takeIf { section == TodoListSection.Done }
+        if (rows.isEmpty() && closedHistory == null) continue
         val foldKey = if (check) "view:check" else section.foldKey()
         val folded = !forceOpenSections && (section.startsFolded() != (foldKey in toggled))
         val awaitingOnly = section == TodoListSection.JustFinished && rows.all { row ->
@@ -367,10 +370,14 @@ internal fun LazyListScope.todoViewListSections(
             JSectionHeader(
                 sectionTitle,
                 Modifier.testTag(if (check) "todos-section-check" else section.sectionTestTag()),
-                count = rows.sumOf { it.members.size },
+                count = if (section == TodoListSection.Done && unfilteredDoneCount != null) unfilteredDoneCount
+                    else rows.sumOf { it.members.size },
                 status = section.headerStatus,
                 countTone = section.headerStatus ?: Status.Idle,
-                onClick = { onToggleSection(foldKey) },
+                onClick = {
+                    onToggleSection(foldKey)
+                    if (folded) closedHistory?.loadOnOpen()
+                },
                 sub = section == TodoListSection.CanWait,
                 open = !folded,
                 action = {
@@ -421,6 +428,7 @@ internal fun LazyListScope.todoViewListSections(
                 }
             }
         }
+        todoHistoryFooter(section.raw, closedHistory)
     }
 }
 

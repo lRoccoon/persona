@@ -33,6 +33,11 @@ extension Interaction {
     /// `title`, its agent named as `session`'s row names it where the card names only the engine that runs it
     /// (`agentName(session:)`, #8144).
     func title(session: Session?) -> String {
+        if isWebPublish {
+            return webPublishPayload?.targetArtifactID != nil
+                ? String(localized: "Update Published Page [Web Publishing]")
+                : String(localized: "Publish Web Page [Web Publishing]")
+        }
         if isSessionReview { return String(localized: "Independent Review") }
         if toolName == "ask_user" { return String(localized: "Persona Has a Question") }
         if isSecretRun { return secretRunTitle }
@@ -79,8 +84,11 @@ extension Interaction {
         return sessionID != ""
     }
 
-    /// The card's symbol: its kind's, a link for an MCP link.
-    var symbol: String { kind == .elicitation && elicitation?.isURL == true ? Theme.Icon.link : kind.symbol }
+    /// The card's symbol: its kind's, a link for an MCP link, or a globe for web publishing.
+    var symbol: String {
+        if isWebPublish { return Theme.Icon.web }
+        return kind == .elicitation && elicitation?.isURL == true ? Theme.Icon.link : kind.symbol
+    }
 
     /// Describe the actual remembered rule, not just the command or file in this request.
     var alwaysScopeDetail: String? {
@@ -251,7 +259,12 @@ struct InteractionPreviewCard: View {
     @ViewBuilder private var quickAnswers: some View {
         switch interaction.kind {
         case .question:
-            if !interaction.isSessionReview, let qs = interaction.questions, qs.count == 1, let q = qs.first, !q.multiSelect, q.options.count <= 4 {
+            if interaction.isWebPublish {
+                Button { open() } label: {
+                    Text("Open to Review").lineLimit(1)
+                }
+                .themedButton(prominent: true)
+            } else if !interaction.isSessionReview, let qs = interaction.questions, qs.count == 1, let q = qs.first, !q.multiSelect, q.options.count <= 4 {
                 FlowButtons(labels: q.options.map(\.label)) { label in
                     Task { await model.resolve(interaction, Resolution(answers: [q.question: label])) }
                 }
@@ -727,7 +740,9 @@ struct InteractionPanel: View {
     @ViewBuilder private var answerForm: some View {
         switch interaction.kind {
         case .question:
-            if interaction.isSessionReview, let q = interaction.questions?.first, q.options.count == 2 {
+            if interaction.isWebPublish {
+                WebPublishConfirmCard(interaction: interaction).id(interaction.uid)
+            } else if interaction.isSessionReview, let q = interaction.questions?.first, q.options.count == 2 {
                 SessionReviewCard(interaction: interaction).id(interaction.uid)
             } else {
                 QuestionForm(interaction: interaction)
@@ -743,11 +758,15 @@ struct InteractionPanel: View {
 
     private var previewText: String {
         switch interaction.kind {
-        case .question: interaction.questions?.first?.question ?? ""
-        case .plan: PlanText.title(interaction.plan ?? "")
-        case .permission: interaction.permissionTarget ?? ""
-        case .screen: interaction.askLine(includeToolName: false) ?? ""
-        case .elicitation: interaction.elicitation?.message ?? ""
+        case .question:
+            if interaction.isWebPublish, let title = interaction.webPublishPayload?.title, !title.isEmpty {
+                return title
+            }
+            return interaction.questions?.first?.question ?? ""
+        case .plan: return PlanText.title(interaction.plan ?? "")
+        case .permission: return interaction.permissionTarget ?? ""
+        case .screen: return interaction.askLine(includeToolName: false) ?? ""
+        case .elicitation: return interaction.elicitation?.message ?? ""
         }
     }
 

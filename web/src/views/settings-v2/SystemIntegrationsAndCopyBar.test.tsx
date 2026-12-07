@@ -26,13 +26,14 @@ vi.hoisted(() => {
 });
 
 import { registerModule, resetModulesForTest } from "../../core/module-host";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { resetRoster, setRoster, type Manager } from "../../lib/managers";
 import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { getState, patchAssistant, refreshAssistant, reset as resetStore } from "../../lib/store";
+import { readIntegrationsAddress } from "../settings/integrations/compat/legacy-routes";
 import { AssistantScopeBar, PORTABLE_COPY_KEYS } from "./AssistantScopeBar";
 import { SettingsV2Shell } from "./SettingsV2Shell";
 
@@ -167,6 +168,36 @@ describe("Settings v2 System & Integrations pages", () => {
     expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Integrations");
   });
 
+  it("keeps the anchor on the Integrations list and opens a search result's detail page", async () => {
+    await initI18n("zh-Hans");
+    history.replaceState(null, "", "/settings");
+    await act(async () => {
+      root.render(<SettingsV2Shell onToggleSidebar={() => {}} />);
+    });
+
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    const pick = async (key: string) => {
+      const label = t(key);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, label);
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+        .find((button) => button.textContent?.endsWith(`›${label}`));
+      expect(result).toBeDefined();
+      await act(async () => result!.click());
+      await flush();
+    };
+
+    await pick("settings-integrations.group_extensions");
+    expect(location.search + location.hash).toBe("?tab=integrations#integrations");
+    expect(host.querySelector("#integrations[data-integrations-toolbar]")).not.toBeNull();
+
+    await pick("settings-hubsettings.mirrors");
+    expect(location.search + location.hash).toBe("?tab=integrations&integration=-markets#mirrors");
+    expect(readIntegrationsAddress(location.search)?.route.view).toEqual({ kind: "markets" });
+  });
+
   it("renders Modules overview and dedicated voice-meetings, weekly-review, and task-workspace subpages with Back to Modules", async () => {
     registerModule({
       id: "voice",
@@ -196,7 +227,7 @@ describe("Settings v2 System & Integrations pages", () => {
     registerModule({
       id: "task-workspace",
       title: () => "Task Workspace",
-      description: () => "Workspace rules and repositories",
+      description: () => "Workspace rules and direction notes",
       settingsTabs: [
         {
           key: "task-workspace",

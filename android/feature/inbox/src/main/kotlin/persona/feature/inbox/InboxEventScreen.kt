@@ -40,11 +40,16 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.inbox.InboxFollowTarget
 import persona.core.domain.inbox.InboxTier
+import persona.core.domain.inbox.canGovernInboxTaskLinks
+import persona.core.domain.inbox.supportsTasksInbox
+import persona.core.domain.inbox.terminalThreadState
 import persona.core.navigation.AppTab
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.ConversationKind
 import persona.core.navigation.Navigator
+import persona.core.navigation.TodoDetailRoute
 import persona.core.inbox.*
 
 /**
@@ -108,7 +113,8 @@ fun InboxEventScreen(
     val composers = rememberReplyComposers(repository)
     var drafting by rememberSaveable(route.itemId) { mutableStateOf(false) }
     val mailAccess = LocalMailAccess.current
-    val draftComposer = if (record != null && !record.item.isDone && inboxSupportsDraftReply(record, mailAccess) && record.event.suggestion?.kind != "reply") {
+    val effectiveDone = record?.let { inboxRecordIsDone(it) } == true
+    val draftComposer = if (record != null && !effectiveDone && inboxSupportsDraftReply(record, mailAccess) && record.event.suggestion?.kind != "reply") {
         composers.get(ReplyTarget.Inbox(record.item.id), record.agent?.draft.orEmpty())
     } else null
     fun openHandOff(destination: HandOffDestination) {
@@ -123,8 +129,23 @@ fun InboxEventScreen(
     }
     val clock = LocalInboxClock.current
     val zone = LocalInboxZone.current
-    val nowText = record?.let { inboxNowForRow(it, res, currentLocale, now = clock(), zone = zone) }
+    val nowText = record?.let { inboxNowForRow(it, res, currentLocale, now = clock(), zone = zone, done = effectiveDone) }
+    val nowKey = record?.let {
+        it.event.now?.takeUnless { key -> effectiveDone && key == "waiting" }
+            ?: if (effectiveDone && it.event.doneBy == "superseded") "done_superseded" else null
+    }
     val oldMark = record?.let { eventMark(it) }
+    val activeFollowTarget = record?.let { inboxActiveFollowTarget(it, effectiveDone) }
+    val threadState = record?.connector?.threadState?.let(::terminalThreadState)
+    val hubFeatures = LocalHubFeatures.current
+    val managerRoster = LocalManagerRoster.current
+    val viewerRole by repository.viewerRole.collectAsStateWithLifecycle()
+    val tasksInboxAvailable = remember(hubFeatures, managerRoster, record?.manager) {
+        supportsTasksInbox(hubFeatures, managerRoster, record?.manager)
+    }
+    val canGovernTaskLinks = remember(tasksInboxAvailable, viewerRole) {
+        canGovernInboxTaskLinks(tasksInboxAvailable = tasksInboxAvailable, viewerRole = viewerRole)
+    }
     val processingAction: (@Composable () -> Unit)? = record?.let { current ->
         inboxProcessingSession(current)?.let { session ->
             {
@@ -134,7 +155,7 @@ fun InboxEventScreen(
             }
         }
     }
-    val sayAction: (@Composable () -> Unit)? = record?.takeIf { !it.item.isDone && it.event.suggestion == null }?.let { current ->
+    val sayAction: (@Composable () -> Unit)? = record?.takeIf { !effectiveDone && it.event.suggestion == null }?.let { current ->
         val capturedRouteId = route.itemId
         { InboxSayAction(repository, current, oldMark,
             onStale = { if (currentItemId == capturedRouteId) stale = it },
@@ -174,12 +195,12 @@ fun InboxEventScreen(
             }
         },
         actions = {
-            if (record != null) JIconButton(PhIcons.CheckCircle, stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_done),
+            if (record != null) JIconButton(PhIcons.CheckCircle, stringResource(if (effectiveDone) R.string.inbox_move_back else R.string.inbox_done),
                 enabled = !markingDone, onClick = {
                     markingDone = true
                     val capturedRouteId = route.itemId
                     scope.launch {
-                        try { repository.setDone(record.item.id, !record.item.isDone); if (currentItemId == capturedRouteId) setError(null); navigator.back() }
+                        try { repository.setDone(record.item.id, !effectiveDone); if (currentItemId == capturedRouteId) setError(null); navigator.back() }
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) { if (currentItemId == capturedRouteId && feedback?.failure(e, operation = true) != true) setError(res.getString(R.string.inbox_failed_retry)) }
                         finally { markingDone = false }
@@ -192,7 +213,7 @@ fun InboxEventScreen(
                 repository = repository,
                 model = handOff,
                 // A completed item opened from history can still be handed off; live Done rows stay read-only.
-                enabled = !record.item.isDone || listedRecord == null,
+                enabled = !effectiveDone || listedRecord == null,
                 onDraftReply = if (draftComposer != null) ({ setError(null); drafting = true }) else null,
                 onOpen = { destination -> setError(null); openHandOff(destination) },
             )
@@ -214,10 +235,11 @@ fun InboxEventScreen(
             val translated = rememberItemTranslation(record)
             val meta = inboxRowThirdLine(record, res, translated?.preview?.ifBlank { null })
             Column(Modifier.fillMaxWidth().padding(bottom = Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     if (meta.isNotBlank()) Text(meta, Modifier.weight(1f), style = PersonaTheme.type.caption,
                         color = PersonaTheme.palette.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     else Spacer(Modifier.weight(1f))
+                    threadState?.let { JTag(stringResource(inboxThreadStateLabelRes(it))) }
                     JTextButton(stringResource(R.string.inbox_event_view_source), { navigator.navigate(pages.open(record)) }, icon = PhIcons.ArrowSquareOut)
                 }
             }
@@ -225,12 +247,24 @@ fun InboxEventScreen(
         // A suggested reply to a mail cannot be sent while the hub's mail module is off (#15995): it is not offered.
         val suggestion = record.event.suggestion?.takeUnless { it.kind == "reply" && !mailAccess.offersReply(record) }
         if (nowText != null) item("event-state") {
-            EventStateLine(EventMark.Now(nowText, inboxNowStatus(record.event.now), problem = record.event.now == "failed",
-                key = record.event.now), Modifier.padding(bottom = Tokens.Space.s), stateActions)
+            EventStateLine(EventMark.Now(nowText, inboxNowStatus(nowKey), problem = nowKey == "failed",
+                key = nowKey), Modifier.padding(bottom = Tokens.Space.s), stateActions)
         } else if (oldMark != null && oldMark !is EventMark.Suggests) item("event-state") {
             EventStateLine(oldMark, Modifier.padding(bottom = Tokens.Space.s), stateActions)
         } else item("event-state") {
             EventFallbackState(record, Modifier.padding(bottom = Tokens.Space.s), stateActions)
+        }
+        val stateLineShowsWaiting = nowText != null && nowKey == "waiting"
+        activeFollowTarget?.takeIf { it is InboxFollowTarget.Task || !stateLineShowsWaiting }?.let { target ->
+            item("event-follow-target") {
+                InboxActiveFollowCard(
+                    record = record,
+                    target = target,
+                    stateLineShowsWaiting = stateLineShowsWaiting,
+                    onOpenTask = { taskId -> navigator.navigate(TodoDetailRoute(taskId)) },
+                    modifier = Modifier.padding(bottom = Tokens.Space.s),
+                )
+            }
         }
         record.item.summary?.takeIf { it.isNotBlank() }?.let { summary ->
             item("event-summary") {
@@ -241,10 +275,10 @@ fun InboxEventScreen(
             }
         }
         // "Suggestion updated" stays over the new suggestion until the user answers again (the card is drawn anew for it).
-        if (stale && !record.item.isDone) item("event-stale") {
+        if (stale && !effectiveDone) item("event-stale") {
             JNotice(stringResource(R.string.inbox_suggestion_stale), Modifier.padding(bottom = Tokens.Space.s), icon = PhIcons.ArrowsClockwise)
         }
-        if (suggestion != null && !record.item.isDone) item("event-suggestion:${record.item.id}:${suggestion.version}") {
+        if (suggestion != null && !effectiveDone) item("event-suggestion:${record.item.id}:${suggestion.version}") {
             val capturedRouteId = route.itemId
             SuggestionCard(repository, record.item.id, suggestion, Modifier.padding(bottom = Tokens.Space.s),
                 needsYou = record.item.needsYou,
@@ -262,6 +296,22 @@ fun InboxEventScreen(
                     Spacer(Modifier.padding(top = Tokens.Space.xs))
                     Text(recap, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
                 }
+            }
+        }
+        if (record.event.linkedTasks.isNotEmpty()) {
+            item("event-task-links") {
+                val capturedRouteId = route.itemId
+                InboxTaskLinksSection(
+                    record = record,
+                    repository = repository,
+                    navigator = navigator,
+                    canGovern = canGovernTaskLinks,
+                    actionScope = scope,
+                    onError = { if (currentItemId == capturedRouteId) setError(it) },
+                    onMutated = { if (listedRecord == null) lookupAttempt++ },
+                    isRouteActive = { currentItemId == capturedRouteId },
+                    modifier = Modifier.padding(bottom = Tokens.Space.s),
+                )
             }
         }
         eventChain(record, inbox.sessions, inbox.mutes, ::go)
@@ -288,7 +338,16 @@ fun InboxEventScreen(
 private fun eventTag(record: InboxRecord): Pair<String, Status?>? {
     val item = record.item
     // The manager filed it (looked and found nothing for the user): it says so rather than a bare Done.
-    if (item.isDone) return stringResource(if (record.event.doneBy == "manager") R.string.inbox_done_by_manager else R.string.inbox_done) to null
+    if (inboxRecordIsDone(record)) {
+        return stringResource(
+            when {
+                record.event.doneBy == "superseded" || record.event.now == "done_superseded" -> R.string.inbox_now_done_superseded
+                record.event.doneBy == "aged_out" || record.event.now == "done_aged_out" -> R.string.inbox_now_done_aged_out
+                record.event.doneBy == "manager" -> R.string.inbox_done_by_manager
+                else -> R.string.inbox_done
+            },
+        ) to null
+    }
     return when (item.section) {
         "working" -> stringResource(R.string.inbox_section_working) to Status.Working
         InboxTier.Action.wire -> stringResource(R.string.inbox_bay_needs_you) to Status.NeedsYou

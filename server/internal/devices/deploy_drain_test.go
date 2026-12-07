@@ -170,7 +170,9 @@ func TestLinkedDeployPostHandoverHangStillFailsNotConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantErr := i18n.Err("devices-deploy.not_confirmed").Error()
+	wantErr := i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{
+		"why": i18n.Err("devices-deploy.not_confirmed_version", i18n.Args{"version": "old-build", "target": "new-build"}),
+	}).Error()
 	select {
 	case err := <-outcome:
 		if err == nil || err.Error() != wantErr {
@@ -213,7 +215,9 @@ func TestLinkedDeployDeadDisconnectDuringDrainSurfacesFailure(t *testing.T) {
 	m.peer = nil
 	m.mu.Unlock()
 
-	wantErr := i18n.Err("devices-deploy.not_confirmed").Error()
+	wantErr := i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{
+		"why": i18n.Err("devices-deploy.not_confirmed_offline"),
+	}).Error()
 	select {
 	case err := <-outcome:
 		if err == nil || err.Error() != wantErr {
@@ -546,7 +550,9 @@ func TestLinkedDeployLegacyNodeWithoutDrainCapabilityUsesCommitConfirmTimer(t *t
 	go func() { outcome <- m.waitDeploy(ctx, run) }()
 
 	waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "confirming" })
-	wantErr := i18n.Err("devices-deploy.not_confirmed").Error()
+	wantErr := i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{
+		"why": i18n.Err("devices-deploy.not_confirmed_version", i18n.Args{"version": "old-build", "target": "new-build"}),
+	}).Error()
 	select {
 	case err := <-outcome:
 		if err == nil || err.Error() != wantErr {

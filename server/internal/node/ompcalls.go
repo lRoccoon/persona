@@ -1,16 +1,14 @@
 package node
 
-// What a stopped omp session (an omp disk row, ompdisk.go) answers: a notice in place of the conversation, and a
-// message that resumes it in herdr (ompresume.go).
+// What a stopped omp session (an omp disk row, ompdisk.go) answers: its read-only disk transcript (omp_transcript.go),
+// and a message that resumes it in herdr (ompresume.go).
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // ompStoppedRefusal is a call a stopped session has nothing to answer with (no terminal, nothing running). The text
@@ -26,24 +24,51 @@ var ompOfflineMethods = map[string]bool{
 	"session.rename": true, "session.close": true,
 }
 
+// ompDiskReadMethods are the read-only calls that may resolve a session outside the recent 7-day / 80-row scan via
+// the uncapped catalog (sessions.history wave 2). Control and send calls keep the recent lookup and its live-pane
+// guards, because resuming drives a real terminal.
+var ompDiskReadMethods = map[string]bool{
+	"session.items": true, "session.item": true, "session.image": true, "session.visualization": true,
+	"session.watch": true, "session.unwatch": true,
+}
+
 // ompStopped: a call ompOfflineCalls answers, about a stopped omp session (ompdisk.go).
 func (n *Node) ompStopped(method, id string) bool {
 	if !ompOfflineMethods[method] {
 		return false
 	}
-	_, ok := n.ompSession(id)
-	return ok
+	if _, ok := n.ompSession(id); ok {
+		return true
+	}
+	if ompDiskReadMethods[method] {
+		if s, ok := n.ompDiskAny(id); ok && !n.ompDiskWrittenByLivePane(s) {
+			return true
+		}
+	}
+	return false
 }
 
-// ompOfflineCalls answers the calls only a reader of the conversation could, for a stopped session: an empty
-// conversation saying it is stopped, and a send that resumes it in herdr. Terminal calls are not this branch's: a
-// stopped session has no terminal.
+// ompOfflineCalls answers the calls only a reader of the conversation could, for a stopped session: its disk
+// transcript for pages and single items, and a send that resumes it in herdr. Terminal calls are not this branch's:
+// a stopped session has no terminal.
 func (n *Node) ompOfflineCalls(ctx context.Context, method, id string, params json.RawMessage) (any, error, bool) {
 	switch method {
 	case "session.items":
-		return map[string]any{"items": []proto.Item{{ID: "omp#0", Seq: 1, Role: "system", Kind: "notice",
-			Text: transcript.OmpStoppedNotice, TS: time.Now().UTC()}}, "has_more": false, "history": "omp-disk:" + id, "to_seq": 1}, nil, true
-	case "session.item", "session.image", "session.visualization":
+		res, err := n.ompDiskItemsPage(id, params)
+		return res, err, true
+	case "session.item":
+		var q struct {
+			ItemID string `json:"item_id"`
+			ID     string `json:"id"`
+		}
+		_ = json.Unmarshal(params, &q)
+		itemID := q.ItemID
+		if itemID == "" {
+			itemID = q.ID
+		}
+		it, err := n.ompDiskItem(id, itemID)
+		return it, err, true
+	case "session.image", "session.visualization":
 		return nil, fmt.Errorf("no item"), true
 	case "session.watch", "session.unwatch":
 		return okResult(nil), nil, true

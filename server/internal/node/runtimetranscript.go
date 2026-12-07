@@ -260,7 +260,7 @@ func (n *Node) mergeRuntimeTranscript(s *proto.Session) string {
 	if u := lastUsed(m, st); u.After(s.UpdatedAt) {
 		s.UpdatedAt = u.UTC()
 	}
-	s.Activity, s.ActivityAt = m.activityOf()
+	m.putActivity(s)
 	s.WokeByTask = m.wake
 	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		s.Queued = m.queue

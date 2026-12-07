@@ -31,7 +31,6 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
-import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
@@ -117,57 +116,56 @@ class HubNetworkingTest {
         }
     }
 
-    @Test fun routeRaceRejectsWrongPinAndHubAndTriesStrictlyInTheGivenOrderEveryTime() = runBlocking {
+    @Test fun routeRaceRejectsWrongPinAndHubBeforeChoosingAVerifiedIngress() = runBlocking {
         val certificate = HeldCertificate.Builder().commonName("example.com").build()
         val wrongCertificate = HeldCertificate.Builder().commonName("example.com").build()
-        val servers = listOf(tlsServer(wrongCertificate), tlsServer(certificate), tlsServer(certificate), tlsServer(certificate))
+        val servers = listOf(tlsServer(wrongCertificate), tlsServer(certificate), tlsServer(certificate))
         val requests = ConcurrentLinkedQueue<RecordedRequest>()
-        // Which server each request reached, in arrival order (the wrong pin fails in the handshake, before any request).
-        val arrivals = ConcurrentLinkedQueue<Int>()
         try {
             servers.forEachIndexed { index, server ->
                 server.dispatcher = object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         requests.add(request)
-                        arrivals.add(index)
-                        return when (index) {
-                            1 -> health("other-hub")
-                            2 -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
-                            else -> health()
-                        }
+                        return if (index == 1) health("other-hub") else health()
                     }
                 }
             }
-            val candidates = servers.mapIndexed { index, server -> endpoint(server, listOf("ipv6", "name", "lan", "ipv4")[index]) }
+            val candidates = servers.map { endpoint(it, "lan") }
             HubHttpClient("test-hub", fingerprint(certificate), "test").use { http ->
                 val selector = HubRouteSelector(http)
-                val outcomes = ConcurrentLinkedQueue<Pair<Int, HubError?>>()
-                val started = System.nanoTime()
-                val winner = withTimeout(5000) {
-                    selector.select(candidates) { endpoint, result ->
-                        outcomes.add(candidates.indexOf(endpoint) to result.exceptionOrNull()?.let { HubFailure.from(it).kind })
+                val rejected = ConcurrentLinkedQueue<Pair<Endpoint, HubError?>>()
+                val failure = failure {
+                    withTimeout(5000) {
+                        // Run both to completion so a fast verified response cannot cancel either check.
+                        selector.select(candidates.take(2).reversed()) { endpoint, result ->
+                            rejected.add(endpoint to result.exceptionOrNull()?.let { HubFailure.from(it).kind })
+                        }
                     }
                 }
-                // The wrong pin and the wrong hub fail at once, each starting the next; the silent one has its full step
-                // alone before the last one starts and wins.
-                assertEquals(candidates[3], winner.endpoint)
-                assertTrue(System.nanoTime() - started >= HubRouteSelector.STEP_MILLIS * 1_000_000)
-                assertEquals(listOf(0 to HubError.CertificateMismatch, 1 to HubError.HubMismatch, 3 to null), outcomes.toList())
-                assertEquals(listOf(1, 2, 3), arrivals.toList())
-
-                // Nothing is re-sorted: the order given is the order tried, whatever the kinds say.
-                arrivals.clear()
-                assertEquals(candidates[3], withTimeout(5000) { selector.select(candidates.reversed()) }.endpoint)
-                assertEquals(3, arrivals.first())
-                // No winner is remembered: the same candidates are tried from the top again.
-                arrivals.clear()
-                assertEquals(candidates[3], withTimeout(5000) { selector.select(candidates) }.endpoint)
-                assertEquals(listOf(1, 2, 3), arrivals.toList())
-                // The pin outranks the hub id among the reasons, whichever failed first.
-                assertEquals(HubError.CertificateMismatch,
-                    failure { withTimeout(5000) { selector.select(listOf(candidates[1], candidates[0])) } }.kind)
-                assertEquals(HubError.HubMismatch, failure { withTimeout(5000) { selector.select(listOf(candidates[1])) } }.kind)
+                assertEquals(HubError.CertificateMismatch, failure.kind)
+                assertEquals(mapOf(candidates[0] to HubError.CertificateMismatch, candidates[1] to HubError.HubMismatch), rejected.toMap())
+                assertEquals(candidates.last(), withTimeout(5000) { selector.select(candidates) }.endpoint)
+                assertEquals(0, servers.first().requestCount)
                 assertTrue(requests.all { it.path == "/api/v1/health" && it.getHeader("Authorization") == null })
+            }
+        } finally { servers.forEach { it.close() } }
+    }
+
+    @Test fun aRouteWithoutAPinRequiresBothATrustedCertificateAndTheRightName() = runBlocking {
+        val loopback = InetAddress.getLoopbackAddress().hostAddress!!
+        val trusted = HeldCertificate.Builder().addSubjectAlternativeName(loopback).build()
+        val wrongName = HeldCertificate.Builder().addSubjectAlternativeName("hub.example.com").build()
+        val untrusted = HeldCertificate.Builder().addSubjectAlternativeName(loopback).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(trusted.certificate)
+            .addTrustedCertificate(wrongName.certificate).build().trustManager
+        val servers = listOf(tlsServer(untrusted), tlsServer(wrongName), tlsServer(trusted))
+        try {
+            servers.forEach { it.enqueue(health()) }
+            val candidates = servers.map { endpoint(it, "lan") }
+            HubHttpClient("test-hub", null, "test", systemTrust = { trust }).use { http ->
+                val route = withTimeout(5000) { HubRouteSelector(http).select(candidates) }
+                assertEquals(candidates.last(), route.endpoint)
+                assertEquals(listOf(0, 0, 1), servers.map { it.requestCount })
             }
         } finally { servers.forEach { it.close() } }
     }

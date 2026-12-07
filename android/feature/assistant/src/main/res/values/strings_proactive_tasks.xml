@@ -96,4 +96,12 @@
     <string name="assistant_proactive_cron_error_fields">Use 5 fields: minute, hour, day of month, month, and day of week.</string>
     <string name="assistant_proactive_cron_error_alias">Use @hourly, @daily, @weekly, @monthly, or @yearly (not @every).</string>
     <string name="assistant_proactive_cron_error_zone">Omit TZ= / CRON_TZ=; schedules use the time zone from assistant settings.</string>
+    <string name="assistant_proactive_cron_checking">Checking…</string>
+    <string name="assistant_proactive_cron_next">Next runs (%1$s)</string>
+    <string name="assistant_proactive_cron_note_named">Uses %1$s time from assistant settings. When both day of month and day of week are set, a day matching either runs.</string>
+    <string name="assistant_proactive_start_grant_title">Starts without asking</string>
+    <string name="assistant_proactive_start_grant_readonly">Read-only</string>
+    <string name="assistant_proactive_start_grant_edit">Can edit files</string>
+    <string name="assistant_proactive_start_grant_remove">Remove</string>
+    <string name="assistant_proactive_start_grant_note">Tasks of these kinds that this scheduled task hands out start without your OK, unless that run read mail, Inbox or web pages. Changing its instructions or where it runs clears this list.</string>
 </resources>

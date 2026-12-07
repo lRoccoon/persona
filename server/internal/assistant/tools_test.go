@@ -1386,6 +1386,54 @@ func TestAdoptStartedSessionFilters(t *testing.T) {
 	}
 }
 
+func TestParseAskUserQuestionBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, bodyJSON, format, wantBody, wantFormat, wantError string
+	}{
+		{name: "omitted"},
+		{name: "plain", bodyJSON: `"A draft\nSecond line."`, format: " plain ", wantBody: "A draft\nSecond line."},
+		{name: "markdown", bodyJSON: `"**A draft**"`, format: " markdown\t", wantBody: "**A draft**", wantFormat: "markdown"},
+		{name: "other format", bodyJSON: `"<b>A draft</b>"`, format: "html", wantBody: "<b>A draft</b>"},
+		{name: "literal escape", bodyJSON: `"Example: \\u0000"`, wantBody: `Example: \u0000`},
+		{name: "paired surrogate", bodyJSON: `"\ud83d\ude80"`, wantBody: "\U0001f680"},
+		{name: "replacement character", bodyJSON: `"\ufffd"`, wantBody: "\ufffd"},
+		{name: "invalid UTF-8", bodyJSON: "\"\xff\"", wantError: "UTF-8"},
+		{name: "NUL", bodyJSON: `"A\u0000draft"`, wantError: "NUL"},
+		{name: "unpaired high surrogate", bodyJSON: `"\ud83dA"`, wantError: "paired UTF-16"},
+		{name: "unpaired low surrogate", bodyJSON: `"\ude80"`, wantError: "paired UTF-16"},
+		{name: "wrong type", bodyJSON: `42`, wantError: "body"},
+		{name: "byte limit", bodyJSON: "\"" + strings.Repeat("\u00e9", 8192) + "\"", wantBody: strings.Repeat("\u00e9", 8192)},
+		{name: "above byte limit", bodyJSON: "\"" + strings.Repeat("\u00e9", 8192) + "x\"", wantError: "16384 UTF-8 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := ""
+			if tc.bodyJSON != "" {
+				body = `,"body":` + tc.bodyJSON
+			}
+			format, err := json.Marshal(tc.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := json.RawMessage(`{"why_owner":"priority","questions":[{"question":"Review the draft?"` + body +
+				`,"body_format":` + string(format) + `}]}`)
+			got, _, _, err := parseAskUserArgs(args, time.Now())
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("parse error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := got.Questions[0]
+			if q.Question != "Review the draft?" || q.Body != tc.wantBody || q.BodyFormat != tc.wantFormat {
+				t.Fatalf("question = %q, body length = %d, format = %q", q.Question, len(q.Body), q.BodyFormat)
+			}
+		})
+	}
+}
+
 // ask_user's answers come back keyed by question text: two questions worded alike (after trimming) are refused before
 // any card goes on the phone, instead of one answer silently overwriting the other (#4517). Distinct wording still asks.
 func TestAskUserRefusesDuplicateQuestionText(t *testing.T) {

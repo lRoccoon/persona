@@ -143,6 +143,7 @@ const SHARED_INDEX: SearchGroup[] = [
     ["main_supervises", "main-supervises"],
     ["auto_supervision_mode", "auto-supervision-mode"],
     ["supervision_triage", "supervision-triage"],
+    ["supervision_digest", "supervision-digest"],
     ["delivery_gate", "delivery-gate"],
     ["orchestration_policy", "orchestration-policy"],
     ["claude_interactive", "claude-interactive"],

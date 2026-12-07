@@ -17,6 +17,7 @@ import {
   mintArtifactPreviewToken,
   NETWORK_CHOICES,
   normalizeExpiryDays,
+  permanentDeleteArtifact,
   publishArtifactDraft,
   republishArtifact,
   restoreArtifactVersion,
@@ -72,6 +73,10 @@ export function PublishedPages({
   const [uploadOpen, setUploadOpen] = useState(false);
   // Pending draft review modal
   const [reviewDraft, setReviewDraft] = useState<{ draft: ArtifactDraftDTO; previewUrl: string } | null>(null);
+  // Permanent delete confirmation modal (revoked pages only)
+  const [deletingArtifact, setDeletingArtifact] = useState<ArtifactDTO | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   const loadAll = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -176,6 +181,27 @@ export function PublishedPages({
       toast(t("artifacts.draft_declined"), "info");
     } catch (e) {
       toast(errorText(e), "error");
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!deletingArtifact || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      await permanentDeleteArtifact(deletingArtifact.artifact_id, deletingArtifact.revision);
+      const deletedId = deletingArtifact.artifact_id;
+      setArtifacts((prev) => prev.filter((a) => a.artifact_id !== deletedId));
+      setDrafts((prev) => prev.filter((d) => d.target_artifact_id !== deletedId));
+      setDeletingArtifact(null);
+      toast(t("artifacts.permanent_deleted_toast"), "ok");
+    } catch (e) {
+      setDeleteError(errorText(e));
+      if (isArtifactErrorCode(e, "revision_conflict") || isArtifactErrorCode(e, "not_revoked") || isArtifactErrorCode(e, "not_found")) {
+        void loadAll(true);
+      }
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -319,6 +345,10 @@ export function PublishedPages({
                       artifact={art}
                       onUpdated={replaceArtifact}
                       onPreview={() => void openPreview(art)}
+                      onRequestPermanentDelete={() => {
+                        setDeletingArtifact(art);
+                        setDeleteError("");
+                      }}
                     />
                   ))}
                 </ol>
@@ -374,6 +404,42 @@ export function PublishedPages({
           }}
         />
       )}
+
+      {deletingArtifact && (
+        <Dialog
+          open
+          title={t("artifacts.permanent_delete_dialog_title")}
+          width={440}
+          onClose={() => !deleteBusy && setDeletingArtifact(null)}
+          footer={
+            <>
+              <Button tone="quiet" disabled={deleteBusy} onClick={() => setDeletingArtifact(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                tone="danger"
+                data-action="confirm-permanent-delete"
+                busy={deleteBusy}
+                disabled={deleteBusy}
+                onClick={() => void handleConfirmPermanentDelete()}
+              >
+                {t("artifacts.permanent_delete_confirm")}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <p className="text-sm leading-relaxed text-ink-2">
+              {t("artifacts.permanent_delete_dialog_body", { title: deletingArtifact.title })}
+            </p>
+            {deleteError && (
+              <p role="alert" className="text-xs text-red">
+                {deleteError}
+              </p>
+            )}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -382,10 +448,12 @@ function ArtifactCard({
   artifact,
   onUpdated,
   onPreview,
+  onRequestPermanentDelete,
 }: {
   artifact: ArtifactDTO;
   onUpdated: (updated: ArtifactDTO) => void;
   onPreview: () => void;
+  onRequestPermanentDelete: () => void;
 }) {
   const status = effectiveStatus(artifact);
   const [busy, setBusy] = useState<string | null>(null);
@@ -523,7 +591,9 @@ function ArtifactCard({
       ? t("artifacts.status_expired")
       : artifact.revoked_by_kind === "admin"
         ? t("artifacts.status_forced_offline")
-        : t("artifacts.status_revoked");
+        : artifact.revoked_by_kind === "assistant"
+          ? t("artifacts.status_revoked_assistant")
+          : t("artifacts.status_revoked");
 
   return (
     <li className="min-w-0 rounded-card border border-line bg-surface">
@@ -663,7 +733,22 @@ function ArtifactCard({
             {t("artifacts.versions_action")}
           </Button>
 
-          {status === "active" ? (
+          {status !== "active" && (
+            <Button
+              size="sm"
+              tone="primary"
+              icon="retry"
+              data-action="republish"
+              data-artifact-id={artifact.artifact_id}
+              busy={busy === "republish"}
+              disabled={busy !== null}
+              onClick={() => void handleRepublish()}
+            >
+              {t("artifacts.republish_action")}
+            </Button>
+          )}
+
+          {artifact.status !== "revoked" ? (
             confirmingRevoke ? (
               <div className="inline-flex items-center gap-1.5">
                 <Button
@@ -698,15 +783,15 @@ function ArtifactCard({
           ) : (
             <Button
               size="sm"
-              tone="primary"
-              icon="retry"
-              data-action="republish"
+              tone="quiet"
+              icon="trash"
+              data-action="permanent-delete"
               data-artifact-id={artifact.artifact_id}
-              busy={busy === "republish"}
               disabled={busy !== null}
-              onClick={() => void handleRepublish()}
+              onClick={onRequestPermanentDelete}
+              className="text-red hover:bg-danger-wash hover:text-red"
             >
-              {t("artifacts.republish_action")}
+              {t("artifacts.permanent_delete_action")}
             </Button>
           )}
         </div>

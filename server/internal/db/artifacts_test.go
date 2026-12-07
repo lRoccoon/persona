@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -344,6 +346,555 @@ func TestArtifactsLifecycleAutoUpdateAndQuotas(t *testing.T) {
 	afterRevoke, err := d.GetArtifactByTokenHash(ctx, tokHash1)
 	if err != nil || afterRevoke.Status != "revoked" || afterRevoke.RevokedByKind != "admin" {
 		t.Fatalf("after AdminRevoke: %+v err=%v", afterRevoke, err)
+	}
+}
+
+func TestResolveArtifactManagerOwnerAutoBindAndIsolation(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Single-owner hub with only the built-in assistant manager auto-binds on resolution.
+	d1 := open(t)
+	issuer1 := "hub-art-auto-" + artifactRandID("")
+	if err := d1.SaveBusIdentity(ctx, BusIdentity{ID: BuiltinAssistantManagerID, Role: "manager", Name: "Assistant"}, "hash-art-auto-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Before any owner subject exists, keeps single-user "hub:<issuer>" fallback.
+	if got, err := d1.ResolveArtifactManagerOwner(ctx, issuer1, BuiltinAssistantManagerID); err != nil || got != artifactSingleUserPrefix+issuer1 {
+		t.Fatalf("0-owner ResolveArtifactManagerOwner = (%q, %v), want %q", got, err, artifactSingleUserPrefix+issuer1)
+	}
+	sub1, err := d1.CreateOwnerSubject(ctx, issuer1, "Owner One", "admin-1", "create sole owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := d1.ResolveArtifactManagerOwner(ctx, issuer1, BuiltinAssistantManagerID)
+	if err != nil || resolved != sub1.Subject {
+		t.Fatalf("single-owner ResolveArtifactManagerOwner = (%q, %v), want %q", resolved, err, sub1.Subject)
+	}
+	audits, err := d1.ManagerOwnerBindingAudits(ctx, issuer1, BuiltinAssistantManagerID)
+	if err != nil || len(audits) != 1 || audits[0].Administrator != ManagerBindingActorAuto {
+		t.Fatalf("expected 1 system:auto audit row, got (%+v, %v)", audits, err)
+	}
+	// After explicit admin unbind, refuses without re-auto-binding.
+	if _, err := d1.UnbindManagerOwner(ctx, issuer1, BuiltinAssistantManagerID, "admin-1", "unbind", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d1.ResolveArtifactManagerOwner(ctx, issuer1, BuiltinAssistantManagerID); !errors.Is(err, ErrOwnerAdmission) {
+		t.Fatalf("after unbind ResolveArtifactManagerOwner err = %v, want ErrOwnerAdmission", err)
+	}
+
+	// 2. Multi-owner hub never auto-binds.
+	d2 := open(t)
+	issuer2 := "hub-art-multi-" + artifactRandID("")
+	if err := d2.SaveBusIdentity(ctx, BusIdentity{ID: BuiltinAssistantManagerID, Role: "manager", Name: "Assistant"}, "hash-art-multi-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d2.CreateOwnerSubject(ctx, issuer2, "Owner A", "admin-1", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d2.CreateOwnerSubject(ctx, issuer2, "Owner B", "admin-1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d2.ResolveArtifactManagerOwner(ctx, issuer2, BuiltinAssistantManagerID); !errors.Is(err, ErrOwnerAdmission) {
+		t.Fatalf("multi-owner ResolveArtifactManagerOwner err = %v, want ErrOwnerAdmission", err)
+	}
+
+	// 3. Multi-manager hub never auto-binds even with a single owner.
+	d3 := open(t)
+	issuer3 := "hub-art-mmgr-" + artifactRandID("")
+	if err := d3.SaveBusIdentity(ctx, BusIdentity{ID: BuiltinAssistantManagerID, Role: "manager", Name: "Assistant"}, "hash-art-mm1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d3.SaveBusIdentity(ctx, BusIdentity{ID: "m-extra", Role: "manager", Name: "Extra"}, "hash-art-mm2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d3.CreateOwnerSubject(ctx, issuer3, "Owner Solo", "admin-1", "Solo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d3.ResolveArtifactManagerOwner(ctx, issuer3, BuiltinAssistantManagerID); !errors.Is(err, ErrOwnerAdmission) {
+		t.Fatalf("multi-manager ResolveArtifactManagerOwner err = %v, want ErrOwnerAdmission", err)
+	}
+}
+
+func TestRevokeArtifactByAssistantScopingAndAudit(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	issuer := "hub-art-unpub-" + artifactRandID("")
+	ownerA := "owner-a"
+	ownerB := "owner-b"
+
+	sha := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	if err := d.UpsertArtifactBlob(ctx, sha, 512, now); err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`[{"path":"index.html","sha256":"` + sha + `","size_bytes":512,"content_type":"text/html"}]`)
+
+	// 1. Assistant-published page from (assistant, mac-1, conv-1) WITHOUT auto-update enabled.
+	draft1, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		Issuer: issuer, OwnerSubject: ownerA, SourceKind: "assistant_tool",
+		SourceManager: BuiltinAssistantManagerID, SourceMachine: "mac-1", SourceConversation: "conv-1",
+		Title: "Draft One", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest, ContentSHA256: "dig-1", TotalBytes: 512, FileCount: 1,
+		ExpiresAt: now.Add(time.Hour), Now: now,
+	}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	art1, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID: draft1.DraftID, Issuer: issuer, OwnerSubject: ownerA,
+		ExpectedRevision: draft1.Revision, ContentSHA256: "dig-1",
+		TokenHash: "tok-unpub-1", TokenSealed: "sealed-1",
+		AutoUpdate: false, ByActor: "dev-1", MaxActivePerUser: 20, MaxVersions: 20, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Owner-uploaded page (never assistant-unpublishable).
+	draftOwner, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		Issuer: issuer, OwnerSubject: ownerA, SourceKind: "owner_upload",
+		Title: "Owner Upload", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest, ContentSHA256: "dig-owner", TotalBytes: 512, FileCount: 1,
+		ExpiresAt: now.Add(time.Hour), Now: now,
+	}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artOwner, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID: draftOwner.DraftID, Issuer: issuer, OwnerSubject: ownerA,
+		ExpectedRevision: draftOwner.Revision, ContentSHA256: "dig-owner",
+		TokenHash: "tok-unpub-owner", TokenSealed: "sealed-owner",
+		ByActor: "dev-1", MaxActivePerUser: 20, MaxVersions: 20, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Originating conversation lookup returns art1's source even with auto_update=false.
+	origins, err := d.ListArtifactOriginConversationsForOwner(ctx, issuer, ownerA)
+	if err != nil || origins[art1.ArtifactID].SourceConversation != "conv-1" || origins[art1.ArtifactID].SourceManager != BuiltinAssistantManagerID {
+		t.Fatalf("ListArtifactOriginConversationsForOwner = (%+v, %v)", origins, err)
+	}
+
+	// Wrong owner -> ErrArtifactNotFound (no cross-owner leak).
+	if _, _, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerB, BuiltinAssistantManagerID, "mac-1", "conv-1", art1.ArtifactID, "remove", now); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("wrong owner err = %v, want ErrArtifactNotFound", err)
+	}
+	// Wrong conversation -> ErrArtifactOriginMismatch.
+	if _, _, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerA, BuiltinAssistantManagerID, "mac-1", "conv-other", art1.ArtifactID, "remove", now); !errors.Is(err, ErrArtifactOriginMismatch) {
+		t.Fatalf("wrong conv err = %v, want ErrArtifactOriginMismatch", err)
+	}
+	// Wrong manager -> ErrArtifactOriginMismatch.
+	if _, _, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerA, "m-other", "mac-1", "conv-1", art1.ArtifactID, "remove", now); !errors.Is(err, ErrArtifactOriginMismatch) {
+		t.Fatalf("wrong manager err = %v, want ErrArtifactOriginMismatch", err)
+	}
+	// Owner-uploaded page -> ErrArtifactOriginMismatch.
+	if _, _, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerA, BuiltinAssistantManagerID, "mac-1", "conv-1", artOwner.ArtifactID, "remove", now); !errors.Is(err, ErrArtifactOriginMismatch) {
+		t.Fatalf("owner_upload err = %v, want ErrArtifactOriginMismatch", err)
+	}
+
+	// Originating (manager, machine, conversation) succeeds and writes an audit row.
+	revoked, revokedNow, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerA, BuiltinAssistantManagerID, "mac-1", "conv-1", art1.ArtifactID, "Owner asked to take down", now.Add(time.Minute))
+	if err != nil || !revokedNow || revoked.Status != "revoked" || revoked.RevokedByKind != "assistant" || revoked.RevokedReason != "Owner asked to take down" {
+		t.Fatalf("RevokeArtifactByAssistant = (%+v, %v, %v)", revoked, revokedNow, err)
+	}
+	var auditCount int
+	if err := d.pool.QueryRow(ctx, `SELECT COUNT(*) FROM published_artifact_audit WHERE issuer = $1 AND artifact_id = $2 AND action = 'assistant_revoke' AND administrator = $3`,
+		issuer, art1.ArtifactID, "manager:"+BuiltinAssistantManagerID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("assistant_revoke audit count = (%d, %v), want 1", auditCount, err)
+	}
+
+	// Repeat call is idempotent and does not write a second audit row.
+	again, revokedAgain, err := d.RevokeArtifactByAssistant(ctx, issuer, ownerA, BuiltinAssistantManagerID, "mac-1", "conv-1", art1.ArtifactID, "second call", now.Add(2*time.Minute))
+	if err != nil || revokedAgain || again.Status != "revoked" || again.RevokedByKind != "assistant" {
+		t.Fatalf("repeat RevokeArtifactByAssistant = (%+v, %v, %v)", again, revokedAgain, err)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT COUNT(*) FROM published_artifact_audit WHERE issuer = $1 AND artifact_id = $2 AND action = 'assistant_revoke'`,
+		issuer, art1.ArtifactID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("audit count after repeat = (%d, %v), want 1", auditCount, err)
+	}
+}
+
+func TestArtifactsPermanentDeleteSweepAuditAndConcurrency(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	issuer := "hub-" + artifactRandID("")
+
+	// Exclusive blobs for art1 v1, art1 v2, and art1's pending update draft, plus a blob shared with art2.
+	shaV1 := artifactRandID("") + artifactRandID("") + artifactRandID("") + artifactRandID("")
+	shaV2 := artifactRandID("") + artifactRandID("") + artifactRandID("") + artifactRandID("")
+	shaDraft := artifactRandID("") + artifactRandID("") + artifactRandID("") + artifactRandID("")
+	shaShared := artifactRandID("") + artifactRandID("") + artifactRandID("") + artifactRandID("")
+	for _, sha := range []string{shaV1, shaV2, shaDraft, shaShared} {
+		if err := d.UpsertArtifactBlob(ctx, sha, 512, now); err != nil {
+			t.Fatalf("UpsertArtifactBlob(%s): %v", sha, err)
+		}
+	}
+
+	makeManifest := func(shas ...string) []byte {
+		var parts []string
+		for i, sha := range shas {
+			name := "index.html"
+			if i > 0 {
+				name = "asset-" + itoa(i) + ".js"
+			}
+			parts = append(parts, `{"path":"`+name+`","sha256":"`+sha+`","size_bytes":512,"mime":"text/html; charset=utf-8"}`)
+		}
+		return []byte("[" + strings.Join(parts, ",") + "]")
+	}
+
+	// Publish art1 (v1 uses shaV1 + shaShared), then auto-update v2 (shaV2 + shaShared).
+	dr1, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:            artifactRandID("drf_"),
+		Issuer:             issuer,
+		OwnerSubject:       "owner-a",
+		SourceKind:         "assistant_tool",
+		SourceManager:      "assistant",
+		SourceMachine:      "mac-1",
+		SourceConversation: "conv-1",
+		AllowAutoUpdateOpt: true,
+		Title:              "Confidential Secret Page Title",
+		Summary:            "Private summary",
+		NetworkLevel:       "standard",
+		EntryPath:          "index.html",
+		ManifestJSON:       makeManifest(shaV1, shaShared),
+		ContentSHA256:      "digest-1",
+		TotalBytes:         1024,
+		FileCount:          2,
+		ExpiresAt:          now.Add(7 * 24 * time.Hour),
+		Now:                now,
+	}, 20)
+	if err != nil {
+		t.Fatalf("CreateArtifactDraft 1: %v", err)
+	}
+	tokHash1 := artifactRandID("th_")
+	art1, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID:          dr1.DraftID,
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		ExpectedRevision: dr1.Revision,
+		ContentSHA256:    "digest-1",
+		TokenHash:        tokHash1,
+		TokenSealed:      "sealed-art1",
+		ExpiresAt:        artifactPtrTime(now.Add(7 * 24 * time.Hour)),
+		AutoUpdate:       true,
+		MaxActivePerUser: 100,
+		MaxVersions:      20,
+		Now:              now,
+	})
+	if err != nil {
+		t.Fatalf("PublishArtifactDraft 1: %v", err)
+	}
+	art1, err = d.AutoUpdateArtifact(ctx, ArtifactAutoUpdateInput{
+		ArtifactID:    art1.ArtifactID,
+		Issuer:        issuer,
+		OwnerSubject:  "owner-a",
+		Manager:       "assistant",
+		Machine:       "mac-1",
+		Conversation:  "conv-1",
+		Title:         "Confidential Secret Page Title",
+		NetworkLevel:  "standard",
+		EntryPath:     "index.html",
+		ManifestJSON:  makeManifest(shaV2, shaShared),
+		ContentSHA256: "digest-2",
+		TotalBytes:    1024,
+		FileCount:     2,
+		MaxVersions:   20,
+		Now:           now.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("AutoUpdateArtifact v2: %v", err)
+	}
+
+	// Publish art2 sharing shaShared so GC must preserve shaShared.
+	dr2, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:       artifactRandID("drf_"),
+		Issuer:        issuer,
+		OwnerSubject:  "owner-a",
+		SourceKind:    "owner_upload",
+		Title:         "Other Live Site",
+		NetworkLevel:  "standard",
+		EntryPath:     "index.html",
+		ManifestJSON:  makeManifest(shaShared),
+		ContentSHA256: "digest-other",
+		TotalBytes:    512,
+		FileCount:     1,
+		ExpiresAt:     now.Add(7 * 24 * time.Hour),
+		Now:           now,
+	}, 20)
+	if err != nil {
+		t.Fatalf("CreateArtifactDraft 2: %v", err)
+	}
+	if _, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID:          dr2.DraftID,
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		ExpectedRevision: dr2.Revision,
+		ContentSHA256:    "digest-other",
+		TokenHash:        artifactRandID("th_"),
+		TokenSealed:      "sealed-art2",
+		ExpiresAt:        artifactPtrTime(now.Add(7 * 24 * time.Hour)),
+		MaxActivePerUser: 100,
+		MaxVersions:      20,
+		Now:              now,
+	}); err != nil {
+		t.Fatalf("PublishArtifactDraft 2: %v", err)
+	}
+
+	// Create a pending update draft targeting art1 + preview tokens for both art1 and that draft.
+	pendingTargetDraft, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:          artifactRandID("drf_"),
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		SourceKind:       "assistant_tool",
+		SourceManager:    "assistant",
+		TargetArtifactID: art1.ArtifactID,
+		Title:            "Pending Update",
+		NetworkLevel:     "standard",
+		EntryPath:        "index.html",
+		ManifestJSON:     makeManifest(shaDraft),
+		ContentSHA256:    "digest-draft",
+		TotalBytes:       512,
+		FileCount:        1,
+		ExpiresAt:        now.Add(7 * 24 * time.Hour),
+		Now:              now,
+	}, 20)
+	if err != nil {
+		t.Fatalf("CreateArtifactDraft pending target: %v", err)
+	}
+	draftPrevHash := artifactRandID("prevd_")
+	if err := d.CreateArtifactPreview(ctx, PublishedArtifactPreview{
+		TokenHash:      draftPrevHash,
+		Issuer:         issuer,
+		OwnerSubject:   "owner-a",
+		TargetKind:     "draft",
+		TargetID:       pendingTargetDraft.DraftID,
+		TargetRevision: pendingTargetDraft.Revision,
+		ExpiresAt:      now.Add(time.Hour),
+		CreatedAt:      now,
+	}); err != nil {
+		t.Fatalf("CreateArtifactPreview draft: %v", err)
+	}
+
+	// 1. Active artifact MUST be rejected with ErrArtifactNotRevoked (both owner & admin).
+	if _, err := d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision, "", now.Add(2*time.Minute)); !errors.Is(err, ErrArtifactNotRevoked) {
+		t.Fatalf("owner delete active = %v, want ErrArtifactNotRevoked", err)
+	}
+	if _, err := d.AdminPermanentDeleteArtifact(ctx, issuer, art1.ArtifactID, art1.Revision, "admin-1", "cleanup", now.Add(2*time.Minute)); !errors.Is(err, ErrArtifactNotRevoked) {
+		t.Fatalf("admin delete active = %v, want ErrArtifactNotRevoked", err)
+	}
+
+	// 2. Revoke art1, then mint an artifact preview token on the revoked revision.
+	art1, err = d.RevokeArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision, "", now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatalf("RevokeArtifactForOwner: %v", err)
+	}
+	artPrevHash := artifactRandID("preva_")
+	if err := d.CreateArtifactPreview(ctx, PublishedArtifactPreview{
+		TokenHash:      artPrevHash,
+		Issuer:         issuer,
+		OwnerSubject:   "owner-a",
+		TargetKind:     "artifact",
+		TargetID:       art1.ArtifactID,
+		TargetRevision: art1.Revision,
+		ExpiresAt:      now.Add(time.Hour),
+		CreatedAt:      now.Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatalf("CreateArtifactPreview artifact: %v", err)
+	}
+
+	// While merely revoked, SweepArtifactGarbage MUST NOT reclaim shaV1 or shaV2 (versions still exist).
+	sweptWhileRevoked, err := d.SweepArtifactGarbage(ctx, now.Add(2*time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("SweepArtifactGarbage while revoked: %v", err)
+	}
+	for _, sha := range sweptWhileRevoked {
+		if sha == shaV1 || sha == shaV2 || sha == shaDraft || sha == shaShared {
+			t.Fatalf("blob %s swept prematurely while artifact was only revoked", sha)
+		}
+	}
+
+	// 3. Stale revision & wrong owner are rejected.
+	if _, err := d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision-1, "", now.Add(4*time.Minute)); !errors.Is(err, ErrArtifactRevisionConflict) {
+		t.Fatalf("stale revision delete = %v, want ErrArtifactRevisionConflict", err)
+	}
+	if _, err := d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-b", art1.ArtifactID, art1.Revision, "", now.Add(4*time.Minute)); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("wrong owner delete = %v, want ErrArtifactNotFound", err)
+	}
+
+	// 4. Permanent delete succeeds atomically.
+	delAt := now.Add(5 * time.Minute)
+	delRes, err := d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision, "", delAt)
+	if err != nil {
+		t.Fatalf("PermanentDeleteArtifactForOwner: %v", err)
+	}
+	if delRes.ArtifactID != art1.ArtifactID || delRes.AuditID <= 0 || len(delRes.RevokedDrafts) != 1 || delRes.RevokedDrafts[0].DraftID != pendingTargetDraft.DraftID {
+		t.Fatalf("unexpected delete result: %+v", delRes)
+	}
+
+	// Artifact, all versions, and both preview tokens are completely gone.
+	if _, err := d.GetArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("GetArtifactForOwner after delete = %v, want ErrArtifactNotFound", err)
+	}
+	if _, err := d.GetArtifactByTokenHash(ctx, tokHash1); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("GetArtifactByTokenHash after delete = %v, want ErrArtifactNotFound", err)
+	}
+	var verCount int
+	if err := d.pool.QueryRow(ctx, `SELECT COUNT(*) FROM published_artifact_versions WHERE artifact_id = $1`, art1.ArtifactID).Scan(&verCount); err != nil || verCount != 0 {
+		t.Fatalf("remaining versions = %d err=%v, want 0", verCount, err)
+	}
+	if _, _, _, _, ok, err := d.ResolveArtifactPreview(ctx, artPrevHash, delAt); err != nil || ok {
+		t.Fatalf("artifact preview still resolved after delete: ok=%v err=%v", ok, err)
+	}
+	if _, _, _, _, ok, err := d.ResolveArtifactPreview(ctx, draftPrevHash, delAt); err != nil || ok {
+		t.Fatalf("draft preview still resolved after delete: ok=%v err=%v", ok, err)
+	}
+
+	// Pending draft targeting art1 is withdrawn and cannot be published.
+	afterDraft, err := d.GetArtifactDraftForOwner(ctx, issuer, "owner-a", pendingTargetDraft.DraftID)
+	if err != nil || afterDraft.Status != "withdrawn" {
+		t.Fatalf("pending draft after delete = %+v err=%v, want status=withdrawn", afterDraft, err)
+	}
+	if _, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID:          pendingTargetDraft.DraftID,
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		ExpectedRevision: pendingTargetDraft.Revision,
+		ContentSHA256:    "digest-draft",
+		TokenHash:        artifactRandID("th_"),
+		TokenSealed:      "sealed-never",
+		Now:              delAt,
+	}); !errors.Is(err, ErrArtifactDraftChanged) {
+		t.Fatalf("publishing withdrawn draft = %v, want ErrArtifactDraftChanged", err)
+	}
+
+	// Republishing or creating a new draft targeting the deleted artifact_id is impossible.
+	if _, err := d.RepublishArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision, artifactRandID("th_"), "sealed-x", nil, "", 100, delAt); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("republish deleted artifact = %v, want ErrArtifactNotFound", err)
+	}
+	if _, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:          artifactRandID("drf_"),
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		SourceKind:       "owner_upload",
+		TargetArtifactID: art1.ArtifactID,
+		Title:            "Attempt Recreate",
+		NetworkLevel:     "standard",
+		EntryPath:        "index.html",
+		ManifestJSON:     makeManifest(shaShared),
+		ContentSHA256:    "digest-x",
+		TotalBytes:       512,
+		FileCount:        1,
+		ExpiresAt:        delAt.Add(time.Hour),
+		Now:              delAt,
+	}, 20); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("create draft targeting deleted artifact = %v, want ErrArtifactNotFound", err)
+	}
+	// Second permanent delete returns ErrArtifactNotFound.
+	if _, err := d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-a", art1.ArtifactID, art1.Revision, "", delAt); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("second permanent delete = %v, want ErrArtifactNotFound", err)
+	}
+
+	// 5. Audit entry keeps only who, when, and artifact_id (no title/content/filenames/URLs).
+	audits, err := d.ListArtifactAudit(ctx, issuer, art1.ArtifactID, 10)
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("ListArtifactAudit = %+v err=%v", audits, err)
+	}
+	aud := audits[0]
+	if aud.Action != "owner_permanent_delete" || aud.ArtifactID != art1.ArtifactID || aud.Administrator != "owner:owner-a" || aud.Reason != "" || !aud.CreatedAt.Equal(delAt) {
+		t.Fatalf("unexpected audit entry: %+v", aud)
+	}
+
+	// 6. SweepArtifactGarbage now reclaims shaV1, shaV2, shaDraft while preserving shaShared!
+	sweptAfter, err := d.SweepArtifactGarbage(ctx, now.Add(2*time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("SweepArtifactGarbage after delete: %v", err)
+	}
+	sweptSet := map[string]bool{}
+	for _, sha := range sweptAfter {
+		sweptSet[sha] = true
+	}
+	for _, wantSwept := range []string{shaV1, shaV2, shaDraft} {
+		if !sweptSet[wantSwept] {
+			t.Errorf("expected unreferenced blob %s to be reclaimed by sweep (swept=%v)", wantSwept, sweptAfter)
+		}
+	}
+	if sweptSet[shaShared] {
+		t.Errorf("shared blob %s must NOT be reclaimed while art2 references it", shaShared)
+	}
+	stillHas, err := d.HasArtifactBlobs(ctx, []string{shaV1, shaV2, shaDraft, shaShared})
+	if err != nil {
+		t.Fatalf("HasArtifactBlobs: %v", err)
+	}
+	if stillHas[shaV1] || stillHas[shaV2] || stillHas[shaDraft] || !stillHas[shaShared] {
+		t.Fatalf("HasArtifactBlobs after sweep = %v, want only shaShared", stillHas)
+	}
+
+	// 7. Concurrent permanent-delete vs republish: exactly one succeeds, the other gets a conflict/not_found.
+	dr3, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:       artifactRandID("drf_"),
+		Issuer:        issuer,
+		OwnerSubject:  "owner-a",
+		SourceKind:    "owner_upload",
+		Title:         "Race Test Page",
+		NetworkLevel:  "standard",
+		EntryPath:     "index.html",
+		ManifestJSON:  makeManifest(shaShared),
+		ContentSHA256: "digest-race",
+		TotalBytes:    512,
+		FileCount:     1,
+		ExpiresAt:     now.Add(24 * time.Hour),
+		Now:           now,
+	}, 20)
+	if err != nil {
+		t.Fatalf("CreateArtifactDraft race: %v", err)
+	}
+	raceArt, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID:          dr3.DraftID,
+		Issuer:           issuer,
+		OwnerSubject:     "owner-a",
+		ExpectedRevision: dr3.Revision,
+		ContentSHA256:    "digest-race",
+		TokenHash:        artifactRandID("th_"),
+		TokenSealed:      "sealed-race",
+		MaxActivePerUser: 100,
+		MaxVersions:      20,
+		Now:              now,
+	})
+	if err != nil {
+		t.Fatalf("PublishArtifactDraft race: %v", err)
+	}
+	raceArt, err = d.RevokeArtifactForOwner(ctx, issuer, "owner-a", raceArt.ArtifactID, raceArt.Revision, "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("RevokeArtifactForOwner race: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var delErr, repubErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, delErr = d.PermanentDeleteArtifactForOwner(ctx, issuer, "owner-a", raceArt.ArtifactID, raceArt.Revision, "", now.Add(2*time.Minute))
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, repubErr = d.RepublishArtifactForOwner(ctx, issuer, "owner-a", raceArt.ArtifactID, raceArt.Revision, artifactRandID("th_"), "sealed-race-2", nil, "", 100, now.Add(2*time.Minute))
+	}()
+	close(start)
+	wg.Wait()
+
+	if (delErr == nil) == (repubErr == nil) {
+		t.Fatalf("concurrent delete vs republish: want exactly one winner, got delErr=%v repubErr=%v", delErr, repubErr)
+	}
+	if delErr == nil && !errors.Is(repubErr, ErrArtifactNotFound) {
+		t.Fatalf("delete won, want repubErr=ErrArtifactNotFound, got %v", repubErr)
+	}
+	if repubErr == nil && !errors.Is(delErr, ErrArtifactRevisionConflict) {
+		t.Fatalf("republish won, want delErr=ErrArtifactRevisionConflict, got %v", delErr)
 	}
 }
 

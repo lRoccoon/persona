@@ -24,6 +24,8 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override fun conversation(feedId: String, startPosition: Long?) = base.conversation(feedId, startPosition).flowOn(pins)
 
     override suspend fun refresh() = withContext(pins) { base.refresh() }
+    override suspend fun loadFolded() = withContext(pins) { base.loadFolded() }
+    override suspend fun loadFolded(source: LarkContentSource?) = withContext(pins) { base.loadFolded(source) }
     override suspend fun item(itemId: String) = withContext(pins) { base.item(itemId) }
     override suspend fun readingStore() = withContext(pins) { base.readingStore() }
     override suspend fun savePreferences(value: InboxPreferences) = withContext(pins) { base.savePreferences(value) }
@@ -33,6 +35,12 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override suspend fun personaContext(itemId: String) = withContext(pins) { base.personaContext(itemId) }
     override suspend fun draftReply(itemId: String, instruction: String) = withContext(pins) { base.draftReply(itemId, instruction) }
     override suspend fun actOnSuggestion(request: SuggestionRequest) = withContext(pins) { base.actOnSuggestion(request) }
+    override suspend fun confirmTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+        withContext(pins) { base.confirmTaskLink(itemId, task) }
+    override suspend fun unlinkTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+        withContext(pins) { base.unlinkTaskLink(itemId, task) }
+    override suspend fun rebindTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask, toTaskId: String) =
+        withContext(pins) { base.rebindTaskLink(itemId, task, toTaskId) }
     override fun peekInboxSenders(itemId: String, version: Long?, manager: String?) =
         base.peekInboxSenders(itemId, version, manager ?: pins.manager(listOf("inbox", InboxItemKey.hubId(itemId), "senders")))
     override suspend fun inboxSenders(itemId: String, version: Long?, force: Boolean) =
@@ -68,6 +76,8 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override suspend fun setDone(itemId: String, done: Boolean) = withContext(pins) { base.setDone(itemId, done) }
     override suspend fun setDone(items: List<InboxDoneTarget>, done: Boolean) = withContext(pins) { base.setDone(items, done) }
     override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction) = withContext(pins) { base.bulk(items, action) }
+    override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction, source: LarkContentSource?) =
+        withContext(pins) { base.bulk(items, action, source) }
     override suspend fun doneHistory(manager: String?, cursor: InboxDoneCursor?) = withContext(pins) { base.doneHistory(manager, cursor) }
     override suspend fun doneDays(manager: String?, zone: java.time.ZoneId) = withContext(pins) { base.doneDays(manager, zone) }
     override suspend fun readDraft(target: ReplyTarget) = withContext(pins) { base.readDraft(target) }

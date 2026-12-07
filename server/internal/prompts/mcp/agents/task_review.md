@@ -1,4 +1,4 @@
-Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope+follow_up_todo_id. Queryable waits: evidence.watch; chat replies: evidence.wake_on; else short timer. Non-main: accept/cancel.{{template "shared/mcp_language" .}}
+Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope. Waits: evidence.watch or evidence.wake_on; else timer. Non-main: accept/cancel. Internal date delay needs owner consent before parking.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -204,7 +204,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
         },
         "target": {"type": "string", "maxLength": 200},
         "wake": {"type": "string", "maxLength": 600, "description": "change ending wait"},
-        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "owner->needs_user"},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "internal date: consent; owner: needs_user"},
         "url": {"type": "string", "maxLength": 2000},
         "interaction_id": {"type": "string", "maxLength": 200, "description": "request id"},
         "pr_event": {
@@ -277,7 +277,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
           "description": "exact lark-cli ids"
         }
       },
-      "description": "parked: kind=watch for queryable state; someone_else: prefer wake_on for Lark/IM replies"
+      "description": "parked: watch for queryable state; wake_on for replies"
     }
   }
 }

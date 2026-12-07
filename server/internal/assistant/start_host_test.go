@@ -25,7 +25,7 @@ func TestTaskPlanStartHost(t *testing.T) {
 		channel                    string
 		tierHost                   *string
 		launchers                  []proto.Launcher
-		managed                    bool
+		managed, refused           bool     // refused: task_plan refuses it (a node's persona entry is no launcher, #24899)
 		away                       bool     // the node answers a start naming agy with agy_companion_offline
 		want                       []string // each session.start's host
 		failed                     string   // the task's error code
@@ -35,7 +35,7 @@ func TestTaskPlanStartHost(t *testing.T) {
 		{name: "discovered agy wrapper", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("path"), want: []string{""}},
 		{name: "explicit shell channel", launcher: "agy-wrapper", channel: proto.ShellChannel("agy-wrapper"),
 			launchers: agyWrapperLaunchers("zshrc"), want: []string{""}},
-		{name: "persona source without managed provider", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("persona"), want: []string{""}},
+		{name: "persona source without managed provider", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("persona"), refused: true},
 		{name: "shell source", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("shell"), want: []string{""}},
 		{name: "shell shadows managed launcher", launcher: "agy-wrapper", managed: true, launchers: agyWrapperLaunchers("path"), want: []string{""}},
 		{name: "no companion", launcher: "agy", launchers: paneLaunchers(), want: []string{""}},
@@ -76,8 +76,11 @@ func TestTaskPlanStartHost(t *testing.T) {
 					putTierProfiles(t, s, "economy", map[string]models.ModelTier{"agy-work": {Launcher: "agy", Host: tc.tierHost}}, nil)
 					task.Tier = "agy-work"
 				}
-				if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err != nil {
-					t.Fatal(err)
+				if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); tc.refused != (err != nil) ||
+					tc.refused && (!strings.Contains(err.Error(), tc.launcher) || len(startHosts(f)) != 0) {
+					t.Fatalf("task_plan = %v, starts %q; want refused %v", err, startHosts(f), tc.refused)
+				} else if tc.refused {
+					return
 				}
 				p := readonlyFeedPlan(t, s, "host-chat")
 				if p.Tasks[0].Host != tc.host {

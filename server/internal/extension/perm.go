@@ -48,6 +48,9 @@ type Permissions struct {
 	ErrorReports bool `json:"error_reports,omitempty"`
 	// RoutineFacts allows a host routine to request briefing material for its date and language.
 	RoutineFacts bool `json:"routine_facts,omitempty"`
+	// MeetingAudio allows the manager to stream decoded meeting audio from this extension into the meeting recording
+	// capture port and supply per-meeting endpoints when requested (contributes.meeting_audio).
+	MeetingAudio bool `json:"meeting_audio,omitempty"`
 	// AuthRelay: it is handed the authorization links the user's Agents stop at, the ones its contributes.auth_relay
 	// names, to complete them with the account it is signed in with (docs/operations/auth-relay.md).
 	AuthRelay bool `json:"auth_relay,omitempty"`
@@ -74,8 +77,8 @@ func (p Permissions) validate() error {
 	}
 	for _, s := range p.Hub {
 		if _, ok := ScopeTitle(s); !ok {
-			errs = append(errs, fmt.Errorf("permissions.hub: %q is not a scope of the hub's API (%s, %s<extension id>)", s,
-				strings.Join(HubScopes, ", "), ScopeCallPrefix))
+			errs = append(errs, fmt.Errorf("permissions.hub: %q is not a scope of the hub's API (%s, %s<extension id>, %s<channel>)", s,
+				strings.Join(HubScopes, ", "), ScopeCallPrefix, ScopeDeviceRelayPrefix))
 		}
 	}
 	if err := p.Storage.validate(); err != nil {
@@ -117,6 +120,7 @@ func (p Permissions) Covers(q Permissions) bool {
 	if q.FullHub() && !p.FullHub() || q.LauncherKeys && !p.LauncherKeys || q.GhLogin && !p.GhLogin ||
 		q.UsageGateways && !p.UsageGateways || q.AgentRuntimes && !p.AgentRuntimes || q.ErrorReports && !p.ErrorReports ||
 		q.RoutineFacts && !p.RoutineFacts ||
+		q.MeetingAudio && !p.MeetingAudio ||
 		q.AuthRelay && !p.AuthRelay || !p.Storage.covers(q.Storage) || !p.browserCovers(q) {
 		return false
 	}
@@ -634,6 +638,9 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 	if m.Permissions.RoutineFacts {
 		out = append(out, permissionLine(l, "routine_facts"))
 	}
+	if m.Permissions.MeetingAudio {
+		out = append(out, permissionLine(l, "meeting_audio"))
+	}
 	if m.Permissions.ErrorReports {
 		out = append(out, permissionLine(l, "error_reports"))
 	}
@@ -848,6 +855,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	}
 	if m.Permissions.RoutineFacts && !old.Permissions.RoutineFacts {
 		out = append(out, permissionLine(l, "routine_facts"))
+	}
+	if m.Permissions.MeetingAudio && !old.Permissions.MeetingAudio {
+		out = append(out, permissionLine(l, "meeting_audio"))
 	}
 	if m.Permissions.ErrorReports && !old.Permissions.ErrorReports {
 		out = append(out, permissionLine(l, "error_reports"))

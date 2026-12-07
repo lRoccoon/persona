@@ -22,7 +22,7 @@ struct LarkConversationRow: View {
                     }
                     Spacer(minLength: 0)
                     if let date = conversation.updatedAt {
-                        Text(Fmt.relative(date)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(WhenText.text(of: date)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 HStack(spacing: Theme.Space.s) {
@@ -75,7 +75,7 @@ struct LarkAgentRow: View {
                     if let charge = session.charge { PersonalAgentBattery(charge: charge) }
                     Spacer(minLength: 0)
                     if session.rankTimeMs > 0 {
-                        Text(Fmt.relative(session.rankTime)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(WhenText.text(of: session.rankTime)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 HStack(spacing: Theme.Space.s) {
@@ -134,7 +134,7 @@ struct LarkCodingAgentRow: View {
                     }
                     Spacer(minLength: 0)
                     if let date = session.updatedAt ?? session.startedAt {
-                        Text(Fmt.relative(date)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(WhenText.text(of: date)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 HStack(spacing: Theme.Space.s) {

@@ -9,7 +9,7 @@ import { field, sentByPersona, startFailure, type DisplayLine, type FeedItem, ty
 import { startFailureCardLine } from "../../lib/start-failure";
 import { interruption, isSupersededFailedStart, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoAgent, type TodoStatus } from "../../lib/todos";
 import { stateOf, when } from "../../lib/format";
-import { stateName } from "../../lib/state-labels";
+import { stateName, waitName } from "../../lib/state-labels";
 import { taskSessionLookup, useStore, type State } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
 import type { Session } from "../../lib/types";
@@ -97,6 +97,14 @@ export interface Handoff {
   failure?: string;
   placementWait?: string;
   quotaNote?: string;
+  /** Waiting on unmet `after` prerequisite tasks before an Agent can start. */
+  waitingPrerequisites?: boolean;
+  /** Formatted second-line hint naming the unmet prerequisite tasks. */
+  waitingPrerequisiteLine?: string;
+  /** Full joined prerequisite titles for the row tooltip. */
+  waitingPrerequisiteTitles?: string;
+  /** Launch claimed or prerequisites just cleared; show starting even while the to-do view still reads "queued". */
+  startingFromQueue?: boolean;
   /** The task has no Agent and never will: closed before one started, or removed since (no `todo`). */
   ended?: boolean;
   /** Covered by an existing or replacement to-do (superseded failed start or plan overlap), or skipped in a plan. */
@@ -118,7 +126,7 @@ export interface Handoff {
  *  card shows the to-do's latest rather than starting for ever. `loaded`: the to-do list is in, so a to-do it lacks is
  *  gone rather than on its way. `since`: the card's feed line's time; `slack`: how long before it its Agents may be linked
  *  (TASK_LINE_SLACK_MS for a standalone task line, none for a plan's). */
-export function taskHandoffs(todo: Todo | undefined, planned: { key: string; title: string; error?: string; todoId?: string; superseded?: boolean; coveredBy?: { id?: string; title?: string }; placementWait?: string; quotaNote?: string } | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, since?: string, slack = 0): Handoff[] {
+export function taskHandoffs(todo: Todo | undefined, planned: { key: string; title: string; error?: string; todoId?: string; superseded?: boolean; coveredBy?: { id?: string; title?: string }; placementWait?: string; quotaNote?: string; waitingPrerequisites?: boolean; waitingPrerequisiteLine?: string; waitingPrerequisiteTitles?: string; startingFromQueue?: boolean } | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, since?: string, slack = 0): Handoff[] {
   // a task made of a running Agent, or resumed: its Agent may be linked before the line; one a plan started never is
   const shown = handoffAgents(todo?.agents ?? [], since, wake === "active" || wake === "resumed" || Boolean(planned?.superseded), slack);
   if (todo && shown.length > 0) {
@@ -140,7 +148,21 @@ export function taskHandoffs(todo: Todo | undefined, planned: { key: string; tit
   }
   const failure = ((todo ? whyNotStarted(todo, plans) : undefined) ?? planned?.error)?.trim();
   const ended = !failure && (todo ? Boolean(todo.done_at) : Boolean(planned?.todoId) && loaded);
-  return [{ key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"), title: todo?.title ?? planned?.title ?? "", wake: wake === "started" ? "created" : wake, todo: todo?.id, failure: failure || undefined, ended: ended || undefined, placementWait: !ended && !failure ? planned?.placementWait : undefined, quotaNote: failure ? undefined : planned?.quotaNote }];
+  const waitingPrerequisites = !ended && !failure && Boolean(planned?.waitingPrerequisites);
+  return [{
+    key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"),
+    title: todo?.title ?? planned?.title ?? "",
+    wake: wake === "started" ? "created" : wake,
+    todo: todo?.id,
+    failure: failure || undefined,
+    ended: ended || undefined,
+    placementWait: !ended && !failure ? planned?.placementWait : undefined,
+    quotaNote: failure ? undefined : planned?.quotaNote,
+    waitingPrerequisites: waitingPrerequisites || undefined,
+    waitingPrerequisiteLine: waitingPrerequisites ? planned?.waitingPrerequisiteLine : undefined,
+    waitingPrerequisiteTitles: waitingPrerequisites ? planned?.waitingPrerequisiteTitles : undefined,
+    startingFromQueue: !ended && !failure && !waitingPrerequisites && planned?.startingFromQueue ? true : undefined,
+  }];
 }
 
 /** cindy's short id: the first 8 and last 4 characters ("83639512…7ed0"). Only in the card's tooltip: the Assistant's
@@ -270,12 +292,24 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     sub = <span data-handoff-failure className="min-w-0 break-words text-red">{startFailureCardLine(failure, interactive)}</span>;
   } else if (handoff.ended) {
     sub = <span className="min-w-0 truncate text-ink-3">{todo ? t("assistant-tasks.handoff_closed") : t("assistant-tasks.handoff_gone")}</span>;
+  } else if (handoff.waitingPrerequisites) {
+    word = waitName("prerequisite");
+    wordState = "waiting_prerequisites";
+    sub = handoff.waitingPrerequisiteLine ? (
+      <span data-handoff-prerequisites title={handoff.waitingPrerequisiteTitles} className="min-w-0 truncate">
+        {handoff.waitingPrerequisiteLine}
+      </span>
+    ) : null;
+  } else if (handoff.startingFromQueue && !placement) {
+    word = t("assistant-tasks.starting_agent");
+    wordState = "starting";
   } else if (queued || placement) {
     word = queued ? stateName("queued") : undefined;
     wordState = queued ? "queued" : undefined;
     sub = placement ? <span className="min-w-0 break-words">{placement}</span> : null;
   } else {
     word = reason === "rest" ? stateName("not_started") : t("assistant-tasks.starting_agent");
+    wordState = reason === "rest" ? "not_started" : "starting";
   }
   const body = (
     <>

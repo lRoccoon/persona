@@ -86,6 +86,9 @@ class GroupRuntime internal constructor(
     private val mutableHello = MutableStateFlow<Hello?>(null)
     /** The last hello: which hub the connection runs through, its name and its mesh. */
     val hello = mutableHello.asStateFlow()
+    private val mutableCurrentHello = MutableStateFlow<SocketHello?>(null)
+    /** The live identity-checked socket hello for this group; null immediately on loss/reconnect. */
+    val currentHello: StateFlow<SocketHello?> = mutableCurrentHello.asStateFlow()
     private val mutableTunnel = MutableStateFlow<HubTunnel?>(null)
     /** The tunnel the connection goes through now (Settings › Hubs). */
     val tunnel = mutableTunnel.asStateFlow()
@@ -208,6 +211,9 @@ class GroupRuntime internal constructor(
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.currentHello.collect { if (live === connection) mutableCurrentHello.value = it }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.diagnostics.collect { if (live === connection) mutableDiagnostics.value = it }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -259,6 +265,7 @@ class GroupRuntime internal constructor(
         showUndelivered = null
         job.cancel()
         mutableTunnel.value = null
+        mutableCurrentHello.value = null
         mutableDiagnostics.value = ConnectionDiagnostics()
         mutableState.value = ConnectionState.WaitingForNetwork
     }

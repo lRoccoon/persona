@@ -9,6 +9,7 @@ import { useInboxBadge } from "../lib/inbox";
 import { useMessagesHome } from "../lib/messages-home";
 import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
+import { moduleSwitchedOff } from "../core/module-switch";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
 import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
@@ -23,7 +24,7 @@ import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
 import { scoped, useScope, useScopedCounts } from "../lib/current-assistant";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
 import { useOwnerNeeds, useTodoRead } from "../lib/todo-owner-needs";
-import { PERSONAL_TODOS_PAGE, personalTodosNavItem, useTasksKernelOn, useTodosSplit } from "../lib/todos-split";
+import { PERSONAL_TODOS_PAGE, personalTodosNavItem, usePersonalTodosExplicitlyDisabled, useTasksKernelOn, useTodosSplit } from "../lib/todos-split";
 import { runtimeIdentity } from "../lib/runtime-list";
 import { mountAgentRowSource, useStore, type State } from "../lib/store";
 import { connPhase } from "../lib/connection";
@@ -174,8 +175,13 @@ export function useNavPages() {
   // not have: with the last of the built-in pages, before the extensions' and Settings)
   useModuleStates();
   const navItems = enabledNavItems();
-  // split, Personal To-dos is there before its module is up: its address says how far it is (lib/todos-split.ts)
-  const waiting = split && !navItems.some((m) => m.key === PERSONAL_TODOS_PAGE) ? personalTodosNavItem() : undefined;
+  const personalTodosHidden = moduleSwitchedOff(PERSONAL_TODOS_PAGE);
+  const personalTodosDisabled = usePersonalTodosExplicitlyDisabled(shown);
+  // split, Personal To-dos is there before its module is up: its address says how far it is (lib/todos-split.ts),
+  // unless hidden in this browser or explicitly disabled on the shown assistant (#24955)
+  const waiting = split && !personalTodosHidden && !personalTodosDisabled && !navItems.some((m) => m.key === PERSONAL_TODOS_PAGE)
+    ? personalTodosNavItem()
+    : undefined;
   const modulePages = (waiting ? [...navItems, waiting] : navItems).map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
   const all = NAV_PAGES.flatMap((k): NavPage[] => [
     // the extensions' pages (docs/extensions/extensions.md "UI slots" nav_page): one entry each, right before "Settings"

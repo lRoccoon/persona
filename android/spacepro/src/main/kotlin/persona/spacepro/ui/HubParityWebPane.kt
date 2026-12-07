@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.pico.spatial.ui.design.Button
@@ -62,6 +63,7 @@ import persona.spacepro.remote.HubScreenPage
 import persona.spacepro.remote.HubTlsPin
 import persona.spacepro.state.HubWebAccess
 import persona.spacepro.state.HubWebDestination
+import persona.spacepro.state.InboxItemSummary
 import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.TokenUsageSummary
@@ -245,6 +247,8 @@ fun HubParityWebPane(
     ) {
         if (destination == HubWebDestination.TokenUsage) {
             TokenUsageSummaryStrip(usage = state.hubParity.tokenUsage)
+        } else if (destination == HubWebDestination.Inbox) {
+            InboxSummaryStrip(items = state.hubParity.inboxItems)
         }
 
         Row(
@@ -330,6 +334,140 @@ fun HubParityWebPane(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+@Composable
+private fun InboxSummaryStrip(items: List<InboxItemSummary>) {
+    val palette = LocalSpatialPalette.current
+    val notable = remember(items) {
+        items.filter { item ->
+            (!item.done && !item.linkedStatusLine.isNullOrBlank()) ||
+                item.threadState != null ||
+                item.now == "done_superseded" ||
+                item.doneBy == "superseded" ||
+                item.now == "done_aged_out" ||
+                item.doneBy == "aged_out"
+        }.take(3)
+    }
+    if (notable.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .readingSurface(fill = palette.readingInset)
+            .padding(horizontal = SpatialTokens.GapRelaxed, vertical = SpatialTokens.GapCozy),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset),
+    ) {
+        Text(
+            text = stringResource(R.string.spacepro_inbox_projection_heading),
+            style = spatialMetaStyle(),
+            color = PicoTheme.colorScheme.labelTertiary,
+            maxLines = 1,
+        )
+        notable.forEach { item ->
+            InboxProjectionSummaryRow(item = item)
+        }
+    }
+}
+
+@Composable
+private fun InboxProjectionSummaryRow(item: InboxItemSummary) {
+    val palette = LocalSpatialPalette.current
+    val progressColor = when (item.linkedProgressState) {
+        "waiting_on_you" -> palette.needsYouText
+        "stuck" -> palette.dangerAccent
+        "done_for_review" -> palette.positiveText
+        "working" -> palette.workingText
+        else -> PicoTheme.colorScheme.labelSecondary
+    }
+    val superseded = item.now == "done_superseded" || item.doneBy == "superseded"
+    val agedOut = item.now == "done_aged_out" || item.doneBy == "aged_out"
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset / 2),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset),
+        ) {
+            Text(
+                text = item.title,
+                style = spatialSubtitleStyle(),
+                color = PicoTheme.colorScheme.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            when (item.threadState) {
+                "merged" -> InboxSummaryBadge(
+                    label = stringResource(R.string.spacepro_inbox_thread_merged),
+                    accent = palette.positiveText,
+                )
+                "closed" -> InboxSummaryBadge(
+                    label = stringResource(R.string.spacepro_inbox_thread_closed),
+                    accent = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
+            if (superseded) {
+                InboxSummaryBadge(
+                    label = stringResource(R.string.spacepro_inbox_done_superseded),
+                    accent = PicoTheme.colorScheme.labelTertiary,
+                )
+            } else if (agedOut) {
+                InboxSummaryBadge(
+                    label = stringResource(R.string.spacepro_inbox_done_aged_out),
+                    accent = PicoTheme.colorScheme.labelTertiary,
+                )
+            }
+        }
+        if (!item.done && !item.linkedStatusLine.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset),
+            ) {
+                StatusDot(color = progressColor, size = SpatialTokens.ComposerInset)
+                Text(
+                    text = item.linkedStatusLine,
+                    style = spatialMetaStyle(),
+                    color = progressColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                item.linkedLeaderName?.let { leader ->
+                    InboxSummaryBadge(
+                        label = leader,
+                        accent = palette.accent,
+                        modifier = Modifier.widthIn(max = SpatialTokens.SummaryBadgeMaxWidth),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxSummaryBadge(
+    label: String,
+    accent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+            .background(accent.copy(alpha = 0.16f))
+            .padding(horizontal = SpatialTokens.GapCozy, vertical = SpatialTokens.ComposerInset / 2),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = spatialMetaStyle(),
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

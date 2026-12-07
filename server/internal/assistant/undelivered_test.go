@@ -1060,13 +1060,7 @@ func TestUndeliveredCompactingWaitsAndWakesOnDoneOrFailed(t *testing.T) {
 // after a refused try leave it to the backoff (#17094).
 func TestUndeliveredSettledCompactionWakesOnceWhileIdle(t *testing.T) {
 	s, f := newQuietServiceOn(t, &memStore{})
-	if _, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv1",
-		Params: map[string]any{"text": "after compact", "client_msg_id": "msg-compact"},
-		Human:  true, Code: assistantwire.CodeConversationCompacting,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustKeep(t, s, "conv1", "msg-compact", "after compact", assistantwire.CodeConversationCompacting)
 	list := func(state string) DeviceSessions {
 		return DeviceSessions{MachineID: "server", Sessions: []proto.Session{{
 			SessionID: "conv1", Status: proto.StatusIdle, Compaction: &proto.Compaction{State: state},
@@ -1117,13 +1111,7 @@ func TestUndeliveredPrioritizedOverRelaysAfterCompaction(t *testing.T) {
 	f.sessions = map[string][]proto.Session{"server": {idle}}
 	f.mu.Unlock()
 
-	if _, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv1",
-		Params: map[string]any{"text": "owner-first", "client_msg_id": "msg-owner"},
-		Human:  true, Code: assistantwire.CodeConversationCompacting,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustKeep(t, s, "conv1", "msg-owner", "owner-first", assistantwire.CodeConversationCompacting)
 	s.queueRelay("conv1", relayMsg{From: "c2", FromTitle: "Worker", Tool: "conversation_send", Text: "relay-second", At: time.Now().UTC()})
 
 	// SessionsChanged calls drainRelays before undeliveredSeen: drainRelays must yield while undelivered is waiting.
@@ -1158,13 +1146,7 @@ func TestUndeliveredPrioritizedOverRelaysAfterCompaction(t *testing.T) {
 // attempting DELETE while a delivery is in flight returns 409 to prevent double delivery.
 func TestUndeliveredDeleteDuringCompactionAndWhileSending(t *testing.T) {
 	s, f := newQuietServiceOn(t, &memStore{})
-	if _, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv1",
-		Params: map[string]any{"text": "withdraw-me", "client_msg_id": "msg-del"},
-		Human:  true, Code: assistantwire.CodeConversationCompacting,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustKeep(t, s, "conv1", "msg-del", "withdraw-me", assistantwire.CodeConversationCompacting)
 	// DELETE while waiting on compaction succeeds.
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/assistant/conversations/conv1/undelivered/msg-del", nil))
@@ -1182,13 +1164,7 @@ func TestUndeliveredDeleteDuringCompactionAndWhileSending(t *testing.T) {
 	}
 
 	// Keep another message and block session.send so DELETE arrives while b.sending["conv1"] is true.
-	if _, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv1",
-		Params: map[string]any{"text": "in-flight", "client_msg_id": "msg-flight"},
-		Human:  true, Code: assistantwire.CodeConversationCompacting,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustKeep(t, s, "conv1", "msg-flight", "in-flight", assistantwire.CodeConversationCompacting)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
@@ -1227,70 +1203,88 @@ func TestUndeliveredDeleteDuringCompactionAndWhileSending(t *testing.T) {
 	}
 }
 
+func mustKeep(t *testing.T, s *Service, sid, id, text, code string) proto.UndeliveredMessage {
+	t.Helper()
+	m, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
+		MachineID: "server", SessionID: sid, Params: map[string]any{"text": text, "client_msg_id": id}, Human: true, Lang: "en", Code: code,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 func TestUndeliveredQueuedFlagDistinguishesActiveQueueFromFailures(t *testing.T) {
 	s, f := newQuietServiceOn(t, &memStore{})
 	ctx := context.Background()
-
-	// Busy refusal: queued = true.
-	busyKept, err := s.KeepUndelivered(ctx, assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv-busy",
-		Params: map[string]any{"text": "busy msg", "client_msg_id": "msg-q-busy"},
-		Human:  true, Code: assistantwire.CodeConversationBusy, Lang: "en",
-	})
-	if err != nil {
-		t.Fatal(err)
+	if m := mustKeep(t, s, "conv-busy", "msg-q-busy", "busy msg", assistantwire.CodeConversationBusy); !m.Queued || m.State != proto.UndeliveredWaiting {
+		t.Fatalf("busy kept = %+v, want Queued=true waiting", m)
 	}
-	if !busyKept.Queued || busyKept.State != proto.UndeliveredWaiting {
-		t.Fatalf("busy kept = %+v, want Queued=true waiting", busyKept)
+	if m := mustKeep(t, s, "conv-busy", "msg-q-behind", "second msg", assistantwire.CodeUndeliveredAhead); !m.Queued || m.State != proto.UndeliveredWaiting {
+		t.Fatalf("behind kept = %+v, want Queued=true waiting", m)
 	}
-
-	// Message queued behind busy one (CodeUndeliveredAhead): queued = true.
-	behindKept, err := s.KeepUndelivered(ctx, assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv-busy",
-		Params: map[string]any{"text": "second msg", "client_msg_id": "msg-q-behind"},
-		Human:  true, Code: assistantwire.CodeUndeliveredAhead, Lang: "en",
-	})
-	if err != nil {
-		t.Fatal(err)
+	if m := mustKeep(t, s, "conv-comp", "msg-q-comp", "comp msg", assistantwire.CodeConversationCompacting); !m.Queued || m.State != proto.UndeliveredWaiting {
+		t.Fatalf("compacting kept = %+v, want Queued=true waiting", m)
 	}
-	if !behindKept.Queued || behindKept.State != proto.UndeliveredWaiting {
-		t.Fatalf("behind kept = %+v, want Queued=true waiting", behindKept)
+	if m := mustKeep(t, s, "conv-off", "msg-q-off", "off msg", "machine_offline"); m.Queued || m.State != proto.UndeliveredWaiting {
+		t.Fatalf("offline kept = %+v, want Queued=false waiting", m)
 	}
-
-	// Compacting refusal: queued = true.
-	compKept, err := s.KeepUndelivered(ctx, assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv-comp",
-		Params: map[string]any{"text": "comp msg", "client_msg_id": "msg-q-comp"},
-		Human:  true, Code: assistantwire.CodeConversationCompacting, Lang: "en",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !compKept.Queued || compKept.State != proto.UndeliveredWaiting {
-		t.Fatalf("compacting kept = %+v, want Queued=true waiting", compKept)
-	}
-
-	// Offline / startup failure: queued = false.
-	offlineKept, err := s.KeepUndelivered(ctx, assistantwire.KeepUndeliveredParams{
-		MachineID: "server", SessionID: "conv-off",
-		Params: map[string]any{"text": "off msg", "client_msg_id": "msg-q-off"},
-		Human:  true, Code: "machine_offline", Lang: "en",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if offlineKept.Queued || offlineKept.State != proto.UndeliveredWaiting {
-		t.Fatalf("offline kept = %+v, want Queued=false waiting", offlineKept)
-	}
-
-	// When a previously queued message retries and hits machine_offline, Queued clears to false.
 	failSends(f, &rpc.Error{Code: "machine_offline", Message: "offline"})
 	s.undeliveredPass(ctx, time.Now().Add(time.Hour))
 	q := undeliveredOf(t, s, "conv-busy")
-	if len(q) != 2 {
-		t.Fatalf("conv-busy len = %d, want 2", len(q))
+	if len(q) != 2 || q[0].wire().Queued {
+		t.Fatalf("after offline retry: %+v", q)
 	}
-	if q[0].wire().Queued {
-		t.Fatalf("after offline retry, head wire Queued = true, want false: %+v", q[0].wire())
+}
+
+func TestUndeliveredBackgroundTasksWakeAndStopAndSend(t *testing.T) {
+	ctx, started := context.Background(), time.Now().UTC().Add(-12*time.Minute).Truncate(time.Second)
+	s, f := newQuietServiceOn(t, &memStore{})
+	kept, err := s.KeepUndelivered(ctx, assistantwire.KeepUndeliveredParams{
+		MachineID: "server", SessionID: "conv1", Params: map[string]any{"text": "hello", "client_msg_id": "msg-bg"},
+		Human: true, Lang: "en", Code: assistantwire.CodeConversationBusy, Blocker: proto.UndeliveredBlockerBackgroundTasks,
+		BackgroundTasks: []proto.BlockingBackgroundTask{{Description: "sleep 4200", StartedAt: started}}, BackgroundTasksCount: 1,
+	})
+	if err != nil || !kept.Queued || kept.Blocker != proto.UndeliveredBlockerBackgroundTasks || !strings.Contains(kept.Error, "sleep 4200") || !strings.Contains(kept.Error, "12 min") {
+		t.Fatalf("kept = %+v (%v)", kept, err)
+	}
+	s.undeliveredSeen(DeviceSessions{MachineID: "server", Sessions: []proto.Session{{SessionID: "conv1", Status: proto.StatusIdle, Background: []proto.BackgroundTask{{ID: "bg1", Kind: proto.BackgroundTaskKindShell, Description: "sleep 4200", StartedAt: started}}}}})
+	s.undeliveredPass(ctx, time.Now())
+	if got := ownerSends(f); len(got) != 0 {
+		t.Fatalf("sent while background task still running: %v", got)
+	}
+	// Owner stop-background-and-send calls assistant.stop_background_tasks and forwards stopped_background_tasks.
+	f.mu.Lock()
+	f.nodes = map[string]nodeAnswer{assistantwire.DeviceAssistantStopBackgroundTasks: func(string, json.RawMessage) (any, error) {
+		return assistantwire.StopBackgroundTasksResult{StoppedTasks: []string{"sleep 4200"}}, nil
+	}}
+	f.mu.Unlock()
+	roRec := httptest.NewRecorder()
+	roReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/conv1/undelivered/msg-bg/stop-background-and-send", nil)
+	roReq.Header.Set("X-Persona-Role", "read")
+	s.ServeHTTP(roRec, roReq)
+	if roRec.Code != http.StatusForbidden {
+		t.Fatalf("read-only stop = %d, want 403", roRec.Code)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/conv1/undelivered/msg-bg/stop-background-and-send", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop = %d %s", rec.Code, rec.Body)
+	}
+	s.undeliveredPass(ctx, time.Now())
+	f.mu.Lock()
+	sent := f.agentSent[len(f.agentSent)-1]
+	f.mu.Unlock()
+	if got, _ := sent["stopped_background_tasks"].([]any); len(got) != 1 || got[0] != "sleep 4200" {
+		t.Fatalf("stopped_background_tasks = %#v", sent["stopped_background_tasks"])
+	}
+	// Assistant conversation with background tasks projects as StateWorking + BackgroundWorking without blocking scheduled runs.
+	decorated := s.decorateInventory("server", []proto.Session{{MachineID: "server", SessionID: "conv1", Assistant: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{ID: "bg1", Kind: proto.BackgroundTaskKindShell, Description: "sleep 4200", StartedAt: started}}}}, true)
+	if len(decorated) != 1 || decorated[0].State != proto.StateWorking || !decorated[0].BackgroundWorking {
+		t.Fatalf("decorated = %+v", decorated)
+	}
+	f.setSessions("server", decorated[0])
+	if s.schedule().SessionBusy(ctx, "server", "conv1") {
+		t.Fatal("background-only assistant conversation must not block scheduled runs")
 	}
 }

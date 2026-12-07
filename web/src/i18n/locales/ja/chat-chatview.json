@@ -30,6 +30,7 @@
   "agent_placeholder": "今日は何をしましょうか〜",
   "card_waits_placeholder": "上のカードに答えるか、ほかのことを入力",
   "queue_placeholder": "メッセージをキューに追加",
+  "immediate_placeholder": "補足メッセージをすぐに送信",
   "queue_placeholder_background": "補足（バックグラウンド完了後に送信）",
   "draft_title": "コンピューターの入力欄に未送信のテキストがあります",
   "not_now": "今は送信しない",

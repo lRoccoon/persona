@@ -52,17 +52,42 @@ nonisolated struct TerminalPanes: Decodable, Sendable, Equatable {
 
         /// What it can do: its node's word, else what such a node did (`HostAbilities.fallback`).
         var abilities: HostAbilities { reported ?? .fallback(kind) }
+
+        /// Workspaces for the regular terminal listing and workspace picker.
+        var ordinaryWorkspaces: [Workspace] { workspaces.filter { $0.role != .home } }
     }
 
     nonisolated struct Workspace: Decodable, Sendable, Equatable {
+        enum Role: Equatable, Sendable {
+            case ordinary, home, unknown
+        }
+
         var id: String
         var label: String
-        enum CodingKeys: String, CodingKey { case id, label }
-        init(id: String, label: String = "") { self.id = id; self.label = label }
+        var role: Role
+        enum CodingKeys: String, CodingKey { case id, label, role }
+        init(id: String, label: String = "", role: Role = .ordinary) {
+            self.id = id
+            self.label = label
+            self.role = role
+        }
+
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
             label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+            switch try c.decodeIfPresent(String.self, forKey: .role) {
+            case "home": role = .home
+            case nil, "": role = .ordinary
+            default: role = .unknown
+            }
+        }
+
+        var displayName: String {
+            if role == .home {
+                return String(localized: "My terminals", comment: "Name of the computer's space for personal shell terminals")
+            }
+            return label.isEmpty ? id : label
         }
     }
 
@@ -70,7 +95,8 @@ nonisolated struct TerminalPanes: Decodable, Sendable, Equatable {
         var id: String
         var workspaceID: String
         var label: String
-        enum CodingKeys: String, CodingKey { case id, label, workspaceID = "workspace_id" }
+        var number: Int? = nil
+        enum CodingKeys: String, CodingKey { case id, label, number, workspaceID = "workspace_id" }
     }
 
     nonisolated struct Pane: Decodable, Sendable, Equatable, Identifiable {
@@ -154,16 +180,22 @@ nonisolated struct HostAbilities: Decodable, Sendable, Equatable {
     var git = false
     /// Start an agent in a plain shell pane (`panes/agent`, Run Agent Here).
     var runHere = false
+    /// The node keeps a home space on this host. This ability requires an explicit announcement.
+    var homeSpace = false
 
-    enum CodingKeys: String, CodingKey { case rename, split, git, closePane = "close_pane", closeTab = "close_tab", runHere = "run_here" }
+    enum CodingKeys: String, CodingKey {
+        case rename, split, git, closePane = "close_pane", closeTab = "close_tab", runHere = "run_here", homeSpace = "home_space"
+    }
 
-    init(rename: Bool = false, closePane: Bool = false, split: Bool = false, closeTab: Bool = false, git: Bool = false, runHere: Bool = false) {
+    init(rename: Bool = false, closePane: Bool = false, split: Bool = false, closeTab: Bool = false, git: Bool = false,
+         runHere: Bool = false, homeSpace: Bool = false) {
         self.rename = rename
         self.closePane = closePane
         self.split = split
         self.closeTab = closeTab
         self.git = git
         self.runHere = runHere
+        self.homeSpace = homeSpace
     }
 
     init(from decoder: Decoder) throws {
@@ -174,12 +206,13 @@ nonisolated struct HostAbilities: Decodable, Sendable, Equatable {
         closeTab = (try? c.decodeIfPresent(Bool.self, forKey: .closeTab)) ?? false
         git = (try? c.decodeIfPresent(Bool.self, forKey: .git)) ?? false
         runHere = (try? c.decodeIfPresent(Bool.self, forKey: .runHere)) ?? false
+        homeSpace = (try? c.decodeIfPresent(Bool.self, forKey: .homeSpace)) ?? false
     }
 
     static let all = Self(rename: true, closePane: true, split: true, closeTab: true, git: true, runHere: true)
 
     /// What a node that does not report abilities does, by host kind ("" is herdr, from a node that does not say):
-    /// classic herdr everything; Orca rename, close pane and Git; Tern and Rex rename; any other host nothing.
+    /// classic herdr's original menu actions; Orca rename, close pane and Git; Tern and Rex rename; any other host nothing.
     static func fallback(_ host: String?) -> Self {
         switch host ?? "" {
         case "", MachineEngine.herdr.rawValue: .all
@@ -282,9 +315,13 @@ nonisolated enum NodeMenu {
     /// `paneItems` with what `s`'s host last reported (`HostAbilityMemory`).
     static func paneItems(_ s: Session) -> PaneItems { paneItems(s, abilities: HostAbilityMemory.shared.abilities(for: s)) }
 
-    /// The terminal host a space's agents run in: its kind as the hub names it, else its first pane's host.
-    static func host(_ g: SpaceGroup) -> String? {
-        kind(g) ?? g.sessions.lazy.compactMap(\.hostKind).first
+    /// The terminal host a space's agents run in (`host(of:)`).
+    static func host(_ g: SpaceGroup) -> String? { host(of: g.sessions) }
+
+    /// The host of a space whose sessions are `sessions`, in tab order: the first kind that names an engine, else the first
+    /// pane's host, else the first kind they give (`kind(of:)`).
+    static func host(of sessions: [Session]) -> String? {
+        engineKind(of: sessions) ?? sessions.lazy.compactMap(\.hostKind).first ?? kind(of: sessions)
     }
 
     /// The space items: a workspace with a real id (not the "-" of agents without one), on a host that does each. New
@@ -307,8 +344,21 @@ nonisolated enum NodeMenu {
         return id.isEmpty || id == "-" ? nil : id
     }
 
-    /// The host's kind as the hub names it in a body (`kind`), when the session says.
-    static func kind(_ g: SpaceGroup) -> String? { g.sessions.lazy.compactMap(\.spaceKind).first { !$0.isEmpty } }
+    /// The host's kind as the hub names it in a body (`kind`), when the session says (`kind(of:)`).
+    static func kind(_ g: SpaceGroup) -> String? { kind(of: g.sessions) }
+
+    /// The first of the sessions' kinds that names an engine (`MachineEngine`), else the first kind they give. One folder is
+    /// one project (#16965): a terminal workspace also lists the folder's conversations on a runtime, which keep their own
+    /// kind (an agy conversation on the Antigravity companion says "agy" and has no pane), so the first session's kind is
+    /// not the space's host (#24961). A space with no engine's session (a folder's own, a desktop app's project) keeps its kind.
+    static func kind(of sessions: [Session]) -> String? {
+        engineKind(of: sessions) ?? sessions.lazy.compactMap(\.spaceKind).first { !$0.isEmpty }
+    }
+
+    /// The first of the sessions' kinds that names an engine (`MachineEngine`).
+    private static func engineKind(of sessions: [Session]) -> String? {
+        sessions.lazy.compactMap(\.spaceKind).first { MachineEngine.allCases.contains(MachineEngine(rawValue: $0)) }
+    }
 
     enum GitOp: String, CaseIterable, Identifiable, Sendable {
         case pull, push, fetch

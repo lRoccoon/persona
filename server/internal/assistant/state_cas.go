@@ -213,6 +213,7 @@ func mergeRelayStateDelta(base, target, fresh relayState) relayState {
 		LaterSends:         mergeMapDelta(base.LaterSends, target.LaterSends, fresh.LaterSends),
 		Handed:             mergeMapDelta(base.Handed, target.Handed, fresh.Handed),
 		Fanout:             mergeFanoutDelta(base.Fanout, target.Fanout, fresh.Fanout),
+		SetupNotified:      mergeMapDelta(base.SetupNotified, target.SetupNotified, fresh.SetupNotified),
 	}
 	normalizeRelayStateMaps(&out)
 	return out

@@ -83,6 +83,44 @@ internal fun agentSource(agent: TodoAgent, lookup: (SessionKey) -> Session?): St
 internal fun todoAgentPreview(session: Session?, card: Interaction?): CoreText? =
     session?.askingLine(card) ?: session?.lastText?.takeIf { it.isNotBlank() }?.let(CoreText::plain)
 
+private enum class TodoDetailLookup { Loading, Missing, Failed }
+
+@Composable
+private fun MissingTodoDetail(todoId: String, tasks: TasksStore?, onBack: () -> Unit) {
+    var attempt by remember(todoId, tasks) { mutableIntStateOf(0) }
+    val listReady = tasks?.todosReady?.collectAsState()?.value == true
+    var lookup by remember(todoId, tasks, attempt, listReady) {
+        mutableStateOf(if (tasks == null) TodoDetailLookup.Missing else TodoDetailLookup.Loading)
+    }
+    LaunchedEffect(todoId, tasks, attempt, listReady) {
+        if (tasks == null) return@LaunchedEffect
+        try {
+            // A row outside the initial history window can still be opened by its direct link.
+            if (tasks.readTodo(todoId) == null) {
+                lookup = if (listReady) TodoDetailLookup.Missing else TodoDetailLookup.Failed
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            lookup = TodoDetailLookup.Failed
+        }
+    }
+    JPage(title = stringResource(R.string.agents_todo_detail), onBack = if (LocalIsSidebarRoot.current) null else onBack) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).padding(horizontal = Tokens.Space.l), contentAlignment = Alignment.Center) {
+            when (lookup) {
+                TodoDetailLookup.Loading -> JLoading(text = stringResource(R.string.agents_todo_detail_loading))
+                TodoDetailLookup.Missing -> JEmptyState(stringResource(R.string.agents_todo_gone), stringResource(R.string.agents_todo_gone_hint))
+                TodoDetailLookup.Failed -> JNotice(
+                    text = stringResource(R.string.agents_todo_detail_load_failed),
+                    status = Status.NeedsYou,
+                    actionLabel = stringResource(persona.core.designsystem.R.string.designsystem_retry),
+                    onAction = { attempt++ },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun TodoDetailScreen(
     todoId: String,
@@ -106,25 +144,20 @@ fun TodoDetailScreen(
     /** Where on-demand causal audit trace reads from (#16433); defaults to [tasks]. */
     causalTraceSource: TodoCausalTraceSource? = tasks,
 ) {
-    val (pendingCards, cards) = remember(pending) { indexPendingCards(pending) to pending.ownerPendingCards().firstBySession() }
     val todo = todos.firstOrNull { it.id == todoId }
+    if (todo == null) {
+        MissingTodoDetail(todoId, tasks, onBack)
+        return
+    }
+    val (pendingCards, cards) = remember(pending) { indexPendingCards(pending) to pending.ownerPendingCards().firstBySession() }
     val scope = rememberCoroutineScope()
     val res = agentResources()
     val decisionsState = remember(decisions) { TodoDecisionsState(decisions) }
     val extrasState = rememberTodoDetailExtrasState(todo, imagesSource, causalTraceSource)
     // The hub moves the to-do's updated_at when a decision is written, here or anywhere (an answered card too).
-    LaunchedEffect(decisionsState, todoId, todo?.updatedAt) {
+    LaunchedEffect(decisionsState, todoId, todo.updatedAt) {
         decisionsState.select(todoId)
         decisionsState.load()
-    }
-
-    if (todo == null) {
-        JPage(title = stringResource(R.string.agents_todo_detail), onBack = if (LocalIsSidebarRoot.current) null else onBack) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                JEmptyState(stringResource(R.string.agents_todo_gone), stringResource(R.string.agents_todo_gone_hint))
-            }
-        }
-        return
     }
 
     var menuOpen by remember { mutableStateOf(false) }

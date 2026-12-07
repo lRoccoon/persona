@@ -70,19 +70,13 @@ func TestDevicePrefThroughHub(t *testing.T) {
 		return got
 	}
 	const list = `{"action":"list","scope":"device"}`
-	if got := decode(tool(list)); got.Status != devicewire.DevicePrefStatusDisabled {
-		t.Fatalf("fresh profile: %+v", got)
-	}
-	if code, body := call(t, srv.Config.Handler, http.MethodPut, "/api/v1/assistant?manager="+assistantwire.AssistantID, h.cfg.Token, `{"settings_v2":true}`); code != 200 {
-		t.Fatalf("enable settings v2: %d %s", code, body)
-	}
 	browser := open("web", devicewire.DevicePrefClientKindBrowser)
 	other := open("web", devicewire.DevicePrefClientKindDesktop)
 	phone := open("ios", devicewire.DevicePrefClientKindBrowser) // A phone cannot register for this transport.
 	var catalog assistantwire.DevicePrefTargets
 	requireNoError(t, json.Unmarshal([]byte(textOf(tool(list))), &catalog))
 	if len(catalog.Targets) != 2 {
-		t.Fatalf("expected two eligible sockets: %+v", catalog)
+		t.Fatalf("fresh profile should list two eligible sockets: %+v", catalog)
 	}
 	var target devicewire.DevicePrefTargetID
 	for _, candidate := range catalog.Targets {
@@ -141,5 +135,11 @@ func TestDevicePrefThroughHub(t *testing.T) {
 	got := decode(tool(fmt.Sprintf(`{"action":"get","key":"device.theme","target":%q}`, target)))
 	if got.Status != devicewire.DevicePrefStatusOffline {
 		t.Fatalf("a disconnected target returned %+v", got)
+	}
+	if code, body := call(t, srv.Config.Handler, http.MethodPut, "/api/v1/assistant?manager="+assistantwire.AssistantID, h.cfg.Token, `{"settings_v2":false}`); code != 200 {
+		t.Fatalf("disable settings v2: %d %s", code, body)
+	}
+	if got := decode(tool(list)); got.Status != devicewire.DevicePrefStatusDisabled {
+		t.Fatalf("device preferences after opting out: %+v", got)
 	}
 }

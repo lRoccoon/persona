@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -39,6 +40,7 @@ type HubClient interface {
 	ArtifactsDraftSubmit(ctx context.Context, p assistantwire.ArtifactDraftSubmitParams) (assistantwire.ArtifactDraftSubmitResult, error)
 	ArtifactsDraftBindCard(ctx context.Context, p assistantwire.ArtifactDraftBindCardParams) error
 	ArtifactsDraftWithdraw(ctx context.Context, p assistantwire.ArtifactDraftWithdrawParams) (assistantwire.ArtifactDraftWithdrawResult, error)
+	ArtifactsUnpublish(ctx context.Context, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error)
 	ArtifactsConversationList(ctx context.Context, p assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error)
 }
 
@@ -301,7 +303,7 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 		return modapi.WebPublishResult{}, err
 	}
 	if !req.Action.Valid() {
-		return modapi.WebPublishResult{}, fmt.Errorf("web_publish: invalid action %q (use publish, list, or withdraw)", req.Action)
+		return modapi.WebPublishResult{}, fmt.Errorf("web_publish: invalid action %q (use publish, list, withdraw, or unpublish)", req.Action)
 	}
 	if !req.NetworkLevel.Valid() {
 		return modapi.WebPublishResult{}, fmt.Errorf("web_publish: invalid network_level %q (use offline, standard, or open)", req.NetworkLevel)
@@ -333,7 +335,7 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 			ConversationID: wireids.ConversationID(session),
 		})
 		if err != nil {
-			return modapi.WebPublishResult{}, err
+			return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
 		}
 		return modapi.WebPublishResult{
 			Status:    modapi.WebPublishOutcomeListed,
@@ -350,7 +352,7 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 			ConversationID: wireids.ConversationID(session),
 		})
 		if err != nil {
-			return modapi.WebPublishResult{}, err
+			return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
 		}
 		p.mu.Lock()
 		w := p.byDraft[req.DraftID]
@@ -372,6 +374,33 @@ func (p *Port) Execute(ctx context.Context, caller modapi.WebPublishCaller, req 
 		return modapi.WebPublishResult{
 			Status:  modapi.WebPublishOutcomeWithdrawn,
 			DraftID: res.DraftID,
+		}, nil
+
+	case modapi.WebPublishActionUnpublish:
+		if !interactive {
+			return modapi.WebPublishResult{}, errors.New("web_publish: only interactive owner conversations may unpublish a live page")
+		}
+		if strings.TrimSpace(string(req.TargetArtifactID)) == "" {
+			return modapi.WebPublishResult{}, errors.New("web_publish: target_artifact_id is required for action=unpublish")
+		}
+		res, err := hub.ArtifactsUnpublish(ctx, assistantwire.ArtifactUnpublishParams{
+			ArtifactID:     req.TargetArtifactID,
+			MachineID:      wireids.MachineID(canonMachine),
+			ConversationID: wireids.ConversationID(session),
+			Interactive:    interactive,
+			Reason:         strings.TrimSpace(req.Note),
+		})
+		if err != nil {
+			return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
+		}
+		msg := "Unpublished the page; its public link is now disabled."
+		if !res.Unpublished {
+			msg = "This page was already unpublished."
+		}
+		return modapi.WebPublishResult{
+			Status:     modapi.WebPublishOutcomeUnpublished,
+			ArtifactID: res.ArtifactID,
+			Message:    msg,
 		}, nil
 
 	case modapi.WebPublishActionPublish:
@@ -487,7 +516,7 @@ func (p *Port) executePublish(
 		Files:                manifestEntries,
 	})
 	if err != nil {
-		return modapi.WebPublishResult{}, fmt.Errorf("web_publish: %w", err)
+		return modapi.WebPublishResult{}, p.formatHubError(ctx, err)
 	}
 
 	if submitRes.Status == assistantwire.ArtifactSubmitAutoUpdated {
@@ -584,4 +613,12 @@ func (p *Port) executePublish(
 		Warnings:       submitRes.Warnings,
 		Message:        "Confirmation ended without publishing; no public page was created.",
 	}, nil
+}
+
+func (p *Port) formatHubError(ctx context.Context, err error) error {
+	var rpcErr *rpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == "manager_owner_unbound" {
+		return errors.New(i18n.T(p.host.Lang(ctx).Or(i18n.En), "artifacts.manager_owner_unbound"))
+	}
+	return fmt.Errorf("web_publish: %w", err)
 }

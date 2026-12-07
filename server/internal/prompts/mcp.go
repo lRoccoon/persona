@@ -81,7 +81,7 @@ func renderMCPTool(name, p string, data MCPData) (MCPTool, error) {
 	return MCPTool{Name: name, Description: desc, InputSchema: b.Bytes()}, nil
 }
 
-// SettingsV2Tool renders the opted-in persona_settings definition with its optional list filters.
+// SettingsV2Tool renders the Settings v2 definition with its optional list filters.
 func SettingsV2Tool(lang string) MCPTool {
 	tool, err := renderMCPTool("persona_settings", "mcp/assistant/persona_settings", MCPData{Lang: lang, SettingsV2: true})
 	if err != nil {

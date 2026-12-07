@@ -83,10 +83,16 @@ def validate_inputs(build, update_url):
         raise ValueError('--build must be a 12-digit build number')
     if (not isinstance(update_url, str) or not update_url
             or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ('"', "'") for ch in update_url)):
-        raise ValueError('--update-url must be a valid HTTP(S) URL without whitespace or quotes')
+        raise ValueError('--update-url must be a URL without whitespace or quotes')
     parsed = urlsplit(update_url)
+    if parsed.scheme == 'file':
+        # A private source, as the hub's parseUpdateURL takes it (docs/operations/hub-update.md): an absolute
+        # directory, with no host, query or fragment.
+        if parsed.netloc or not parsed.path.startswith('/') or '?' in update_url or '#' in update_url:
+            raise ValueError('--update-url must name an absolute directory as file:///<directory>')
+        return
     if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-        raise ValueError('--update-url must use http:// or https:// with a host')
+        raise ValueError('--update-url must use https:// or http:// with a host, or file:/// with an absolute directory')
 
 
 def is_unittest_suite(path):

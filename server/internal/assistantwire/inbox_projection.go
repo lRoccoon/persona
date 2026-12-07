@@ -2,6 +2,7 @@ package assistantwire
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -85,17 +86,79 @@ func (c TaskLinkConfidence) Valid() bool {
 	}
 }
 
+// TaskProgressState is the latest rolling progress state projected from Task Workspace.
+type TaskProgressState string
+
+const (
+	TaskProgressWorking       TaskProgressState = "working"
+	TaskProgressWaitingOnYou  TaskProgressState = "waiting_on_you"
+	TaskProgressDoneForReview TaskProgressState = "done_for_review"
+	TaskProgressStuck         TaskProgressState = "stuck"
+)
+
+// Valid reports whether s is a supported non-empty TaskProgressState wire value.
+func (s TaskProgressState) Valid() bool {
+	switch s {
+	case TaskProgressWorking, TaskProgressWaitingOnYou, TaskProgressDoneForReview, TaskProgressStuck:
+		return true
+	default:
+		return false
+	}
+}
+
+// ExternalEntityState is an objective lifecycle state observed for an external entity.
+type ExternalEntityState string
+
+const (
+	ExternalEntityOpen      ExternalEntityState = "open"
+	ExternalEntityMerged    ExternalEntityState = "merged"
+	ExternalEntityClosed    ExternalEntityState = "closed"
+	ExternalEntityResolved  ExternalEntityState = "resolved"
+	ExternalEntityApproved  ExternalEntityState = "approved"
+	ExternalEntityCompleted ExternalEntityState = "completed"
+)
+
+// Valid reports whether s is a supported ExternalEntityState wire value.
+func (s ExternalEntityState) Valid() bool {
+	switch s {
+	case ExternalEntityOpen, ExternalEntityMerged, ExternalEntityClosed,
+		ExternalEntityResolved, ExternalEntityApproved, ExternalEntityCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsTerminal reports whether s represents a terminal external entity state.
+func (s ExternalEntityState) IsTerminal() bool {
+	switch s {
+	case ExternalEntityMerged, ExternalEntityClosed, ExternalEntityResolved,
+		ExternalEntityApproved, ExternalEntityCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
 type InboxLinkedTask struct {
-	ID         TaskID             `json:"id"`
-	Title      TaskTitle          `json:"title"`
-	Phase      CoreTaskPhase      `json:"phase"`
-	Via        InboxTaskVia       `json:"via"`
-	BindingID  ExternalBindingID  `json:"binding_id,omitempty"`
-	Following  bool               `json:"following,omitempty"`
-	LinkID     TaskLinkID         `json:"link_id,omitempty"`
-	LinkState  TaskLinkState      `json:"link_state,omitempty"`
-	SourceKind TaskLinkSourceKind `json:"source_kind,omitempty"`
-	Confidence TaskLinkConfidence `json:"confidence,omitempty"`
+	ID              TaskID             `json:"id"`
+	Title           TaskTitle          `json:"title"`
+	Phase           CoreTaskPhase      `json:"phase"`
+	Via             InboxTaskVia       `json:"via"`
+	BindingID       ExternalBindingID  `json:"binding_id,omitempty"`
+	Following       bool               `json:"following,omitempty"`
+	LinkID          TaskLinkID         `json:"link_id,omitempty"`
+	LinkState       TaskLinkState      `json:"link_state,omitempty"`
+	SourceKind      TaskLinkSourceKind `json:"source_kind,omitempty"`
+	Confidence      TaskLinkConfidence `json:"confidence,omitempty"`
+	ProgressState   TaskProgressState  `json:"progress_state,omitempty"`
+	ProgressSummary string             `json:"progress_summary,omitempty"`
+	ProgressOn      string             `json:"progress_on,omitempty"`
+	ProgressAt      time.Time          `json:"progress_at,omitzero"`
+	LeaderName      string             `json:"leader_name,omitempty"`
+	LeaderMachineID wireids.MachineID  `json:"leader_machine_id,omitempty"`
+	LeaderSessionID wireids.SessionID  `json:"leader_session_id,omitempty"`
+	StatusLine      string             `json:"status_line,omitempty"`
 }
 
 // TwinTaskLinkAction is a link-governance verb submitted by the Inbox AI twin via inbox_suggest.

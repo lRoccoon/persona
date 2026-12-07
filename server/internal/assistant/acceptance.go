@@ -98,6 +98,9 @@ type acceptAsk struct {
 	TextDelivery decisionTextDelivery `json:"text_delivery,omitempty"`
 	// OptionTaken distinguishes an explicit option from older Chosen text that may only spell the same label.
 	OptionTaken bool `json:"option_taken,omitempty"`
+	// Answer is the durable delivery receipt for a round recorded after this change. Its presence makes retries of
+	// the same round idempotent; nil on older answered rounds.
+	Answer *decisionAnswerReceipt `json:"answer_receipt,omitempty"`
 	// Check: the recurring schedule whose progress check raised this decision (schedule_todo.go, #11587). The option
 	// the owner takes is about the supervisor's approach, so it goes to the task's supervisor, not its Agent
 	// (checkDecided).

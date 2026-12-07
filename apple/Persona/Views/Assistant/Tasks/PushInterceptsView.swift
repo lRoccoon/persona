@@ -261,6 +261,10 @@ private struct PushInterceptRow: View {
     private func open(_ destination: PushInterceptDestination) {
         switch destination {
         case .todo(let id):
+            // To-dos split (#24893): on its own side of the To-dos place, else the task's detail as before
+            #if os(iOS)
+            if TodosSplit.openTodo(id) { return }
+            #endif
             TasksStore.shared.detailTask = id
         case .session(let group, let machine, let session):
             AppModel.shared.openInPage(SessionKey(group: group, machineID: machine, sessionID: session),

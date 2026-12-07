@@ -224,6 +224,7 @@ data class InboxItem(
     @WireTime @SerialName("done_at") val doneAt: String? = null,
     @SerialName("done_by") val doneBy: String? = null,
     val lark: InboxLark? = null, val mail: InboxMail? = null, val moment: InboxMoment? = null,
+    val connector: InboxConnector? = null,
     val agent: InboxAgent? = null,
     val context: String? = null,
     // Inbox phase 1 (InboxEvents.kt); the app reads them with inboxEventFields, which keeps the good entries of a chain.
@@ -237,6 +238,20 @@ data class InboxItem(
     val where: String? = null,
     val follow: InboxFollow? = null,
     val now: String? = null,
+    @SerialName("linked_tasks") val linkedTasks: List<InboxLinkedTask> = emptyList(),
+)
+
+@KeepGeneratedSerializer
+@Serializable(with = InboxConnectorSerializer::class)
+data class InboxConnector(
+    val thread: String = "",
+    val label: String? = null,
+    val url: String? = null,
+    @SerialName("thread_state") val threadState: String? = null,
+    @SerialName("open_url") val openUrl: String? = null,
+    @SerialName("reply_to") val replyTo: String? = null,
+    @SerialName("can_reply") val canReply: Boolean = false,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
 )
 
 @KeepGeneratedSerializer
@@ -563,6 +578,7 @@ object FleetStatsSerializer : WireSerializer<FleetStats>(FleetStats.generatedSer
 object FleetLoadSerializer : WireSerializer<FleetLoad>(FleetLoad.generatedSerializer())
 object InboxResponseSerializer : WireSerializer<InboxResponse>(InboxResponse.generatedSerializer())
 object InboxItemSerializer : WireSerializer<InboxItem>(InboxItem.generatedSerializer())
+object InboxConnectorSerializer : WireSerializer<InboxConnector>(InboxConnector.generatedSerializer())
 object InboxMomentSerializer : WireSerializer<InboxMoment>(InboxMoment.generatedSerializer())
 object InboxLarkSerializer : WireSerializer<InboxLark>(InboxLark.generatedSerializer())
 object InboxMailSerializer : WireSerializer<InboxMail>(InboxMail.generatedSerializer())

@@ -394,6 +394,14 @@ class HttpAssistantManagement private constructor(
         request("POST", listOf("api", "v1", "assistant", "tasks", taskId(id), "run"), buildJsonObject { }, runHttp).session()
     override suspend fun freshTask(id: String): ScheduledTask =
         assistant("POST", "tasks", taskId(id), "fresh", body = buildJsonObject { }).task()
+    override suspend fun previewCron(expression: String): CronPreview =
+        JsonCodec.decodeFromJsonElement(
+            request("GET", listOf("api", "v1", "assistant", "tasks", "cron"), query = mapOf("cron" to expression)),
+        )
+    override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
+        val body = kind?.trim()?.takeIf(String::isNotEmpty)?.let { buildJsonObject { put("kind", it) } }
+        return assistant("DELETE", "tasks", taskId(id), "start-grant", body = body).task()
+    }
     override suspend fun runs(): List<Run> = assistant("GET", "runs").list("runs")
     override suspend fun notes(): AssistantNotes = JsonCodec.decodeFromJsonElement(assistant())
     override suspend fun setNotes(text: String) { assistant("PUT", body = buildJsonObject { put("notes", text) }) }

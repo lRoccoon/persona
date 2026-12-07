@@ -32,7 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import persona.core.designsystem.R as DesignR
 import persona.core.contracts.AgentState
 import persona.core.contracts.CoreText
 import persona.core.contracts.PlanTask
@@ -74,6 +76,7 @@ import persona.core.domain.answer.askingLine
 import persona.core.domain.answer.waitingCard
 import persona.core.domain.tasks.TaskNow
 import persona.core.domain.tasks.TaskState
+import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.isRemovable
@@ -136,13 +139,12 @@ internal fun AssistantTaskPage(open: TaskSheet, host: AssistantTaskHost, onDismi
  */
 @Composable
 private fun TaskDetailSheet(todoId: String, host: AssistantTaskHost, onDismiss: () -> Unit) {
-    val todos by host.tasks.todos.collectAsStateWithLifecycle()
-    LaunchedEffect(todoId) { host.tasks.reloadTodos() }
-    val todo = todos.firstOrNull { it.id == todoId }
+    val detail = rememberTaskDetail(todoId, host.tasks)
+    val todo = detail.todo
     var menu by remember(todoId) { mutableStateOf(false) }
     JSheet(onDismiss, scrollable = true) {
         if (todo == null) {
-            TaskGone()
+            TaskMissing(detail)
             return@JSheet
         }
         val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
@@ -167,15 +169,15 @@ private fun TaskDetailSheet(todoId: String, host: AssistantTaskHost, onDismiss: 
 /** A task's detail as a page beside the chat (#9347): the sheet's content under a bar with Back and the task's state. */
 @Composable
 private fun TaskDetailPage(todoId: String, host: AssistantTaskHost, onDismiss: () -> Unit) {
-    val todos by host.tasks.todos.collectAsStateWithLifecycle()
-    LaunchedEffect(todoId) { host.tasks.reloadTodos() }
-    val todo = todos.firstOrNull { it.id == todoId }
+    val detail = rememberTaskDetail(todoId, host.tasks)
+    val todo = detail.todo
     val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
     val state = todo?.let { host.tasks.stateOf(it, host.sessions, host.pending) }
     val supervisorHandling = todo != null && state != null && todo.isSupervisorHandling(state, pendingCards)
     var menu by remember(todoId) { mutableStateOf(false) }
     JPage(
-        title = todo?.title ?: stringResource(R.string.chat_task_detail_gone),
+        title = todo?.title ?: stringResource(if (detail.loading) DesignR.string.designsystem_loading
+            else if (detail.retry != null) DesignR.string.designsystem_load_failed else R.string.chat_task_detail_gone),
         subtitle = if (todo != null && state != null) {
             if (supervisorHandling) stringResource(R.string.chat_tray_supervisor_handling) else taskStateLine(todo, state).text()
         } else null,
@@ -189,7 +191,7 @@ private fun TaskDetailPage(todoId: String, host: AssistantTaskHost, onDismiss: (
                 .padding(top = padding.calculateTopPadding() + Tokens.Space.l, bottom = padding.calculateBottomPadding() + Tokens.Space.xl),
         ) {
             if (todo == null || state == null) {
-                TaskGone()
+                TaskMissing(detail)
             } else TaskDetail(todo, state, host, onDismiss, onRemove = { menu = true }, gap = Tokens.Space.l)
         }
     }
@@ -283,10 +285,40 @@ private fun ColumnScope.TaskDetail(
     }
 }
 
-/** A task the hub no longer lists (iOS TaskDetailSheet's empty state): the sheet's whole content, or the page's body. */
+private data class TaskDetailLookup(val todo: Todo?, val loading: Boolean, val retry: (() -> Unit)?)
+
 @Composable
-private fun TaskGone() {
-    JEmptyState(stringResource(R.string.chat_task_detail_gone), stringResource(R.string.chat_task_detail_gone_body), icon = PhIcons.ListChecks)
+private fun rememberTaskDetail(todoId: String, tasks: TasksStore): TaskDetailLookup {
+    val todos by tasks.todos.collectAsStateWithLifecycle()
+    val ready by tasks.todosReady.collectAsStateWithLifecycle()
+    val todo = todos.firstOrNull { it.id == todoId }
+    var request by remember(tasks, todoId) { mutableStateOf(0) }
+    var settled by remember(tasks, todoId, todo, ready, request) { mutableStateOf(false) }
+    var failed by remember(tasks, todoId, todo, ready, request) { mutableStateOf(false) }
+    LaunchedEffect(tasks, todoId) { tasks.reloadTodos() }
+    LaunchedEffect(tasks, todoId, todo == null, ready, request) {
+        if (todo != null) return@LaunchedEffect
+        try {
+            val _ = tasks.readTodo(todoId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        }
+        settled = true
+    }
+    return TaskDetailLookup(todo, loading = todo == null && !settled, retry = if (failed) ({ request++ }) else null)
+}
+
+/** Feedback for an exact read of a task that was outside the list window. */
+@Composable
+private fun TaskMissing(detail: TaskDetailLookup) {
+    when {
+        detail.loading -> JEmptyState(stringResource(DesignR.string.designsystem_loading), "", icon = PhIcons.ListChecks)
+        detail.retry != null -> JEmptyState(stringResource(DesignR.string.designsystem_load_failed), "", icon = PhIcons.ListChecks,
+            action = { JButton(stringResource(DesignR.string.designsystem_retry), onClick = detail.retry) })
+        else -> JEmptyState(stringResource(R.string.chat_task_detail_gone), stringResource(R.string.chat_task_detail_gone_body), icon = PhIcons.ListChecks)
+    }
 }
 
 /** "More" on a task nothing of it runs any more: the sheet's head and the page's bar, both opening [TaskRemoveConfirmation]. */

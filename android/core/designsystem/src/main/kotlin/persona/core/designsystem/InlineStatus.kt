@@ -24,7 +24,7 @@ fun inboxNowIcon(key: String?): InboxNowIcon = when (key) {
     "waiting" -> InboxNowIcon(InlineTone.Busy, PersonaIcons.time)
     "queued", "looking", "agent_working" -> InboxNowIcon(InlineTone.Busy, null)
     "failed" -> InboxNowIcon(InlineTone.Failed, null)
-    "confirm_reply", "confirm_agent", "decide", "follow_up_ask", "check_due", "needs_you" ->
+    "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide", "follow_up_ask", "check_due", "needs_you" ->
         InboxNowIcon(InlineTone.Caution, null)
     else -> InboxNowIcon(InlineTone.Done, null)
 }

@@ -227,7 +227,7 @@ struct TodoDetailView: View {
                             if let d = todo.createdAt {
                                 Text("·")
                                     .foregroundStyle(.secondary)
-                                Text("Created \(Fmt.relative(d))")
+                                Text("Created \(WhenText.text(of: d))")
                                     .font(Theme.Font.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -242,7 +242,7 @@ struct TodoDetailView: View {
                                     .foregroundStyle(.secondary)
                             }
                             if let d = todo.createdAt {
-                                Text("Created \(Fmt.relative(d))")
+                                Text("Created \(WhenText.text(of: d))")
                                     .font(Theme.Font.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -500,7 +500,7 @@ struct TodoDetailView: View {
                             .lineLimit(1)
                         Spacer()
                         if let d = a.linkedAt {
-                            Text(Fmt.relative(d))
+                            Text(WhenText.text(of: d))
                                 .font(Theme.Font.label)
                                 .foregroundStyle(.secondary)
                         }

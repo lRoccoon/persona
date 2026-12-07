@@ -535,13 +535,10 @@ func TestNodeUpdateHandoffManagerConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := nodeUpdateHandoffGraceOf(c.over(Hello{})); got != tc.want {
-				t.Fatalf("handoff grace = %s, want %s", got, tc.want)
+			if got := c.over(Hello{}).Assistant.NodeUpdateHandoffGraceSeconds; got == nil || time.Duration(*got)*time.Second != tc.want {
+				t.Fatalf("node_update_handoff_grace_seconds %s did not reach the hello as %s", tc.value, tc.want) // bounds, default: nodeupdate's test
 			}
 		})
-	}
-	if got := nodeUpdateHandoffGraceOf(Hello{}); got != time.Minute {
-		t.Fatalf("default handoff grace = %s, want one minute", got)
 	}
 	for _, value := range []string{"-1", "86401", "1.5", `"45"`} {
 		t.Run("invalid grace "+value, func(t *testing.T) {

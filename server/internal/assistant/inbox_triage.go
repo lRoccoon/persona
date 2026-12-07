@@ -56,11 +56,11 @@ func (s *Service) triageInbox(ctx context.Context) {
 			continue
 		}
 		if it.open() && it.TriagedAt != it.Last && it.Context != "" {
-			if it.handled() { // what joins an event being handled follows it: its conversation decides (inbox_handle.go)
-				it.TriagedAt = it.Last
+			if it.handlesNewMessages() { // its processing conversation decides (inbox_handle.go)
+				it.TriagedAt, it.RuleOf, it.GroupSummaryPending = it.Last, "", false
 				continue
 			}
-			if it.RuleOf == it.Last { // asked before, the model failed: retried below, a few at a time
+			if it.RuleOf == it.Last { // provisional rule tier: retried below, a few at a time
 				if b.retryRuled(it) {
 					ruled = append(ruled, it)
 				}
@@ -99,7 +99,9 @@ func (s *Service) triageInbox(ctx context.Context) {
 				defer func() { <-sem }()
 				if w := s.triage(ctx, it); w != nil {
 					// Undone, the item is untriaged again: the next pass asks the model again.
-					s.saveWrites(ctx, []*inboxWrite{w}, "its triage")
+					if failed := s.saveWrites(ctx, []*inboxWrite{w}, "its triage"); !failed[it.ID] {
+						s.reconcileItemExternalEntityState(ctx, it)
+					}
 				}
 			}(it)
 		}
@@ -121,7 +123,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if it.Last != last { // new messages arrived meanwhile: the next pass sees them
+	if it.Last != last || it.handlesNewMessages() || it.externallyRouted() { // the item moved on while the model answered
 		return nil
 	}
 	ruled := it.RuleOf == last
@@ -154,10 +156,15 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 		}
 		return nil
 	case v.state == "":
-		it.Tier, it.Reason = v.tier, v.reason
-		if !keepsWords(it) { // a title and summary the assistant or the user wrote stay
+		if !keepsWords(it) && (it.TitleBy != TitleByAssistant || it.TriagedAt != last) {
 			it.Summary = v.summary
 		}
+		if ruled && it.GroupSummaryPending { // the append already applied the rule floor and user policy
+			it.TriagedAt, it.TriageRev = last, inboxTriageRev
+			it.RuleOf, it.GroupSummaryPending = "", false
+			return settled()
+		}
+		it.Tier, it.Reason = v.tier, v.reason
 		it.Urgent = v.urgent && v.tier == TierAction
 		if it.Group != nil { // an event sorted again: its tier is the model's now, not its connector's rule
 			it.TriagedBy = "model"
@@ -173,7 +180,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 	}
 	b.applyPolicyTier(it) // the user's policy has the last word on the tier (inbox_policies.go)
 	b.liftMerged(it)      // a merged row stays at its rows' highest tier (inbox_merge.go, #7230)
-	it.TriageRev, it.RuleOf = inboxTriageRev, ""
+	it.TriageRev, it.RuleOf, it.GroupSummaryPending = inboxTriageRev, "", false
 	if v.state == triageFailed || v.state == triageTimeout {
 		// The model was asked and did not answer: the rule tier stands in until it does (retryRuled). Not "no model"
 		// (nothing to wait for), and not a held connection (handled above). The rule-tiered items are not asked again
@@ -185,18 +192,16 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 	}
 	b.noteTriaged(it)
 	// Triage can settle an item read elsewhere while it was still untriaged (not one filed while the model thought).
-	if it.Read && it.Tier != TierAction && it.open() {
+	if it.Read && it.Tier != TierAction && it.open() && currentSuggestion(it) == nil {
 		b.file(it, time.Now(), "read")
 	}
 	return settled()
 }
 
-// retryRuled: an open item in its rule tier because the model failed on what it holds now (RuleOf), which the model
-// may still sort: not one handled, or anything the AI twin or a follow-up touched (handling, a suggestion, a due check,
-// its agent record: their tier is theirs), as retriageStale. Under b.mu.
+// retryRuled allows retries of a provisional rule decision until processing or a follow-up owns that activity. Under b.mu.
 func (b *inboxBook) retryRuled(it *InboxItem) bool {
-	return it.open() && it.RuleOf == it.Last && it.TriagedAt != it.Last && it.Context != "" && !it.handled() &&
-		currentSuggestion(it) == nil && it.Handling == nil && it.Follow == nil && it.Agent == nil
+	return it.open() && it.RuleOf == it.Last && it.TriagedAt != it.Last && it.Context != "" && !it.handlesNewMessages() &&
+		it.Follow == nil && (it.Agent == nil || it.Agent.SessionID == "" || it.Agent.Of != it.Last)
 }
 
 // ruledAnswered: the model answered, so the rule-tiered items' turn is the next pass. Under b.mu.

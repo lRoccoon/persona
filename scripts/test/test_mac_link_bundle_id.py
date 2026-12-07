@@ -199,8 +199,8 @@ class MacLinkBundleIdTests(unittest.TestCase):
         self.built_ids(self.build(config))
         self.assertEqual(self.signed_with('Persona Screen.app'), ['Apple'], 'the certificate, as configured')
         self.assertEqual(self.signed_with('Persona Input.app'), ['Apple'])
-        self.assertTrue(all('--sign - ' in line for line in self.log.read_text().splitlines() if '--identifier ' in line),
-                        'persona-link and persona-node stay ad hoc')
+        self.assertTrue(all('--sign Apple Development: Sample (TEAM123456) ' in line for line in self.log.read_text().splitlines() if '--identifier ' in line),
+                        'the app, connector and node keep the same certificate as the screen and input helpers')
         self.assertEqual(self.swift_builds('PersonaScreen'), 1, 'a signature is not a build: the kept helpers are signed')
 
     def test_the_exported_app_identity_names_it_without_a_config(self):

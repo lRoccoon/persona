@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
@@ -79,40 +80,41 @@ type runnerRecord struct {
 	RunnerPID   int    `json:"runner_pid"`
 	RunnerStart string `json:"runner_start"`
 	// LastSeq is the last runner sequence the recording process applied; the next one replays from after it.
-	LastSeq        uint64            `json:"last_seq"`
-	Launcher       string            `json:"launcher"`
-	Cwd            string            `json:"cwd"`
-	Born           time.Time         `json:"born"`
-	LastActive     time.Time         `json:"last_active"`
-	Mode           string            `json:"mode,omitempty"`
-	Effort         string            `json:"effort,omitempty"`
-	Model          modelExecution    `json:"model"`
-	Fingerprint    string            `json:"fingerprint,omitempty"`
-	ProcKey        string            `json:"proc_key,omitempty"`
-	Instructions   string            `json:"instructions,omitempty"`
-	CanBypass      bool              `json:"can_bypass,omitempty"`
-	Busy           bool              `json:"busy,omitempty"`
-	FinalMessage   bool              `json:"final_message,omitempty"`
-	Context        int               `json:"context,omitempty"`
-	CompactIdleAt  int               `json:"compact_idle_at,omitempty"`
-	DeclaredWindow int               `json:"declared_window,omitempty"`
-	Tasks          []string          `json:"tasks,omitempty"`
-	TasksObserved  bool              `json:"tasks_observed,omitempty"`
-	PersonaMCPOnly bool              `json:"persona_mcp_only,omitempty"`
-	Categories     string            `json:"categories,omitempty"`
-	CategoriesSet  bool              `json:"categories_known,omitempty"`
-	Guest          bool              `json:"guest,omitempty"`
-	Origin         string            `json:"origin,omitempty"`
-	Endpoint       string            `json:"endpoint,omitempty"`
-	ClaudeVersion  string            `json:"claude_version,omitempty"`
-	ReplyModel     string            `json:"reply_model,omitempty"`
-	Partial        string            `json:"partial,omitempty"`
-	InitSeen       bool              `json:"init_seen,omitempty"`
-	Lifecycle      bool              `json:"lifecycle,omitempty"`
-	TUI            bool              `json:"tui,omitempty"`
-	CacheBase      string            `json:"cache_base,omitempty"`
-	Gate           bool              `json:"gate,omitempty"`
-	Leases         []runnerGateLease `json:"leases,omitempty"`
+	LastSeq         uint64                        `json:"last_seq"`
+	Launcher        string                        `json:"launcher"`
+	Cwd             string                        `json:"cwd"`
+	Born            time.Time                     `json:"born"`
+	LastActive      time.Time                     `json:"last_active"`
+	Mode            string                        `json:"mode,omitempty"`
+	Effort          string                        `json:"effort,omitempty"`
+	Model           modelExecution                `json:"model"`
+	Fingerprint     string                        `json:"fingerprint,omitempty"`
+	ProcKey         string                        `json:"proc_key,omitempty"`
+	SupervisionRole assistantwire.SupervisionRole `json:"supervision_role,omitempty"`
+	Instructions    string                        `json:"instructions,omitempty"`
+	CanBypass       bool                          `json:"can_bypass,omitempty"`
+	Busy            bool                          `json:"busy,omitempty"`
+	FinalMessage    bool                          `json:"final_message,omitempty"`
+	Context         int                           `json:"context,omitempty"`
+	CompactIdleAt   int                           `json:"compact_idle_at,omitempty"`
+	DeclaredWindow  int                           `json:"declared_window,omitempty"`
+	Tasks           []string                      `json:"tasks,omitempty"`
+	TasksObserved   bool                          `json:"tasks_observed,omitempty"`
+	PersonaMCPOnly  bool                          `json:"persona_mcp_only,omitempty"`
+	Categories      string                        `json:"categories,omitempty"`
+	CategoriesSet   bool                          `json:"categories_known,omitempty"`
+	Guest           bool                          `json:"guest,omitempty"`
+	Origin          string                        `json:"origin,omitempty"`
+	Endpoint        string                        `json:"endpoint,omitempty"`
+	ClaudeVersion   string                        `json:"claude_version,omitempty"`
+	ReplyModel      string                        `json:"reply_model,omitempty"`
+	Partial         string                        `json:"partial,omitempty"`
+	InitSeen        bool                          `json:"init_seen,omitempty"`
+	Lifecycle       bool                          `json:"lifecycle,omitempty"`
+	TUI             bool                          `json:"tui,omitempty"`
+	CacheBase       string                        `json:"cache_base,omitempty"`
+	Gate            bool                          `json:"gate,omitempty"`
+	Leases          []runnerGateLease             `json:"leases,omitempty"`
 }
 
 // runnerRecords serializes record writes and removals in this process, and remembers what was last written.
@@ -240,6 +242,7 @@ func (p *assistantProc) snapshot(cursor uint64, gp *gateProxy) runnerRecord {
 	p.mu.Lock()
 	rec.LastActive = p.lastActive.UTC()
 	rec.Mode, rec.Effort, rec.Model, rec.Fingerprint, rec.ProcKey = p.mode, p.effort, p.model, p.fingerprint, p.procKey
+	rec.SupervisionRole = p.model.SupervisionRole
 	rec.Instructions, rec.CanBypass, rec.Busy, rec.FinalMessage = p.instructions, p.canBypass, p.busy, p.finalMessage
 	rec.Context, rec.CompactIdleAt, rec.DeclaredWindow = p.context, p.compactIdleAt, p.declaredWindow
 	rec.Tasks, rec.TasksObserved = slices.Clone(p.tasks), p.tasksObserved
@@ -919,6 +922,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	if rec.CacheBase != "" {
 		cacheProxy = &runnerCache{process: runner, base: rec.CacheBase}
 	}
+	rec.Model.SupervisionRole = rec.SupervisionRole
 	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: rec.Launcher, cwd: rec.Cwd, cmd: cmd, stdin: runner,
 		exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,

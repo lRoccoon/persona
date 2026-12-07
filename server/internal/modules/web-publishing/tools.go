@@ -25,7 +25,7 @@ type mcpWebPublishArgs struct {
 	Note                string                                `json:"note,omitempty"`
 }
 
-const webPublishToolDesc = "Draft, update, list, or withdraw public static web pages and multi-file static sites (including build output directories or zip archives) hosted on the configured publishing origin. First publishes always require owner preview and confirmation; subsequent updates from the same conversation auto-update only if the owner explicitly opted in and no security boundary changed."
+const webPublishToolDesc = "Draft, update, list, withdraw, or unpublish public static web pages and multi-file static sites (including build output directories or zip archives) hosted on the configured publishing origin. First publishes always require owner preview and confirmation; subsequent updates from the same conversation auto-update only if the owner explicitly opted in and no security boundary changed. Interactive conversations may also unpublish an active page they published."
 
 var webPublishToolSchema = modapi.ToolSchema(`{
   "type": "object",
@@ -33,8 +33,8 @@ var webPublishToolSchema = modapi.ToolSchema(`{
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["publish", "list", "withdraw"],
-      "description": "Operation to perform: 'publish' (default) drafts or updates a static site, 'list' lists this owner's published sites and pending drafts, 'withdraw' cancels a pending draft."
+      "enum": ["publish", "list", "withdraw", "unpublish"],
+      "description": "Operation to perform: 'publish' (default) drafts or updates a static site, 'list' lists this owner's published sites and pending drafts, 'withdraw' cancels a pending draft, 'unpublish' takes down an active published page created from this conversation."
     },
     "title": {
       "type": "string",
@@ -68,7 +68,7 @@ var webPublishToolSchema = modapi.ToolSchema(`{
     },
     "target_artifact_id": {
       "type": "string",
-      "description": "Existing artifact_id to update. Auto-updates silently only when the owner enabled auto-update for this exact conversation and no boundary changed; otherwise opens a confirmation card."
+      "description": "Existing artifact_id to update (when action='publish') or take down (when action='unpublish'). Auto-updates silently only when the owner enabled auto-update for this exact conversation and no boundary changed; otherwise opens a confirmation card."
     },
     "draft_id": {
       "type": "string",

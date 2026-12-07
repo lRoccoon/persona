@@ -84,8 +84,13 @@ class TaskDetailPageShotsTest {
         Todo("t2", "更新发布说明", createdAt = now.minusSeconds(400).toString(), origin = "main"),
     )
 
-    private class Api(val todos: List<Todo>) : TasksApi {
+    private class Api(val todos: List<Todo>, private val archived: Todo? = null) : TasksApi {
+        val detailReads = mutableListOf<String>()
         override suspend fun todos() = todos
+        override suspend fun todo(id: String): Todo? {
+            detailReads += id
+            return archived?.takeIf { it.id == id }
+        }
         override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
         override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
         override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
@@ -109,8 +114,8 @@ class TaskDetailPageShotsTest {
     // The lead agent waits on a permission: what it asks is the task's line (#3964).
     private val bash = Interaction("p1", machineId = "mac", sessionId = "lead", kind = "permission", toolName = "Bash", summary = "swift test")
 
-    private fun host(sheet: androidx.compose.runtime.MutableState<TaskSheet?>) =
-        AssistantTaskHost(TasksStore(Api(todos), Connection(), CoroutineScope(Dispatchers.Unconfined)).apply { reloadTodos() },
+    private fun host(sheet: androidx.compose.runtime.MutableState<TaskSheet?>, api: Api = Api(todos)) =
+        AssistantTaskHost(TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined)).apply { reloadTodos() },
             "main", listOf(lead, helper, own), { id -> machines.first { it.id == id }.name }, {}, {}, {},
             sheet = sheet, machines = machines, pending = listOf(bash))
 
@@ -158,6 +163,21 @@ class TaskDetailPageShotsTest {
     @Test fun agentBriefDark() = page(TaskSheet.Agent(SessionKey("box", "own")), AppStyle.Brief, true, "不是从对话开的")
     @Test fun agentBoard() = page(TaskSheet.Agent(SessionKey("box", "own")), AppStyle.Board, false, "不是从对话开的")
     @Test fun agentBoardDark() = page(TaskSheet.Agent(SessionKey("box", "own")), AppStyle.Board, true, "不是从对话开的")
+
+    @Test fun aTaskOpenedFromChatCanBeOlderThanTheListWindow() {
+        val archived = Todo("archived", "Published the guide", doneAt = now.minusSeconds(3600).toString())
+        val api = Api(todos, archived)
+        val open = TaskSheet.Task(archived.id)
+        val sheet = androidx.compose.runtime.mutableStateOf<TaskSheet?>(open)
+        rule.setContent {
+            PersonaTheme {
+                val taskHost = remember { host(sheet, api) }
+                AssistantTaskPage(open, taskHost, onDismiss = {})
+            }
+        }
+        rule.onAllNodesWithText(archived.title, useUnmergedTree = true)[0].assertExists()
+        assertTrue(api.detailReads == listOf(archived.id))
+    }
 
     /** The bar's Back goes back to the chat, as the sheet's ✕ closes it (iOS `closes: !pushed`). */
     @Test fun theBarsBackGoesBack() {

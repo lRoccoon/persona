@@ -57,8 +57,24 @@ object SessionSpeed {
 
     fun options(session: Session?): List<SpeedOption> = session?.let { options(it.serviceTiers) }.orEmpty()
 
+    /** Start speed choices for a new conversation's model catalog (`standard` / `fast` / `ultrafast`, web `startSpeedOptions`). */
+    fun startOptions(tiers: List<ServiceTier>): List<SpeedOption> =
+        options(tiers).filter { it.id == STANDARD || it.id == FAST || it.id == ULTRAFAST }.takeIf { it.size > 1 }.orEmpty()
+
+    /** Native wire `service_tier` to send with `POST /api/v1/assistant/conversations` for [speed]; null for Standard or unsupported. */
+    fun startTier(tiers: List<ServiceTier>, speed: String?): String? {
+        val normalized = speedId(speed)
+        if (normalized.isEmpty() || normalized == STANDARD) return null
+        if (startOptions(tiers).none { it.id == normalized }) return null
+        return if (normalized == FAST) "priority" else normalized
+    }
+
     /** Whether [session] can change speed right now: live, online, non-assistant, sendable, with >= 2 advertised tiers. */
     fun canSwitch(session: Session?): Boolean = session != null && !session.assistant && session.isLive &&
+        session.agentState != AgentState.Offline && session.canSend && options(session).isNotEmpty()
+
+    /** Whether an assistant [session] can change live speed right now via `POST …/modes {service_tier}`. */
+    fun canSwitchAssistant(session: Session?): Boolean = session != null && session.assistant && session.isLive &&
         session.agentState != AgentState.Offline && session.canSend && options(session).isNotEmpty()
 
     /**
@@ -73,12 +89,22 @@ object SessionSpeed {
     }
 
     /**
-     * Standalone speed step for [session]. Returns null on older hubs (empty `service_tiers`), offline/read-only
+     * Standalone speed step for an Agent [session]. Returns null on older hubs (empty `service_tiers`), offline/read-only
      * sessions, unsupported tiers, or when [always] is false and the target matches the session's current speed
      * (treating an unreported `service_tier` as implicit `standard`, so default `standard` is omitted).
      */
     fun step(session: Session, speed: String?, always: Boolean = false): ModeStep.Speed? {
         if (speed.isNullOrBlank() || !canSwitch(session)) return null
+        return speedStep(session, speed, always)
+    }
+
+    /** Standalone speed step for a live Assistant [session] (`POST …/modes {service_tier}`). */
+    fun assistantStep(session: Session, speed: String?, always: Boolean = false): ModeStep.Speed? {
+        if (speed.isNullOrBlank() || !canSwitchAssistant(session)) return null
+        return speedStep(session, speed, always)
+    }
+
+    private fun speedStep(session: Session, speed: String, always: Boolean): ModeStep.Speed? {
         val normalized = speedId(speed)
         val tier = nativeTier(session, normalized) ?: return null
         val now = current(session) ?: STANDARD

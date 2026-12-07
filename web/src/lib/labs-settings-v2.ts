@@ -20,7 +20,7 @@ function configuration(enabled: boolean): ConfigurationDocument {
       fields: [{
         id: field,
         kind: "toggle",
-        default: false,
+        default: true,
         title: t("settings-labs.settings_v2_title"),
         description: t("settings-labs.settings_v2_hint"),
         details: [
@@ -48,7 +48,7 @@ export function settingsV2LabsSource(manager: string): ConfigurationSource {
     async update(update, signal) {
       const refused = checkUpdate(configuration(update.revision === "true"), update);
       if (refused) throw refused;
-      const enabled = update.reset?.includes(field) ? false : update.changes?.[field] === true;
+      const enabled = update.reset?.includes(field) ? true : update.changes?.[field] === true;
       try {
         const profile = await api<Profile>("/assistant", { method: "PUT", headers, signal, json: { [field]: enabled } });
         if (profile.manager !== manager || profile.settings_v2 !== enabled) {

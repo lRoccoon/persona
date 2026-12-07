@@ -38,6 +38,7 @@ func (h *Hub) artifactRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/artifacts/{id}/restore", h.restoreArtifactVersion)
 	api.HandleFunc("PATCH /api/v1/artifacts/{id}", h.updateArtifact)
 	api.HandleFunc("DELETE /api/v1/artifacts/{id}", h.revokeArtifact)
+	api.HandleFunc("POST /api/v1/artifacts/{id}/permanent-delete", h.permanentDeleteArtifact)
 	api.HandleFunc("POST /api/v1/artifacts/{id}/republish", h.republishArtifact)
 	api.HandleFunc("POST /api/v1/artifacts/{id}/preview-token", h.mintArtifactPreviewToken)
 }
@@ -305,6 +306,12 @@ type artifactListResponse struct {
 
 type artifactSingleResponse struct {
 	Artifact artifactDTO `json:"artifact"`
+}
+
+type artifactPermanentDeleteResponse struct {
+	ArtifactID string `json:"artifact_id"`
+	Deleted    bool   `json:"deleted"`
+	AuditID    string `json:"audit_id"`
 }
 
 type artifactLinkResponse struct {
@@ -625,6 +632,38 @@ func (h *Hub) revokeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, artifactSingleResponse{Artifact: h.toArtifactDTO(art, false, now)})
+}
+
+func (h *Hub) permanentDeleteArtifact(w http.ResponseWriter, r *http.Request) {
+	caller, s, ok := h.admitArtifactHumanOrWriteErr(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		ExpectedRevision int64 `json:"expected_revision"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil || in.ExpectedRevision <= 0 {
+		h.artifactErr(w, r, http.StatusBadRequest, "invalid_request", "artifacts.invalid_request")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	res, err := s.PermanentDeleteArtifactForOwner(ctx, caller.Issuer, caller.OwnerSubject, r.PathValue("id"), in.ExpectedRevision, caller.CredentialID, now)
+	if err != nil {
+		h.writeArtifactMutationErr(w, r, err)
+		return
+	}
+	h.clearArtifactViews(res.ArtifactID)
+	for _, draft := range res.RevokedDrafts {
+		h.notifyArtifactDraftSettled(draft, "withdrawn", "", 0, false, "", nil)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, artifactPermanentDeleteResponse{
+		ArtifactID: res.ArtifactID,
+		Deleted:    true,
+		AuditID:    strconv.FormatInt(res.AuditID, 10),
+	})
 }
 
 func (h *Hub) republishArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1099,6 +1138,8 @@ func (h *Hub) writeArtifactMutationErr(w http.ResponseWriter, r *http.Request, e
 		h.artifactErr(w, r, http.StatusConflict, "quota_exceeded", "artifacts.quota_exceeded")
 	case errors.Is(err, db.ErrArtifactInvalidState):
 		h.artifactErr(w, r, http.StatusConflict, "invalid_state", "artifacts.invalid_state")
+	case errors.Is(err, db.ErrArtifactNotRevoked):
+		h.artifactErr(w, r, http.StatusConflict, "not_revoked", "artifacts.not_revoked")
 	default:
 		h.artifactErr(w, r, http.StatusInternalServerError, "unavailable", "artifacts.unavailable")
 	}

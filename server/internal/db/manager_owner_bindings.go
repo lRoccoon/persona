@@ -16,6 +16,17 @@ const (
 	ManagerBindingActionConfirmed      = "binding_confirmed"
 	ManagerBindingActionUnbound        = "unbound"
 	ManagerBindingActionManagerRemoved = "manager_removed"
+
+	// BuiltinAssistantManagerID is the fixed bus identity of the built-in assistant manager.
+	BuiltinAssistantManagerID = "assistant"
+
+	// ManagerBindingActorAuto records automatic single-owner binding in manager_owner_bindings.bound_by
+	// and manager_owner_binding_audit.administrator.
+	ManagerBindingActorAuto = "system:auto"
+
+	// ManagerBindingReasonAuto is recorded in manager_owner_binding_audit when the hub automatically
+	// binds the built-in assistant manager on a single-owner hub.
+	ManagerBindingReasonAuto = "Automatically bound built-in assistant to the sole sharing owner"
 )
 
 // ManagerOwnerBinding binds a registered manager (assistant) to one trusted
@@ -85,6 +96,181 @@ func (d *DB) ManagerOwnerBindingByID(ctx context.Context, issuer, managerID stri
 		return nil, err
 	}
 	return &b, nil
+}
+
+// EnsureSingleOwnerBuiltinManagerBinding resolves managerID's active owner binding under issuer,
+// automatically binding the built-in assistant manager when all of the following hold:
+//   - managerID is the built-in assistant manager ("assistant") and has no existing binding;
+//   - issuer has exactly one owner_subjects row;
+//   - bus_identities has exactly one registered manager (role = 'manager'), which is "assistant";
+//   - manager_owner_binding_audit has no prior explicit admin unbind (action = 'unbound') for (issuer, managerID).
+//
+// Existing bindings are never altered. Eligibility checks and insertion run inside a locked
+// transaction (SHARE locks on owner_subjects and bus_identities, serialized by an issuer advisory
+// lock) so concurrent owner creation, manager registration, or admin bind/unbind cannot race.
+// Returns (nil, nil) when managerID remains unbound.
+func (d *DB) EnsureSingleOwnerBuiltinManagerBinding(ctx context.Context, issuer, managerID string) (*ManagerOwnerBinding, error) {
+	if issuer == "" || managerID == "" {
+		return nil, nil
+	}
+	if b, err := d.ManagerOwnerBindingByID(ctx, issuer, managerID); err != nil || b != nil {
+		return b, err
+	}
+	if managerID != BuiltinAssistantManagerID {
+		return nil, nil
+	}
+
+	// Fast lock-free pre-check so multi-owner, multi-manager, unconfigured, or explicitly unbound
+	// hubs never contend on table locks.
+	eligible, err := d.singleOwnerBuiltinAutoBindCandidate(ctx, issuer, managerID)
+	if err != nil || !eligible {
+		return nil, err
+	}
+
+	var resolved *ManagerOwnerBinding
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		// Lock order: owner_subjects (SHARE) -> bus_identities (SHARE) -> advisory lock -> manager_owner_bindings.
+		// SHARE blocks concurrent CreateOwnerSubject / SaveBusIdentity / RedeemManagerInstallCode /
+		// DeleteBusIdentity (ROW EXCLUSIVE) while staying compatible with BindManagerOwner's FOR SHARE reads.
+		if _, err := tx.Exec(ctx, `LOCK TABLE owner_subjects IN SHARE MODE`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `LOCK TABLE bus_identities IN SHARE MODE`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('persona_manager_owner_autobind'), hashtext($1))`, issuer); err != nil {
+			return err
+		}
+
+		// Lock any existing binding row first (waits on concurrent UnbindManagerOwner before reading audit).
+		var existing ManagerOwnerBinding
+		err := tx.QueryRow(ctx,
+			`SELECT manager_id, issuer, subject::text, revision, bound_by, bound_at, updated_at
+			 FROM manager_owner_bindings WHERE manager_id = $1 FOR SHARE`, managerID).
+			Scan(&existing.ManagerID, &existing.Issuer, &existing.Subject, &existing.Revision, &existing.BoundBy, &existing.BoundAt, &existing.UpdatedAt)
+		if err == nil {
+			if existing.Issuer == issuer {
+				b := existing
+				resolved = &b
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		// Re-check sole owner subject under SHARE lock.
+		ownerRows, err := tx.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer = $1 LIMIT 2`, issuer)
+		if err != nil {
+			return err
+		}
+		owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(owners) != 1 {
+			return nil
+		}
+		soleOwner := owners[0]
+
+		// Re-check sole registered manager is the built-in assistant under SHARE lock.
+		mgrRows, err := tx.Query(ctx, `SELECT id FROM bus_identities WHERE role = 'manager' LIMIT 2`)
+		if err != nil {
+			return err
+		}
+		managers, err := pgx.CollectRows(mgrRows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(managers) != 1 || managers[0] != BuiltinAssistantManagerID {
+			return nil
+		}
+
+		// Respect any prior explicit administrator unbind in the append-only audit log.
+		var previouslyUnbound bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(
+				SELECT 1 FROM manager_owner_binding_audit
+				WHERE issuer = $1 AND manager_id = $2 AND action = $3
+			)`, issuer, managerID, ManagerBindingActionUnbound).Scan(&previouslyUnbound); err != nil {
+			return err
+		}
+		if previouslyUnbound {
+			return nil
+		}
+
+		// Insert atomically; if a concurrent BindManagerOwner committed first, read and return it
+		// without writing a duplicate audit row.
+		var inserted ManagerOwnerBinding
+		err = tx.QueryRow(ctx,
+			`INSERT INTO manager_owner_bindings (manager_id, issuer, subject, bound_by)
+			 VALUES ($1, $2, $3::uuid, $4)
+			 ON CONFLICT (manager_id) DO NOTHING
+			 RETURNING manager_id, issuer, subject::text, revision, bound_by, bound_at, updated_at`,
+			managerID, issuer, soleOwner, ManagerBindingActorAuto).
+			Scan(&inserted.ManagerID, &inserted.Issuer, &inserted.Subject, &inserted.Revision, &inserted.BoundBy, &inserted.BoundAt, &inserted.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var winner ManagerOwnerBinding
+			rerr := tx.QueryRow(ctx,
+				`SELECT manager_id, issuer, subject::text, revision, bound_by, bound_at, updated_at
+				 FROM manager_owner_bindings WHERE issuer = $1 AND manager_id = $2`, issuer, managerID).
+				Scan(&winner.ManagerID, &winner.Issuer, &winner.Subject, &winner.Revision, &winner.BoundBy, &winner.BoundAt, &winner.UpdatedAt)
+			if errors.Is(rerr, pgx.ErrNoRows) {
+				return nil
+			}
+			if rerr != nil {
+				return rerr
+			}
+			resolved = &winner
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO manager_owner_binding_audit (issuer, manager_id, subject, revision, action, administrator, reason)
+			 VALUES ($1, $2, $3::uuid, $4, $5, $6, $7)`,
+			issuer, managerID, soleOwner, inserted.Revision, ManagerBindingActionBound, ManagerBindingActorAuto, ManagerBindingReasonAuto); err != nil {
+			return err
+		}
+		resolved = &inserted
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+func (d *DB) singleOwnerBuiltinAutoBindCandidate(ctx context.Context, issuer, managerID string) (bool, error) {
+	ownerRows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer = $1 LIMIT 2`, issuer)
+	if err != nil {
+		return false, err
+	}
+	owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+	if err != nil || len(owners) != 1 {
+		return false, err
+	}
+
+	mgrRows, err := d.pool.Query(ctx, `SELECT id FROM bus_identities WHERE role = 'manager' LIMIT 2`)
+	if err != nil {
+		return false, err
+	}
+	managers, err := pgx.CollectRows(mgrRows, pgx.RowTo[string])
+	if err != nil || len(managers) != 1 || managers[0] != BuiltinAssistantManagerID {
+		return false, err
+	}
+
+	var previouslyUnbound bool
+	if err := d.pool.QueryRow(ctx,
+		`SELECT EXISTS(
+			SELECT 1 FROM manager_owner_binding_audit
+			WHERE issuer = $1 AND manager_id = $2 AND action = $3
+		)`, issuer, managerID, ManagerBindingActionUnbound).Scan(&previouslyUnbound); err != nil {
+		return false, err
+	}
+	return !previouslyUnbound, nil
 }
 
 // VerifyManagerOwnerBinding checks live that managerID is currently registered and
@@ -160,6 +346,17 @@ func (d *DB) BindManagerOwner(ctx context.Context, issuer, managerID, subject, a
 		}
 		if current.Subject == subject {
 			out = current
+			if current.BoundBy == ManagerBindingActorAuto {
+				if err := tx.QueryRow(ctx,
+					`UPDATE manager_owner_bindings
+					 SET bound_by = $3, updated_at = now()
+					 WHERE manager_id = $1 AND issuer = $2
+					 RETURNING manager_id, issuer, subject::text, revision, bound_by, bound_at, updated_at`,
+					managerID, issuer, administrator).
+					Scan(&out.ManagerID, &out.Issuer, &out.Subject, &out.Revision, &out.BoundBy, &out.BoundAt, &out.UpdatedAt); err != nil {
+					return err
+				}
+			}
 			_, err := tx.Exec(ctx,
 				`INSERT INTO manager_owner_binding_audit (issuer, manager_id, subject, revision, action, administrator, reason)
 				 VALUES ($1, $2, $3::uuid, $4, $5, $6, $7)`,

@@ -114,6 +114,8 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
     /** The desktop apps (the Mac app) signed in to the selected group's hub now. */
     val desktops: StateFlow<List<HubDesktop>> = groupDesktops.selected
     override val lastHello: Hello? get() = selected.value?.hello?.value
+    private val mutableCurrentHello = MutableStateFlow<SocketHello?>(null)
+    override val currentHello: StateFlow<SocketHello?> = mutableCurrentHello.asStateFlow()
     override val latestCountsViews get() = selected.value?.connectionOrNull?.latestCountsViews.orEmpty()
     private var started = false
     @Volatile private var startup: Job? = null
@@ -155,10 +157,12 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
             selected.collectLatest { group ->
                 if (group == null) {
                     mutableDiagnostics.value = ConnectionDiagnostics()
+                    mutableCurrentHello.value = null
                     mutableState.value = if (lastRevoked) ConnectionState.Revoked else ConnectionState.WaitingForNetwork
                     return@collectLatest
                 }
                 launch { group.diagnostics.collect { mutableDiagnostics.value = it } }
+                launch { group.currentHello.collect { mutableCurrentHello.value = it } }
                 group.state.collect { mutableState.value = it }
             }
         }

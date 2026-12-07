@@ -20,9 +20,8 @@ import (
 // Only the manager receives it. The devices never pass it on to the hub (devices/machine.go managerOnly): a manager
 // that does not answer it refuses it. The node sends it only to a manager that names ManagerFeatureOwnerLines in
 // node.configure's manager_features, and a manager names it, in a partial node.configure of its own, only to a node
-// that announces nodeproto.OwnerLines. The manager's side (judging each line with the owner_messages rule and keeping
-// the owner's in the owner_utterances queue) is the next step of #22393, in server/internal/assistant/ownerwords; until
-// it answers, no manager names the feature and no node reads or sends anything. The node keeps what was not taken (on disk,
+// that announces nodeproto.OwnerLines. The manager's side judges each line with the owner_messages rule and keeps
+// the owner's typed ones in the owner_utterances queue (ownerwords.Words.NodeLines, source.ReportedLine). The node keeps what was not taken (on disk,
 // ~/.persona/owner-lines.json) and sends it again once a manager takes it.
 
 // MethodOwnerLines: a node hands its manager a batch of user lines from its Agents' sessions.

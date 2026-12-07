@@ -88,7 +88,10 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
     val agentPreferences by remember(session) { session.preferences.snapshots }
         .collectAsStateWithLifecycle(persona.feature.agents.AgentsPreferencesSnapshot())
     val waiting = rememberWaitingRequests(session, sessions)
-    val assistant = route.kind == ConversationKind.Assistant || metadata?.assistant == true
+    val assistant = route.kind == ConversationKind.Assistant ||
+        metadata?.assistant == true ||
+        key == assistantSnapshot.mainSession ||
+        assistantSnapshot.conversations.any { it.key == key }
     val preferHerdrTabName = !assistant && persona.core.contracts.GroupKeys.namespaceOf(route.machineId) in agentPreferences.herdrTabNameHubs
     val editor = rememberChatDraftEditor(wiring, key)
     val storedComposer by (editor?.composer ?: remember { MutableStateFlow<ChatComposerState?>(null) }).collectAsStateWithLifecycle()

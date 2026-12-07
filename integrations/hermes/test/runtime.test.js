@@ -481,6 +481,56 @@ test('numeric Unix timestamps, millisecond strings, and Windows tilde HERMES_HOM
   assert.equal(byId['hermes-str-ms'], '2023-11-14T22:13:25.000Z')
 })
 
+test('replayed history items keep persisted event and session timestamps instead of the load moment', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const catalogUpdatedAt = '2025-06-01T00:00:00.000Z'
+  const updates = [
+    {
+      sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'synthetic user prompt' },
+      timestamp: '2025-03-01T08:00:00.000Z',
+    },
+    {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'synthetic assistant reply' },
+      timestamp: '2025-03-02T00:00:00.000Z',
+    },
+    {
+      sessionUpdate: 'tool_call', toolCallId: 'ts-tool-1', kind: 'execute', title: 'Echo',
+      rawInput: { command: 'echo synthetic' },
+    },
+    {
+      sessionUpdate: 'tool_call_update', toolCallId: 'ts-tool-1', status: 'completed',
+      rawOutput: 'synthetic tool output',
+    },
+  ]
+  await writeFile(join(storage, 'ancient-history.json'), JSON.stringify({
+    info: { sessionId: 'ancient-history', cwd, updatedAt: catalogUpdatedAt }, updates,
+  }))
+  const session = { session_id: 'hermes-ancient-history' }
+  const { items } = await call('session.items', session)
+  assert.equal(items.length, 4)
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+  for (const item of items) {
+    assert.match(item.ts, iso, `item ${item.id} must carry an ISO timestamp`)
+    assert.ok(
+      Date.now() - Date.parse(item.ts) > 24 * 60 * 60 * 1000,
+      `item ${item.id} must keep a persisted ancient timestamp, got ${item.ts}`,
+    )
+  }
+  const byText = Object.fromEntries(items.filter((i) => typeof i.text === 'string').map((i) => [i.text, i]))
+  assert.equal(byText['synthetic user prompt'].ts, '2025-03-01T08:00:00.000Z')
+  assert.equal(byText['synthetic assistant reply'].ts, '2025-03-02T00:00:00.000Z')
+  const toolUse = items.find((i) => i.kind === 'tool_use' && i.tool_use_id === 'ts-tool-1')
+  const toolResult = items.find((i) => i.kind === 'tool_result' && i.tool_use_id === 'ts-tool-1')
+  assert.ok(toolUse && toolResult, 'the replayed tool pair must be present')
+  assert.equal(toolUse.ts, catalogUpdatedAt, 'tool events without their own time use the catalog fallback')
+  assert.equal(toolResult.ts, catalogUpdatedAt)
+
+  const { rows } = await call('sessions.history', { since: new Date(0).toISOString() })
+  const row = rows.find((r) => r.session_id === session.session_id)
+  assert.ok(row, 'the seeded ancient session must be listed by history')
+  assert.equal(row.updated_at, catalogUpdatedAt)
+})
+
 test('scan during startup does not arm an idle timer and worker exit clears its pending idle timer', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-idle-'))
   const storage = join(root, 'profile')

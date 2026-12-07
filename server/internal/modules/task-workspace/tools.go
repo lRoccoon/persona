@@ -12,10 +12,6 @@ type directionToolArgs struct {
 	Notes *string                     `json:"notes"`
 }
 
-type repositoryToolArgs struct {
-	Add *modapi.WorkspaceRepositorySave `json:"add"`
-}
-
 type profileToolArgs struct {
 	Edit *modapi.WorkspaceProfileEdit `json:"edit"`
 }
@@ -35,12 +31,6 @@ func workspaceTools(config modapi.WorkspaceConfigPort, prompts modapi.PromptPort
 			}
 			list, err := config.Directions(ctx)
 			return toolWorkspaceResult(directionsResponse{config.Manager(), list}, err)
-		}),
-		workspaceTool(prompts, "workspace_repositories", func(ctx context.Context, call modapi.ToolCall, tool string, in repositoryToolArgs) (modapi.ToolResult, error) {
-			if in.Add != nil {
-				return toolConfigText(config.ProposeRepository(ctx, call, tool, *in.Add))
-			}
-			return toolWorkspaceResult(config.Repositories(ctx))
 		}),
 		workspaceTool(prompts, "workspace_profiles", func(ctx context.Context, call modapi.ToolCall, tool string, in profileToolArgs) (modapi.ToolResult, error) {
 			if in.Edit != nil {

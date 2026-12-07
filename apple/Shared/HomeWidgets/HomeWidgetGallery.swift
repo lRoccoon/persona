@@ -251,7 +251,7 @@ struct HomeGalleryOverlay: View {
                         }
                     } else {
                         let only = shown.hasPrefix("home:") ? shown.split(separator: ":").dropFirst().first.map { $0.split(separator: ",").map(String.init) } : nil
-                        ForEach(HomeKind.allCases.filter { only?.contains($0.rawValue) ?? true }, id: \.self) { kind in
+                        ForEach(HomeKind.allCases.filter { !$0.families.isEmpty && (only?.contains($0.rawValue) ?? true) }, id: \.self) { kind in
                             ForEach(kind.families.filter { [.systemSmall, .systemMedium, .systemLarge].contains($0) }, id: \.self) { family in
                                 HomeGalleryRow(title: "\(kind.rawValue) · \(family)", kind: kind, family: family, looks: [.light, .dark], entry: entry)
                             }

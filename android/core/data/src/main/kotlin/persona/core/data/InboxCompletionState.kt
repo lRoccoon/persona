@@ -44,10 +44,11 @@ internal class InboxCompletionState(private val current: MutableStateFlow<InboxS
     }
     @Synchronized fun begin(ids: Set<String>, done: Boolean): Change {
         val change = Change(current.value.records.filter { it.item.id in ids }, ids)
+        val before = change.before.associateBy { it.item.id }
         val doneAt = if (done) Instant.now().toString() else null
         ids.forEach { id ->
             active[id] = change
-            originalVersions[id] = change.before.firstOrNull { it.item.id == id }?.item?.version
+            originalVersions[id] = before[id]?.item?.version
             revisions[id] = ++generation
         }
         current.update { state -> state.copy(records = state.records.map { record ->
