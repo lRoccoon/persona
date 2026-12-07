@@ -8,21 +8,17 @@ import { fileURLToPath } from 'node:url';
 import { stopClientTimers, testFixture } from './support/test-resources.mjs';
 
 import {
-  CENTER_GRACE_MS,
   CENTER_RECHECK_MS,
   MAX_VIA_CANDIDATES,
   buildMeshRouteCandidates,
   candidateTlsPin,
   canonicalUrlKey,
-  compareMeshCandidateRank,
   isPrivateOrLanHost,
   normalizeViaHttpsUrl,
   parseHealthPayload,
   parsePairCodeViaPayload,
   parsePairingLink,
   parseViaCandidates,
-  preferredMeshCandidates,
-  rankReachableCandidate,
   resolveHelloHubIdentity,
   verifyMemberOrPrimaryHealth
 } from '../entry/src/main/ets/core/MeshPairing.ts';
@@ -92,6 +88,10 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === 'w31b-stub:empty:@kit.BasicServicesKit') {
+      return { format: 'module', shortCircuit: true,
+        source: 'export const systemDateTime = { TimeType: { STARTUP: 0 }, getUptime: () => Date.now() };' };
+    }
     if (url === 'w31b-stub:arkts') {
       return {
         format: 'module',
@@ -194,12 +194,14 @@ registerHooks({
               return '{}';
             }
             async connect(onMessage, onState) {
+              this.onState = onState;
               const s = globalThis.__w31bMockNet;
               s.wsConnects.push({
                 baseUrl: this.config.baseUrl,
                 pin: this.config.pin,
                 token: this.config.token,
-                hubId: this.config.hubId
+                hubId: this.config.hubId,
+                transport: this
               });
               onState?.('ready');
               queueMicrotask(async () => {
@@ -209,18 +211,27 @@ registerHooks({
                   : { type: 'hello', hub_id: this.config.hubId, server_version: '1.0.0', features: [] };
                 if (this.closed) return;
                 if (hello instanceof Error) {
-                  onState?.('offline', hello);
+                  this.disconnect(hello);
                   return;
                 }
                 if (this.config.hubId && hello.hub_id !== this.config.hubId) {
-                  onState?.('offline', new Error('hub_identity_mismatch'));
+                  this.disconnect(new Error('hub_identity_mismatch'));
                   return;
                 }
                 onMessage?.(JSON.stringify(hello));
               });
             }
             hello() { return true; }
-            close() { this.closed = true; }
+            close() {
+              if (this.closed) return;
+              this.closed = true;
+              this.onState?.('closed', new Error('client_closed'));
+            }
+            disconnect(cause = new Error('offline')) {
+              if (this.closed) return;
+              this.closed = true;
+              this.onState?.('offline', cause);
+            }
           }
         `
       };
@@ -323,9 +334,9 @@ registerSnapshotTaskpool();
 globalThis.__w31bMockNet = mockNet;
 
 const { Pairing } = await import('../entry/src/main/ets/platform/Pairing.ets');
-const { EndpointConfig } = await import('w31b-stub:transport');
+const { EndpointConfig, HttpFailure } = await import('w31b-stub:transport');
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
-const { HubProfile } = await import('../entry/src/main/ets/models/Wire.ets');
+const { HubProfile, ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const createClient = testFixture(ClientModel, stopClientTimers);
 
 const PRIMARY_PIN = 'A'.repeat(43);
@@ -345,6 +356,37 @@ function makePairLink({ via = [], alt = [], hub = HUB_ID, fp = PRIMARY_PIN, tls 
   for (const a of alt) q.append('alt', a);
   for (const v of via) q.append('via', v);
   return `${scheme}://pair?${q.toString()}`;
+}
+
+async function createRouteModel(addresses = [], viaAddresses = []) {
+  resetMockNet();
+  globalThis.__w31bDisk = new Map();
+  globalThis.__w31bVault = new Map([[HUB_ID, { token: 'fixture-device-token' }]]);
+  const model = createClient();
+  await model.initialize({});
+  const profile = new HubProfile(HUB_ID, 'Test Hub', PRIMARY_HTTPS);
+  profile.hubId = HUB_ID;
+  profile.pin = PRIMARY_PIN;
+  profile.manager = 'personal';
+  profile.addresses = addresses;
+  profile.viaAddresses = viaAddresses;
+  model.profile = profile;
+  model.profiles = [profile];
+  return model;
+}
+
+function healthProbeUrls() {
+  return mockNet.httpCalls.filter(call => call.path === '/api/v1/health').map(call => call.baseUrl);
+}
+
+function waitForHubHello(model) {
+  return new Promise(resolve => {
+    const unsubscribe = model.observeEvents((_payload, type) => {
+      if (type !== 'hello') return;
+      unsubscribe();
+      resolve();
+    });
+  });
 }
 
 test('1. Link parsing accepts 0, 1, and many via routes, deduplicates, bounds at 8, and keeps legacy links unchanged', () => {
@@ -482,42 +524,7 @@ test('3. Health verification distinguishes primary vs via member center.hub_id a
   assert.equal(candidates[2].pin, '');
   assert.equal(candidates[3].isVia, true);
   assert.equal(candidates[3].pin, '');
-  assert.ok(compareMeshCandidateRank(candidates[0], candidates[2]) < 0);
-  assert.ok(compareMeshCandidateRank(candidates[1], candidates[2]) < 0);
-  assert.deepEqual(preferredMeshCandidates(candidates, MEMBER1_HTTPS).map(c => c.url), [PRIMARY_HTTPS, ALT_HTTPS]);
-});
-
-test('4. rankReachableCandidate prefers primary within grace window even when via answers first, and fails over fast when primary dies', async () => {
-  const candidates = buildMeshRouteCandidates(PRIMARY_HTTPS, [], [MEMBER1_HTTPS], PRIMARY_PIN);
-
-  // Case A: via answers at 0ms, primary answers at 15ms (< 120ms grace) -> primary wins!
-  const raceA = await rankReachableCandidate(
-    candidates,
-    async (c) => {
-      if (!c.isVia) await new Promise((r) => setTimeout(r, 15));
-      return c.url;
-    },
-    { graceMs: 120 }
-  );
-  assert.equal(raceA.winner.url, PRIMARY_HTTPS);
-  assert.equal(raceA.winner.isVia, false);
-
-  // Case B: via answers at 0ms, primary fails at 10ms -> via wins immediately without waiting full 1200ms grace!
-  const started = Date.now();
-  const raceB = await rankReachableCandidate(
-    candidates,
-    async (c) => {
-      if (!c.isVia) {
-        await new Promise((r) => setTimeout(r, 10));
-        throw new Error('hub_unavailable');
-      }
-      return c.url;
-    },
-    { graceMs: 1200 }
-  );
-  assert.equal(raceB.winner.url, MEMBER1_HTTPS);
-  assert.equal(raceB.winner.isVia, true);
-  assert.ok(Date.now() - started < 500, 'Should resolve immediately once primary fails');
+  assert.deepEqual(candidates.map(candidate => candidate.url), [PRIMARY_HTTPS, ALT_HTTPS, MEMBER1_HTTPS, MEMBER2_HTTPS]);
 });
 
 test('5. Wrong hub_id / center.hub_id and mismatched hello.hub_id abort cleanly without sending pairing token or saving credentials', async () => {
@@ -563,7 +570,7 @@ test('5. Wrong hub_id / center.hub_id and mismatched hello.hub_id abort cleanly 
   assert.equal(globalThis.__w31bDisk.has('profiles'), false, 'Must NOT save profile when hello.hub_id mismatches');
 });
 
-test('6. End-to-end member-only pairing, cold-restart survival via member, and automatic switchback when primary recovers', async () => {
+test('6. Member-only pairing survives a cold restart and returns to a verified direct route after two active failures', async () => {
   resetMockNet();
   globalThis.__w31bDisk = new Map();
   globalThis.__w31bVault = new Map();
@@ -632,20 +639,61 @@ test('6. End-to-end member-only pairing, cold-restart survival via member, and a
   assert.equal(mockNet.wsConnects[0].baseUrl, MEMBER1_HTTPS);
   assert.equal(mockNet.wsConnects[0].pin, '', 'Cold-restart via connection must NOT inherit primary fp pin');
 
-  // Phase 3: Primary recovers -> switches back to primary with primary pin
+  // A reachable primary alone does not displace the active member.
   mockNet.wsConnects = [];
   mockNet.healthResponses.set(PRIMARY_HTTPS, (cfg) => {
     assert.equal(cfg.pin, PRIMARY_PIN, 'Primary recovery probe must restore primary fp pin');
     return { ok: true, hub_id: HUB_ID, hub_name: 'Studio Primary' };
   });
 
-  // Trigger recovery via network resilience event (same path as OS network change)
-  coldRestarted.handleNetworkResilienceEvent('net_available', true, false, true, 'wifi');
-  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(await coldRestarted.recheckPreferredRoute(), false);
+  assert.equal(coldRestarted.activeRouteUrl(), MEMBER1_HTTPS);
+
+  mockNet.healthResponses.set(MEMBER1_HTTPS, new Error('hub_unavailable'));
+  assert.equal(await coldRestarted.recheckPreferredRoute(), false);
+  assert.equal(coldRestarted.activeRouteUrl(), MEMBER1_HTTPS);
+  assert.equal(mockNet.wsConnects.length, 0);
+  const repository = coldRestarted.repository;
+  const currentTransport = repository.transport;
+  const selected = new ResourceRow();
+  selected.kind = 'conversation';
+  selected.id = 'fixture-conversation';
+  coldRestarted.selected = selected;
+  coldRestarted.draft = 'Fixture draft';
+  coldRestarted.chatVisible = true;
+  coldRestarted.transcriptKey = coldRestarted.target(selected);
+  let transcriptReconnects = 0;
+  const transcript = {
+    anchored: true,
+    clearLive() {},
+    async onSocketReconnected() { transcriptReconnects++; }
+  };
+  coldRestarted.transcript = transcript;
+  const challengerHelloStarted = Promise.withResolvers();
+  const challengerHello = Promise.withResolvers();
+  mockNet.wsHelloHandler = cfg => {
+    assert.equal(cfg.baseUrl, PRIMARY_HTTPS);
+    challengerHelloStarted.resolve();
+    return challengerHello.promise;
+  };
+  const transition = coldRestarted.recheckPreferredRoute();
+  await challengerHelloStarted.promise;
+  assert.equal(currentTransport.closed, false);
+  assert.equal(coldRestarted.activeRouteUrl(), MEMBER1_HTTPS);
+  challengerHello.resolve({ type: 'hello', hub_id: HUB_ID });
+  assert.equal(await transition, true);
   assert.equal(coldRestarted.connected, true);
   assert.equal(coldRestarted.activeRouteUrl(), PRIMARY_HTTPS);
   assert.equal(coldRestarted.isUsingViaRoute(), false);
-  assert.ok(mockNet.wsConnects.some(c => c.baseUrl === PRIMARY_HTTPS && c.pin === PRIMARY_PIN));
+  assert.equal(currentTransport.closed, true);
+  assert.equal(mockNet.wsConnects.length, 1);
+  assert.equal(mockNet.wsConnects[0].pin, PRIMARY_PIN);
+  assert.equal(coldRestarted.repository, repository);
+  assert.equal(coldRestarted.repository.transport, mockNet.wsConnects[0].transport);
+  assert.equal(coldRestarted.selected, selected);
+  assert.equal(coldRestarted.draft, 'Fixture draft');
+  assert.equal(coldRestarted.transcript, transcript);
+  assert.equal(transcriptReconnects, 1);
 });
 
 test('7. PostPairingNetwork badges Mesh Member (via), preserves active member state, and parses pair-code via arrays', () => {
@@ -709,22 +757,20 @@ test('8. 4-locale mesh_via_pairing.json parity, zero collisions, and placeholder
     }
   }
   assert.equal(CENTER_RECHECK_MS, 300000);
-  assert.equal(CENTER_GRACE_MS, 1500);
 });
 
-test('9. Pairing.inspect prefers primary over faster via within grace, testHubAddress probes via without pin, and legacy 0-via flow stays unchanged', async () => {
+test('9. Pairing.inspect accepts a primary within its head start, testHubAddress probes via without pin, and legacy 0-via flow stays unchanged', async () => {
   resetMockNet();
   globalThis.__w31bDisk = new Map();
   globalThis.__w31bVault = new Map();
 
-  // 9a. Pairing.inspect() prefers primary when via answers immediately and primary answers slightly later (< 1500ms)
+  // The primary verifies before a member probe is needed.
   mockNet.healthResponses.set(MEMBER1_HTTPS, (cfg) => {
     assert.equal(cfg.pin, '');
     return { ok: true, hub_id: 'member-1', center: { hub_id: HUB_ID } };
   });
-  mockNet.healthResponses.set(PRIMARY_HTTPS, async (cfg) => {
+  mockNet.healthResponses.set(PRIMARY_HTTPS, cfg => {
     assert.equal(cfg.pin, PRIMARY_PIN);
-    await new Promise((r) => setTimeout(r, 25));
     return { ok: true, hub_id: HUB_ID, hub_name: 'Studio Primary' };
   });
   const preferPair = Pairing.parse(makePairLink({ via: [MEMBER1_HTTPS] }));
@@ -732,6 +778,7 @@ test('9. Pairing.inspect prefers primary over faster via within grace, testHubAd
   assert.equal(preferTarget.baseUrl, PRIMARY_HTTPS);
   assert.equal(preferTarget.isVia, false);
   assert.equal(preferTarget.pin, PRIMARY_PIN);
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS]);
 
   // 9b. ClientModel.testHubAddress on a via route probes with empty pin & center.hub_id
   resetMockNet();
@@ -809,103 +856,65 @@ test('10. Regression #1: 8-via link pairing through one of the 8 members succeed
 });
 
 test('11. Regression #2: recheckPreferredRoute refuses to interrupt in-flight writes (local send, navigationSaving, pending mutation, mid-probe send)', async () => {
-  resetMockNet();
-  globalThis.__w31bDisk = new Map();
-  globalThis.__w31bVault = new Map();
-  globalThis.__w31bVault.set(HUB_ID, { token: 'dev-tok', access: undefined });
-
-  const makeConnectedViaModel = () => {
-    const m = createClient();
-    m.foreground = true;
-    m.connected = true;
-    m.profile = new HubProfile(HUB_ID, 'Studio Primary', PRIMARY_HTTPS);
-    m.profile.hubId = HUB_ID;
-    m.profile.pin = PRIMARY_PIN;
-    m.profile.viaAddresses = [MEMBER1_HTTPS];
-    m.activeUrl = MEMBER1_HTTPS;
-    m.activeRouteVia = true;
-    m.profiles = [m.profile];
-    return m;
-  };
-
+  const model = await createRouteModel([], [MEMBER1_HTTPS]);
+  mockNet.healthResponses.set(MEMBER1_HTTPS, { ok: true, hub_id: 'member-1', center: { hub_id: HUB_ID } });
+  await model.selectProfile(model.profile, true);
+  assert.equal(model.activeRouteUrl(), MEMBER1_HTTPS);
+  const transport = model.repository.transport;
   mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID, hub_name: 'Studio Primary' });
+  mockNet.healthResponses.set(MEMBER1_HTTPS, new Error('hub_unavailable'));
+  mockNet.wsConnects = [];
 
-  // Case A: operationState === 'pending'
-  const m1 = makeConnectedViaModel();
-  m1.operationState = 'pending';
-  assert.equal(await m1.recheckPreferredRoute(), false);
-  assert.equal(m1.activeRouteUrl(), MEMBER1_HTTPS);
-  assert.notEqual(m1.centerRecheckTimer, -1, 'Must reschedule center recheck when skipped due to in-flight send');
-  m1.stopReconnect();
+  model.operationState = 'pending';
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.notEqual(model.centerRecheckTimer, -1, 'Reschedule recheck when skipped due to a local send');
+  model.operationState = '';
 
-  // Case B: navigationSaving === true
-  const m2 = makeConnectedViaModel();
-  m2.navigationSaving = true;
-  assert.equal(await m2.recheckPreferredRoute(), false);
-  assert.notEqual(m2.centerRecheckTimer, -1);
-  m2.stopReconnect();
+  model.navigationSaving = true;
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.notEqual(model.centerRecheckTimer, -1);
+  model.navigationSaving = false;
 
-  // Case C: unresolvedWrites has pending MutationRecord
-  const m3 = makeConnectedViaModel();
-  m3.unresolvedWrites = [{ id: 'mut-1', state: 'pending' }];
-  assert.equal(await m3.recheckPreferredRoute(), false);
-  assert.notEqual(m3.centerRecheckTimer, -1);
-  m3.stopReconnect();
+  model.unresolvedWrites = [{ id: 'mut-1', state: 'pending' }];
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.notEqual(model.centerRecheckTimer, -1);
+  model.unresolvedWrites = [];
 
-  // Case D: send starts while preferred health probe is in flight
-  const m4 = makeConnectedViaModel();
-  let selectCalled = 0;
-  m4.selectProfile = async () => { selectCalled++; };
-  mockNet.healthResponses.set(PRIMARY_HTTPS, async () => {
-    m4.operationState = 'pending';
+  assert.equal(await model.recheckPreferredRoute(), false, 'The first eligible check establishes a streak');
+  mockNet.healthResponses.set(PRIMARY_HTTPS, () => {
+    model.operationState = 'pending';
     return { ok: true, hub_id: HUB_ID, hub_name: 'Studio Primary' };
   });
-  assert.equal(await m4.recheckPreferredRoute(), false);
-  assert.equal(selectCalled, 0, 'Must NOT call selectProfile if send started while probe was in flight');
-  assert.notEqual(m4.centerRecheckTimer, -1);
-  m4.stopReconnect();
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.equal(model.activeRouteUrl(), MEMBER1_HTTPS);
+  assert.equal(model.repository.transport, transport);
+  assert.equal(transport.closed, false);
+  assert.equal(mockNet.wsConnects.length, 0, 'A pending write prevents dialing the challenger');
+  assert.notEqual(model.centerRecheckTimer, -1);
 });
 
 test('12. Regression #3 & P3: CA-trusted hubs without fp pin work in recheckPreferredRoute (with concurrent alt probe) and testHubAddress', async () => {
-  resetMockNet();
-  globalThis.__w31bDisk = new Map();
-  globalThis.__w31bVault = new Map();
-  globalThis.__w31bVault.set(HUB_ID, { token: 'dev-tok', access: undefined });
-
-  const caPrimary = 'https://ca-primary.example.com/';
-  const caAlt = 'https://ca-alt.example.com/';
-  mockNet.healthResponses.set(caPrimary, new Error('hub_unavailable'));
+  const caAlt = 'https://ca-alt.invalid/';
+  const model = await createRouteModel([caAlt], [MEMBER1_HTTPS]);
+  model.profile.pin = '';
+  mockNet.healthResponses.set(MEMBER1_HTTPS, { ok: true, hub_id: 'member-1', center: { hub_id: HUB_ID } });
+  await model.selectProfile(model.profile, true);
+  assert.equal(model.activeRouteUrl(), MEMBER1_HTTPS);
   mockNet.healthResponses.set(caAlt, (cfg) => {
     assert.equal(cfg.pin, '');
     return { ok: true, hub_id: HUB_ID, hub_name: 'CA Hub' };
   });
-  mockNet.healthResponses.set(MEMBER1_HTTPS, { ok: true, hub_id: 'm1', center: { hub_id: HUB_ID } });
+  mockNet.healthResponses.set(MEMBER1_HTTPS, new Error('hub_unavailable'));
 
-  const m = createClient();
-  await m.initialize({});
-  m.foreground = true;
-  m.connected = true;
-  m.profile = new HubProfile(HUB_ID, 'CA Hub', caPrimary);
-  m.profile.hubId = HUB_ID;
-  m.profile.pin = ''; // CA-trusted hub with NO fp pin!
-  m.profile.addresses = [caAlt];
-  m.profile.viaAddresses = [MEMBER1_HTTPS];
-  m.activeUrl = MEMBER1_HTTPS;
-  m.activeRouteVia = true;
-  m.profiles = [m.profile];
-
-  // testHubAddress on CA-trusted direct URL without fp must NOT throw invalid_pin
-  const testRes = await m.testHubAddress(caAlt);
+  const testRes = await model.testHubAddress(caAlt);
   assert.equal(testRes.reachable, true);
 
-  // recheckPreferredRoute probes primary + alt concurrently and switches back to caAlt without invalid_pin
-  const switched = await m.recheckPreferredRoute();
-  assert.equal(switched, true);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(m.connected, true);
-  assert.equal(m.activeRouteUrl(), caAlt);
-  assert.equal(m.isUsingViaRoute(), false);
-  m.stopReconnect();
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.equal(await model.recheckPreferredRoute(), true);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), caAlt);
+  assert.equal(model.isUsingViaRoute(), false);
+  assert.equal(model.repository.transport.config.pin, '');
 });
 
 test('13. Regression P2 & P4: stale LAN IP mismatch does not freeze runtime reconnect, and HeadlessHubService falls back via member routes', async () => {
@@ -927,7 +936,7 @@ test('13. Regression P2 & P4: stale LAN IP mismatch does not freeze runtime reco
   mockNet.healthResponses.set(MEMBER1_HTTPS, new Error('hub_unavailable'));
 
   await assert.rejects(
-    Pairing.reachableRoute(lanPrimary, [], [MEMBER1_HTTPS], HUB_ID, PRIMARY_PIN, () => true, undefined, true, 50),
+    Pairing.reachableRoute(lanPrimary, [], [MEMBER1_HTTPS], HUB_ID, PRIMARY_PIN, () => true, undefined, true),
     (err) => err.message === 'hub_unavailable'
   );
 
@@ -950,4 +959,264 @@ test('13. Regression P2 & P4: stale LAN IP mismatch does not freeze runtime reco
   const headlessSrc = readFileSync(resolve(testDir, '../entry/src/main/ets/xiaoyi/HeadlessHubService.ets'), 'utf8');
   assert.match(headlessSrc, /Pairing\.reachableRoute/);
   assert.match(headlessSrc, /profile\.viaAddresses/);
+});
+
+test('overlapping direct and member probes choose the lower RTT and remember it only for that bearer', { timeout: 5000 }, async t => {
+  const model = await createRouteModel([], [MEMBER1_HTTPS]);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const directStarted = Promise.withResolvers();
+  const memberStarted = Promise.withResolvers();
+  const directResponse = Promise.withResolvers();
+  const memberResponse = Promise.withResolvers();
+  const directHealth = { ok: true, hub_id: HUB_ID };
+  const memberHealth = { ok: true, hub_id: 'member-1', center: { hub_id: HUB_ID } };
+  mockNet.healthResponses.set(PRIMARY_HTTPS, cfg => {
+    assert.equal(cfg.pin, PRIMARY_PIN);
+    directStarted.resolve();
+    return directResponse.promise;
+  });
+  mockNet.healthResponses.set(MEMBER1_HTTPS, cfg => {
+    assert.equal(cfg.pin, '');
+    memberStarted.resolve();
+    return memberResponse.promise;
+  });
+
+  const firstConnection = waitForHubHello(model);
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'wifi');
+  await directStarted.promise;
+  t.mock.timers.tick(199);
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS]);
+  t.mock.timers.tick(1);
+  await memberStarted.promise;
+
+  t.mock.timers.tick(20);
+  directResponse.resolve(directHealth);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(10);
+  memberResponse.resolve(memberHealth);
+  await firstConnection;
+  assert.equal(model.activeRouteUrl(), MEMBER1_HTTPS);
+  assert.equal(model.connected, true);
+  assert.equal(model.profile.baseUrl, PRIMARY_HTTPS);
+  assert.ok(mockNet.httpCalls.filter(call => call.path === '/api/v1/health').every(call => call.token === ''));
+  assert.ok(mockNet.wsConnects.every(connection => connection.baseUrl === MEMBER1_HTTPS && connection.pin === ''));
+
+  mockNet.healthResponses.set(PRIMARY_HTTPS, directHealth);
+  mockNet.healthResponses.set(MEMBER1_HTTPS, memberHealth);
+  mockNet.httpCalls = [];
+  model.repository.transport.disconnect();
+  const cellularConnection = waitForHubHello(model);
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'cellular');
+  await cellularConnection;
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS]);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+
+  mockNet.httpCalls = [];
+  model.repository.transport.disconnect();
+  const wifiConnection = waitForHubHello(model);
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'wifi');
+  await wifiConnection;
+  assert.deepEqual(healthProbeUrls(), [MEMBER1_HTTPS]);
+  assert.equal(model.activeRouteUrl(), MEMBER1_HTTPS);
+  assert.equal(JSON.parse(globalThis.__w31bDisk.get('profiles')).profiles[0].baseUrl, PRIMARY_HTTPS);
+});
+
+test('edited address priority survives restart and skips proactive route rechecks', { timeout: 5000 }, async () => {
+  const lanAlternate = 'http://routing-fixture.local:18660/';
+  const model = await createRouteModel([ALT_HTTPS, lanAlternate], [MEMBER1_HTTPS]);
+  mockNet.healthResponses.set(PRIMARY_HTTPS, new Error('hub_unavailable'));
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  mockNet.healthResponses.set(lanAlternate, { ok: true, hub_id: HUB_ID });
+  await model.selectProfile(model.profile, true);
+  assert.equal(model.activeRouteUrl(), ALT_HTTPS);
+  mockNet.httpCalls = [];
+
+  const hello = waitForHubHello(model);
+  assert.equal(await model.updateHubAddresses(HUB_ID, [lanAlternate, ALT_HTTPS]), true);
+  await hello;
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS, lanAlternate]);
+  assert.equal(model.profile.baseUrl, PRIMARY_HTTPS);
+  assert.equal(model.activeRouteUrl(), lanAlternate);
+  assert.equal(model.centerRecheckTimer, -1);
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS, lanAlternate]);
+
+  stopClientTimers(model);
+  model.repository.close();
+  mockNet.httpCalls = [];
+  const restarted = createClient();
+  await restarted.initialize({});
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS, lanAlternate]);
+  assert.equal(restarted.activeRouteUrl(), lanAlternate);
+  assert.equal(restarted.centerRecheckTimer, -1);
+});
+
+test('a health winner rejected by the authenticated roster yields to the next pinned route', { timeout: 5000 }, async t => {
+  const model = await createRouteModel([ALT_HTTPS]);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID });
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  const rejected = Promise.withResolvers();
+  mockNet.managersHandler = config => {
+    assert.equal(config.pin, PRIMARY_PIN);
+    if (config.baseUrl === PRIMARY_HTTPS) {
+      rejected.resolve();
+      throw new HttpFailure(401, 'unauthorized');
+    }
+    return { default: 'personal', managers: [{ id: 'personal', name: 'Personal' }] };
+  };
+
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'wifi');
+  await rejected.promise;
+  await new Promise(setImmediate);
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS]);
+  assert.equal(model.connected, false);
+  assert.equal(model.pairingRequired, false);
+  assert.equal(mockNet.wsConnects.length, 0);
+
+  const connected = waitForHubHello(model);
+  t.mock.timers.tick(1000);
+  await connected;
+  assert.deepEqual(healthProbeUrls(), [PRIMARY_HTTPS, ALT_HTTPS]);
+  assert.deepEqual(mockNet.httpCalls.filter(call => call.path === '/api/v1/managers').map(call => call.baseUrl),
+    [PRIMARY_HTTPS, ALT_HTTPS]);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), ALT_HTTPS);
+  assert.deepEqual(mockNet.wsConnects.map(connection => [connection.baseUrl, connection.pin]), [[ALT_HTTPS, PRIMARY_PIN]]);
+});
+
+test('a single direct route dials without health probes, routing timers, or speculative sockets', async () => {
+  const model = await createRouteModel();
+  await model.selectProfile(model.profile, true);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+  assert.deepEqual(healthProbeUrls(), []);
+  assert.equal(model.centerRecheckTimer, -1);
+  assert.equal(mockNet.wsConnects.length, 1);
+  assert.equal(mockNet.wsConnects[0].pin, PRIMARY_PIN);
+});
+
+test('connected direct routes recheck at five-minute foreground intervals', async t => {
+  const model = await createRouteModel([ALT_HTTPS]);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID });
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  await model.selectProfile(model.profile, true);
+  mockNet.httpCalls = [];
+
+  t.mock.timers.tick(299999);
+  await new Promise(setImmediate);
+  assert.deepEqual(healthProbeUrls(), []);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.deepEqual(healthProbeUrls().sort(), [ALT_HTTPS, PRIMARY_HTTPS].sort());
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+
+  await model.background(true);
+  mockNet.httpCalls = [];
+  t.mock.timers.tick(300000);
+  await new Promise(setImmediate);
+  assert.deepEqual(healthProbeUrls(), []);
+});
+
+test('a candidate with an invalid authenticated hello leaves the connected transport live', async () => {
+  const model = await createRouteModel([ALT_HTTPS]);
+  mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID });
+  await model.selectProfile(model.profile, true);
+  const transport = model.repository.transport;
+  mockNet.healthResponses.set(PRIMARY_HTTPS, new Error('hub_unavailable'));
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  mockNet.wsHelloHandler = () => ({ type: 'hello', hub_id: 'wrong-hub' });
+  mockNet.wsConnects = [];
+
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.equal(mockNet.wsConnects.length, 0);
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.deepEqual(mockNet.wsConnects.map(connection => connection.baseUrl), [ALT_HTTPS]);
+  assert.equal(mockNet.wsConnects[0].transport.closed, true);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+  assert.equal(model.repository.transport, transport);
+  assert.equal(transport.closed, false);
+});
+
+test('changing bearer during a recheck discards its samples and its earlier streak', { timeout: 5000 }, async () => {
+  const model = await createRouteModel([ALT_HTTPS]);
+  mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID });
+  const wifiConnection = waitForHubHello(model);
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'wifi');
+  await wifiConnection;
+  mockNet.healthResponses.set(PRIMARY_HTTPS, new Error('hub_unavailable'));
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  assert.equal(await model.recheckPreferredRoute(), false);
+
+  const altStarted = Promise.withResolvers();
+  const altResponse = Promise.withResolvers();
+  mockNet.healthResponses.set(ALT_HTTPS, () => {
+    altStarted.resolve();
+    return altResponse.promise;
+  });
+  const retiredCheck = model.recheckPreferredRoute();
+  await altStarted.promise;
+  model.handleNetworkResilienceEvent('bearer_change', true, false, false, 'cellular');
+  altResponse.resolve({ ok: true, hub_id: HUB_ID });
+  assert.equal(await retiredCheck, false);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+  assert.equal(await model.recheckPreferredRoute(), false);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+});
+
+async function stageChallengerHello() {
+  const model = await createRouteModel([ALT_HTTPS]);
+  mockNet.healthResponses.set(PRIMARY_HTTPS, { ok: true, hub_id: HUB_ID });
+  const wifiConnection = waitForHubHello(model);
+  model.handleNetworkResilienceEvent('bearer_change', true, true, false, 'wifi');
+  await wifiConnection;
+  const current = model.repository.transport;
+  mockNet.healthResponses.set(PRIMARY_HTTPS, new Error('hub_unavailable'));
+  mockNet.healthResponses.set(ALT_HTTPS, { ok: true, hub_id: HUB_ID });
+  assert.equal(await model.recheckPreferredRoute(), false);
+
+  const helloStarted = Promise.withResolvers();
+  const hello = Promise.withResolvers();
+  mockNet.wsConnects = [];
+  mockNet.wsHelloHandler = config => {
+    assert.equal(config.baseUrl, ALT_HTTPS);
+    helloStarted.resolve();
+    return hello.promise;
+  };
+  const recheck = model.recheckPreferredRoute();
+  await helloStarted.promise;
+  assert.equal(mockNet.wsConnects.length, 1);
+  assert.equal(model.repository.transport, current);
+  assert.equal(current.closed, false);
+  return { model, current, challenger: mockNet.wsConnects[0].transport, hello, recheck };
+}
+
+test('a bearer change closes a pending challenger and a late verified hello cannot replace the active socket', { timeout: 5000 }, async () => {
+  const { model, current, challenger, hello, recheck } = await stageChallengerHello();
+  model.handleNetworkResilienceEvent('bearer_change', true, false, false, 'cellular');
+  assert.equal(await recheck, false);
+  assert.equal(challenger.closed, true);
+
+  hello.resolve({ type: 'hello', hub_id: HUB_ID });
+  await new Promise(setImmediate);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+  assert.equal(model.repository.transport, current);
+  assert.equal(current.closed, false);
+});
+
+test('a write started while awaiting the challenger hello preserves the active socket and the pending write', { timeout: 5000 }, async () => {
+  const { model, current, challenger, hello, recheck } = await stageChallengerHello();
+  model.operationState = 'pending';
+  hello.resolve({ type: 'hello', hub_id: HUB_ID });
+
+  assert.equal(await recheck, false);
+  assert.equal(challenger.closed, true);
+  assert.equal(model.connected, true);
+  assert.equal(model.activeRouteUrl(), PRIMARY_HTTPS);
+  assert.equal(model.repository.transport, current);
+  assert.equal(current.closed, false);
+  assert.equal(model.operationState, 'pending');
 });

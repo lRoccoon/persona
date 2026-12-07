@@ -41,6 +41,7 @@ class InboxFacadeTest {
             "emojis",
             "refresh",
             "refreshNow",
+            "loadFolded",
             "loadOlder",
             "refreshConversation",
             "loadNewer",

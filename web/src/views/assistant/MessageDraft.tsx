@@ -7,9 +7,11 @@ import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { statusWord, type WaitReason } from "../../lib/todo-wait-reason";
 import { uuid } from "../../lib/format";
-import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
+import { Button, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { When } from "../../ui/When";
+import { CardBlock, CardHead, CardQuestion } from "../../ui/CardHead";
+import { ReplyDraftEditor } from "../../ui/ReplyDraftEditor";
 import type { MenuItem } from "../../ui/menu-model";
 import { cardOffer } from "../../lib/card-actions";
 import { t } from "../../i18n";
@@ -143,13 +145,23 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   ];
   return (
     <div className="flex flex-col gap-2.5 rounded-card bg-surface p-4 shadow-card" data-testid="message-card">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink-2">
-        <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="text-accent" />
-        {[field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ")}
+      {/* the shell every waiting card has (card audit P1): what it waits on you for, then who it is from on a line of its
+          own, the one question, and the message and the reply in neutral blocks; colour only once it is sent */}
+      <div className="flex flex-col gap-1.5">
+        <CardHead
+          word={sent ? t("assistant-task-actions.replied_as_you") : dismissed ? t("assistant-task-actions.dismiss_draft") : filed ? t("assistant-task-actions.filed_title") : t("assistant-task-actions.draft_waiting")}
+          name={[field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ")}
+          nameLine
+          settled={resolved}
+          right={sent ? <When at={sent.at} className="text-ink-3" /> : <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="text-ink-3" />}
+        />
+        {!resolved && <CardQuestion>{t("assistant-task-actions.draft_question")}</CardQuestion>}
       </div>
-      <div className="border-l-[3px] border-accent pl-3 text-[14.5px]">{field(item, "text")}</div>
+      <CardBlock label={t("assistant-task-actions.draft_they_said")}>
+        <div className="text-meta whitespace-pre-line [overflow-wrap:anywhere]">{field(item, "text")}</div>
+      </CardBlock>
       {todo && status && (
-        <button type="button" onClick={() => openTask(todo.id)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-[12.5px] hover:bg-hover">
+        <button type="button" onClick={() => openTask(todo.id)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-tree-row hover:bg-hover">
           <TaskMark status={status} />
           <span className="font-semibold">{todo.title}</span>
           <span className="min-w-0 flex-1 truncate text-ink-2">{progressOf(now?.lead)?.text || statusWord(status, now?.wait)}</span>
@@ -157,34 +169,29 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
         </button>
       )}
       {/* handled elsewhere: no longer a draft waiting on you, so not drawn like one (#5095) */}
-      <div className={cx("flex flex-col gap-1 rounded-control p-3", sent ? "bg-green-tint" : filed || dismissed ? "bg-field" : "bg-accent-tint")}>
-        <span id={headingId} className={cx("flex items-center gap-1 text-[12px] font-semibold", sent ? "text-green" : filed || dismissed ? "text-ink-2" : "text-accent")}>
-          <Icon name={sent ? "check" : filed || dismissed ? "archive" : "pencil"} size={12} />
-          {sent ? t("assistant-task-actions.replied_as_you") : dismissed ? t("assistant-task-actions.dismiss_draft") : filed ? t("assistant-task-actions.filed_title") : t("assistant-task-actions.draft_from_progress")}
-          {sent && <When at={sent.at} className="ml-auto font-normal text-ink-3" />}
-        </span>
+      <CardBlock tone={sent ? "sent" : resolved ? "settled" : "neutral"} labelId={headingId}
+        label={<><Icon name={sent ? "check" : resolved ? "archive" : "pencil"} size={12} />{resolved ? t("assistant-task-actions.draft_reply_label") : t("assistant-task-actions.draft_from_progress")}</>}>
         {!resolved ? (
-          // Named by the visible heading above it; the global focus ring covers only buttons and links, so it draws its own.
-          <textarea
+          <ReplyDraftEditor
             value={draft}
             onChange={(e) => setText(e.target.value)}
             aria-labelledby={headingId}
-            rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-[14.5px] outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            editHint={t("assistant-task-actions.draft_editable")}
+            className="text-card-title"
           />
         ) : displayed && (
-          <div className="whitespace-pre-line text-[14.5px]">{displayed}</div>
+          <div className="whitespace-pre-line text-card-title">{displayed}</div>
         )}
-      </div>
-      {blank && <div className="text-[12px] text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
+      </CardBlock>
+      {blank && <div className="text-label text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
       {!resolved && eligibleSenders && <OutboundSenderPicker selection={sender} tone={tone} className="mt-0" />}
-      {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
-      {dismissed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.dismissed_not_sent")}</div>}
+      {filed && <div className="text-label text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
+      {dismissed && <div className="text-label text-ink-2">{t("assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
-        // Send is the card's one answer; Later and Don't handle are in ⋯, as on a decision (#23314), where the hub offers
-        // them (`body.card`, #24222)
+        // Send is the card's one answer, the width of the card on a phone and at its right on a wider screen (card audit
+        // P1); Later and Don't handle are in ⋯, as on a decision (#23314), where the hub offers them (`body.card`, #24222)
         <div className="flex items-center gap-2">
-          <Button tone="accent" busy={busy} disabled={!!blank || !draft.trim() || !sender.canSend || tone.converting} onClick={send} className="min-h-11 flex-1" testId="message-draft-send">
+          <Button tone="accent" busy={busy} disabled={!!blank || !draft.trim() || !sender.canSend || tone.converting} onClick={send} className="min-h-11 max-sm:flex-1 sm:ml-auto" testId="message-draft-send">
             {t("assistant-task-actions.send")}
           </Button>
           {aside.length > 0 && <IconButton icon="more" label={t("assistant-task-actions.more_actions")} onClick={menu.open} active={Boolean(menu.anchor)} disabled={busy} size={44} />}

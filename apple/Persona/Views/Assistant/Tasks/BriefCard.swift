@@ -342,10 +342,11 @@ struct BriefAcceptRow: View {
 
     var body: some View {
         if actions.outcome(accepting: row, group: group) != .completed {
+            let lines = ToVerifyPresentation.displayLines(verdict: row.verdict, detail: row.detail)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 if showsTitle { Text(row.title).font(Theme.Font.secondaryMedium) }
-                if let verdict = row.verdict, !verdict.isEmpty { Text(verdict).font(Theme.Font.caption) }
-                if let detail = row.detail, !detail.isEmpty { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
+                if let verdict = lines.verdict { Text(verdict).font(Theme.Font.caption) }
+                if let detail = lines.detail { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
                 TodoCardLinks(links: row.links, legacy: row.evidenceLink)
                 if let option = row.recommend, !option.isEmpty {
                     Text("Recommended: \(option)").font(Theme.Font.caption).foregroundStyle(.secondary)

@@ -247,8 +247,8 @@ func (d *DB) PruneTaskWords(ctx context.Context) error {
 	return err
 }
 
-// TriageTask is one of the owner's open tasks as the triage offers it: a todo of item type task that is not done, with
-// the Agents' sessions it has now.
+// TriageTask is one of the owner's tasks as the triage offers it: a todo that is not a personal one, open while the
+// lines it sorts were written, with the Agents' sessions it has now.
 type TriageTask struct {
 	ID, Title, Notes, Project string
 	UpdatedAt                 time.Time
@@ -261,11 +261,27 @@ type TriageTaskSession struct {
 	MachineID, SessionID, Title, Dir string
 }
 
-// OpenTriageTasks are the owner's open tasks, the most recently updated first, at most limit, each with its Agents'
-// sessions that are not released, the latest linked first.
-func (d *DB) OpenTriageTasks(ctx context.Context, limit int) ([]TriageTask, error) {
+// TriageTaskSpan is when the lines a batch sorts were written, for the tasks it offers (TriageTasks): From is the
+// earliest line, To the latest (a little after it, for the task a line made then and there), and OpenedSince, when
+// set, when the run began: a window run offers the tasks its earlier batches opened, made after To.
+type TriageTaskSpan struct {
+	From, To, OpenedSince time.Time
+}
+
+// TriageTasks are the owner's tasks open during span, the most recently updated first, at most limit, each with its
+// Agents' sessions that are not released, the latest linked first. A task is any todo the owner or a client did not
+// mark personal: the to-dos from before item_type was kept have none (#24292), and they are most of the owner's work.
+// It was open during span when it was made by span.To (or since span.OpenedSince) and not done before span.From, so a
+// window in the past is offered the tasks of its time, those done since included.
+func (d *DB) TriageTasks(ctx context.Context, span TriageTaskSpan, limit int) ([]TriageTask, error) {
+	var since *time.Time
+	if !span.OpenedSince.IsZero() {
+		since = &span.OpenedSince
+	}
 	rows, err := d.pool.Query(ctx, `SELECT id, title, notes, project, updated_at FROM todos
-		WHERE item_type = 'task' AND done_at IS NULL ORDER BY updated_at DESC, id LIMIT $1`, limit)
+		WHERE item_type IS DISTINCT FROM 'personal' AND (created_at <= $2 OR created_at >= $3)
+			AND (done_at IS NULL OR done_at > $1)
+		ORDER BY updated_at DESC, id LIMIT $4`, span.From, span.To, since, limit)
 	if err != nil {
 		return nil, err
 	}

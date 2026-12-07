@@ -30,6 +30,7 @@
   "agent_placeholder": "What shall we work on today?",
   "card_waits_placeholder": "Answer the card above, or say something else",
   "queue_placeholder": "Add a message to the queue",
+  "immediate_placeholder": "Add a follow-up to send now",
   "queue_placeholder_background": "Add more (queued until background tasks finish)",
   "draft_title": "The input on the computer has unsent text",
   "not_now": "Not now",

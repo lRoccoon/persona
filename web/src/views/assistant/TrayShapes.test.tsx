@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { type AssistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
+import { trayTaskRoots } from "../../lib/parked-task-roots";
 import type { TodoStatus } from "../../lib/todos";
 import { loadPages } from "../../lib/lazy-page";
 import { writeVerifyDrawer } from "../../lib/labs";
@@ -29,7 +30,8 @@ function needsTask(todo: Todo, status: TodoStatus): Extract<NeedsYouItem, { kind
 }
 
 function entriesWith(partial: Partial<AssistantEntries>): AssistantEntries {
-  return { needsYou: [], verify: [], running: [], runningCount: 0, shelved: [], parked: [], review: [], finished: [], ...partial };
+  const { running = [], shelved = [], runningRoots = trayTaskRoots([...running, ...shelved]), ...rest } = partial;
+  return { needsYou: [], verify: [], running, runningRoots, runningCount: 0, shelved, parked: [], review: [], finished: [], ...rest };
 }
 
 describe("tray row and fold shapes (#24596)", () => {

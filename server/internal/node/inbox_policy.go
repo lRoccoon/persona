@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -212,24 +213,11 @@ func (n *Node) inboxSecretDenyEntries(includeAgy bool) []inboxSecretEntry {
 		}
 	}
 	if includeAgy {
-		var agyRoots []string
-		addRoot := func(dir string) {
-			if dir = proto.ExpandHome(strings.TrimSpace(dir), n.home); dir != "" && filepath.IsAbs(dir) {
-				dir = filepath.Clean(dir)
-				if !slices.Contains(agyRoots, dir) {
-					agyRoots = append(agyRoots, dir)
-				}
-			}
-		}
-		addRoot(n.agyDataRoot())
-		if n.home != "" {
-			addRoot(filepath.Join(n.home, ".gemini", "antigravity-cli"))
-		}
-		for _, dir := range agyRoots {
+		for _, dir := range n.inboxAgyRoots() {
 			for _, name := range agySecretNames {
 				add(filepath.Join(dir, name), false)
 			}
-			for _, sub := range []string{"persona-inbox-policy", "persona-supervision", "conversations"} {
+			for _, sub := range []string{agyInboxPolicyDirName, "persona-supervision", "conversations"} {
 				add(filepath.Join(dir, sub), true)
 			}
 			if parent := filepath.Dir(dir); parent != "" && parent != dir {
@@ -241,6 +229,130 @@ func (n *Node) inboxSecretDenyEntries(includeAgy bool) []inboxSecretEntry {
 		}
 	}
 	return entries
+}
+
+// inboxAgyRoots are the Antigravity CLI data directories whose credentials and Persona policy folders are closed to
+// an Inbox conversation: the configured one and the default under the home directory.
+func (n *Node) inboxAgyRoots() []string {
+	var roots []string
+	add := func(dir string) {
+		if dir = proto.ExpandHome(strings.TrimSpace(dir), n.home); dir != "" && filepath.IsAbs(dir) {
+			dir = filepath.Clean(dir)
+			if !slices.Contains(roots, dir) {
+				roots = append(roots, dir)
+			}
+		}
+	}
+	add(n.agyDataRoot())
+	if n.home != "" {
+		add(filepath.Join(n.home, ".gemini", "antigravity-cli"))
+	}
+	return roots
+}
+
+// agyInboxPolicyDirName is the folder under an Antigravity data directory where the companion writes each Inbox
+// conversation's isolated settings (integrations/antigravity/lib/inbox-policy.js, INBOX_POLICY_DIR_NAME).
+const agyInboxPolicyDirName = "persona-inbox-policy"
+
+// agyInboxPolicyDirRe is one conversation's folder under agyInboxPolicyDirName, as the companion names it.
+var agyInboxPolicyDirRe = lazyre.New(`^inbox-[A-Za-z0-9_.-]{1,120}$`)
+
+// inboxOwnSteps is the one read an Inbox Antigravity conversation has inside the policy folder: the tool outputs
+// agy cut short and spilled for it (#24923). agy runs such a conversation with its data directory under
+// <agy data>/persona-inbox-policy/inbox-<id>/gemini/antigravity-cli, where brain is a link to the real <agy data>/brain,
+// so the notice it shows the model names <that directory>/brain/<conversation>/.system_generated/steps/<N>/output.txt.
+// The zero value grants nothing.
+type inboxOwnSteps struct {
+	conversation string
+}
+
+// inboxOwnStepsFor grants the exception to a read or an in-file search asked by the Antigravity conversation itself.
+// Every other tool, writes included, keeps the whole policy folder closed.
+func inboxOwnStepsFor(runtimeID, sessionID, toolName string) inboxOwnSteps {
+	if runtimeID != agyRuntimeID {
+		return inboxOwnSteps{}
+	}
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "view_file", "read_file", "grep", "grep_search":
+	default:
+		return inboxOwnSteps{}
+	}
+	conversation, ok := agyConversationID(sessionID)
+	if !ok {
+		return inboxOwnSteps{}
+	}
+	return inboxOwnSteps{conversation: conversation}
+}
+
+// inboxPathKey compares paths as the file system does: exactly, except on Windows.
+func inboxPathKey(p string) string {
+	p = filepath.ToSlash(filepath.Clean(p))
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+// inboxOwnStepsOpen returns the deny patterns that close the policy folder, when candidates (every written and resolved
+// form of one requested path) all stay inside this conversation's own steps directory: the written form under a
+// conversation's policy folder, and at least one form inside the real <agy data>/brain/<conversation>. A path that
+// leaves the directory by "..", names another conversation, or reaches anything else through a link has a form outside
+// it and gets nothing, so the caller refuses it as before.
+func (n *Node) inboxOwnStepsOpen(own inboxOwnSteps, candidates []string) []string {
+	if own.conversation == "" || len(candidates) == 0 {
+		return nil
+	}
+	steps := "/brain/" + own.conversation + "/.system_generated/steps/"
+	var realDirs, policyDirs []string
+	for _, root := range n.inboxAgyRoots() {
+		for _, r := range inboxOriginalAndResolved(root) {
+			realDirs = append(realDirs, inboxPathKey(r)+steps)
+			policyDirs = append(policyDirs, inboxPathKey(filepath.Join(r, agyInboxPolicyDirName)))
+		}
+	}
+	inReal := func(cand string) bool {
+		for _, dir := range realDirs {
+			if strings.HasPrefix(cand, dir) && len(cand) > len(dir) {
+				return true
+			}
+		}
+		return false
+	}
+	inPolicy := func(cand string) bool {
+		for _, dir := range policyDirs {
+			rest, ok := strings.CutPrefix(cand, dir+"/")
+			if !ok {
+				continue
+			}
+			name, rest, ok := strings.Cut(rest, "/")
+			if !ok || !agyInboxPolicyDirRe.MatchString(name) {
+				continue
+			}
+			if file, ok := strings.CutPrefix(rest, "gemini/antigravity-cli"+steps); ok && file != "" {
+				return true
+			}
+		}
+		return false
+	}
+	reached := false
+	for _, cand := range candidates {
+		key := inboxPathKey(cand)
+		switch {
+		case inReal(key):
+			reached = true
+		case inPolicy(key):
+		default:
+			return nil
+		}
+	}
+	if !reached {
+		return nil
+	}
+	patterns := make([]string, 0, len(policyDirs))
+	for _, dir := range policyDirs {
+		patterns = append(patterns, strings.ToLower(dir)+"/**")
+	}
+	return patterns
 }
 
 // inboxSecretDenyRules keeps the bare Inbox Read allow away from credentials. The data names and closed directories
@@ -592,6 +704,12 @@ func inboxUncleanedCandidates(rawPath, baseCwd, home string) ([]string, bool) {
 }
 
 func (n *Node) inboxSecretPathDeniedWithMode(rawPath, baseCwd string, recursive bool) bool {
+	return n.inboxSecretPathDeniedFor(inboxOwnSteps{}, rawPath, baseCwd, recursive)
+}
+
+// inboxSecretPathDeniedFor is inboxSecretPathDeniedWithMode for a caller that knows which conversation asks: own lets
+// that conversation read its own spilled tool outputs and nothing else in the policy folder.
+func (n *Node) inboxSecretPathDeniedFor(own inboxOwnSteps, rawPath, baseCwd string, recursive bool) bool {
 	if rawPath == "" {
 		return false
 	}
@@ -625,6 +743,7 @@ func (n *Node) inboxSecretPathDeniedWithMode(rawPath, baseCwd string, recursive 
 		}
 	}
 	patterns := n.inboxAgySecretDenyPaths()
+	open := n.inboxOwnStepsOpen(own, candidates)
 	for _, cand := range candidates {
 		if errors.Is(n.offLimits(cand), errOffLimits) {
 			return true
@@ -633,6 +752,9 @@ func (n *Node) inboxSecretPathDeniedWithMode(rawPath, baseCwd string, recursive 
 			return true
 		}
 		for _, pat := range patterns {
+			if slices.Contains(open, strings.ToLower(strings.TrimSpace(filepath.ToSlash(pat)))) {
+				continue
+			}
 			if inboxDenyPatternMatches(cand, pat) {
 				return true
 			}
@@ -822,6 +944,12 @@ func (n *Node) resolveInboxBaseDir(raw, fallbackBase string) ([]string, bool) {
 }
 
 func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput json.RawMessage, baseCwd string) bool {
+	return n.inboxRuntimePermissionSecretDeniedFor(inboxOwnSteps{}, toolName, toolInput, baseCwd)
+}
+
+// inboxRuntimePermissionSecretDeniedFor is inboxRuntimePermissionSecretDenied with the asking conversation's own
+// spilled tool outputs readable (inboxOwnStepsFor decides whether the tool gets that).
+func (n *Node) inboxRuntimePermissionSecretDeniedFor(own inboxOwnSteps, toolName string, toolInput json.RawMessage, baseCwd string) bool {
 	isBash := strings.EqualFold(strings.TrimSpace(toolName), "bash") || strings.EqualFold(strings.TrimSpace(toolName), "run_command")
 	if isBash {
 		return false
@@ -835,7 +963,7 @@ func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput jso
 	var v any
 	if strings.TrimSpace(string(toolInput)) == "" {
 		if recursive {
-			return len(baseDirs) == 0 || n.inboxSecretPathDeniedWithMode(baseCwd, baseCwd, true)
+			return len(baseDirs) == 0 || n.inboxSecretPathDeniedFor(own, baseCwd, baseCwd, true)
 		}
 		return false
 	}
@@ -864,7 +992,7 @@ func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput jso
 			continue
 		}
 		for _, fb := range fallbackBases {
-			if n.inboxSecretPathDeniedWithMode(c, fb, recursive) {
+			if n.inboxSecretPathDeniedFor(own, c, fb, recursive) {
 				return true
 			}
 			resolved, bad := n.resolveInboxBaseDir(c, fb)
@@ -888,7 +1016,7 @@ func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput jso
 		}
 		for _, c := range searchCwds {
 			for _, fb := range fallbackBases {
-				if c != "" && n.inboxSecretPathDeniedWithMode(c, fb, true) {
+				if c != "" && n.inboxSecretPathDeniedFor(own, c, fb, true) {
 					return true
 				}
 			}
@@ -897,7 +1025,7 @@ func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput jso
 	patternBases := slices.Clone(searchCwds)
 	for _, p := range paths {
 		for _, c := range searchCwds {
-			if n.inboxSecretPathDeniedWithMode(p, c, recursive) {
+			if n.inboxSecretPathDeniedFor(own, p, c, recursive) {
 				return true
 			}
 			resolved, bad := n.resolveInboxBaseDir(p, c)
@@ -916,7 +1044,7 @@ func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput jso
 		}
 		if prefix != "" {
 			for _, b := range patternBases {
-				if n.inboxSecretPathDeniedWithMode(prefix, b, true) {
+				if n.inboxSecretPathDeniedFor(own, prefix, b, true) {
 					return true
 				}
 			}

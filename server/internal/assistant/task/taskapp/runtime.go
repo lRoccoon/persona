@@ -92,6 +92,15 @@ func TaskRuntimeWork(phase wire.TaskPhase, w *wire.TaskWaitState, lang i18n.Lang
 	return &proto.WorkState{}
 }
 
+// FillReportedWaitTime uses the deadline in a timed target when the report omitted Until.
+func FillReportedWaitTime(w *wire.TaskWaitState) {
+	if w != nil && w.Until.IsZero() && (w.WaitingOn == wire.WaitDate || w.Target.Kind == wire.WaitTargetTime) {
+		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(w.Target.Ref)); err == nil {
+			w.Until = at.UTC()
+		}
+	}
+}
+
 // ReadTaskRuntimeReport validates a structured task runtime phase and optional wait state at admission.
 func ReadTaskRuntimeReport(phase *wire.TaskPhase, wait *wire.TaskWaitState) (wire.TaskPhase, error) {
 	var p wire.TaskPhase

@@ -114,7 +114,7 @@ The initial draft's repeat is not added to the protocol for now: it conflicts wi
 ### Card replies in the chat
 
 A message sent from a card is drawn without a large user bubble (web `views/chat/CardReplyNote.tsx` and
-`lib/card-reply-place.ts`, Android `CardReplyNote.kt`). This is presentation only: the stored message, what the model
+`lib/card-reply-place.ts`, iOS `CardReplyNote.swift` and `CardReplyPlace.swift`, Android `CardReplyNote.kt`). This is presentation only: the stored message, what the model
 reads and what chat search matches stay the hub's text.
 
 - **Right under its card**: when the line before the reply is the assistant reply whose `<item id>/<n>` key the tag

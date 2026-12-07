@@ -53,9 +53,9 @@
       "outSha256": "ed6c0687399f338692ed8b1f4f2ec1991cb138252abaded29e9240f43d361175"
     },
     "src/sign-in.ts": {
-      "srcSha256": "ec496d6d6f252cabc1d995e0347589e054968c5fa2cd5aa44c528f617c7585b5",
+      "srcSha256": "f120e4a6cbd8583a367d5a86453538828fc349506ad564cfdaced09186313153",
       "out": "lib/sign-in.js",
-      "outSha256": "169e4155cd9262a253f0354a564bbe655976f91c74a47e7e9feab00f29984e77"
+      "outSha256": "c7597f91afcb47b6c4428ab4cb4948e5fb93bef6e930fcf13260f7c7c81c012c"
     },
     "src/start-gate.ts": {
       "srcSha256": "3dcc2352b33b35d9069774a3028cf1f69f07b22c357594a2f9acc7a9a696c7d6",

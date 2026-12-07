@@ -43,6 +43,7 @@ import persona.core.contracts.TodoDecisionsResponse
 import persona.core.contracts.TodoCausalTraceResponse
 import persona.core.contracts.TodoDue
 import persona.core.contracts.TodoImageUpload
+import persona.core.contracts.TodoItemRead
 import persona.core.contracts.TodoImagesNotSavedException
 import java.io.IOException
 import persona.core.contracts.generated.TodoDecisionGroupsResponse
@@ -50,10 +51,14 @@ import persona.core.contracts.TodosPageResponse
 import persona.core.contracts.generated.TodoBoardRead
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AssistantViewAnswer
+import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.SessionChanges
 import persona.core.contracts.api.SessionListExpired
 import persona.core.contracts.api.SessionListPage
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.api.TodoHistoryCursor
+import persona.core.contracts.api.TodoHistoryPage
+import persona.core.contracts.api.TodoListSnapshot
 import persona.core.contracts.SessionKey
 import persona.core.contracts.generated.ExtensionAssistantHTMLActionInput
 import persona.core.contracts.generated.ExtensionAssistantHTMLOpenResult
@@ -64,8 +69,7 @@ import persona.core.contracts.generated.ExtensionViewChangedError
 private const val START_ANSWER_READ_TIMEOUT_SECONDS = 30L
 private const val TODO_REVISION_FEATURE = "todo_revision"
 private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
-private const val TODO_PAGE_LIMIT = 200
-private const val MAX_TODO_PAGES = 256
+private const val TODO_CLOSED_LIMIT = "50"
 private const val MAX_TODO_IMAGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 private const val OP_ID_HEADER = "X-Persona-Op-Id"
 
@@ -108,16 +112,14 @@ class HttpTasksApi internal constructor(
     }, connection.serverFeatures)
 
     private val todosFetchLock = Mutex()
-    private var lastTodoRevision: String? = null
-    private var lastTodoEtag: String? = null
-    private var lastTodos: List<Todo>? = null
-    private var preferUnpaginatedTodos: Boolean = false
+    private var cachedTodoList: CachedTodoList? = null
 
-    private sealed interface RevisionCheck {
-        data object NotModified : RevisionCheck
-        data class Current(val tag: String) : RevisionCheck
-        data object Unavailable : RevisionCheck
-    }
+    private data class CachedTodoList(
+        val snapshot: TodoListSnapshot,
+        val bounded: Boolean,
+        val revision: String?,
+        val etag: String?,
+    )
 
     private suspend fun call(
         path: String,
@@ -196,39 +198,25 @@ class HttpTasksApi internal constructor(
         is StreamGetResult.NotModified -> error("Unexpected 304 without If-None-Match")
     }
 
-    private suspend fun checkTodoRevision(ifNoneMatch: String?): RevisionCheck = withContext(Dispatchers.IO) {
+    private suspend fun isTodoRevisionCurrent(revision: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val headers = if (ifNoneMatch != null) mapOf("If-None-Match" to ifNoneMatch) else emptyMap()
             requestWithOptions(
                 path("todos", "revision"),
                 "GET",
                 null,
-                TasksRequestOptions(headers = headers, buffered = false, allowNotModified = true),
-            ).use { response ->
-                when {
-                    response.code == 304 -> RevisionCheck.NotModified
-                    response.isSuccessful -> {
-                        val headerTag = response.header(TODO_REVISION_HEADER)?.takeIf(String::isNotBlank)
-                            ?: response.header("ETag")?.takeIf(String::isNotBlank)
-                        val bodyTag = if (headerTag != null) null else runCatching {
-                            val text = response.body?.string().orEmpty()
-                            if (text.isBlank()) null
-                            else (JsonCodec.parseToJsonElement(text).jsonObject["revision"] as? JsonPrimitive)
-                                ?.content?.takeIf(String::isNotBlank)
-                        }.getOrNull()
-                        val tag = headerTag ?: bodyTag
-                        if (tag != null) RevisionCheck.Current(tag) else RevisionCheck.Unavailable
-                    }
-                    else -> RevisionCheck.Unavailable
-                }
-            }
+                TasksRequestOptions(
+                    headers = mapOf("If-None-Match" to revision),
+                    buffered = false,
+                    allowNotModified = true,
+                ),
+            ).use { it.code == 304 }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: HubFailure) {
             if (failure.kind == HubError.PairingExpired) throw failure
-            RevisionCheck.Unavailable
+            false
         } catch (_: Exception) {
-            RevisionCheck.Unavailable
+            false
         }
     }
 
@@ -296,157 +284,128 @@ class HttpTasksApi internal constructor(
         throw failure
     }
 
-    private data class TodosFetchResult(
-        val todos: List<Todo>,
-        val headerRevision: String?,
-        val etag: String?,
-        val paginated: Boolean,
-        val notModified: Boolean = false,
-    )
-
-    private suspend fun fetchUnpaginatedTodosStreaming(
-        cachedTodos: List<Todo>?,
-        cachedEtag: String?,
-        ifNoneMatch: String?,
-    ): TodosFetchResult = when (val result = streamGetConditional(
-        path("todos"),
-        TodosPageResponse.serializer(),
-        ifNoneMatch = ifNoneMatch,
-    ) { TodosPageResponse() }) {
-        is StreamGetResult.NotModified -> TodosFetchResult(
-            todos = cachedTodos!!,
-            headerRevision = result.revision,
-            etag = result.etag ?: cachedEtag,
-            paginated = false,
-            notModified = true,
+    private fun TodosPageResponse.snapshot(): TodoListSnapshot {
+        val cursors = closedCursors?.mapNotNull { (manager, continuation) ->
+            continuation.nextCursor.takeIf { continuation.hasMore && it.isNotBlank() }
+                ?.let { TodoHistoryCursor(manager, it) }
+        } ?: listOfNotNull(
+            closedNextCursor?.takeIf { closedHasMore != false && it.isNotBlank() }
+                ?.let { TodoHistoryCursor(null, it) },
         )
-        is StreamGetResult.Ok -> TodosFetchResult(
-            todos = result.value.todos,
-            headerRevision = result.revision,
-            etag = result.etag,
-            paginated = false,
-        )
+        return TodoListSnapshot(todos, counts, sharedBlockers.orEmpty(), cursors)
     }
 
-    private suspend fun fetchTodosStreaming(
-        cachedTodos: List<Todo>?,
-        cachedEtag: String?,
-    ): TodosFetchResult {
-        val ifNoneMatch = if (cachedTodos != null) cachedEtag else null
-        if (preferUnpaginatedTodos) {
-            return fetchUnpaginatedTodosStreaming(cachedTodos, cachedEtag, ifNoneMatch)
-        }
-        val firstResult = try {
-            streamGetConditional(
-                path("todos", query = mapOf("limit" to TODO_PAGE_LIMIT.toString())),
+    private suspend fun fetchTodosStreaming(cached: CachedTodoList?, supportsRevision: Boolean): CachedTodoList {
+        suspend fun fetch(bounded: Boolean): CachedTodoList {
+            val sameRead = cached?.takeIf { it.bounded == bounded }
+            val query = if (bounded) mapOf("closed_limit" to TODO_CLOSED_LIMIT) else emptyMap()
+            return when (val result = streamGetConditional(
+                path("todos", query = query),
                 TodosPageResponse.serializer(),
-                ifNoneMatch = ifNoneMatch,
-            ) { TodosPageResponse() }
-        } catch (failure: HubFailure) {
-            val fallbackUnpaginated = failure.status == 501 ||
-                (failure.status == 400 && failure.code == "todos_pagination_manager_required")
-            if (!fallbackUnpaginated) throw failure
-            preferUnpaginatedTodos = true
-            return fetchUnpaginatedTodosStreaming(cachedTodos, cachedEtag, ifNoneMatch)
-        }
-
-        val (firstPage, firstHeaderRevision, firstEtag) = when (firstResult) {
-            is StreamGetResult.NotModified -> return TodosFetchResult(
-                todos = cachedTodos!!,
-                headerRevision = firstResult.revision,
-                etag = firstResult.etag ?: cachedEtag,
-                paginated = false,
-                notModified = true,
-            )
-            is StreamGetResult.Ok -> Triple(firstResult.value, firstResult.revision, firstResult.etag)
-        }
-
-        // Older hubs ignore ?limit and omit has_more while answering the complete list in one stream.
-        val firstHasMore = firstPage.hasMore
-        if (firstHasMore == null) {
-            return TodosFetchResult(firstPage.todos, firstHeaderRevision, firstEtag, paginated = false)
-        }
-        if (!firstHasMore || firstPage.nextCursor.isNullOrEmpty()) {
-            return TodosFetchResult(firstPage.todos, firstHeaderRevision, etag = null, paginated = true)
-        }
-
-        val collected = LinkedHashMap<String, Todo>(firstPage.todos.size)
-        firstPage.todos.forEach { collected[it.id] = it }
-        val seenCursors = HashSet<String>()
-        var nextCursor: String? = firstPage.nextCursor
-        var pages = 1
-        while (!nextCursor.isNullOrEmpty()) {
-            check(pages < MAX_TODO_PAGES) { "Todos page limit exceeded" }
-            check(seenCursors.add(nextCursor)) { "Repeated todos cursor" }
-            val (page, _) = streamGet(
-                path("todos", query = mapOf("limit" to TODO_PAGE_LIMIT.toString(), "cursor" to nextCursor)),
-                TodosPageResponse.serializer(),
-            ) { TodosPageResponse() }
-            page.todos.forEach { collected[it.id] = it }
-            pages++
-            nextCursor = if (page.hasMore == true) page.nextCursor?.takeIf(String::isNotEmpty) else null
-        }
-        return TodosFetchResult(collected.values.toList(), headerRevision = null, etag = null, paginated = true)
-    }
-
-    // The list is every manager's, each to-do with its `manager` (docs/protocol/protocol.md "Per-manager routing"): noted, so the
-    // requests for one name its manager, as an inbox item's do.
-    override suspend fun todos(): List<Todo> = todosFetchLock.withLock {
-        val supportsRevision = features?.value?.contains(TODO_REVISION_FEATURE) == true
-        var revisionBefore: String? = null
-        if (!supportsRevision) {
-            lastTodoRevision = null
-        } else {
-            val cachedRevision = lastTodoRevision
-            val cachedTodos = lastTodos
-            if (cachedRevision != null && cachedTodos != null) {
-                when (val check = checkTodoRevision(cachedRevision)) {
-                    RevisionCheck.NotModified -> return@withLock cachedTodos
-                    is RevisionCheck.Current -> revisionBefore = check.tag
-                    RevisionCheck.Unavailable -> {
-                        lastTodoRevision = null
-                        revisionBefore = null
-                    }
+                ifNoneMatch = sameRead?.etag,
+            ) { TodosPageResponse() }) {
+                is StreamGetResult.NotModified -> {
+                    val previous = requireNotNull(sameRead)
+                    // An answer with no revision may be partial or have raced an update. Its ETag still applies.
+                    previous.copy(
+                        revision = result.revision.takeIf { supportsRevision },
+                        etag = result.etag ?: previous.etag,
+                    )
                 }
-            } else {
-                revisionBefore = (checkTodoRevision(null) as? RevisionCheck.Current)?.tag
+                is StreamGetResult.Ok -> CachedTodoList(
+                    snapshot = result.value.snapshot(),
+                    bounded = bounded,
+                    revision = result.revision.takeIf { supportsRevision },
+                    etag = result.etag,
+                )
             }
         }
 
-        val fetched = fetchTodosStreaming(cachedTodos = lastTodos, cachedEtag = lastTodoEtag)
-        if (fetched.notModified) {
-            lastTodoEtag = fetched.etag ?: lastTodoEtag
-            lastTodoRevision = if (supportsRevision) {
-                fetched.headerRevision ?: revisionBefore ?: lastTodoRevision
-            } else {
-                null
-            }
-            return@withLock fetched.todos
+        // Most older hubs ignore closed_limit and stream a complete list in the requested representation.
+        // A hub that rejects the extra parameter can still serve its original unbounded route.
+        return try {
+            fetch(bounded = true)
+        } catch (failure: HubFailure) {
+            val unsupported = failure.status == 501 ||
+                (failure.status == 400 && failure.code in setOf("invalid_todo_closed_limit", "todos_pagination_manager_required"))
+            if (!unsupported) throw failure
+            fetch(bounded = false)
         }
+    }
 
-        fetched.todos.forEach { AssistantManagerChoice.noteItem(listOf("todos", it.id), it.manager) }
-        lastTodoEtag = fetched.etag
+    override suspend fun todos(): List<Todo> = todoList().todos
 
-        if (!supportsRevision) {
-            lastTodoRevision = null
-            lastTodos = if (fetched.etag != null) fetched.todos else null
-        } else if (fetched.headerRevision != null) {
-            lastTodoRevision = fetched.headerRevision
-            lastTodos = fetched.todos
-        } else if (fetched.paginated && revisionBefore != null) {
-            // Confirm no write raced the paginated read before caching the lightweight validator.
-            if (checkTodoRevision(revisionBefore) == RevisionCheck.NotModified) {
-                lastTodoRevision = revisionBefore
-                lastTodos = fetched.todos
-            } else {
-                lastTodoRevision = null
-                lastTodos = if (fetched.etag != null) fetched.todos else null
+    // Suppress page-specific manager pins: the list and revision cover every manager.
+    override suspend fun todoList(): TodoListSnapshot = withContext(RequestManager("")) {
+        todosFetchLock.withLock {
+            val supportsRevision = features?.value?.contains(TODO_REVISION_FEATURE) == true
+            val cached = cachedTodoList
+            val revision = cached?.revision
+            if (cached != null && revision != null && supportsRevision && isTodoRevisionCurrent(revision)) {
+                return@withLock cached.snapshot
             }
+            val fetched = fetchTodosStreaming(cached, supportsRevision)
+            if (fetched.snapshot !== cached?.snapshot) {
+                // Each row's manager also routes its mutations and detail reads.
+                fetched.snapshot.todos.forEach { AssistantManagerChoice.noteItem(listOf("todos", it.id), it.manager) }
+            }
+            cachedTodoList = fetched
+            fetched.snapshot
+        }
+    }
+
+    override suspend fun todoHistory(cursor: TodoHistoryCursor): TodoHistoryPage = withContext(RequestManager("")) {
+        val (page, _) = streamGet(
+            path("todos", query = mapOf("limit" to TODO_CLOSED_LIMIT, "cursor" to cursor.cursor)),
+            TodosPageResponse.serializer(),
+            extraHeaders = managerHeaders(cursor.manager),
+        ) { TodosPageResponse() }
+        val rows = page.todos.map { todo ->
+            val row = if (todo.manager == null && cursor.manager != null) todo.copy(manager = cursor.manager) else todo
+            AssistantManagerChoice.noteItem(listOf("todos", row.id), row.manager)
+            row
+        }
+        val next = page.nextCursor.takeIf { page.hasMore == true && !it.isNullOrBlank() }
+        TodoHistoryPage(rows, next)
+    }
+
+    override suspend fun todo(id: String): Todo? = withContext(RequestManager("")) {
+        val pathSegments = listOf("todos", id)
+        val knownManager = AssistantManagerChoice.itemManager(pathSegments)
+        val defaultManager = AssistantManagerChoice.current.value.defaultId
+        val firstManager = knownManager?.takeUnless { it == defaultManager }
+        val managers = if (knownManager != null) {
+            listOf(firstManager)
         } else {
-            lastTodoRevision = null
-            lastTodos = if (fetched.etag != null) fetched.todos else null
+            val olderOwners = todosFetchLock.withLock {
+                cachedTodoList?.snapshot?.closedCursors.orEmpty().mapNotNull { it.manager }
+            }
+            listOf(null) + olderOwners.filterNot { it == defaultManager }.distinct()
         }
-        fetched.todos
+        var offline: HubFailure? = null
+        for (manager in managers) {
+            try {
+                val (answer, _) = streamGet(
+                    path("todos", id),
+                    TodoItemRead.serializer(),
+                    extraHeaders = managerHeaders(manager),
+                ) { TodoItemRead() }
+                val row = answer.todo?.takeIf { it.id == id } ?: return@withContext null
+                val owner = row.manager ?: manager ?: knownManager
+                if (owner != null) AssistantManagerChoice.noteItem(pathSegments, owner)
+                return@withContext if (row.manager == owner) row else row.copy(manager = owner)
+            } catch (failure: HubFailure) {
+                when {
+                    failure.status == 404 -> continue
+                    failure.status == 503 && failure.code == "assistant_offline" -> offline = failure
+                    else -> throw failure
+                }
+            }
+        }
+        // An unknown older to-do can be under a different manager than the default.
+        // An unavailable candidate leaves the result unconfirmed.
+        offline?.let { throw it }
+        null
     }
 
     // A new to-do is the current assistant's (the client names it on `POST todos`), or the one the caller named for it
@@ -567,7 +526,7 @@ class HttpTasksApi internal constructor(
             HttpInboxAssistantTransport.jsonDecodeGate.withPermit {
                 currentCoroutineContext().ensureActive()
                 requestWithOptions(
-                    path("todos", query = mapOf("closed_limit" to "50")),
+                    path("todos", query = mapOf("closed_limit" to TODO_CLOSED_LIMIT)),
                     "GET",
                     null,
                     options,

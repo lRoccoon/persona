@@ -255,4 +255,5 @@ func (s *Service) logicalRebind(ctx context.Context, c *db.LogicalConversation) 
 			s.setSessions(c.MachineID, list)
 		}
 	}
+	s.publishSoon()
 }

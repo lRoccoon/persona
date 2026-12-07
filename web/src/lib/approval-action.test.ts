@@ -48,4 +48,16 @@ describe("plain-language approval actions", () => {
     expect(approvalAction(ix)).toEqual({ verbs: ["unknown"], impact: "unknown", complex: true });
     expect(approvalImpact(ix)).toBe("unknown");
   });
+
+  it("maps trusted non-settings decision classes to local or specific impacts", () => {
+    expect(approvalAction({
+      ...card, tool_name: "schedule_routine", tool_input: { cron: "0 9 * * *" }, decision_class: "direction",
+    })).toEqual({ verbs: ["unknown"], impact: "local_change", complex: false });
+    expect(approvalAction({
+      ...card, tool_name: "agent_archive", tool_input: { close: true }, decision_class: "irreversible",
+    })).toEqual({ verbs: ["irreversible"], impact: "irreversible", complex: false });
+    expect(approvalAction({
+      ...card, tool_name: "custom_unclassified_tool", tool_input: { key: "value" },
+    })).toEqual({ verbs: ["unknown"], impact: "unknown", complex: true });
+  });
 });

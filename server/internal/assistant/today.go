@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -60,7 +61,7 @@ func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now ti
 	if done, err := s.feedItems(ctx, conversation, since); err == nil {
 		// A task gets a receipt per stretch of work: it is listed once, by its latest one (done, not cut off after).
 		var order []string
-		latest := map[string]receiptBody{}
+		latest, at := map[string]receiptBody{}, map[string]time.Time{}
 		for _, it := range done {
 			if it.Kind != feedReceipt {
 				continue
@@ -72,7 +73,7 @@ func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now ti
 			if _, seen := latest[it.Ref]; !seen {
 				order = append(order, it.Ref)
 			}
-			latest[it.Ref] = rb
+			latest[it.Ref], at[it.Ref] = rb, it.At
 		}
 		for _, id := range order {
 			rb := latest[id]
@@ -80,11 +81,13 @@ func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now ti
 				continue
 			}
 			// A done receipt is the end of a stretch of work, not of the task: one still open is not done (#6153).
-			// One gone from the list stands on its receipt.
+			// One gone from the list stands on its receipt, its time too (#25119).
 			if t, ok, err := s.todo(ctx, id); err == nil && ok && t.DoneAt == nil {
 				continue
+			} else if err == nil && ok {
+				at[id] = *t.DoneAt
 			}
-			body.Done = append(body.Done, todayTask{ID: wireids.TodoID(id), Title: rb.Title})
+			body.Done = append(body.Done, todayTask{ID: wireids.TodoID(id), Title: rb.Title, At: at[id].In(now.Location())})
 		}
 	}
 	if s.ensureTodosLoaded(ctx) == nil {
@@ -98,12 +101,12 @@ func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now ti
 		lists := machineSessions{}
 		for _, t := range mine {
 			if t.Supervision.state(t) == reviewPending {
-				body.PendingReview = append(body.PendingReview, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title})
+				body.PendingReview = append(body.PendingReview, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title, At: taskapp.ReviewSince(t.Supervision.PendingSince, t.Supervision.UpdatedAt).In(now.Location())})
 				continue
 			}
-			switch taskState(t, s.taskAgentsIn(ctx, t, lists)) {
+			switch agents := s.taskAgentsIn(ctx, t, lists); taskState(t, agents) {
 			case "needs_you", "interrupted":
-				body.Waiting = append(body.Waiting, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title})
+				body.Waiting = append(body.Waiting, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title, At: taskapp.WaitingSince(agents, now).In(now.Location())})
 			case "working", "waiting": // waiting on its background work or a wake-up is still under way (#3274)
 				body.Working++
 			}
@@ -175,11 +178,7 @@ func (s *Service) todayFailures(ctx context.Context, conversation string, since 
 		sc.Mu.Unlock()
 	}
 	slices.SortStableFunc(out, func(a, b todayFailed) int { return b.At.Compare(a.At) })
-	total := len(out)
-	if len(out) > todayFailedMax {
-		out = out[:todayFailedMax]
-	}
-	return out, total
+	return out[:min(len(out), todayFailedMax)], len(out)
 }
 
 // todayFinished is the tasks that were closed since since without a failed start, newest first (conversation "*": any

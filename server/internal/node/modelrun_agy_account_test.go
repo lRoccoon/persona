@@ -153,6 +153,18 @@ func TestAgySignInIdentity(t *testing.T) {
 	}
 }
 
+// agyTokenFileStamp is a test helper wrapping readAgyTokenFileState in the legacy "file:<identity>" format.
+func agyTokenFileStamp(path string) string {
+	id, _, exists := readAgyTokenFileState(path)
+	if !exists {
+		return ""
+	}
+	if strings.HasPrefix(id, "stat:") {
+		return id
+	}
+	return "file:" + id
+}
+
 func TestAgyTokenFileStampFollowsTheAccountNotTheWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "antigravity-oauth-token")
 	if got := agyTokenFileStamp(path); got != "" {
@@ -250,5 +262,322 @@ func TestAgyKeychainStampReadsTheSecretOnlyAfterTheItemChanged(t *testing.T) {
 	}
 	if got := c.read(program); got != "keychain:none" {
 		t.Fatalf("item removed: %q", got)
+	}
+}
+
+func TestAgyKeychainStampFallsBackToCdatWhenSecretUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake")
+	}
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "state")
+	readsFile := filepath.Join(dir, "reads")
+	program := filepath.Join(dir, "security")
+	script := `#!/bin/sh
+mode=$(sed -n 1p "` + stateFile + `")
+cdat=$(sed -n 2p "` + stateFile + `")
+mdat=$(sed -n 3p "` + stateFile + `")
+if [ "$mode" = "none" ]; then exit 44; fi
+for a; do
+  if [ "$a" = -w ]; then echo x >> "` + readsFile + `"; exit 1; fi
+done
+[ -n "$cdat" ] && echo "    \"cdat\"<timedate>=0x00  \"${cdat}\\000\""
+echo "    \"mdat\"<timedate>=0x00  \"${mdat}\\000\""
+`
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setState := func(mode, cdat, mdat string) {
+		t.Helper()
+		if err := os.WriteFile(stateFile, []byte(mode+"\n"+cdat+"\n"+mdat+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := func() int {
+		data, _ := os.ReadFile(readsFile)
+		return strings.Count(string(data), "x")
+	}
+
+	var c agyKeychainCache
+	setState("present", "20261112163904Z", "20261202055253Z")
+	first := c.read(program)
+	if want := "keychain:cdat:20261112163904Z"; first != want {
+		t.Fatalf("first unreadable secret = %q, want %q", first, want)
+	}
+	if again := c.read(program); again != first || reads() != 1 {
+		t.Fatalf("unchanged dates: stamp %q after %d secret reads, want %q after 1", again, reads(), first)
+	}
+
+	// Hourly mdat updates with constant cdat must not flap the stamp.
+	setState("present", "20261112163904Z", "20261202065253Z")
+	if got := c.read(program); got != first {
+		t.Fatalf("hourly mdat #1 changed stamp: %q, want %q", got, first)
+	}
+	setState("present", "20261112163904Z", "20261202075253Z")
+	if got := c.read(program); got != first || reads() != 3 {
+		t.Fatalf("hourly mdat #2: stamp %q after %d reads, want %q after 3", got, reads(), first)
+	}
+
+	// Sign-out (exit 44) transitions cleanly to keychain:none.
+	setState("none", "", "")
+	if got := c.read(program); got != "keychain:none" {
+		t.Fatalf("sign-out = %q, want keychain:none", got)
+	}
+
+	// New sign-in with a new cdat changes the stamp.
+	setState("present", "20261203120000Z", "20261203120000Z")
+	second := c.read(program)
+	if want := "keychain:cdat:20261203120000Z"; second != want || second == first {
+		t.Fatalf("new cdat = %q, want %q (different from %q)", second, want, first)
+	}
+
+	// Missing cdat falls back to full dates without crashing.
+	setState("present", "", "20261203130000Z")
+	if got, want := c.read(program), "keychain::20261203130000Z"; got != want {
+		t.Fatalf("missing cdat = %q, want %q", got, want)
+	}
+}
+
+func TestAgyKeychainStampRecoversWhenSecretBecomesReadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake")
+	}
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "state")
+	secretFile := filepath.Join(dir, "secret")
+	readsFile := filepath.Join(dir, "reads")
+	program := filepath.Join(dir, "security")
+	script := `#!/bin/sh
+mode=$(sed -n 1p "` + stateFile + `")
+cdat=$(sed -n 2p "` + stateFile + `")
+mdat=$(sed -n 3p "` + stateFile + `")
+for a; do
+  if [ "$a" = -w ]; then
+    echo x >> "` + readsFile + `"
+    if [ "$mode" = "unreadable" ]; then exit 1; fi
+    cat "` + secretFile + `"
+    exit 0
+  fi
+done
+echo "    \"cdat\"<timedate>=0x00  \"${cdat}\\000\""
+echo "    \"mdat\"<timedate>=0x00  \"${mdat}\\000\""
+`
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setState := func(mode, cdat, mdat string) {
+		t.Helper()
+		if err := os.WriteFile(stateFile, []byte(mode+"\n"+cdat+"\n"+mdat+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := func() int {
+		data, _ := os.ReadFile(readsFile)
+		return strings.Count(string(data), "x")
+	}
+
+	var c agyKeychainCache
+	setState("unreadable", "20261112163904Z", "20261202055253Z")
+	fallback := c.read(program)
+	if want := "keychain:cdat:20261112163904Z"; fallback != want {
+		t.Fatalf("unreadable secret = %q, want %q", fallback, want)
+	}
+	if got := canonicalAgyKeychainStamp(fallback); got != fallback {
+		t.Fatalf("canonical fallback = %q, want %q", got, fallback)
+	}
+	if again := c.read(program); again != fallback || reads() != 1 {
+		t.Fatalf("unchanged dates while unreadable: %q after %d reads, want %q after 1", again, reads(), fallback)
+	}
+
+	// Once dates advance and `security -w` becomes readable again, cache recovers to account:<e>:<r>.
+	token := agyKeyringToken("me@example.com", "rt-a", "at-2")
+	if err := os.WriteFile(secretFile, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setState("readable", "20261112163904Z", "20261202065253Z")
+	wantAcct := agySignInIdentity(token)
+	recovered := c.read(program)
+	if want := "keychain:" + wantAcct; recovered != want || reads() != 2 {
+		t.Fatalf("recovered secret = %q after %d reads, want %q after 2", recovered, reads(), want)
+	}
+	if got := canonicalAgyKeychainStamp(recovered); got != wantAcct {
+		t.Fatalf("canonical recovered = %q, want %q", got, wantAcct)
+	}
+	if again := c.read(program); again != recovered || reads() != 2 {
+		t.Fatalf("cached after recovery: %q after %d reads, want %q after 2", again, reads(), recovered)
+	}
+
+	// Also verify agyEffectiveSignInStamp surfaces the fallback -> canonical account transition.
+	prevKC := agyKeychainStampFn
+	t.Cleanup(func() { agyKeychainStampFn = prevKC })
+	t.Setenv(agyFileSignInEnv, "")
+	if err := os.Unsetenv(agyFileSignInEnv); err != nil {
+		t.Fatal(err)
+	}
+	missingToken := filepath.Join(dir, "antigravity-oauth-token")
+	agyKeychainStampFn = func() string { return fallback }
+	if got := agyEffectiveSignInStamp(missingToken, nil); got != fallback {
+		t.Fatalf("effective stamp while unreadable = %q, want %q", got, fallback)
+	}
+	agyKeychainStampFn = func() string { return recovered }
+	if got := agyEffectiveSignInStamp(missingToken, nil); got != wantAcct {
+		t.Fatalf("effective stamp after recovery = %q, want %q", got, wantAcct)
+	}
+}
+
+func TestAgyEffectiveSignInStampCanonicalAndWarmReuse(t *testing.T) {
+	tokenJSON := func(email, refresh, access string) string {
+		return `{"token":{"access_token":"` + access + `","refresh_token":"` + refresh + `","expires_in":3599},"id_token_email":"` + email + `"}`
+	}
+	acctA := agySignInIdentity(tokenJSON("alpha@example.com", "rt-a", "at-1"))
+	acctB := agySignInIdentity(tokenJSON("beta@example.com", "rt-b", "at-1"))
+
+	// 1. Direct unit checks for auto, force, and off storage modes.
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "antigravity-oauth-token")
+	kc := "keychain:" + acctA
+	kcCalls := 0
+	prevKC := agyKeychainStampFn
+	agyKeychainStampFn = func() string {
+		kcCalls++
+		return kc
+	}
+	t.Cleanup(func() { agyKeychainStampFn = prevKC })
+	t.Setenv(agyFileSignInEnv, "")
+	if err := os.Unsetenv(agyFileSignInEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	// auto mode: coexist -> delete file -> recreate file for same account returns identical canonical stamp.
+	if err := os.WriteFile(tokPath, []byte(tokenJSON("alpha@example.com", "rt-a", "at-1")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sCoexist := agyEffectiveSignInStamp(tokPath, nil)
+	if sCoexist != acctA {
+		t.Fatalf("coexist stamp = %q, want %q", sCoexist, acctA)
+	}
+	if kcCalls != 0 {
+		t.Fatalf("valid token file in auto mode must not query keychain, got %d calls", kcCalls)
+	}
+	if err := os.Remove(tokPath); err != nil {
+		t.Fatal(err)
+	}
+	sKeychainOnly := agyEffectiveSignInStamp(tokPath, nil)
+	if sKeychainOnly != sCoexist {
+		t.Fatalf("after file delete, same-account keychain stamp = %q, want %q", sKeychainOnly, sCoexist)
+	}
+	if err := os.WriteFile(tokPath, []byte(tokenJSON("alpha@example.com", "rt-a", "at-2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sRecreated := agyEffectiveSignInStamp(tokPath, nil)
+	if sRecreated != sCoexist {
+		t.Fatalf("after file recreate, same-account stamp = %q, want %q", sRecreated, sCoexist)
+	}
+
+	// auto mode: deleting file when keychain holds another account B immediately changes stamp.
+	kc = "keychain:" + acctB
+	if err := os.Remove(tokPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyEffectiveSignInStamp(tokPath, nil); got != acctB || got == sCoexist {
+		t.Fatalf("cross-account fallback = %q, want %q", got, acctB)
+	}
+
+	// auto mode: both file absent and keychain signed out -> "none".
+	kc = "keychain:none"
+	if got := agyEffectiveSignInStamp(tokPath, nil); got != "none" {
+		t.Fatalf("signed-out stamp = %q, want none", got)
+	}
+
+	// off mode (AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0): ignores stray token file create/update/delete.
+	kc = "keychain:" + acctA
+	offEnv := []string{agyFileSignInEnv + "=0"}
+	if got := agyEffectiveSignInStamp(tokPath, offEnv); got != acctA {
+		t.Fatalf("off mode (no file) = %q, want %q", got, acctA)
+	}
+	if err := os.WriteFile(tokPath, []byte(tokenJSON("alpha@example.com", "rt-a", "at-stray")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyEffectiveSignInStamp(tokPath, offEnv); got != acctA {
+		t.Fatalf("off mode (same-account stray file) = %q, want %q", got, acctA)
+	}
+	if err := os.WriteFile(tokPath, []byte(tokenJSON("beta@example.com", "rt-b", "at-stray")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyEffectiveSignInStamp(tokPath, offEnv); got != acctA {
+		t.Fatalf("off mode (other-account stray file) = %q, want %q", got, acctA)
+	}
+	if err := os.Remove(tokPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyEffectiveSignInStamp(tokPath, offEnv); got != acctA {
+		t.Fatalf("off mode (deleted stray file) = %q, want %q", got, acctA)
+	}
+
+	// force mode (AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1): ignores keychain completely.
+	callsBeforeForce := kcCalls
+	forceEnv := []string{agyFileSignInEnv + "=1"}
+	if got := agyEffectiveSignInStamp(tokPath, forceEnv); got != "none" {
+		t.Fatalf("force mode (no file) = %q, want none", got)
+	}
+	if kcCalls != callsBeforeForce {
+		t.Fatalf("force mode must not query keychain")
+	}
+
+	// 2. End-to-end warm worker reuse across file delete/recreate for same account, and replacement on switch / sign-out.
+	fx := setupFakeAgyWarm(t, nil)
+	fxToken := filepath.Join(fx.realAgy, "antigravity-oauth-token")
+	if err := os.WriteFile(fxToken, []byte(tokenJSON("alpha@example.com", "rt-a", "at-1")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kc = "keychain:" + acctA
+	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "coexist"}); err != nil {
+		t.Fatal(err)
+	}
+	pidA := warmWorkerPID(t, fx)
+	if pidA == 0 {
+		t.Fatal("expected warm worker after initial request")
+	}
+
+	if err := os.Remove(fxToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "keychain-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warmWorkerPID(t, fx); got != pidA {
+		t.Fatalf("deleting token file for same keychain account replaced warm worker: %d -> %d", pidA, got)
+	}
+
+	if err := os.WriteFile(fxToken, []byte(tokenJSON("alpha@example.com", "rt-a", "at-2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "recreated"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warmWorkerPID(t, fx); got != pidA {
+		t.Fatalf("recreating token file for same account replaced warm worker: %d -> %d", pidA, got)
+	}
+
+	// Deleting file when keychain actually holds account B must replace the warm worker.
+	kc = "keychain:" + acctB
+	if err := os.Remove(fxToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "switch-to-b"}); err != nil {
+		t.Fatal(err)
+	}
+	pidB := warmWorkerPID(t, fx)
+	if pidB == 0 || pidB == pidA {
+		t.Fatalf("expected warm worker replacement when switching to keychain account B, PID stayed %d", pidB)
+	}
+
+	// Signing out both storages must replace the warm worker again.
+	kc = "keychain:none"
+	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "signed-out"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warmWorkerPID(t, fx); got == 0 || got == pidB {
+		t.Fatalf("expected warm worker replacement on full sign-out, PID stayed %d", got)
 	}
 }

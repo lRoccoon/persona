@@ -6,13 +6,14 @@ import PersonaWire
 
 /// Persona's widgets: one widget, one job (docs/apple/home-widgets.md).
 enum HomeKind: String, CaseIterable, Codable, Sendable {
-    case agents, today, todos, usage, computers, record, health, inbox, water, protein, healthToday
+    case agents, today, todos, usage, computers, record, health, inbox, water, protein, healthToday, attention
 
     /// The kind's name in WidgetKit (its configurations and reloads); never change one.
     var widgetKind: String { "persona.home.\(rawValue)" }
 
     var title: LocalizedStringKey {
         switch self {
+        case .attention: "Persona"
         case .agents: "Agents [Home Widgets]"
         case .today: "Calendar [Home Widgets]"
         case .todos: "To-Dos [Home Widgets]"
@@ -30,6 +31,7 @@ enum HomeKind: String, CaseIterable, Codable, Sendable {
     /// What the widget gallery says about it.
     var summary: LocalizedStringKey {
         switch self {
+        case .attention: ""
         case .agents: "How many agents need you, and the one waiting longest. [Home Widgets]"
         case .today: "Today, this week or this month on your calendar. [Home Widgets]"
         case .todos: "Today's to-dos. Tick them off right on the widget. [Home Widgets]"
@@ -48,6 +50,7 @@ enum HomeKind: String, CaseIterable, Codable, Sendable {
     var families: [WidgetFamily] {
         let lock: [WidgetFamily] = [.accessoryCircular, .accessoryRectangular, .accessoryInline]
         switch self {
+        case .attention: return [] // The kind is reserved until its widget view ships.
         case .record: return [.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular]
         case .water, .protein: return [.systemSmall, .systemMedium] + lock
         case .healthToday: return [.systemSmall, .systemMedium]
@@ -56,7 +59,7 @@ enum HomeKind: String, CaseIterable, Codable, Sendable {
     }
 
     /// Inbox messages and health numbers are the user's own: the system blurs them while the phone is locked.
-    var isPrivate: Bool { self == .inbox || self == .health || self == .healthToday }
+    var isPrivate: Bool { self == .inbox || self == .health || self == .healthToday || self == .attention }
 }
 
 /// What a widget draws at one moment: the snapshot, the persona's pictures, and the settings from Edit Widget.
@@ -198,24 +201,16 @@ struct HomeContext {
         case .water, .protein:
             let value = kind == .water ? intake?.water : intake?.protein
             return value.map { $0.goal > 0 && $0.today >= $0.goal ? .done : .idle } ?? .idle
-        case .healthToday: return .idle
+        case .healthToday, .attention: return .idle
         }
     }
 }
 
 /// Where a tap goes: the page the widget comes from, the most urgent agent's chat.
-enum HomeLink {
-    static func url(_ kind: HomeKind, _ c: HomeContext) -> URL? {
-        if kind == .agents, let top = c.agentRows.first { return session(top) }
-        return URL(string: "persona://widget/\(kind.rawValue)")
-    }
-
-    static func session(_ row: HomeSnapshot.AgentRow) -> URL? {
-        let parts = row.id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-        var u = URLComponents(string: "persona://open")
-        u?.queryItems = [URLQueryItem(name: "machine", value: parts[0]), URLQueryItem(name: "session", value: parts[1])]
-        return u?.url
+extension HomeLink {
+    static func url(_ kind: HomeKind, _ c: HomeContext, family: WidgetFamily) -> URL {
+        if kind == .agents, family != .systemSmall, let top = c.agentRows.first, let url = session(top) { return url }
+        return widget(kind.rawValue)
     }
 }
 
@@ -255,7 +250,7 @@ struct HomeWidgetView: View {
             }
         }
         .privacySensitive(kind.isPrivate)
-        .widgetURL(HomeLink.url(kind, c))
+        .widgetURL(HomeLink.url(kind, c, family: family))
         #if WIDGET_EXTENSION
         .environment(\.locale, LanguageStore.drawingLocale) // the app's interface language (docs/apple/ios.md「Interface language」)
         #endif
@@ -265,7 +260,7 @@ struct HomeWidgetView: View {
     /// The color of the widget's name.
     private var color: Color {
         switch kind {
-        case .agents: HomeWidgetTokens.needsYou.dot
+        case .attention, .agents: HomeWidgetTokens.needsYou.dot
         case .today: HomeWidgetTokens.today
         case .todos: HomeWidgetTokens.todos
         case .usage: HomeWidgetTokens.usageCalm
@@ -282,6 +277,7 @@ struct HomeWidgetView: View {
     @ViewBuilder private func home(_ c: HomeContext) -> some View {
         let p = entry.pictures
         switch kind {
+        case .attention: EmptyView()
         case .agents: HomeAgentsWidget(c: c, family: family, pictures: p)
         case .today: HomeTodayWidget(c: c, family: family, pictures: p)
         case .todos: HomeTodosWidget(c: c, family: family, pictures: p)
@@ -365,7 +361,7 @@ private struct HomeAgentsWidget: View {
         }
     }
 
-    /// The one agent waiting longest (or working longest), as the system's Up Next.
+    /// The longest-waiting agent, or the most recent working or finished agent.
     private func focus(_ row: HomeSnapshot.AgentRow) -> some View {
         VStack(alignment: .leading, spacing: HomeWidgetTokens.hair) {
             if let words = row.ask ?? row.detail {
@@ -1502,7 +1498,7 @@ struct HomeLockView: View {
 
     private var symbol: String {
         switch kind {
-        case .agents: HomeWidgetTokens.agentsSymbol
+        case .attention, .agents: HomeWidgetTokens.agentsSymbol
         case .today: HomeWidgetTokens.todaySymbol
         case .todos: HomeWidgetTokens.todoSymbol
         case .usage: HomeWidgetTokens.usageSymbol
@@ -1631,7 +1627,7 @@ struct HomeLockView: View {
             return interfaceText("\(c.snapshot.health?.steps ?? 0) steps [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
         case .inbox:
             return interfaceText("\(c.snapshot.inbox?.needsYou ?? 0) messages need you [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
-        case .water, .protein, .healthToday: return ""
+        case .water, .protein, .healthToday, .attention: return ""
         }
     }
 
@@ -1656,7 +1652,7 @@ struct HomeLockView: View {
             return [Duration.seconds(hrs * 3600).formatted(.units(allowed: [.hours, .minutes], width: .narrow)) + " " + interfaceText("Asleep [Home Widgets]")] // perf-ok: drawn once per timeline entry, in the widget extension
         case .inbox:
             return c.snapshot.inbox?.latest.prefix(1).map { $0.sender + ": " + $0.summary } ?? []
-        case .water, .protein, .healthToday: return []
+        case .water, .protein, .healthToday, .attention: return []
         }
     }
 

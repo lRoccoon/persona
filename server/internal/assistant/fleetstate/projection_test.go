@@ -33,8 +33,9 @@ func TestAgentState(t *testing.T) {
 	}
 }
 
-// A turn that ended with background commands or subagents still running is working (#2228); needs-you, offline and
-// the assistant's conversations keep their state, and a subagent that finished is no background work.
+// A turn that ended with background commands or subagents still running is working (#2228), including for assistant
+// conversations so they do not appear plainly idle while background work runs; needs-you and offline keep their state,
+// and a subagent that finished is no background work.
 func TestBackgroundState(t *testing.T) {
 	shell := []proto.BackgroundTask{{ID: "b1", Kind: "shell"}}
 	running := []proto.Subagent{{ID: "a1", Running: true}}
@@ -51,7 +52,7 @@ func TestBackgroundState(t *testing.T) {
 		{"nothing in the background", proto.StateUnread, proto.Session{}, proto.StateUnread},
 		{"needs you first", proto.StateNeedsYou, proto.Session{Background: shell}, proto.StateNeedsYou},
 		{"offline", proto.StateOffline, proto.Session{Background: shell}, proto.StateOffline},
-		{"the assistant's own tasks", proto.StateIdle, proto.Session{Assistant: true, Background: shell, Subagents: running}, proto.StateIdle},
+		{"the assistant's own tasks", proto.StateIdle, proto.Session{Assistant: true, Background: shell, Subagents: running}, proto.StateWorking},
 		// #2935: a turn that ended to wait for its workflow's notification is not done.
 		{"unread with a workflow running", proto.StateUnread, proto.Session{Workflows: []proto.Workflow{{TaskID: "w1",
 			Status: proto.WorkflowRunning, Running: true}}}, proto.StateWorking},

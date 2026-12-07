@@ -52,6 +52,19 @@ import {
   InboxTodoDueSheet,
   InboxTriageBannerCard
 } from './InboxActionsViews';
+import { InboxLinkedTasksCard } from './InboxLinkedTasksCard';
+import type {
+  TasksKernelLinkedTask,
+  TasksKernelSessionTarget,
+  TasksKernelTaskProgressState
+} from '../core/TasksKernel';
+import {
+  connectorThreadStateLabelKey,
+  connectorThreadStateTone,
+  inboxNowLabelKey,
+  inboxNowTone,
+  taskProgressStateTone
+} from '../core/TasksKernel';
 import { toastCenter } from '../models/ToastCenter';
 import { PersonaStatusPill } from '../design/NormalizedPrimitives';
 import { computeHorizontalEdgeFade } from '../core/VisualCraft';
@@ -502,6 +515,120 @@ export struct InboxWorkspacePage {
     }
     .width('100%')
     .id(identity)
+  }
+  private rowProgressTint(state: TasksKernelTaskProgressState | undefined): ResourceColor {
+    const tone = taskProgressStateTone(state);
+    if (tone === 'needs') return Colors.needs;
+    if (tone === 'working') return Colors.working;
+    if (tone === 'teal') return Colors.teal;
+    if (tone === 'danger') return Colors.danger;
+    return Colors.secondary;
+  }
+  private rowPrimaryStatusLine(row: ResourceRow): string {
+    const primary = this.workspace.rowPrimaryConfirmedTask(row);
+    return primary ? primary.status_line : '';
+  }
+  private rowPrimaryProgressTint(row: ResourceRow): ResourceColor {
+    const primary = this.workspace.rowPrimaryConfirmedTask(row);
+    return this.rowProgressTint(primary ? primary.progress_state : undefined);
+  }
+  private rowSpecialNowState(row: ResourceRow): string {
+    const now = this.workspace.rowNowState(row);
+    if (now === 'done_superseded' || now === 'done_aged_out' || now === 'confirm_handoff' || now === 'confirm_todo') {
+      return now;
+    }
+    return '';
+  }
+  private rowTerminalThreadState(row: ResourceRow): string {
+    const state = this.workspace.rowConnectorThreadState(row);
+    return state === 'merged' || state === 'closed' ? state : '';
+  }
+  private rowFollowLine(row: ResourceRow): string {
+    if (!this.workspace.isRowWaiting(row)) return '';
+    const target = this.workspace.rowFollowTarget(row);
+    if (target) {
+      return tr(target.kind === 'task' ? 'inbox_follow_waiting_task' : 'inbox_follow_waiting_external')
+        .replace('{target}', target.label);
+    }
+    const follow = this.workspace.rowFollow(row);
+    if (follow) {
+      return follow.who ? tr('inbox_follow_waiting_who').replace('{who}', follow.who) : tr('inbox_follow_waiting_anyone');
+    }
+    return '';
+  }
+  private openLinkedTask(taskId: string, title: string): void {
+    const resolved = this.workspace.resolveLinkedTask(taskId, title);
+    if (resolved) {
+      this.onOpenResource(resolved);
+    }
+  }
+  private async openLinkedLeaderSession(task: TasksKernelLinkedTask, target: TasksKernelSessionTarget): Promise<void> {
+    const resolved = await this.workspace.resolveLinkedLeaderSession(task, target);
+    if (resolved) {
+      this.onOpenResource(resolved);
+    }
+  }
+  @Builder rowLinkedProjection(row: ResourceRow, identity: string) {
+    if (this.rowTerminalThreadState(row) || this.rowSpecialNowState(row)) {
+      Flex({
+        wrap: FlexWrap.Wrap,
+        alignItems: ItemAlign.Center,
+        alignContent: FlexAlign.Center,
+        space: { main: LengthMetrics.vp(Tokens.spaceSm), cross: LengthMetrics.vp(Tokens.spaceXs) }
+      }) {
+        if (this.rowTerminalThreadState(row)) {
+          PersonaStatusPill({
+            tone: connectorThreadStateTone(this.rowTerminalThreadState(row)),
+            label: tr(connectorThreadStateLabelKey(this.rowTerminalThreadState(row))),
+            identity: 'inbox.row.thread_state.' + identity
+          })
+        }
+        if (this.rowSpecialNowState(row)) {
+          PersonaStatusPill({
+            tone: inboxNowTone(this.rowSpecialNowState(row)),
+            label: tr(inboxNowLabelKey(this.rowSpecialNowState(row))),
+            identity: 'inbox.row.now.' + identity
+          })
+        }
+      }.width('100%')
+    }
+    if (this.rowFollowLine(row)) {
+      Row({ space: Tokens.spaceXs }) {
+        SymbolGlyph(Symbols.waiting)
+          .fontSize('12vp')
+          .fontColor([Colors.working])
+        Text(this.rowFollowLine(row))
+          .fontSize(Tokens.typeSize('caption', this.listCompact()))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .id('inbox.row.follow.' + identity)
+    }
+    if (this.rowPrimaryStatusLine(row)) {
+      Row({ space: Tokens.spaceSm }) {
+        Circle()
+          .width(6)
+          .height(6)
+          .fill(this.rowPrimaryProgressTint(row))
+        Text(this.rowPrimaryStatusLine(row))
+          .fontSize(Tokens.typeSize('caption', this.listCompact()))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.ink)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .id('inbox.row.linked_progress.' + identity)
+    }
   }
   private acknowledged(changed: boolean): void { if (changed && this.active && this.visible) this.onChanged(); }
 
@@ -1665,6 +1792,9 @@ export struct InboxWorkspacePage {
                 if (binding.value.kind === 'inbox' && this.rowForward(binding.value)) {
                   this.todoForwardBadgeRow(this.rowForward(binding.value)!, 'inbox.row.forward.' + binding.key, false)
                 }
+                if (binding.value.kind === 'inbox') {
+                  this.rowLinkedProjection(binding.value, binding.key)
+                }
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             }.width('100%').constraintSize({minHeight:PhoneStyle.formSize(86,108,this.environment.fontScale)}).alignItems(VerticalAlign.Top)
               .padding({left:14,right:14,top:12,bottom:12})
@@ -1815,15 +1945,31 @@ export struct InboxWorkspacePage {
 
   @Builder rowStatus() {
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(Tokens.gap), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
-      Text(this.workspace.isHandled() ? tr('done') : tr('inbox_open'))
-        .fontSize(Tokens.typeSize('secondary', this.listCompact())).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
-        .fontColor($r('sys.color.font_secondary'))
+      if (!inboxNowLabelKey(this.workspace.detailNowState)) {
+        Text(this.workspace.isHandled() ? tr('done') : tr('inbox_open'))
+          .fontSize(Tokens.typeSize('secondary', this.listCompact())).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor($r('sys.color.font_secondary'))
+      }
       if (Wire.bool(this.workspace.detail, 'urgent')) Text(tr('inbox_urgent'))
         .fontSize(Tokens.typeSize('secondary', this.listCompact())).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontColor($r('app.color.persona_danger'))
       if (Wire.text(this.workspace.detail, 'tier')) Text(tr('inbox_tier_' + Wire.text(this.workspace.detail, 'tier')))
         .fontSize(Tokens.typeSize('secondary', this.listCompact())).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontColor($r('sys.color.font_secondary'))
+      if (inboxNowLabelKey(this.workspace.detailNowState)) {
+        PersonaStatusPill({
+          tone: inboxNowTone(this.workspace.detailNowState),
+          label: tr(inboxNowLabelKey(this.workspace.detailNowState)),
+          identity: 'inbox.detail.now_badge'
+        })
+      }
+      if (connectorThreadStateLabelKey(this.workspace.detailConnectorThreadState)) {
+        PersonaStatusPill({
+          tone: connectorThreadStateTone(this.workspace.detailConnectorThreadState),
+          label: tr(connectorThreadStateLabelKey(this.workspace.detailConnectorThreadState)),
+          identity: 'inbox.detail.thread_state_badge'
+        })
+      }
       if (Wire.text(this.workspace.detail, 'folder')) {
         Text(Wire.text(this.workspace.detail, 'folder') +
           (itemFolderBy(this.workspace.detail) === 'user' ? ' · ' + tr('inbox_folder_by_user')
@@ -2347,6 +2493,16 @@ export struct InboxWorkspacePage {
             this.conversation()
           } else {
             this.summary()
+            if (this.workspace.selected.kind === 'inbox') {
+              InboxLinkedTasksCard({
+                workspace: this.workspace,
+                compact: this.listCompact(),
+                onOpenTask: (taskId: string, title: string) => { this.openLinkedTask(taskId, title); },
+                onOpenLeaderSession: (task: TasksKernelLinkedTask, target: TasksKernelSessionTarget) => {
+                  void this.openLinkedLeaderSession(task, target);
+                }
+              })
+            }
             this.kbChatCard()
             if (this.workspace.selected.kind === 'inbox') {
               InboxThreadTreeCard({

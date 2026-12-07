@@ -41,30 +41,29 @@ function draw(body: Partial<TodayBody>) {
 const first = { id: "review-first", title: "Update settings" };
 const second = { id: "review-second", title: "Write documentation" };
 
+const row = (kind: string, id?: string) => [...host.querySelectorAll<HTMLElement>(`[data-digest-row="${kind}"]`)]
+  .find((r) => !id || r.textContent?.includes(id));
+
 describe("Today tasks awaiting review", () => {
   it.each([
-    { lang: "en", single: "Waiting for your review: Update settings", multiple: "2 tasks waiting for your review", action: "View" },
-    { lang: "zh-Hans", single: "待你验收：Update settings", multiple: "2 个任务待你验收", action: "查看" },
-    { lang: "ja", single: "検収待ち：Update settings", multiple: "検収待ち2件", action: "確認" },
-  ])("names one task, counts several and opens the first in $lang", async ({ lang, single, multiple, action }) => {
+    { lang: "en", section: "Needs you", detail: "Waiting for your check" },
+    { lang: "zh-Hans", section: "需要你", detail: "等你验收" },
+    { lang: "ja", section: "要対応", detail: "確認待ち" },
+  ])("lists each task to check as a row that opens it, in $lang (S16)", async ({ lang, section, detail }) => {
     await initI18n(lang);
     draw({ pending_review: [first] });
-    expect(host.textContent).toContain(single);
+    expect(host.querySelector('[data-digest-section="needs"]')?.textContent).toContain(section);
     expect(host.textContent).not.toContain(t("assistant-tasks.today_empty"));
-    let button = host.querySelector("button")!;
-    expect(button.textContent).toBe(action);
-    act(() => button.click());
+    let r = row("review", first.title)!;
+    expect(r.textContent).toContain(detail);
+    act(() => r.click());
     expect(getPanel()).toEqual({ kind: "task", todo: first.id });
 
     closePanel();
     draw({ pending_review: [second, first] });
-    expect(host.textContent).toContain(multiple);
-    expect(host.textContent).not.toContain(first.title);
-    expect(host.textContent).not.toContain(second.title);
-    expect(host.textContent).not.toContain(t("assistant-tasks.today_empty"));
-    button = host.querySelector("button")!;
-    expect(button.textContent).toBe(action);
-    act(() => button.click());
+    expect(host.querySelectorAll('[data-digest-row="review"]')).toHaveLength(2);
+    r = row("review", second.title)!;
+    act(() => r.click());
     expect(getPanel()).toEqual({ kind: "task", todo: second.id });
   });
 
@@ -74,24 +73,38 @@ describe("Today tasks awaiting review", () => {
     expect(host.querySelector("button")).toBeNull();
   });
 
-  it("keeps the waiting and review actions separate alongside done and working tasks", () => {
+  it("keeps done, waiting and review apart, each row opening its own task", () => {
     draw({
       done: [{ id: "done", title: "Finished work" }],
       waiting: [{ id: "waiting", title: "Choose a format" }],
       pending_review: [first],
       working: 1,
     });
-    expect(host.textContent).toContain("已完成：Finished work");
-    expect(host.textContent).toContain("需要你：Choose a format");
-    expect(host.textContent).toContain("待你验收：Update settings");
-    expect(host.textContent).toContain("1 个任务进行中");
-    const buttons = [...host.querySelectorAll("button")].filter((b) => b.textContent === "查看");
-    expect(buttons).toHaveLength(3);
-    act(() => buttons[0].click());
+    expect(row("done", "Finished work")).toBeDefined();
+    expect(row("waiting", "Choose a format")).toBeDefined();
+    expect(row("review", "Update settings")).toBeDefined();
+    expect(row("working")?.textContent).toContain("1 个任务进行中");
+    // no resident 查看 button: the whole row opens (S16), the row itself a button
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "查看")).toBe(false);
+    act(() => row("done")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: "done" });
-    act(() => buttons[1].click());
+    act(() => row("waiting")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: "waiting" });
-    act(() => buttons[2].click());
+    act(() => row("review")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: first.id });
+  });
+
+  // each row says when (#25119): the hub's `at` in the row's time column, by the one time rule; a card written by a hub
+  // before it has none, and its rows show no time
+  it("says when each row's task was done or began to wait, and nothing for a card without it", () => {
+    const at = new Date(Date.now() - 30 * 60_000).toISOString();
+    draw({ waiting: [{ id: "waiting", title: "Choose a format", at }], pending_review: [{ ...first, at }], done: [{ id: "done", title: "Finished work", at }] });
+    for (const kind of ["waiting", "review", "done"]) {
+      expect(row(kind)?.querySelector("time")?.getAttribute("dateTime"), kind).toBe(at);
+    }
+    draw({ waiting: [{ id: "waiting", title: "Choose a format" }], pending_review: [first], done: [{ id: "done", title: "Finished work" }] });
+    for (const kind of ["waiting", "review", "done"]) {
+      expect(row(kind)?.querySelector("time"), kind).toBeNull();
+    }
   });
 });

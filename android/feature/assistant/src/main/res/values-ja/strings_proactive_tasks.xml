@@ -92,4 +92,12 @@
     <string name="assistant_proactive_cron_error_fields">分・時・日・月・曜日の5つのフィールドを入力してください。</string>
     <string name="assistant_proactive_cron_error_alias">@hourly・@daily・@weekly・@monthly・@yearly のいずれかを使用してください（@every は不可）。</string>
     <string name="assistant_proactive_cron_error_zone">TZ= や CRON_TZ= は指定せず、アシスタント設定のタイムゾーンを使用してください。</string>
+    <string name="assistant_proactive_cron_checking">確認中…</string>
+    <string name="assistant_proactive_cron_next">次回以降の実行（%1$s）</string>
+    <string name="assistant_proactive_cron_note_named">アシスタント設定の %1$s タイムゾーンで計算します。日と曜日の両方を指定すると、どちらかに当てはまる日に実行します。</string>
+    <string name="assistant_proactive_start_grant_title">確認なしで開始</string>
+    <string name="assistant_proactive_start_grant_readonly">読み取り専用</string>
+    <string name="assistant_proactive_start_grant_edit">ファイル編集可</string>
+    <string name="assistant_proactive_start_grant_remove">削除</string>
+    <string name="assistant_proactive_start_grant_note">この定期タスクが出すこれらの種類のタスクは確認なしで開始します。ただし、その回でメール・受信箱・Web ページを読んだ場合は除きます。指示や実行場所を変更するとこの一覧はクリアされます。</string>
 </resources>

@@ -109,7 +109,7 @@ struct ShellView: View {
             // the strip's size, and padding outside that frame only pushed the whole page down past the screen's foot
             // — the composer went with it, under the bar (measured 12-07: the bar at 754…840 over a composer at 860).
             .frame(width: g.size.width,
-                   height: max(0, g.size.height - (barShows ? Theme.Shell.tabBarHeight : 0)),
+                   height: max(0, g.size.height - (barRoom ? Theme.Shell.tabBarHeight : 0)),
                    alignment: .top)
             // The Tab Bar layout's last place (#24480) lies over the strip, which keeps its own state and comes back
             // as it was. An overlay, not another page of the strip: the Agents list is UIKit's, and inside the stack
@@ -124,12 +124,17 @@ struct ShellView: View {
         }
     }
 
-    /// The places along the foot in the Tab Bar layout (#24480): on each tab's own root only, and away while the
-    /// keyboard is up, so the composer keeps its room. A page pushed over a tab (an Agent's chat, an Inbox item) has
-    /// its own way back and no bar.
-    /// The bar is on screen: in this layout, on a place's own root — More keeps it through its own stack, whose pages
-    /// are lists with a Back — and never while the keyboard is up, so the composer keeps its room.
-    private var barShows: Bool { shell.tabBar && (shell.moreShown || shell.atRoot) && !KeyboardState.shared.isUp }
+    /// The places along the foot in the Tab Bar layout (#24480): on each place's own root only — More keeps the bar
+    /// through its own stack, whose pages are lists with a Back — and away while the keyboard is up, so the composer
+    /// keeps its room. A page pushed over a place (an Agent's chat, an Inbox item) has its own way back and no bar.
+    /// This is the room the page gives up for it, which the drawer must not change: taking the room back as the
+    /// drawer slides would lay the page out again under it, and the composer would move while the owner looked at
+    /// the chats.
+    private var barRoom: Bool { shell.tabBar && (shell.moreShown || shell.atRoot) && !KeyboardState.shared.isUp }
+
+    /// Whether the bar is drawn. Not while the drawer is out: the drawer is the navigation then, and the bar stood
+    /// over its New Chat and its Settings (12-07). The page keeps the bar's room throughout (`barRoom`).
+    private var barShows: Bool { barRoom && !shell.drawer.isOut }
 
     @ViewBuilder private var footBar: some View {
         if barShows {
@@ -150,9 +155,7 @@ struct ShellView: View {
     /// review); `MorePage.card` is where a card's count is marked needs-you.
     private var moreWaits: Bool { InboxStore.shared.unreadCount > 0 || (model.todoNavigationCount ?? 0) > 0 }
 
-    private var tabBarItems: [ShellTabBar.Item] {
-        MessagesPreference.shared.shows ? [.agents, .assistant, .messages, .more] : [.agents, .assistant, .more]
-    }
+    private var tabBarItems: [ShellTabBar.Item] { ShellTabBar.Item.places(messages: MessagesPreference.shared.shows) }
 
     private var tabBarChosen: ShellTabBar.Item {
         if shell.moreShown { return .more }
@@ -179,12 +182,14 @@ struct ShellView: View {
                          openTodos: { go(.todos) },
                          onOverview: { go(.overview) },
                          onMachines: { go(.machines) },
+                         openTerminal: { go(.terminal) },
                          onOpenExtension: { go(.extensionPage($0)) },
                          openHealth: { go(.health) },
                          openSpace: { go(.space($0)) },
                          openNewSpace: { go(.newSpace) },
                          openRecordingsPage: openRecordingsPage,
-                         openStarred: openStarredPage)
+                         openStarred: openStarredPage,
+                         openPublishedPages: { go(.publishedPages) })
             // Keep the drawer's route closures out of the page strip's opaque type (#6735, #12249).
             .stackSegment()
     }

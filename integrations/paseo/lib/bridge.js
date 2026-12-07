@@ -44,6 +44,10 @@ const ARCHIVED_MAX = 500 // archived agents kept (the latest)
 // LIST_MAX: as many as the node lists sessions not running, the latest 80 archived in the last 7 days.
 const ARCHIVED_DAYS = 7
 const ARCHIVED_ROWS = 80
+// sessions.history enumerates the whole catalog (live and archived, no 7-day/80-row recent budget): page the
+// directory to its end with the same page size the connect reads use, bounded only against a cursor that never
+// ends (HISTORY_PAGES_MAX pages x pageSize agents; far above any real Paseo catalog).
+const HISTORY_PAGES_MAX = 100
 // Paseo 0.15 tells every client that an agent was deleted, archived ones too (the list's removal: whatBecameOf). Should
 // that be missed (Paseo 0.14 told only the client that deleted it), an agent that ran is seen closed, and Paseo is asked
 // for it this long after, twice: it closes an agent before it removes its record. And the directory is read again this
@@ -234,7 +238,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
     },
   }
   const rt = createRuntime({
-    listSessions, unlistedTranscripts, items, cursor, item, send, interrupt, start, rename, close, modes, rewind, check, models, seen, watchChanged,
+    listSessions, listHistory, unlistedTranscripts, items, cursor, item, send, interrupt, start, rename, close, modes, rewind, check, models, seen, watchChanged,
     createWorkspace, prepareWorkspace, renameWorkspace, archiveWorkspace,
   }, meta)
 
@@ -1439,6 +1443,91 @@ export function createPaseoBridge(deps = {}, options = {}) {
     const startIds = new Set(starts.map((r) => r.session_id))
     return [...listed.values(), ...archivedRows(s).filter((r) => !startIds.has(r.session_id)), ...starts]
       .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+  }
+
+  /**
+   * One history row from an agent snapshot through the same mapping the live list uses. Archived rows carry the
+   * archived mark the history contract asks for (agentRow only narrows their status/capabilities). active_at is the
+   * snapshot's real last-update time, so the window and the order never use the read moment; a record without a
+   * parseable time gets no active_at and rt.history leaves it out of the window rather than stamping now().
+   */
+  function historyRow(agent, project, archived, s) {
+    const spaceId = s.idOf(project)
+    const row = agentRow(agent, { project, roots, labels, spaceId, spaceName: s.names.get(spaceId), canon, archived })
+    if (!row) return undefined
+    if (archived) row.archived = true
+    const at = Date.parse(agent?.updatedAt)
+    if (Number.isFinite(at)) row.active_at = new Date(at).toISOString()
+    return row
+  }
+
+  /**
+   * Every agent record Paseo's directory still holds — live and archived — paged to the end for sessions.history.
+   * The connect reads (loadAgents, readArchived) page the live list and stop the archived scan at UNLISTED_DAYS;
+   * this scan has no age stop and no ARCHIVED_ROWS budget, so conversations archived years ago stay enumerable.
+   * The page bound only guards against a cursor that never ends.
+   */
+  async function fetchHistoryCatalog() {
+    const out = []
+    let cursor
+    for (let i = 0; i < HISTORY_PAGES_MAX; i++) {
+      const p = await paseo.request('fetch_agents_request', {
+        filter: { includeArchived: true },
+        sort: [{ key: 'updated_at', direction: 'desc' }],
+        page: cursor ? { limit: pageSize, cursor } : { limit: pageSize },
+      }, { timeoutMs: 60_000 })
+      for (const e of p?.entries ?? []) {
+        if (e?.agent?.id) out.push({ agent: e.agent, project: e.project ?? undefined })
+      }
+      if (!p?.pageInfo?.hasMore || !p.pageInfo.nextCursor) break
+      cursor = p.pageInfo.nextCursor
+    }
+    return out
+  }
+
+  /**
+   * #24036 wave 2: windowed history over Paseo's full catalog, the uncapped counterpart of listSessions plus
+   * archivedRows. rt.history applies the request's since/until/cursor/limit and the newest-first order; this driver
+   * only supplies the rows with their real persisted times. If the daemon catalog read fails (Paseo away, a request
+   * error), the bridge answers from the cached live index and the archived map it has already read and says
+   * complete:false, so the node/hub treat the window as incomplete and can retry rather than claiming the old
+   * sessions do not exist. Nothing is fabricated: a source the daemon no longer holds (deleted) is not listed.
+   */
+  async function listHistory(params) {
+    const s = spaces()
+    const rows = []
+    const seenIds = new Set()
+    const addRow = (row) => {
+      if (!row || typeof row.session_id !== 'string' || !row.session_id || seenIds.has(row.session_id)) return
+      seenIds.add(row.session_id)
+      rows.push(row)
+    }
+    let complete = true
+    let catalog
+    try {
+      catalog = await fetchHistoryCatalog()
+    } catch (err) {
+      complete = false
+      log(`paseo: list history catalog read failed: ${err?.message ?? err}`)
+    }
+    if (catalog) {
+      for (const { agent, project } of catalog) {
+        addRow(historyRow(agent, project, Boolean(agent?.archivedAt), s))
+      }
+    } else {
+      // Degraded path: the cached live rows through the same options listSessions uses, then the archived agents
+      // the bridge has already kept (noteArchived), marked archived.
+      const fam = family()
+      for (const [sid, agentId] of bySession) {
+        const a = agents.get(agentId)
+        const row = a && agentRow(a.agent, rowOptions(agentId, s, fam))
+        if (row && row.session_id === sid) addRow(row)
+      }
+      for (const u of archived.values()) {
+        addRow(historyRow(u.agent, u.project, true, s))
+      }
+    }
+    return rt.history(rows, params, { complete })
   }
 
   const history = (agentId, epoch) => `paseo:${agentId}:${epoch ?? ''}`

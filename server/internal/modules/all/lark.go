@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modules/lark/larkauth"
 	"github.com/nwverse/persona/server/internal/modules/lark/larkcli"
 	"github.com/nwverse/persona/server/internal/modules/lark/larksync"
+	"github.com/nwverse/persona/server/internal/modules/lark/meetingbot"
 )
 
 // The Feishu / Lark module: the bot's client (internal/botport) and the lark-cli adapter and its connector
@@ -57,6 +58,12 @@ func init() {
 		},
 		NewSyncService: func(h botport.SyncHost) botport.SyncService {
 			return larksync.NewService(h)
+		},
+		NewMeetingService: func(h botport.MeetingHost) botport.MeetingService {
+			if h == nil {
+				return meetingbot.NewService(nil)
+			}
+			return meetingbot.NewService(h)
 		},
 	})
 	larkhost.Provide(lark.Module{}.Info().ID, func(h larkhost.Host) larkhost.Layer { return lark.New(h) })

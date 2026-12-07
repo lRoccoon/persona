@@ -5,7 +5,6 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,7 +24,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.Endpoint
 import persona.core.contracts.api.ConnectionState
-import persona.core.contracts.api.EndpointOverrides
 import persona.core.contracts.api.LocalProxyRoute
 import persona.core.contracts.api.TunnelKind
 import persona.core.hub.tunnel.FakeSocks5
@@ -40,7 +38,7 @@ class OkHttpHubConnectionRecheckTest {
     private suspend fun OkHttpHubConnection.awaitOnline(millis: Long = 8_000) =
         withTimeout(millis) { state.first { it == ConnectionState.Online } }
 
-    @Test fun directCenterEndpointAtNonZeroPositionDoesNotChurnAcrossRecheckCycles() = runBlocking<Unit> {
+    @Test fun directCenterEndpointIsKeptWhenAFasterRouteHasNotBeenMeasured() = runBlocking<Unit> {
         val certificate = HeldCertificate.Builder().commonName("center.example.test").build()
         val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         val tlsSockets = AtomicInteger()
@@ -79,26 +77,19 @@ class OkHttpHubConnectionRecheckTest {
                     HubNetwork("offline", available = false),
                     recheckMillis = 120,
                 ).use { connection ->
-                    // Explicitly place plaintext at index 0 and TLS at index 1 so selected TLS is at position > 0.
-                    connection.updateOverrides(EndpointOverrides(order = listOf(plaintext.url, endpointKey(tlsEndpoint.url))))
-                    assertEquals(
-                        listOf(plaintext.url, endpointKey(tlsEndpoint.url)),
-                        connection.routeCandidates().map { endpointKey(it.endpoint.url) },
-                    )
                     connection.updateNetwork(HubNetwork("network"))
                     connection.awaitRoute(tlsEndpoint.url)
                     connection.awaitOnline()
                     assertFalse(connection.onMember())
                     assertEquals(1, tlsSockets.get())
 
-                    // Now make index 0 (plaintext) healthy and wait across multiple recheck cycles (4+ cycles):
-                    // the healthy center TLS socket at position 1 must not be torn down or re-probed.
-                    plaintext.healthy = true
+                    // Both routes now verify; a recovered route without a material RTT gain must not replace TLS.
                     val probesAfterConnect = plaintext.probes.get()
-                    delay(600)
+                    plaintext.answerMillis = 90
+                    plaintext.healthy = true
+                    eventually { plaintext.probes.get() >= probesAfterConnect + 3 }
 
                     assertEquals(1, tlsSockets.get())
-                    assertEquals(probesAfterConnect, plaintext.probes.get())
                     assertEquals(1L, connection.currentHello.value?.generation)
                     assertEquals(endpointKey(tlsEndpoint.url), endpointKey(connection.route.value!!.endpoint.url))
                 }
@@ -106,7 +97,7 @@ class OkHttpHubConnectionRecheckTest {
         }
     }
 
-    @Test fun memberConnectionStillRechecksAndReturnsToCenterWhenCenterRecovers() = runBlocking<Unit> {
+    @Test fun memberConnectionStaysOnlineWhenCenterRecoversAtComparableRtt() = runBlocking<Unit> {
         LoopbackHub(hubId = "member-hub").use { member ->
             LoopbackHub(healthy = false, hubId = "center-hub").use { centerPrimary ->
                 LoopbackHub(healthy = false, hubId = "center-hub").use { centerSecondary ->
@@ -134,14 +125,64 @@ class OkHttpHubConnectionRecheckTest {
                         connection.awaitOnline()
                         assertTrue(connection.onMember())
 
-                        // Recover the second center endpoint while the first stays unhealthy: recheck must upgrade back.
+                        val memberRoute = connection.route.value
+                        val probes = centerSecondary.probes.get()
                         centerSecondary.healthy = true
-                        connection.awaitRoute(centerSecondary.url)
-                        eventually { centerSecondary.opened.get() > 0 }
-                        connection.awaitOnline()
-                        assertFalse(connection.onMember())
-                        assertEquals("center-token", connection.token)
+                        eventually { centerSecondary.probes.get() >= probes + 3 }
+                        assertTrue(connection.route.value === memberRoute)
+                        assertEquals(0, centerSecondary.opened.get())
+                        assertTrue(connection.onMember())
+                        assertEquals("member-token", connection.token)
                     }
+                }
+            }
+        }
+    }
+
+    @Test fun automaticDialFallsBackWhenTheFastestIngressRejectsTheUpgrade() = runBlocking<Unit> {
+        LoopbackHub().use { working ->
+            LoopbackHub().use { fast ->
+                working.answerMillis = 600
+                fast.refused = setOf("test-token")
+                OkHttpHubConnection(
+                    HubConnectionConfig(working.hubId, null, "test-token",
+                        listOf(working.endpoint("lan"), fast.endpoint("lan")), "test"),
+                    HubNetwork("network"),
+                ).use { connection ->
+                    connection.awaitRoute(working.url)
+                    connection.awaitOnline()
+                    assertEquals(1, fast.authorizations.count { it.first == "/api/v1/ws" })
+                    assertTrue(connection.request("/api/v1/ping").use { it.isSuccessful })
+                }
+            }
+        }
+    }
+
+    @Test fun failedSpeculativeUpgradeFallsBackWithoutRevokingThePairing() = runBlocking<Unit> {
+        LoopbackHub().use { active ->
+            LoopbackHub(healthy = false).use { challenger ->
+                challenger.refused = setOf("test-token")
+                OkHttpHubConnection(
+                    HubConnectionConfig(active.hubId, null, "test-token",
+                        listOf(active.endpoint("lan"), challenger.endpoint("lan")), "test"),
+                    HubNetwork("network"),
+                    recheckMillis = 150,
+                ).use { connection ->
+                    val initial = connection.awaitRoute(active.url)
+                    connection.awaitOnline()
+                    active.answerMillis = 300
+                    challenger.healthy = true
+
+                    eventually { challenger.authorizations.any { it.first == "/api/v1/ws" } }
+                    eventually { active.opened.get() == 2 }
+                    val recovered = connection.awaitRoute(active.url)
+                    assertFalse(recovered === initial)
+                    assertTrue(connection.request("/api/v1/ping").use { it.isSuccessful })
+
+                    val probes = challenger.probes.get()
+                    eventually { challenger.probes.get() >= probes + 3 }
+                    assertTrue(connection.route.value === recovered)
+                    assertEquals(1, challenger.authorizations.count { it.first == "/api/v1/ws" })
                 }
             }
         }

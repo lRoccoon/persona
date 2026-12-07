@@ -25,5 +25,8 @@
   "current_suggestion": "Current suggestion",
   "retry_after": "The source suggests retrying after {seconds} seconds.",
   "mentions_will": "Will @:",
-  "mentions_sent": "@ mentioned:"
+  "mentions_sent": "@ mentioned:",
+  "head_reply": "Waiting for you to send",
+  "head_other": "Waiting for your OK",
+  "question_send_back": "Send this back?"
 }

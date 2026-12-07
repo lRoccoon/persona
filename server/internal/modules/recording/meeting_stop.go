@@ -1,13 +1,14 @@
 package recording
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Stopping a meeting from anywhere (#22551, docs/assistant/meeting-minutes.md "Stopping a meeting from anywhere"): the
@@ -28,8 +29,8 @@ const codeRecordingStopped = "recording_stopped"
 
 // What POST …/stop answers, its 200's "state".
 const (
-	stopStopping = "stopping" // the recorder was told and ends itself (the hub ends it after stopGrace)
-	stopEnded    = "ended"    // the meeting is over: it was, or the hub ended it now
+	stopStopping = string(recordingwire.CaptureStopStopping) // the recorder was told and ends itself (the hub ends it after stopGrace)
+	stopEnded    = string(recordingwire.CaptureStopEnded)    // the meeting is over: it was, or the hub ended it now
 )
 
 // stopAnswer is POST …/stop's 200 saying state.
@@ -47,33 +48,38 @@ func (s *Recordings) stopRoute(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	id := r.PathValue("id")
-	_, rec, ok := meetingRecording(w, e, id)
-	if !ok {
-		return
-	}
-	if !s.meetingWritable(r.Context(), e) {
-		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
-		return
-	}
-	if !rec.IsMeeting() {
-		apierr.WriteCode(w, http.StatusConflict, codeNotMeeting, i18n.Err("assistant-meeting.not_meeting"))
-		return
-	}
-	if rec.Complete || rec.EndedAt != nil || rec.Stopped() {
-		stopAnswer(w, stopEnded)
-		return
-	}
-	if run := s.hubRunOf(string(rec.ID)); run != nil && run.askStop() {
-		s.stopAfterGrace(e, run, string(rec.ID))
-		stopAnswer(w, stopStopping)
-		return
-	}
-	if err := s.hubEnd(e, string(rec.ID)); err != nil {
+	state, err := s.stopMeeting(r.Context(), e, r.PathValue("id"))
+	if err != nil {
 		writeMeetingError(w, err)
 		return
 	}
-	stopAnswer(w, stopEnded)
+	stopAnswer(w, string(state))
+}
+
+// stopMeeting ends meeting id (shared by POST /api/v1/recordings/{id}/stop and Capture.Stop).
+// Refusal order: ErrRecordingDeleted, ErrNotFound, ErrReadOnly, ErrNotMeeting, ErrTranscriptExpired.
+func (s *Recordings) stopMeeting(ctx context.Context, e *kb.Engine, id string) (recordingwire.CaptureStopState, error) {
+	_, rec, err := writersOf(e).MeetingRead(id)
+	if err != nil {
+		return "", err
+	}
+	if !s.meetingWritable(ctx, e) {
+		return "", kbwire.ErrReadOnly
+	}
+	if !rec.IsMeeting() {
+		return "", recordingwire.ErrNotMeeting
+	}
+	if rec.Complete || rec.EndedAt != nil || rec.Stopped() {
+		return recordingwire.CaptureStopEnded, nil
+	}
+	if run := s.hubRunOf(string(rec.ID)); run != nil && run.askStop() {
+		s.stopAfterGrace(e, run, string(rec.ID))
+		return recordingwire.CaptureStopStopping, nil
+	}
+	if err := s.hubEnd(e, string(rec.ID)); err != nil {
+		return "", err
+	}
+	return recordingwire.CaptureStopEnded, nil
 }
 
 // askStop sends the recorder's socket the stop frame, when one is up, answered ready and has not sent end: whether it

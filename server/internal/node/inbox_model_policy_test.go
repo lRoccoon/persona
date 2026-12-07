@@ -1117,20 +1117,19 @@ func TestOrdinaryClaudeKeepsBuiltInSendMessage(t *testing.T) {
 func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 	for _, tc := range []struct {
 		name, origin, command, want string
-		cards                       int // outside the Inbox every Lark write asks the owner, bypass or not (#22539)
 	}{
-		{"Inbox bot send", originInbox, "lark-cli im +messages-send --as bot --text hello", "deny", 0},
-		{"Inbox bot reply", originInbox, "lark-cli im +messages-reply --as bot --text hello", "deny", 0},
-		{"Inbox raw API send", originInbox, "lark-cli api POST /open-apis/im/v1/messages --as bot --data '{}'", "deny", 0},
-		{"Inbox ordinary write", originInbox, "lark-cli docs +create --title example", "deny", 0},
-		{"Inbox unknown write", originInbox, "lark-cli custom $action", "deny", 0},
-		{"Inbox read", originInbox, "lark-cli docs +fetch --doc-id example", "allow", 0},
-		{"Inbox ol write", originInbox, "ol POST /messages/1/recall", "deny", 0},
-		{"Inbox ol read", originInbox, "ol GET /messages/1", "allow", 0},
-		{"Inbox special Agent API write", originInbox, "ol GET /links/open", "deny", 0},
-		{"ordinary bot send asks", "", "lark-cli im +messages-send --as bot --text hello", "allow", 1},
-		{"ordinary bot reply asks", "", "lark-cli im +messages-reply --as bot --text hello", "allow", 1},
-		{"ordinary read", "", "lark-cli docs +fetch --doc-id example", "allow", 0},
+		{"Inbox bot send", originInbox, "lark-cli im +messages-send --as bot --text hello", "deny"},
+		{"Inbox bot reply", originInbox, "lark-cli im +messages-reply --as bot --text hello", "deny"},
+		{"Inbox raw API send", originInbox, "lark-cli api POST /open-apis/im/v1/messages --as bot --data '{}'", "deny"},
+		{"Inbox ordinary write", originInbox, "lark-cli docs +create --title example", "deny"},
+		{"Inbox unknown write", originInbox, "lark-cli custom $action", "deny"},
+		{"Inbox read", originInbox, "lark-cli docs +fetch --doc-id example", "allow"},
+		{"Inbox ol write", originInbox, "ol POST /messages/1/recall", "deny"},
+		{"Inbox ol read", originInbox, "ol GET /messages/1", "allow"},
+		{"Inbox special Agent API write", originInbox, "ol GET /links/open", "deny"},
+		{"ordinary bot send", "", "lark-cli im +messages-send --as bot --text hello", "allow"},
+		{"ordinary bot reply", "", "lark-cli im +messages-reply --as bot --text hello", "allow"},
+		{"ordinary read", "", "lark-cli docs +fetch --doc-id example", "allow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			needsLarkGateForCommand(t, tc.command)
@@ -1159,8 +1158,8 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			if tc.origin == originInbox && tc.want == "deny" && !strings.Contains(reason, "inbox_suggest") {
 				t.Fatalf("Inbox refusal is not actionable: %q", reason)
 			}
-			if len(fh.interactions()) != tc.cards {
-				t.Fatalf("cards=%d, want %d: %v", len(fh.interactions()), tc.cards, fh.interactions())
+			if len(fh.interactions()) != 0 {
+				t.Fatalf("policy test unexpectedly opened a confirmation card: %v", fh.interactions())
 			}
 		})
 	}

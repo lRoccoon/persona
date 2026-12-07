@@ -2310,3 +2310,115 @@ test('listSessions handles non-finite and out-of-range timestamps without crashi
   assert.equal(row.subagents?.[0]?.updated_at, undefined)
   assert.equal(row.background?.[0]?.started_at, undefined)
 })
+
+// ---- #24036 wave 2: uncapped history for the in-process dsh plugin runtime (driver.listHistory -> caps.history) ----
+
+const HIST_NOW = Date.parse('2026-12-06T12:00:00Z')
+const HIST_DAY = 86_400_000
+
+test('dsh plugin listHistory serves the full controller catalog windowed, marks archived and excludes subagents', async (t) => {
+  const now = HIST_NOW
+  const day = HIST_DAY
+  const { n, ctl, rt } = await setup(t, { workspace: { archivedSessionIds: ['session-archived'] } })
+  ctl.add('session-new', { cwd: '/w/app', updatedAt: now - 2 * day, projections: { asOfSeq: 3, values: { title: 'New DSH work' } } })
+  ctl.add('session-week', { cwd: '/w/app', updatedAt: now - 6 * day })
+  ctl.add('session-old', { cwd: '/w/other', updatedAt: now - 40 * day, projections: { values: { title: 'Old DSH work' } } })
+  ctl.add('session-sub', { cwd: '/w/app', origin: 'subagent', parentSessionId: 'session-new', updatedAt: now - day })
+  ctl.add('session-parent-child', { cwd: '/w/app', parentSessionId: 'session-new', updatedAt: now - day })
+  ctl.add('session-archived', { cwd: '/w/app', updatedAt: now - 3 * day })
+  rt.start()
+  await n.ready
+  assert.equal(n.hello.runtime, 'dsh')
+  assert.equal(n.hello.caps?.history, true, 'driver.listHistory declares caps.history for the in-process dsh runtime')
+
+  const page = await n.peer.call('sessions.history', {
+    since: new Date(now - 60 * day).toISOString(),
+    until: new Date(now + day).toISOString(),
+    limit: 200,
+  })
+  assert.equal(page.complete, true)
+  assert.deepEqual(page.rows.map((r) => r.session_id),
+    ['session-new', 'session-archived', 'session-week', 'session-old'],
+    'the controller catalog is windowed newest-first with no 7-day cut; archived keeps its real position')
+  const byId = Object.fromEntries(page.rows.map((r) => [r.session_id, r]))
+  assert.equal(byId['session-new'].title, 'New DSH work')
+  assert.equal(byId['session-new'].updated_at, new Date(now - 2 * day).toISOString())
+  assert.equal(byId['session-old'].cwd, '/w/other')
+  assert.equal(byId['session-old'].title, 'Old DSH work')
+  assert.equal(byId['session-archived'].archived, true)
+  assert.equal(byId['session-archived'].updated_at, new Date(now - 3 * day).toISOString())
+  assert.equal(byId['session-new'].archived, undefined, 'non-archived rows carry no archived flag')
+  assert.ok(!page.rows.some((r) => r.session_id === 'session-sub'), 'subagent rows stay excluded from history')
+  assert.ok(!page.rows.some((r) => r.session_id === 'session-parent-child'), 'parent-thread rows stay excluded')
+})
+
+test('dsh plugin history is not bounded by the live 80-row window', async (t) => {
+  const now = HIST_NOW
+  const { n, ctl, rt } = await setup(t)
+  for (let i = 0; i < 85; i++) {
+    ctl.add(`bulk-${String(i).padStart(3, '0')}`, { cwd: '/w/app', updatedAt: now - (i % 30 + 1) * 3_600_000 })
+  }
+  rt.start()
+  await n.ready
+  const page = await n.peer.call('sessions.history', {
+    since: new Date(now - 30 * HIST_DAY).toISOString(),
+    until: new Date(now + HIST_DAY).toISOString(),
+    limit: 500,
+  })
+  assert.equal(page.complete, true)
+  assert.equal(page.rows.length, 85, 'all 85 catalog sessions are returned instead of the live list\'s 80 cap')
+  assert.equal(page.next_cursor, '')
+})
+
+test('dsh plugin history pages with an opaque cursor and clamps the limit through the shared helper', async (t) => {
+  const now = HIST_NOW
+  const day = HIST_DAY
+  const { n, ctl, rt } = await setup(t)
+  for (let i = 0; i < 5; i++) ctl.add(`s-${i}`, { cwd: '/w/app', updatedAt: now - (i + 1) * day })
+  rt.start()
+  await n.ready
+  const params = { since: new Date(now - 30 * day).toISOString(), until: new Date(now).toISOString(), limit: 2 }
+  const first = await n.peer.call('sessions.history', params)
+  assert.deepEqual(first.rows.map((r) => r.session_id), ['s-0', 's-1'])
+  assert.ok(first.next_cursor, 'a cursor is returned when more rows exist')
+  const second = await n.peer.call('sessions.history', { ...params, cursor: first.next_cursor })
+  assert.deepEqual(second.rows.map((r) => r.session_id), ['s-2', 's-3'])
+  const third = await n.peer.call('sessions.history', { ...params, cursor: second.next_cursor })
+  assert.deepEqual(third.rows.map((r) => r.session_id), ['s-4'])
+  assert.equal(third.next_cursor, '')
+})
+
+test('dsh plugin history reports complete=false when the controller catalog fails', async (t) => {
+  const { n, ctl, rt } = await setup(t)
+  ctl.list = async () => { throw new Error('controller unavailable') }
+  rt.start()
+  await n.ready
+  const page = await n.peer.call('sessions.history', {
+    since: new Date(Date.now() - 30 * HIST_DAY).toISOString(),
+    until: new Date().toISOString(),
+  })
+  assert.equal(page.complete, false, 'a failed catalog enumeration must not claim a complete window')
+  assert.deepEqual(page.rows, [])
+})
+
+test('dsh plugin history omits rows without any real timestamp instead of stamping the read moment', async (t) => {
+  const now = HIST_NOW
+  const day = HIST_DAY
+  const { n, ctl, rt } = await setup(t)
+  ctl.add('session-no-time', {
+    cwd: '/w/app',
+    updatedAt: 1e20,
+    projections: { values: { timeContext: { lastMessageTime: Number.NaN } } },
+  })
+  ctl.add('session-good', { cwd: '/w/app', updatedAt: now - 2 * day })
+  rt.start()
+  await n.ready
+  const page = await n.peer.call('sessions.history', {
+    since: new Date(now - 60 * day).toISOString(),
+    until: new Date(now + day).toISOString(),
+    limit: 200,
+  })
+  assert.deepEqual(page.rows.map((r) => r.session_id), ['session-good'],
+    'a zero-time row must not be stamped with now() and leak into the window')
+  assert.equal(page.complete, true)
+})

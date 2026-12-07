@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -30,6 +31,51 @@ func TestQuestionCardShowsBoundedContextViewFallbackBeforeOptions(t *testing.T) 
 			t.Fatalf("multiSelect=%v: fallback was absent, unescaped, unbounded or after the options: %s", multiSelect, body)
 		}
 	}
+}
+
+func TestQuestionCardShowsBodyAsBoundedPlainTextBeforeOptions(t *testing.T) {
+	const question = "Proceed?"
+	const preview = "Draft wording"
+	ix := proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{{
+		Question: question, BodyFormat: "markdown",
+		Body: "**" + preview + "** [refer to the outline](https://example.com/hidden)\n\n" +
+			strings.Repeat("\u2028\U0001F4DD", maxQuestionBodyJSONBytes/3) + " hidden-tail",
+		Options: []proto.QuestionOption{{Label: "Wait", Description: "Review the risks first"}},
+	}}}
+	for _, multiSelect := range []bool{false, true} {
+		ix.Questions[0].MultiSelect = multiSelect
+		card := interactionCard(i18n.En, ix, assistantwire.AskView{}).JSON()
+		q, body, option := strings.LastIndex(card, question), strings.Index(card, preview+" refer to the outline"), strings.Index(card, "Review the risks first")
+		if q < 0 || body <= q || option <= body || strings.Contains(card, "hidden") ||
+			!strings.Contains(card, `"tag":"div","text":{"content":"`+preview) || !strings.Contains(card, `…","tag":"plain_text"`) ||
+			!utf8.ValidString(card) || len(card) > maxCardJSONBytes {
+			t.Fatalf("multiSelect=%v: card did not put the bounded plain-text body between the question and options: %s", multiSelect, card)
+		}
+	}
+}
+
+func TestQuestionCardKeepsUnformattedBodyLiteral(t *testing.T) {
+	const preview = "<at id=all></at> **literal**\nSecond line"
+	ix := proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{
+		{Question: "First question?", Body: preview, Options: []proto.QuestionOption{{Label: "First option"}}},
+		{Question: "Second question?", Options: []proto.QuestionOption{{Label: "Second option"}}},
+	}}
+	card := interactionCard(i18n.En, ix, assistantwire.AskView{})
+	for _, el := range card.Body.Elements {
+		form, _ := el.(map[string]any)
+		if form["tag"] != "form" {
+			continue
+		}
+		elements := form["elements"].([]any)
+		body, _ := elements[1].(map[string]any)
+		content, _ := body["text"].(map[string]any)
+		if elements[0].(map[string]any)["content"] != "First question?" || body["tag"] != "div" ||
+			content["tag"] != "plain_text" || content["content"] != preview || elements[2].(map[string]any)["name"] != "q0" {
+			t.Fatalf("form did not place the literal text preview before its select field: %s", card.JSON())
+		}
+		return
+	}
+	t.Fatalf("card lost its form: %s", card.JSON())
 }
 
 // A blocked screen of any size stays a card with its answer buttons: the laid-out screen and the folded raw panel

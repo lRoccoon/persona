@@ -92,4 +92,12 @@
     <string name="assistant_proactive_cron_error_fields">请填写 5 段：分、时、日、月、星期。</string>
     <string name="assistant_proactive_cron_error_alias">请使用 @hourly、@daily、@weekly、@monthly 或 @yearly（不支持 @every）。</string>
     <string name="assistant_proactive_cron_error_zone">不要写 TZ= 或 CRON_TZ=；定时任务使用助手设置中的时区。</string>
+    <string name="assistant_proactive_cron_checking">正在检查…</string>
+    <string name="assistant_proactive_cron_next">接下来的运行时间（%1$s）</string>
+    <string name="assistant_proactive_cron_note_named">按助手设置中的 %1$s 时区计算。同时指定每月日期和星期时，满足任一条件即会运行。</string>
+    <string name="assistant_proactive_start_grant_title">无需确认即可开始</string>
+    <string name="assistant_proactive_start_grant_readonly">只读</string>
+    <string name="assistant_proactive_start_grant_edit">可编辑文件</string>
+    <string name="assistant_proactive_start_grant_remove">移除</string>
+    <string name="assistant_proactive_start_grant_note">该定时任务派发的这些类型任务无需你再次确认即可开始，但当次运行若读过邮件、收件箱或网页则除外。修改任务说明或运行位置会清空该列表。</string>
 </resources>

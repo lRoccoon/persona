@@ -32,5 +32,7 @@
   "todo_all_day": "全天",
   "waiting_task": "等待任务：{target}",
   "waiting_external": "等待外部进展：{target}",
-  "waiting_fallback_check": " · {time} 兜底检查"
+  "waiting_fallback_check": " · {time} 兜底检查",
+  "thread_state_merged": "已合并",
+  "thread_state_closed": "已关闭"
 }

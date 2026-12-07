@@ -185,5 +185,7 @@
   "placement_hit_scratch_unsupported": "管理対象の scratch ワークスペース非対応（Persona Node の更新が必要）",
   "admission_disk_full": "{mount} のディスクは空きが {free} しかありません。",
   "admission_out_of_processes": "コンピューターのプロセス数が上限に達しています（上限 {limit} のうち {used} 個）。",
-  "admission_out_of_files": "コンピューターの Persona が {used} 個のファイルを開いていて、上限 {limit} に達しています。"
+  "admission_out_of_files": "コンピューターの Persona が {used} 個のファイルを開いていて、上限 {limit} に達しています。",
+  "answer_takeover_note": "元の Agent を再開できなかったため、既存の監督役／新しい Agent への引き継ぎを続けます：{reason}",
+  "answer_resume_why": "オーナーがこのタスクの決定に回答したため、同じセッションの文脈で続けます"
 }

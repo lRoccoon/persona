@@ -1,0 +1,29 @@
+{
+  // Every test the other groups do not take (so a new test always lands in a project),
+  // checked against the source's declarations (tsconfig.src.json) rather than its code. The handwritten declaration
+  // files are listed too: they declare globals and modules, and a project reads only what it lists.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "tsBuildInfoFile": "node_modules/.cache/tsc/tests-rest.tsbuildinfo" },
+  "include": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "public-share/**/*.test.ts",
+    "public-share/**/*.test.tsx",
+    "src/**/*.d.ts"
+  ],
+  "exclude": [
+    "src/lib/**/*.test.ts",
+    "src/lib/**/*.test.tsx",
+    "src/views/chat/**/*.test.ts",
+    "src/views/chat/**/*.test.tsx",
+    "src/views/assistant/**/*.test.ts",
+    "src/views/assistant/**/*.test.tsx",
+    "src/views/session/**/*.test.ts",
+    "src/views/session/**/*.test.tsx",
+    "src/views/*.test.ts",
+    "src/views/*.test.tsx",
+    "src/views/settings/**/*.test.ts",
+    "src/views/settings/**/*.test.tsx"
+  ],
+  "references": [{ "path": "./tsconfig.src.json" }]
+}

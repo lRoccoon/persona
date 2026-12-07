@@ -88,8 +88,8 @@ internal fun cardReplyPlaces(lines: List<ChatLine>, canonical: (String) -> Strin
 /** The chat's card answers' places (the chat page provides them; none: every card answer is a receipt with no jump). */
 internal val LocalCardReplyPlaces = staticCompositionLocalOf<Map<String, CardReplyPlace>> { emptyMap() }
 
-/** Scrolls the chat to a line by its key (the card a receipt answered); null where the chat cannot. */
-internal val LocalCardReplyJump = staticCompositionLocalOf<((String) -> Unit)?> { null }
+/** Scrolls to a card within its logical line; null where the chat cannot jump. */
+internal val LocalCardReplyJump = staticCompositionLocalOf<((lineKey: String, viewKey: String) -> Unit)?> { null }
 
 /** One line naming what was chosen: the reply's first words, then the form's values not already in them. */
 internal fun cardReplySummary(text: String, values: Map<String, String>): String {
@@ -115,7 +115,7 @@ internal fun CardReplyMessage(id: String, text: String, tag: PersonaActionTag, c
             FileChips(files, alignEnd = true)
         }
         CardReplyNote(text, tag, attached = place?.attached == true && !extras,
-            onJump = place?.cardLine?.let { line -> jump?.let { go -> { go(line) } } })
+            onJump = place?.cardLine?.let { line -> jump?.let { go -> { go(line, tag.view) } } })
     }
 }
 

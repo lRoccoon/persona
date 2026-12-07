@@ -50,8 +50,8 @@ type ProgressTask struct {
 	LastID                    int64
 }
 
-// ProgressTasks are the owner's open tasks (todos of item type task, not done), the most recently updated first, at
-// most limit, as ProgressTask has them.
+// ProgressTasks are the owner's open tasks (todos not marked personal and not done: most to-dos have no item type,
+// #25158, as db.TriageTasks), the most recently updated first, at most limit, as ProgressTask has them.
 func (d *DB) ProgressTasks(ctx context.Context, limit int) ([]ProgressTask, error) {
 	rows, err := d.pool.Query(ctx, `SELECT t.id, t.title, t.notes, t.project, t.updated_at,
 			w.opened_by_words_at IS NOT NULL, w.seen_at IS NOT NULL, coalesce(w.progress_summary, ''),
@@ -60,7 +60,7 @@ func (d *DB) ProgressTasks(ctx context.Context, limit int) ([]ProgressTask, erro
 		LEFT JOIN task_workspace_tasks w ON w.task_id = t.id
 		LEFT JOIN LATERAL (SELECT u.at, u.id FROM task_workspace_utterances x JOIN owner_utterances u ON u.id = x.utterance_id
 			WHERE x.task_id = t.id ORDER BY u.at DESC, u.id DESC LIMIT 1) l ON true
-		WHERE t.item_type = 'task' AND t.done_at IS NULL ORDER BY t.updated_at DESC, t.id LIMIT $1`, limit)
+		WHERE t.item_type IS DISTINCT FROM 'personal' AND t.done_at IS NULL ORDER BY t.updated_at DESC, t.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -249,4 +249,61 @@ func (d *DB) WriteProgress(ctx context.Context, w ProgressWrite) error {
 		return ErrUtteranceMissing
 	}
 	return err
+}
+
+// TaskWorkspaceProgressRow holds a task's latest rolling progress and lane session from task_workspace_tasks.
+type TaskWorkspaceProgressRow struct {
+	TaskID          string
+	ProgressSummary string
+	ProgressState   string
+	ProgressOn      string
+	ProgressAt      time.Time
+	LaneMachineID   string
+	LaneSessionID   string
+}
+
+// ListTaskWorkspaceProgress reads task_workspace_tasks rows for the listed task IDs in one batched query.
+func (d *DB) ListTaskWorkspaceProgress(ctx context.Context, taskIDs []string) (map[string]TaskWorkspaceProgressRow, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT task_id, coalesce(progress_summary, ''), coalesce(progress_state, ''),
+			coalesce(progress_on, ''), progress_at, coalesce(lane_machine_id, ''), coalesce(lane_session_id, '')
+		FROM task_workspace_tasks WHERE task_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]TaskWorkspaceProgressRow, len(ids))
+	for rows.Next() {
+		var r TaskWorkspaceProgressRow
+		var progressAt *time.Time
+		if err := rows.Scan(&r.TaskID, &r.ProgressSummary, &r.ProgressState, &r.ProgressOn,
+			&progressAt, &r.LaneMachineID, &r.LaneSessionID); err != nil {
+			return nil, err
+		}
+		if progressAt != nil {
+			r.ProgressAt = progressAt.UTC()
+		}
+		out[r.TaskID] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

@@ -8,7 +8,8 @@ import SwiftUI
 /// Health's state and what it asks the hub (MVVM, docs/apple/ios.md「Data flow」): the space's conversations
 /// (`GET /api/v1/assistant?space=health`) and how many memories it keeps.
 @Observable final class HealthModel {
-    private(set) var fetched: [Session] = []
+    private var fetchedRows: [Session] = []
+    var fetched: [Session] { fetchedRows.filter { !deps.conversationIsDeleted($0.key) } }
     private(set) var memoryCount: Int?
     private(set) var reportCount: Int?
     private(set) var loaded = false
@@ -40,7 +41,7 @@ import SwiftUI
         async let memory = try? api.assistantMemory(space: Session.healthSpace)
         async let reports = try? api.healthReports(machine: machine)
         do {
-            fetched = try await api.healthConversations()
+            fetchedRows = try await api.healthConversations()
             error = nil
         } catch {
             self.error = error.shown ?? self.error
@@ -234,7 +235,7 @@ import SwiftUI
         var by: [SessionKey: Session] = [:]
         for s in fetched { by[s.key] = s }
         for s in live where s.isHealth { by[s.key] = s }
-        return by.values.filter { $0.archived != true }
+        return by.values.filter { $0.archived != true && $0.deleted != true }
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
     }
 

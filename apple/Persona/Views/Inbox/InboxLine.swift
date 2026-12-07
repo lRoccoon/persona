@@ -225,12 +225,20 @@ struct InboxLineSection: View {
                 NavigationLink(value: it) { label(r) }.buttonStyle(.plain)
             }
         case .todo(let id)?:
-            Button { todo = TodoDetailRoute(id: id) } label: { label(r) }.buttonStyle(.plain)
+            Button { openTodo(id) } label: { label(r) }.buttonStyle(.plain)
         case .session(let key)?:
             Button { InboxLineOpen.agent(key, owner: tree?.item?.manager, model: model, push: pushChat) } label: { label(r) }.buttonStyle(.plain)
         case nil:
             label(r)
         }
+    }
+
+    /// A to-do of the chain: on its own side of the split To-dos (#24893), else its detail over the Inbox as before.
+    private func openTodo(_ id: String) {
+        #if os(iOS)
+        if TodosSplit.openTodo(id, model: model) { return }
+        #endif
+        todo = TodoDetailRoute(id: id)
     }
 
     private func label(_ r: InboxLine.Row) -> some View {

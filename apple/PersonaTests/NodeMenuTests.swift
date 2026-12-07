@@ -70,6 +70,51 @@ import PersonaWire
         #expect(NodeMenu.workspaceID(group([session("a", workspace: nil)])) == "w1", "falls back to the space id")
     }
 
+    /// A space's host is the engine its agents run in, never the kind of a conversation that joined it (#24961): one folder
+    /// is one project (#16965), so a herdr workspace also lists the folder's agy conversations on the Antigravity companion,
+    /// which keep `space_kind` "agy" and have no pane. A new tab there opened on the companion (Claude Code refused, agy
+    /// out of herdr), and the space's ⋯ offered what the companion can do: nothing.
+    @Test func aSpacesHostIsItsEngineNotAJoinedConversationsKind() {
+        let companion = session("agy-1", pane: nil, workspace: nil, kind: "agy",
+                                extra: #","source_kind":"runtime","source_instance_id":"agy""#)
+        let orcaChat = session("a", pane: nil, kind: "orca", extra: #","source_kind":"runtime","source_instance_id":"orca""#)
+        let cases: [(name: String, sessions: [Session], kind: String?, host: String?)] = [
+            ("herdr with a companion conversation listed first", [companion, session("a")], "herdr", "herdr"),
+            ("herdr listed first", [session("a"), companion], "herdr", "herdr"),
+            ("companion conversations only", [companion], "agy", "agy"),
+            ("an Orca chat", [orcaChat], "orca", "orca"),
+            ("Tern", [session("a", pane: "tern:5", kind: "tern")], "tern", "tern"),
+            ("botmux: no space kind", [session("a", pane: "botmux:x", kind: nil)], nil, "botmux"),
+            ("a companion conversation and a pane with no space kind", [companion, session("a", pane: "botmux:x", kind: nil)],
+             "agy", "botmux"),
+            ("a plain directory", [session("a", pane: nil, kind: "directory")], "directory", "directory"),
+        ]
+        for c in cases {
+            #expect(NodeMenu.kind(of: c.sessions) == c.kind, "\(c.name)")
+            #expect(NodeMenu.host(of: c.sessions) == c.host, "\(c.name)")
+            #expect(NodeMenu.kind(group(c.sessions)) == c.kind, "\(c.name)")
+            #expect(NodeMenu.host(group(c.sessions)) == c.host, "\(c.name)")
+        }
+        #expect(NodeMenu.spaceItems(group([companion, session("a")]), abilities: .fallback("herdr"))
+                    == NodeMenu.SpaceItems(runHere: true, newWorktree: true, git: true), "the workspace's herdr items")
+        // As the menus read them: the host's remembered abilities, else its kind's fallback (none remembered for this computer).
+        let unread = SpaceGroup(id: "nodemenu-24961/w1", machineID: "nodemenu-24961", spaceID: "w1", name: "app", index: 0,
+                                sessions: [companion, session("a")])
+        #expect(NodeMenu.spaceItems(unread) == NodeMenu.SpaceItems(runHere: true, newWorktree: true, git: true))
+    }
+
+    /// Both new tabs of a space (its page, a chat's tab list) open in its workspace on the space's host (#24961).
+    @Test func aNewTabOpensOnTheSpacesHost() throws {
+        let companion = session("agy-1", pane: nil, workspace: nil, kind: "agy",
+                                extra: #","source_kind":"runtime","source_instance_id":"agy""#)
+        let herdr = session("a")
+        let fromCompanion = try #require(SpacePreset.newTab(at: companion, in: [companion, herdr]))
+        #expect(fromCompanion.host == "herdr")
+        #expect(fromCompanion.workspaceID == "w1" && fromCompanion.machineID == "m" && fromCompanion.cwd == "/tmp/p")
+        #expect(SpacePreset.newTab(at: herdr, in: [herdr])?.host == "herdr")
+        #expect(SpacePreset.newTab(at: companion, in: [companion])?.host == "agy", "a folder's own space on the companion stays there")
+    }
+
     /// The panes list's `abilities` decode per host, an older node's list without them falls back to the table, and a
     /// read leaves them for the menus.
     @Test func hostAbilitiesDecodeFallBackAndAreRemembered() throws {

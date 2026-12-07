@@ -78,6 +78,36 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
       const body = await request('GET', profile.listPath, { query: { limit, order: 'desc', project_name: profile.project }, signal })
       return listOf(body).map(sessionOf).filter(Boolean)
     },
+    /**
+     * Every session the list route can page through, newest first, following the same next_page convention as the
+     * event log. Bounded by maxPages so a misbehaving server cannot loop; complete is false when the bound stopped
+     * the walk or the server gave no end marker on a full page (the catalog may hold older sessions).
+     */
+    async listAllSessions({ maxPages = 20, signal } = {}) {
+      const out = []
+      const seen = new Set()
+      let page
+      let complete = true
+      for (let i = 0; i < maxPages; i++) {
+        const body = await request('GET', profile.listPath, {
+          query: { limit: 100, order: 'desc', project_name: profile.project, page }, signal,
+        })
+        const metas = listOf(body).map(sessionOf).filter(Boolean)
+        for (const meta of metas) {
+          if (seen.has(meta.id)) continue // a cursor that loops must not duplicate the catalog
+          seen.add(meta.id)
+          out.push(meta)
+        }
+        page = body.next_page ?? body.NextPage
+        if (!page) {
+          // A full page without a cursor may still hide older rows on servers that page by offset only.
+          if (metas.length >= 100) complete = false
+          return { sessions: out, complete }
+        }
+        if (metas.length === 0) return { sessions: out, complete: true }
+      }
+      return { sessions: out, complete: false }
+    },
     async getSession(id, { signal } = {}) {
       return sessionOf(await request('GET', `/sessions/${encodeURIComponent(id)}`, { signal }))
     },

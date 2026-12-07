@@ -1,6 +1,7 @@
 {
   "frame": "A page the assistant drew",
   "frame_titled": "A page the assistant drew · {title}",
+  "stop": "Stop",
   "retry": "Run again",
   "run": "Run",
   "queued": "Paused so the app stays fast",

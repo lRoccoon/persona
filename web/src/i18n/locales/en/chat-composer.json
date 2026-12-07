@@ -30,6 +30,8 @@
   "stopping": "Stopping…",
   "send": "Send",
   "send_hint": "Send (Enter) · New line (Shift+Enter)",
+  "send_immediately": "Send immediately",
+  "send_immediately_hint": "Send immediately (Enter)",
   "blocked_hint": "Not sent yet: {label}. What you wrote stays here.",
   "expand": "Expand the message box",
   "more_actions": "More actions",
@@ -40,5 +42,7 @@
   "files_uploading": "The files are still uploading. Send once they're done.",
   "see_files": "Please look at the attached files",
   "collapse_composer": "Hide composer",
-  "expand_composer": "Write a message…"
+  "expand_composer": "Write a message…",
+  "link_text_added": "Added the link's text below what you were typing",
+  "link_text_too_long": "The link's text is over {max} characters, so nothing was filled in"
 }

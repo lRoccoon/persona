@@ -267,6 +267,22 @@ export function revokeArtifact(id: string, expectedRevision: number): Promise<{ 
   });
 }
 
+export interface ArtifactPermanentDeleteResponse {
+  artifact_id: string;
+  deleted: boolean;
+  audit_id: string;
+}
+
+export function permanentDeleteArtifact(
+  id: string,
+  expectedRevision: number,
+): Promise<ArtifactPermanentDeleteResponse> {
+  return api<ArtifactPermanentDeleteResponse>(`/artifacts/${enc(id)}/permanent-delete`, {
+    method: "POST",
+    json: { expected_revision: expectedRevision },
+  });
+}
+
 export function republishArtifact(
   id: string,
   expectedRevision: number,

@@ -21,7 +21,9 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Client makes the app's REST calls with a tenant access token it keeps fresh.
@@ -30,6 +32,7 @@ type Client interface {
 	Domain() string
 	BotInfo(ctx context.Context) (botcard.BotInfo, error)
 	AutoConfigure(ctx context.Context) botcard.ConfigureReport
+	ConfigureMeeting(ctx context.Context) botcard.ConfigureReport
 
 	Send(ctx context.Context, idType, id, msgType, content, uuid string) (string, error)
 	SendUser(ctx context.Context, openID, msgType, content, uuid string) (messageID, chatID string, err error)
@@ -55,6 +58,12 @@ type Client interface {
 	CotCreate(ctx context.Context, chatID, replyTo string, inThread bool) (cotID, messageID string, err error)
 	CotAppend(ctx context.Context, cotID, messageID string, events []botcard.CotEvent) error
 	CotComplete(ctx context.Context, cotID, messageID, reason string) error
+
+	BotJoin(ctx context.Context, meetingNo, callID string) (string, error)
+	BotLeave(ctx context.Context, meetingID string) error
+	BotEvents(ctx context.Context, meetingID, pageToken string, pageSize int) (larkmeetingwire.EventsPage, error)
+	MeetingGet(ctx context.Context, meetingID string) (larkmeetingwire.MeetingInfo, error)
+	RealtimeEndpoint(ctx context.Context, meetingID string) (larkmeetingwire.RealtimeEndpoint, error)
 }
 
 // Conn is the long connection that delivers the app's events to a handler.
@@ -110,6 +119,55 @@ type SyncService interface {
 	PrimaryTier(ctx context.Context) string
 }
 
+// MeetingClient is the subset of Client the meeting service needs (an unnamed interface alias so
+// internal/modules/lark/meetingbot can declare the same Host without importing botport).
+type MeetingClient = interface {
+	AppID() string
+	Domain() string
+	BotInfo(ctx context.Context) (botcard.BotInfo, error)
+	BotJoin(ctx context.Context, meetingNo, callID string) (string, error)
+	BotLeave(ctx context.Context, meetingID string) error
+	BotEvents(ctx context.Context, meetingID, pageToken string, pageSize int) (larkmeetingwire.EventsPage, error)
+	MeetingGet(ctx context.Context, meetingID string) (larkmeetingwire.MeetingInfo, error)
+	RealtimeEndpoint(ctx context.Context, meetingID string) (larkmeetingwire.RealtimeEndpoint, error)
+	Send(ctx context.Context, idType, id, msgType, content, uuid string) (string, error)
+	SendUser(ctx context.Context, openID, msgType, content, uuid string) (messageID, chatID string, err error)
+	UpdateCard(ctx context.Context, messageID, card string) error
+	UserName(ctx context.Context, openID string) (string, error)
+}
+
+// MeetingAudioConn is one manager-side stream connection to a meeting_audio extension contribution
+// (an unnamed interface alias so internal/modules/lark/meetingbot can declare the same Host without importing botport).
+type MeetingAudioConn = interface {
+	Read(ctx context.Context) (isBinary bool, data []byte, err error)
+	WriteText(ctx context.Context, data []byte) error
+	Close() error
+}
+
+// MeetingHost is what the Lark meeting service (internal/modules/lark/meetingbot) asks of the extension manager.
+type MeetingHost interface {
+	BotClient() (client MeetingClient, ownerOpenID, ownerChatID, botOpenID string, ok bool)
+	MeetingsEnabled() bool
+	Capture() recordingwire.Capture
+	HasMeetingAudio(kind string) bool
+	DialMeetingAudio(ctx context.Context, kind string) (MeetingAudioConn, error)
+	MeetingPreferences(ctx context.Context) (transcription, attendance string)
+	RunContext() context.Context
+	Logf(format string, args ...any)
+	UserLang() i18n.Lang
+	Audit(ctx context.Context, action string, detail map[string]any)
+	IsMember() bool
+}
+
+// MeetingService handles Feishu meeting invite and ended lifecycle events for the extension manager
+// (modelled on SyncService). extmgr invokes OnInvite and OnEnded in separate goroutines so the
+// long-connection event handler returns well within Feishu's 3-second delivery budget.
+type MeetingService interface {
+	Start(ctx context.Context)
+	OnInvite(ctx context.Context, invite larkmeetingwire.Invite)
+	OnEnded(ctx context.Context, ended larkmeetingwire.Ended)
+}
+
 // Provider is what the lark module provides.
 type Provider struct {
 	// New is a client of the app on domain ("", "feishu", "lark" or a URL); httpClient replaces its HTTP client when
@@ -124,6 +182,8 @@ type Provider struct {
 	Sync larksyncwire.Provider
 	// NewSyncService constructs the manager's user sync service (routes, connector, scheduler and state).
 	NewSyncService func(host SyncHost) SyncService
+	// NewMeetingService constructs the manager's meeting session service (nil falls back to NopMeetingService).
+	NewMeetingService func(host MeetingHost) MeetingService
 }
 
 var provided *Provider
@@ -208,4 +268,24 @@ func NewSyncService(host SyncHost) SyncService {
 		return nil
 	}
 	return provided.NewSyncService(host)
+}
+
+type nopMeetingService struct{}
+
+func (nopMeetingService) Start(context.Context)                            {}
+func (nopMeetingService) OnInvite(context.Context, larkmeetingwire.Invite) {}
+func (nopMeetingService) OnEnded(context.Context, larkmeetingwire.Ended)   {}
+
+// NopMeetingService returns a no-op MeetingService used when no meeting session implementation is wired.
+func NopMeetingService() MeetingService { return nopMeetingService{} }
+
+// NewMeetingService constructs the Lark meeting service for host, falling back to NopMeetingService when none is provided.
+func NewMeetingService(host MeetingHost) MeetingService {
+	if provided == nil || provided.NewMeetingService == nil {
+		return NopMeetingService()
+	}
+	if svc := provided.NewMeetingService(host); svc != nil {
+		return svc
+	}
+	return NopMeetingService()
 }

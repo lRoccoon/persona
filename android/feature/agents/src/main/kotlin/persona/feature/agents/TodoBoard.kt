@@ -213,6 +213,7 @@ internal fun TodoBoardContent(
     onDone: (Todo, Boolean) -> Unit,
     onSeen: (Todo, Long, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    history: TodoHistoryControls? = null,
 ) {
     val locale = LocalConfiguration.current.locales[0]
     Column(
@@ -230,6 +231,9 @@ internal fun TodoBoardContent(
         )
         when (grouping) {
             TodoBoardGrouping.Status -> {
+                if (showClosed && history != null) {
+                    TodoHistoryAction(history, Modifier.padding(horizontal = Tokens.Space.l).testTag("todo-history-board"))
+                }
                 TodoBoardStatusKanban(
                     columns = snapshot.statusColumns,
                     canWrite = canWrite,
@@ -728,12 +732,12 @@ internal fun rememberTodoBoardController(
     context: Context,
     view: TodosView,
     tasks: TasksStore?,
-    todos: List<Todo>,
+    todoWindow: List<Todo>,
     requestManager: String?,
     shownManagerId: String?,
 ): TodoBoardController {
-    val controller = remember(context) { TodoBoardController(TodoBoardPrefs(context)) }
-    LaunchedEffect(view, tasks, todos, requestManager, shownManagerId) {
+    val controller = remember(context, tasks, shownManagerId) { TodoBoardController(TodoBoardPrefs(context)) }
+    LaunchedEffect(view, tasks, todoWindow, requestManager, shownManagerId) {
         if (view != TodosView.Board || tasks == null) return@LaunchedEffect
         val read = tasks.readTodoBoard(requestManager)
         controller.serverBoard = resolveTodoBoardProjection(read, shownManagerId)
@@ -764,6 +768,7 @@ internal fun TodoBoardScreenPane(
     onOpenTodo: (String) -> Unit,
     onDone: (Todo, Boolean) -> Unit,
     onSeen: (Todo, Long, Boolean) -> Unit,
+    history: TodoHistoryControls? = null,
 ) {
     val noProjectLabel = stringResource(R.string.agents_todo_board_no_project)
     val uncategorizedLabel = stringResource(R.string.agents_todo_board_uncategorized)
@@ -852,13 +857,17 @@ internal fun TodoBoardScreenPane(
                     staleHours = controller.staleHours,
                     onEditStaleHours = controller::openStaleHoursEditor,
                     showClosed = controller.showClosed,
-                    onShowClosed = controller::toggleShowClosed,
+                    onShowClosed = { showClosed ->
+                        controller.toggleShowClosed(showClosed)
+                        if (showClosed) history?.loadOnOpen()
+                    },
                     canWrite = canWrite,
                     now = effectiveNow,
                     zone = zone,
                     onOpenTodo = onOpenTodo,
                     onDone = onDone,
                     onSeen = onSeen,
+                    history = history,
                 )
             }
         }

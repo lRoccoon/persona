@@ -126,7 +126,6 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/modules/personal-todos/items/{id}
 -                    DELETE /api/v1/modules/personal-todos/items/{id}/someday
 -                    DELETE /api/v1/modules/task-workspace/hierarchy/{task_id}
--                    DELETE /api/v1/modules/task-workspace/repositories/{id}
 push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
@@ -522,9 +521,6 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/modules/task-workspace/hierarchy/{task_id}
 -                    GET /api/v1/modules/task-workspace/history
 -                    GET /api/v1/modules/task-workspace/mergetrain
--                    GET /api/v1/modules/task-workspace/repositories
--                    GET /api/v1/modules/task-workspace/repositories/providers
--                    GET /api/v1/modules/task-workspace/repositories/{id}
 -                    GET /api/v1/modules/task-workspace/tasks/{id}/trace
 -                    GET /api/v1/modules/task-workspace/triage/window
 -                    GET /api/v1/modules/task-workspace/workspace-profiles
@@ -664,6 +660,7 @@ todos.write          PATCH /api/v1/tasks/{id}
 todos.write          PATCH /api/v1/todos/{id}
 -                    PATCH /api/v1/todos/{id}/decisions/{did}
 -                    POST /api/v1/a2a/{mid}/{sid}/rpc
+-                    POST /api/v1/admin/artifacts/{id}/permanent-delete
 -                    POST /api/v1/admin/artifacts/{id}/revoke
 -                    POST /api/v1/admin/devices/pair
 -                    POST /api/v1/admin/doctor
@@ -703,6 +700,7 @@ agents.control       POST /api/v1/agents/sessions/{id}/read
 -                    POST /api/v1/artifact-drafts
 -                    POST /api/v1/artifact-drafts/{draft_id}/decline
 -                    POST /api/v1/artifact-drafts/{draft_id}/publish
+-                    POST /api/v1/artifacts/{id}/permanent-delete
 -                    POST /api/v1/artifacts/{id}/preview-token
 -                    POST /api/v1/artifacts/{id}/republish
 -                    POST /api/v1/artifacts/{id}/restore
@@ -730,6 +728,7 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/assistant/conversations/{id}/topics/refresh
 -                    POST /api/v1/assistant/conversations/{id}/unarchive
 -                    POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry
+-                    POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/stop-background-and-send
 -                    POST /api/v1/assistant/conversations/{id}/views/{key}/actions
 -                    POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions
 leaders.write        POST /api/v1/assistant/directions
@@ -804,6 +803,7 @@ todos.write          POST /api/v1/assistant/workspace-naming/preview
 -                    POST /api/v1/auth/readonly-sessions
 -                    POST /api/v1/auth/tokens
 bots.feishu.handoff  POST /api/v1/bots/feishu/handoffs
+-                    POST /api/v1/bots/feishu/meetings/configure
 -                    POST /api/v1/bots/feishu/pair
 -                    POST /api/v1/bots/feishu/test
 -                    POST /api/v1/channels/{id}/bind
@@ -1000,9 +1000,6 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/modules/task-workspace/directions/{id}/end
 -                    POST /api/v1/modules/task-workspace/progress
 -                    POST /api/v1/modules/task-workspace/reorganize
--                    POST /api/v1/modules/task-workspace/repositories
--                    POST /api/v1/modules/task-workspace/repositories/preview
--                    POST /api/v1/modules/task-workspace/repositories/{id}/restore
 -                    POST /api/v1/modules/task-workspace/retitle
 -                    POST /api/v1/modules/task-workspace/tasks/{id}/merge
 -                    POST /api/v1/modules/task-workspace/tasks/{id}/split
@@ -1260,7 +1257,6 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/modules/task-workspace/directions/{id}/name
 -                    PUT /api/v1/modules/task-workspace/directions/{id}/notes
 -                    PUT /api/v1/modules/task-workspace/hierarchy/{task_id}
--                    PUT /api/v1/modules/task-workspace/repositories/{id}
 -                    PUT /api/v1/modules/task-workspace/workspace-profiles
 -                    PUT /api/v1/mutes
 -                    PUT /api/v1/navigation

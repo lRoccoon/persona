@@ -35,8 +35,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * The top overlay stays at full effect strength through its 80 dp of chrome; only the next 28 dp fade into the content.
- * Native Robolectric exercises the actual Liquid and Solid branches in light and dark, isolating the wash and its
- * mask. It does not render the device blur itself. The height assertion also guards the local coordinates supplied to
+ * Native Robolectric exercises the explicit blurred edge in Liquid and Solid, light and dark, isolating the wash.
+ * It does not render the device blur itself. The height assertion also guards the local coordinates supplied to
  * Haze. Native, 1 px per dp.
  */
 @RunWith(AndroidJUnit4::class)
@@ -60,7 +60,7 @@ class ScrollEdgeTest {
                                         Modifier.align(Alignment.TopCenter).testTag("edge glass=$glass dark=$dark"),
                                         height = 80.dp,
                                         top = true,
-                                        light = Ambience.Calm,
+                                        style = ScrollEdgeStyle.Blurred,
                                     )
                                 }
                             }
@@ -90,7 +90,7 @@ class ScrollEdgeTest {
         }
     }
 
-    @Test fun pageGradientsStayWithinBothBarsAtEveryGlassLevel() {
+    @Test fun defaultPageGradientsStayWithinBothBarsAtEveryGlassLevel() {
         val levels = listOf(GlassLevel.Liquid, GlassLevel.Frosted, GlassLevel.Solid)
         val level = mutableStateOf(levels.first())
         rule.setContent {
@@ -100,7 +100,7 @@ class ScrollEdgeTest {
                     LocalChromeInsets provides ChromeInsets(handlesNavigationBar = true),
                 ) {
                     Box(Modifier.size(120.dp, 320.dp).testTag("page")) {
-                        JPage("chat", scrollEdgeStyle = ScrollEdgeStyle.Gradient,
+                        JPage("chat",
                             topBar = { Spacer(Modifier.fillMaxWidth().height(80.dp)) },
                             bottomBar = { Spacer(Modifier.fillMaxWidth().height(80.dp)) },
                         ) { Box(Modifier.fillMaxSize().background(Content)) }
@@ -175,6 +175,7 @@ class ScrollEdgeTest {
                     Box(Modifier.size(120.dp, 320.dp).testTag("page")) {
                         val under = underTop.value
                         JPage("todos",
+                            scrollEdgeStyle = ScrollEdgeStyle.Blurred,
                             topBar = { Spacer(Modifier.fillMaxWidth().height(80.dp)) },
                             underTop = remember(under == null) { if (under == null) null else { { underTop.value == true } } },
                         ) { Box(Modifier.fillMaxSize().background(Content)) }

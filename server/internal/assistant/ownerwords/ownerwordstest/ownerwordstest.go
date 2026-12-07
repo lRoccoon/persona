@@ -28,6 +28,8 @@ type Store struct {
 	Lines   []db.SearchHitRow
 	Events  []db.WorkEvent
 	NoTable bool
+	// Origins are the conversations' origins by session id (settings assistant.origins).
+	Origins map[string]db.ConversationOrigin
 	// The triage's side (triage_store.go): the owner's open tasks, the turns around a line by its item id (before,
 	// after), whether another holder has the background lease, how many triage writes are to fail, and the Task
 	// Workspace's links. Quiet are the tasks that are quiet (todos.quiet), by id.
@@ -127,6 +129,11 @@ func (s *Store) SearchUserItemsBetween(_ context.Context, from, to time.Time, li
 		}
 	}
 	return out, nil
+}
+
+// ConversationOrigins are Origins.
+func (s *Store) ConversationOrigins(context.Context) (map[string]db.ConversationOrigin, error) {
+	return s.Origins, nil
 }
 
 // OwnerInputEventsBetween is the work events of kind in [from, to).

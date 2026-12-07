@@ -7,12 +7,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 const viewport = vi.hoisted(() => ({
   phone: false, tasksKernel: false, inboxSources: false,
   selected: undefined as string | undefined,
-  otherTasksKernel: {} as Record<string, boolean | null>,
   extraFeatures: [] as string[],
 }));
 const profileReads = vi.hoisted(() => vi.fn((manager: string) => ({
   manager,
-  tasks_kernel: viewport.otherTasksKernel[manager] ?? viewport.tasksKernel,
+  tasks_kernel: viewport.tasksKernel,
 })));
 const webShellReads = vi.hoisted(() => vi.fn());
 vi.hoisted(() => {
@@ -132,7 +131,6 @@ beforeEach(() => {
   viewport.tasksKernel = false;
   viewport.inboxSources = false;
   viewport.selected = undefined;
-  viewport.otherTasksKernel = {};
   viewport.extraFeatures = [];
   profileReads.mockClear();
   webShellReads.mockClear();
@@ -1215,10 +1213,9 @@ describe("Settings category navigation", () => {
     expect(kbGroup.querySelector<HTMLElement>(":scope > div")!.style.boxShadow).toContain("var(--accent)");
   });
 
-  it("redirects settings/persona#repositories to task-workspace#repositories when task-workspace is ON, preserving manager scope", async () => {
+  it("keeps repository bookmarks and the Integrations shortcut on Assistant Settings when Task Workspace is on", async () => {
     viewport.tasksKernel = true;
     viewport.selected = "assistant";
-    viewport.otherTasksKernel = { work: true, legacy: false };
     viewport.extraFeatures = [MODULES_FEATURE, "module.task-workspace"];
 
     const subscribeStub = () => () => {};
@@ -1236,11 +1233,7 @@ describe("Settings category navigation", () => {
       ],
       load: async () => ({
         settings: {
-          "task-workspace": ({ manager }) => (
-            <div data-page="task-workspace-settings" data-manager={manager ?? ""}>
-              <section data-settings-group="repositories"><div /></section>
-            </div>
-          ),
+          "task-workspace": () => <div data-page="task-workspace-settings" />,
         },
       }),
     });
@@ -1248,39 +1241,22 @@ describe("Settings category navigation", () => {
     const scrolled: Element[] = [];
     Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
 
-    // 1. Direct path /settings/persona#repositories redirects smoothly to task-workspace#repositories
     await mount("/settings/persona#repositories");
-    await act(async () => { await Promise.resolve(); });
-    expect(location.pathname + location.search).toBe("/settings?tab=task-workspace");
-    expect(location.hash).toBe("#repositories");
-    expect(host.querySelector('[data-page="task-workspace-settings"]')).not.toBeNull();
-    const twRepos = host.querySelector<HTMLElement>('[data-settings-group="repositories"]')!;
-    expect(scrolled).toContain(twRepos);
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=persona#repositories");
+    expect(scrolled).toContain(host.querySelector('[data-page="persona"] [data-settings-group="repositories"]'));
+    expect(category("Task Workspace")).toBeDefined();
 
-    // 2. Cross-manager deep link ?manager=work (tasks_kernel ON) preserves manager=work
     await act(async () => root.render(null));
     await mount("/settings?tab=persona&manager=work#repositories");
-    await act(async () => { await Promise.resolve(); });
-    expect(location.pathname + location.search).toBe("/settings?tab=task-workspace&manager=work");
-    expect(location.hash).toBe("#repositories");
-    expect(host.querySelector('[data-page="task-workspace-settings"]')?.getAttribute("data-manager")).toBe("work");
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=persona&manager=work#repositories");
+    expect(host.querySelector('[data-page="persona"][data-manager="work"] [data-settings-group="repositories"]')).not.toBeNull();
+    expect(profileReads).not.toHaveBeenCalled();
 
-    // 3. Cross-manager deep link ?manager=legacy (tasks_kernel OFF) stays on persona#repositories
-    await act(async () => root.render(null));
-    await mount("/settings?tab=persona&manager=legacy#repositories");
-    await act(async () => { await Promise.resolve(); });
-    expect(location.pathname + location.search).toBe("/settings?tab=persona&manager=legacy");
-    expect(location.hash).toBe("#repositories");
-    expect(host.querySelector('[data-page="persona"]')).not.toBeNull();
-
-    // 4. Integrations shortcut click redirects to task-workspace#repositories
     await act(async () => root.render(null));
     await mount("/settings?tab=integrations&integration=builtin%3Agithub");
     await act(async () => host.querySelector<HTMLButtonElement>("[data-integrations-repos]")!.click());
-    await act(async () => { await Promise.resolve(); });
-    expect(location.pathname + location.search).toBe("/settings?tab=task-workspace");
-    expect(location.hash).toBe("#repositories");
-    expect(host.querySelector('[data-page="task-workspace-settings"]')).not.toBeNull();
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=persona#repositories");
+    expect(host.querySelector('[data-page="persona"] [data-settings-group="repositories"]')).not.toBeNull();
   });
 
   it("keeps settings/persona#repositories on persona and hides task-workspace tab when task-workspace is OFF", async () => {

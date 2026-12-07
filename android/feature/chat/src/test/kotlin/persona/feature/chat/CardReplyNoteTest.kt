@@ -177,7 +177,7 @@ class CardReplyNoteTest {
     private fun Scene(style: AppStyle, dark: Boolean, places: Map<String, CardReplyPlace>, jump: ((String) -> Unit)? = null,
         content: @androidx.compose.runtime.Composable () -> Unit) {
         PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
-            CompositionLocalProvider(LocalCardReplyPlaces provides places, LocalCardReplyJump provides jump) {
+            CompositionLocalProvider(LocalCardReplyPlaces provides places, LocalCardReplyJump provides jump?.let { go -> { line, _ -> go(line) } }) {
                 Column(Modifier.testTag("shot").width(400.dp).background(PersonaTheme.palette.background).padding(Tokens.Space.l),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) { content() }
             }

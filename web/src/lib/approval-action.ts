@@ -143,7 +143,13 @@ export function approvalAction(ix: Interaction): { verbs: string[]; impact: Impa
   else if (tool === "apply_patch") actions = patchActions(ix.tool_input?.input);
   else {
     const name = personaToolName(tool);
-    actions = [Object.hasOwn(toolActions, name) ? toolActions[name] : policyImpact && policyImpact !== "unknown" ? effect(policyImpact, policyImpact) : unknown];
+    actions = [Object.hasOwn(toolActions, name)
+      ? toolActions[name]
+      : policyImpact === null && ix.kind === "permission"
+        ? effect("unknown", "local_change")
+        : policyImpact && policyImpact !== "unknown"
+          ? effect(policyImpact, policyImpact)
+          : unknown];
   }
   const verbs = [...new Set(actions.map(({ verb }) => verb))];
   if (verbs.length === 0) verbs.push("change_directory");

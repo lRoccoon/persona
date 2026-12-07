@@ -76,7 +76,7 @@ func TestContinuationReplacementKeepsItsTaskTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.startPlan(ctx, planIDRe.FindString(res), nil, false); err != nil {
+	if _, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false); err != nil { // widening read-only work (#24899)
 		t.Fatalf("%s: %v", res, err)
 	}
 	waitFor(t, "the replacement on the same to-do", func() bool { return len(todoNow(e.s, id).Agents) == 2 })

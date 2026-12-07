@@ -80,7 +80,8 @@ func (h *Manager) Run(ctx context.Context) error {
 	}
 	go h.pageLoop(ctx)
 	go h.sentLedgerLoop(ctx)
-	go h.larkSyncLoop(ctx) // the Lark user sync's daily runs (larksync_host.go)
+	go h.larkSyncLoop(ctx)     // the Lark user sync's daily runs (larksync_host.go)
+	go h.larkMeetingStart(ctx) // the Lark meeting service (larkmeeting_host.go)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
 	close(h.started)

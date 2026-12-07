@@ -32,3 +32,19 @@ export async function deleteUndelivered(mid: string, sid: string, m: Kept): Prom
   await api(keptPath(mid, sid, m), { method: "DELETE" });
   dropLocally(mid, sid, m.id);
 }
+
+/** Stop the conversation's running background tasks/monitors on explicit owner action and send the kept message. */
+export async function stopBackgroundTasksAndSend(mid: string, sid: string, m: Kept): Promise<void> {
+  await api(`/assistant/conversations/${enc(sid)}/undelivered/${enc(m.id)}/stop-background-and-send`, { method: "POST", json: {} });
+  const row = getSession(mid, sid);
+  if (row?.undelivered) {
+    upsertSession({
+      ...row,
+      undelivered: row.undelivered.map((x) => (
+        x.id === m.id || x.blocker === "background_tasks"
+          ? { ...x, state: "waiting" as const, blocker: undefined, background_tasks: undefined, background_tasks_count: undefined, error: undefined }
+          : x
+      )),
+    }, { undelivered: true });
+  }
+}

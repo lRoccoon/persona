@@ -27,13 +27,13 @@ import (
 // the tasks a batch would open and the links it would make are kept in memory, so later batches are offered them and
 // see where each session's lines went, as they would.
 //
-// What it cannot see as the live triage would: the open tasks are the ones open now, not when each line arrived (a
-// task opened or closed since moves lines), and links and corrections made before the run are read only when the
-// queue's tables are there.
+// Each batch is offered the tasks open while its lines were written, those done since included (db.TriageTasks), as
+// a window run's. What it cannot see as the live triage would: a task's notes and sessions as they are now, not as
+// they were then, and links and corrections made before the run are read only when the queue's tables are there.
 
 // DryStore is what a dry run reads of the manager's database, read-only.
 type DryStore interface {
-	OpenTriageTasks(ctx context.Context, limit int) ([]db.TriageTask, error)
+	TriageTasks(ctx context.Context, span db.TriageTaskSpan, limit int) ([]db.TriageTask, error)
 	SearchTurnReply(ctx context.Context, machine, session, item string, before, replies int) ([]db.SearchItemRow, []db.SearchItemRow, error)
 	OwnerUtteranceCorrections(ctx context.Context, limit int) ([]db.OwnerUtteranceRow, error)
 	Tables(ctx context.Context) ([]string, error)
@@ -78,23 +78,21 @@ func DryRun(ctx context.Context, st DryStore, model *ai.Client, lang i18n.Lang, 
 	if err != nil {
 		return fmt.Errorf("the manager's database: %w", err)
 	}
-	tasks, err := st.OpenTriageTasks(ctx, taskOffer)
-	if err != nil {
-		return fmt.Errorf("read the open tasks: %w", err)
-	}
 	ordered := slices.Clone(lines)
 	slices.SortStableFunc(ordered, func(a, b db.OwnerUtteranceRow) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID)) })
+	if len(ordered) > 0 { // each batch reads its own tasks (dryGround.openTasks); fail early when they can't be read
+		if _, err := st.TriageTasks(ctx, db.TriageTaskSpan{From: ordered[0].At, To: ordered[len(ordered)-1].At}, 1); err != nil {
+			return fmt.Errorf("read the tasks: %w", err)
+		}
+	}
 	var batches [][]db.OwnerUtteranceRow
 	for from := 0; from < len(ordered); from += batchSize {
 		batches = append(batches, ordered[from:min(from+batchSize, len(ordered))])
 	}
 	ground := func() *dryGround {
-		g := &dryGround{st: st, queue: slices.Contains(tables, "owner_utterances"), tasks: slices.Clone(tasks),
+		g := &dryGround{st: st, queue: slices.Contains(tables, "owner_utterances"),
 			links: map[int64]db.TaskWordsLink{}, lines: map[int64]db.OwnerUtteranceRow{}, titles: map[string]string{},
 			opened: map[string]bool{}, logw: &bytes.Buffer{}}
-		for _, t := range tasks {
-			g.titles[t.ID] = t.Title
-		}
 		for _, l := range ordered {
 			g.lines[l.ID] = l
 		}
@@ -216,8 +214,8 @@ func DryRun(ctx context.Context, st DryStore, model *ai.Client, lang i18n.Lang, 
 // dryGround is a dry run's ground: the database read-only, and what the run would have written kept in memory.
 type dryGround struct {
 	st     DryStore
-	queue  bool // the database has the queue's tables
-	tasks  []db.TriageTask
+	queue  bool            // the database has the queue's tables
+	tasks  []db.TriageTask // the tasks the run would open
 	titles map[string]string
 	opened map[string]bool
 	links  map[int64]db.TaskWordsLink
@@ -228,9 +226,19 @@ type dryGround struct {
 	logw   io.Writer
 }
 
-func (g *dryGround) openTasks(context.Context) ([]db.TriageTask, error) {
+// openTasks are the tasks the run would have opened, the latest first, then the database's tasks open while the
+// batch's lines were written, as a window run's (windowGround.openTasks).
+func (g *dryGround) openTasks(ctx context.Context, from, to time.Time) ([]db.TriageTask, error) {
+	stored, err := g.st.TriageTasks(ctx, db.TriageTaskSpan{From: from, To: to.Add(taskMadeAfter)}, taskOffer)
+	if err != nil {
+		return nil, err
+	}
 	out := slices.Clone(g.tasks)
-	slices.SortStableFunc(out, func(a, b db.TriageTask) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	slices.Reverse(out)
+	for _, t := range stored {
+		g.titles[t.ID] = t.Title
+		out = append(out, t)
+	}
 	return out[:min(len(out), taskOffer)], nil
 }
 

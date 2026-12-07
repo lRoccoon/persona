@@ -66,7 +66,7 @@ export function createHermesRuntime({
     const acp = new HermesAcp({
       bin: executable, cwd, env: s ? profileEnv : { ...profileEnv, HERMES_ACP_SKIP_CONFIGURED_MCP: '1' },
       onUpdate: (params) => {
-        if (s?.acp === acp && params?.sessionId === s.raw && params.update) onUpdate(s, params.update)
+        if (s?.acp === acp && params?.sessionId === s.raw && params.update) onUpdate(s, params.update, params)
       },
       onPermission: (params) => s?.acp === acp ? permission(s, params) : cancelled,
       onExit: () => {
@@ -229,6 +229,10 @@ export function createHermesRuntime({
       const acp = worker(s.cwd, s)
       s.acp = acp
       s.replay = transcript()
+      // The catalog's persisted updatedAt is the stable fallback stamp for replayed items whose
+      // ACP events carry no timestamp; replay must never stamp items with the load moment.
+      const fallbackMs = Date.parse(s.updated)
+      if (Number.isFinite(fallbackMs)) s.replay.fallbackTs = fallbackMs
       try {
         await acp.initialize()
         const result = await acp.call('session/load', { sessionId: s.raw, cwd: s.cwd, mcpServers: [] })
@@ -289,13 +293,13 @@ export function createHermesRuntime({
     rt.sessionsChanged()
   }
 
-  function onUpdate(s, update) {
+  function onUpdate(s, update, envelope) {
     if (update.sessionUpdate === 'session_info_update' && update.title) {
       s.title = update.title
       rt.sessionsChanged()
     }
     if (s.replay) {
-      applyUpdate(s.replay, update, true)
+      applyUpdate(s.replay, update, true, envelope)
       return
     }
     // Live content belongs to a prompt sent by this companion. An attached Hermes
@@ -304,7 +308,7 @@ export function createHermesRuntime({
     if (!turn?.dispatched || !s.content) return
     const before = s.content.items.length
     const previous = s.content.segment
-    applyUpdate(s.content, update, false)
+    applyUpdate(s.content, update, false, envelope)
     const segment = s.content.segment
     if (previous?.kind === 'text' && segment?.kind !== 'text') {
       turn.livePrefix = ''

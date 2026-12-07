@@ -562,3 +562,81 @@ func TestLarkDecisionBodyMatchesAndOpaquePrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestLarkCallCanBypassFailsClosedOnOpaqueOrAmbiguousBody(t *testing.T) {
+	bodyConfirmRules := []proto.LarkRule{
+		{Method: "POST", Path: "/notes", Body: map[string]any{"public": true}, Action: "confirm"},
+		{Method: "*", Path: "/**", Action: "confirm"},
+	}
+	bodyAllowOnlyRules := []proto.LarkRule{
+		{Method: "POST", Path: "/conversations", Body: map[string]any{"type": "p2p"}, Action: "allow"},
+		{Method: "*", Path: "/**", Action: "confirm"},
+	}
+	unconditionalAllowFirst := []proto.LarkRule{
+		{Method: "POST", Path: "/notes", Action: "allow"},
+		{Method: "POST", Path: "/notes", Body: map[string]any{"public": true}, Action: "confirm"},
+	}
+	cases := []struct {
+		name  string
+		rules []proto.LarkRule
+		call  larkCall
+		want  bool
+	}{
+		{
+			name:  "clean non-matching body bypasses via catch-all",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", Body: `{"public":false}`, bodyLiteral: true},
+			want:  true,
+		},
+		{
+			name:  "matching body-scoped confirm still asks",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", Body: `{"public":true}`, bodyLiteral: true},
+			want:  false,
+		},
+		{
+			name:  "opaque body fails closed on body-scoped confirm",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", opaqueBody: true},
+			want:  false,
+		},
+		{
+			name:  "duplicate-key body fails closed on body-scoped confirm",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", Body: `{"public":false,"public":true}`, bodyLiteral: true},
+			want:  false,
+		},
+		{
+			name:  "case-variant key fails closed on body-scoped confirm",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", Body: `{"PUBLIC":true}`, bodyLiteral: true},
+			want:  false,
+		},
+		{
+			name:  "auth-less file body fails closed on body-scoped confirm",
+			rules: bodyConfirmRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", Body: `{"public":false}`, fileBody: true},
+			want:  false,
+		},
+		{
+			name:  "auth-less file body still bypasses when only body-scoped allow precedes catch-all",
+			rules: bodyAllowOnlyRules,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/conversations", Body: `{"type":"group"}`, fileBody: true},
+			want:  true,
+		},
+		{
+			name:  "unconditional allow before body-scoped confirm still bypasses opaque body",
+			rules: unconditionalAllowFirst,
+			call:  larkCall{Gate: 0, Method: "POST", Path: "/notes", opaqueBody: true},
+			want:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gates := []proto.CommandGate{{Command: "ex", Rules: tc.rules}}
+			if got := larkCallCanBypass(gates, tc.call); got != tc.want {
+				t.Fatalf("larkCallCanBypass = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

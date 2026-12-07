@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	// taskOffer is the most open tasks a batch offers (the most recently updated), latestPerTask how many of each
-	// one's latest lines it shows, correctionsShown how many of the owner's corrections.
-	taskOffer        = 40
+	// taskOffer is the most tasks a batch offers (the most recently updated of those open while its lines were
+	// written: 45 to 70 on a hub with a few weeks of work, #24292), latestPerTask how many of each one's latest lines it
+	// shows, correctionsShown how many of the owner's corrections.
+	taskOffer        = 80
 	latestPerTask    = 3
 	correctionsShown = 10
 	// turnsBefore is how many turns before a line the model is shown; replyItems how many of the assistant's last items
@@ -59,7 +60,8 @@ const (
 
 // ground is what a batch reads and writes: the manager's database (liveGround), or the dry run's copy of it.
 type ground interface {
-	openTasks(ctx context.Context) ([]db.TriageTask, error)
+	// openTasks are the tasks open while lines written from from to to were (db.TriageTasks).
+	openTasks(ctx context.Context, from, to time.Time) ([]db.TriageTask, error)
 	latest(ctx context.Context, tasks []string) ([]db.TaskWordsLine, error)
 	hints(ctx context.Context, since time.Time) ([]db.SessionTaskWords, error)
 	corrections(ctx context.Context) ([]db.OwnerUtteranceRow, error)
@@ -148,7 +150,12 @@ func newBatch(ctx context.Context, g ground, lines []db.OwnerUtteranceRow) (*bat
 	b.in.Lines, b.in.Tasks, b.in.Projects, b.in.Lanes, b.in.Corrections =
 		[]prompts.OwnerWordsTriageLine{}, []prompts.OwnerWordsTriageTask{}, []string{}, []prompts.OwnerWordsTriageLane{},
 		[]prompts.OwnerWordsTriageCorrection{}
-	tasks, err := g.openTasks(ctx)
+	from, to := lines[0].At, lines[0].At
+	for _, l := range lines {
+		from, to = minTime(from, l.At), maxTime(to, l.At)
+	}
+	b.in.SortedAt = clock().UTC().Format(time.RFC3339)
+	tasks, err := g.openTasks(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -561,8 +568,35 @@ type liveGround struct {
 	host Host
 }
 
-func (g liveGround) openTasks(ctx context.Context) ([]db.TriageTask, error) {
-	return withTimeout(ctx, func(ctx context.Context) ([]db.TriageTask, error) { return g.st.OpenTriageTasks(ctx, taskOffer) })
+// openTasks are a round's: the tasks open now or done since the batch's earliest line.
+func (g liveGround) openTasks(ctx context.Context, from, _ time.Time) ([]db.TriageTask, error) {
+	return g.tasksOf(ctx, db.TriageTaskSpan{From: from, To: clock()})
+}
+
+func (g liveGround) tasksOf(ctx context.Context, span db.TriageTaskSpan) ([]db.TriageTask, error) {
+	return withTimeout(ctx, func(ctx context.Context) ([]db.TriageTask, error) { return g.st.TriageTasks(ctx, span, taskOffer) })
+}
+
+// taskMadeAfter is how long after a line the task it made then and there may have been made (a to-do the reply
+// wrote down, the task an Agent was handed): a batch of the past is offered the tasks made up to that long after its
+// latest line.
+const taskMadeAfter = time.Hour
+
+// clock is now: the batch's "sorted_at" and a round's latest task (fixed in tests, for the goldens).
+var clock = time.Now
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (g liveGround) latest(ctx context.Context, tasks []string) ([]db.TaskWordsLine, error) {

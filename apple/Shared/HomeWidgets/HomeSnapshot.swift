@@ -35,6 +35,8 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
     var intake: Intake?
     var activity: Activity?
     var inbox: Inbox?
+    /// The current assistant's offline Message choices. Absent in older v1 files.
+    var conversations: [Conversation]?
 
     /// After this long without a write the widgets show the time of the data and the persona offline (gray): numbers
     /// that may be old are never passed off as current. The app writes at least every `HomeWidgetWriter.heartbeat` while
@@ -45,6 +47,25 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
 
     /// A tap may start a meeting recording: always, unless the hub's recording module is off.
     var offersRecordingStart: Bool { (recordingModule ?? .allowed).offersWrites }
+
+    nonisolated struct Conversation: Codable, Hashable, Sendable, Identifiable {
+        enum Role: Int, Codable, Sendable { case main, direction, recent }
+
+        var id: String
+        var title: String
+        var role: Role
+        var updatedAt: Double?
+
+        static let cap = 24
+
+        static func pickerOrder(_ conversations: [Self]) -> [Self] {
+            Array(conversations.sorted {
+                if $0.role != $1.role { return $0.role.rawValue < $1.role.rawValue }
+                if $0.updatedAt != $1.updatedAt { return ($0.updatedAt ?? -.infinity) > ($1.updatedAt ?? -.infinity) }
+                return $0.id < $1.id
+            }.prefix(cap))
+        }
+    }
 
     // MARK: Persona
 
@@ -66,6 +87,8 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
         var rows: [AgentRow] = []
         /// Rows past the cap are left out of `rows` but still counted here, so a full list never undercounts.
         var more = Counts()
+        /// Done rows past the Agents widget's cap, bounded separately so working rows cannot bury recent deliveries.
+        var moreDoneRows: [AgentRow]?
         /// Persona itself is answering in the main chat (the face thinks).
         var assistantAnswering = false
 
@@ -172,6 +195,8 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
         var title: String
         var due: Double?
         var overdue = false
+        /// A date-only to-do becomes overdue at the end of its due day.
+        var dueBy: Double?
         /// Ticked on the widget: shown done at once while the app tells the hub (`ticking`), or the hub refused it
         /// (`failed`: the widget says so and a tap tries again).
         var tick: Tick?
@@ -304,8 +329,10 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
         /// Open items that need the user (the Inbox's Needs you).
         var needsYou = 0
         var unread = 0
-        /// The newest first, at most three.
+        /// The newest open items, independent of triage.
         var latest: [Message] = []
+        /// The first Needs You items, urgent first. An older file only has `latest`.
+        var actionItems: [Message]?
     }
 
     nonisolated struct Message: Codable, Hashable, Sendable, Identifiable {

@@ -49,7 +49,7 @@ func nodeMissing(goos, target string) error {
 
 // These are settings, not measurements.
 const (
-	stagger     = 300 * time.Millisecond // between starting one candidate and the next (docs/operations/link.md "Route selection")
+	stagger     = 300 * time.Millisecond // ordinary candidate head start (docs/operations/link.md "Route selection")
 	dialTimeout = 8 * time.Second        // one candidate: TCP, TLS and the WebSocket handshake
 	checkPing   = 3 * time.Second        // a ping after the network changed
 	refusedWait = 5 * time.Minute        // after the hub refused the credential, unless link.json changes
@@ -92,6 +92,8 @@ type Options struct {
 	directReady chan *directHandoff
 	// routeAddrs replaces the local address lookup for route memory tests.
 	routeAddrs func() ([]net.Addr, error)
+	// directRecheckEvery replaces the automatic direct measurement interval in tests.
+	directRecheckEvery time.Duration
 	// limiter replaces passive mode's (tests).
 	limiter *authLimiter
 }
@@ -271,15 +273,18 @@ func watchMode(ctx context.Context, path, mode string, cancel context.CancelFunc
 // runActive keeps the link to the hub up until ctx ends, starting with backoff b.
 func runActive(ctx context.Context, o Options, rep *reporter, b backoff) {
 	rep.switchTo(ModeActive)
-	memory := routeMemory{path: o.Path, addresses: o.routeAddrs}
+	memory := routeMemory{path: o.Path, addresses: o.routeAddrs, network: systemDirectNetwork}
 	if memory.addresses == nil {
 		memory.addresses = net.InterfaceAddrs
+	} else {
+		memory.network = func() string { return routeNetwork(o.routeAddrs()) }
 	}
 	for ctx.Err() == nil {
 		was := stampOf(o.Path) // a change from here on (paired again, an address added) cuts the wait below short
 		c, err := Load(o.Path)
 		if err != nil {
 			memory.clear()
+			memory.direct = directRouteMemory{}
 			if errors.Is(err, os.ErrNotExist) {
 				rep.replace(Status{State: "unpaired"})
 			} else {
@@ -290,7 +295,7 @@ func runActive(ctx context.Context, o Options, rep *reporter, b backoff) {
 		}
 		rep.replace(c.activeStatus("connecting"))
 		last := memory.beforeDial(c)
-		l, end := dialActive(ctx, c, o.SSHBin, last)
+		l, end := dialActive(ctx, c, o.SSHBin, last, &memory)
 		state := "waiting"
 		if end == nil {
 			for {

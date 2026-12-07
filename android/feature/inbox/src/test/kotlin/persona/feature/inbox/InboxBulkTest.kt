@@ -26,11 +26,13 @@ class InboxBulkTest {
         InboxItem("old", account = "feishu", kind = "dm", tier = "action", updatedAt = "2026-11-04T07:00:00Z",
             doneAt = "2026-11-04T07:30:00Z", version = "v4"),
     )
-    private val records = items.associate { it.id to InboxRecord(it) }
+    private val records = items.associate { item ->
+        item.id to InboxRecord(item, manager = if (item.id == "news") "assistant" else null)
+    }
 
-    @Test fun theWholeInboxIsEveryOpenItemWithItsVersionFoldedSectionsToo() {
+    @Test fun theWholeInboxIncludesFoldedItemsWithTheirVersionsAndOwners() {
         val list = buildInboxList(items)
-        assertEquals(listOf(InboxDoneTarget("dm", "v1"), InboxDoneTarget("group", "v3"), InboxDoneTarget("news", "v2")),
+        assertEquals(listOf(InboxDoneTarget("dm", "v1"), InboxDoneTarget("group", "v3"), InboxDoneTarget("news", "v2", "assistant")),
             bulkTargets(list.groups, records).sortedBy { it.id })
     }
 

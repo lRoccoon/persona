@@ -335,4 +335,9 @@
     <string name="spacepro_quick_prompt_pending">対応が必要な項目を確認</string>
     <string name="spacepro_quick_prompt_agents">稼働中のエージェントを要約</string>
     <string name="spacepro_composer_dictate_desc">音声で入力</string>
+    <string name="spacepro_inbox_projection_heading">関連タスクの進捗</string>
+    <string name="spacepro_inbox_thread_merged">マージ済み</string>
+    <string name="spacepro_inbox_thread_closed">クローズ済み</string>
+    <string name="spacepro_inbox_done_superseded">置き換え済み</string>
+    <string name="spacepro_inbox_done_aged_out">アーカイブ済み</string>
 </resources>

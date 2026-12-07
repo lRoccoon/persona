@@ -364,12 +364,13 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|launchers\\.read|browser\\.run|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|launchers\\.read|browser\\.run|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
         "agent_runtimes": {"type": "boolean", "description": "Its program is an agent runtime that connects to this machine's node; in a sandbox it gets a socket in its run directory (PERSONA_RUNTIME_SOCKET) that leads to the node's runtime.sock only. Needs runtime."},
         "routine_facts": {"type": "boolean", "description": "The routine sends its local date and language to this extension and may include its facts and report sections in the briefing."},
+        "meeting_audio": {"type": "boolean", "description": "The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio."},
         "error_reports": {"type": "boolean", "description": "It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens, user names, machine names or IP addresses). Needed by contributes.error_reports."},
         "storage": {"$ref": "#/$defs/StoragePermission"},
         "auth_relay": {"type": "boolean", "description": "It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names, printed by the Agent's own command) to complete them with the account it is signed in with. Needed by contributes.auth_relay."}
@@ -413,6 +414,7 @@
         "connectors": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ConnectorItem"}},
         "voice": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
         "transcription": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "meeting_audio": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/MeetingAudioItem"}},
         "speech": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
         "computer": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
         "browser": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
@@ -949,6 +951,29 @@
         "title": {"type": "string", "minLength": 1, "maxLength": 80}
       },
       "required": ["id", "title"]
+    },
+    "MeetingAudioContributionID": {
+      "type": "string",
+      "x-id": "MeetingAudioContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one meeting audio contribution within its extension."
+    },
+    "MeetingAudioItem": {
+      "description": "A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the manager. Requires an HTTP runtime and permissions.meeting_audio.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/MeetingAudioContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"}
+        }
+      },
+      "required": ["id", "kinds"]
     },
     "ScheduleContributionID": {
       "type": "string",

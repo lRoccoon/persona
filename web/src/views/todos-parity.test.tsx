@@ -139,6 +139,7 @@ describe("the plan card", () => {
   it("offers 开始 / 编辑 / 暂不启动 on one line each", () => {
     const html = renderToStaticMarkup(<PlanCard plan={{ id: "p1", conversation: "c1", state: "open", tasks: [{ title: "补测试", prompt: "补", machine: "m1", cwd: "/w" }] }} />);
     const labels = [...html.matchAll(/<button[^>]*whitespace-nowrap[^>]*>(?:<[^>]+>)*([^<]+)<\/button>/g)].map((m) => m[1]);
-    expect(labels).toEqual(["开始", "编辑", "暂不启动"]);
+    // the shared card footer (#23775): the way out first, then Edit, and the action the card asks for last
+    expect(labels).toEqual(["暂不启动", "编辑", "开始"]);
   });
 });

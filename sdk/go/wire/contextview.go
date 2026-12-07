@@ -95,18 +95,19 @@ func CheckContextView(v *View) error {
 // Both the original JSON and the decoded View must describe one static view. Reject ambiguous keys before the
 // original bytes reach clients whose JSON decoders may match field names differently from Go.
 func checkContextViewJSON(raw []byte) error {
-	if err := checkContextViewEncoding(raw); err != nil {
-		return err
+	if err := CheckJSONBStringEncoding(raw); err != nil {
+		return fmt.Errorf("view: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	return checkContextViewValue(decoder, true)
 }
 
-// On syntactically valid JSON, enforce PostgreSQL JSONB's UTF-8, paired surrogate, and no-NUL rules.
-func checkContextViewEncoding(raw []byte) error {
+// CheckJSONBStringEncoding enforces PostgreSQL JSONB's UTF-8, paired surrogate, and no-NUL rules.
+// The caller must first verify that raw is syntactically valid JSON.
+func CheckJSONBStringEncoding(raw []byte) error {
 	if !utf8.Valid(raw) {
-		return errors.New("view: use valid UTF-8 text")
+		return errors.New("use valid UTF-8 text")
 	}
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' {
@@ -120,16 +121,16 @@ func checkContextViewEncoding(raw []byte) error {
 		i += 4
 		switch {
 		case unit == 0:
-			return errors.New("view: remove NUL characters")
+			return errors.New("remove NUL characters")
 		case unit >= 0xDC00 && unit <= 0xDFFF:
-			return errors.New("view: use paired UTF-16 escapes")
+			return errors.New("use paired UTF-16 escapes")
 		case unit >= 0xD800 && unit <= 0xDBFF:
 			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
-				return errors.New("view: use paired UTF-16 escapes")
+				return errors.New("use paired UTF-16 escapes")
 			}
 			next, _ := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
 			if next < 0xDC00 || next > 0xDFFF {
-				return errors.New("view: use paired UTF-16 escapes")
+				return errors.New("use paired UTF-16 escapes")
 			}
 			i += 6
 		}

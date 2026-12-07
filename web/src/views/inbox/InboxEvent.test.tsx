@@ -323,6 +323,8 @@ describe("a reply suggestion whose conversation received new messages", () => {
       const area = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
       expect(area.value).toBe(edit);
       expect(area.readOnly).toBe(true);
+      expect(area.classList).not.toContain("bg-field");
+      expect(area.classList).not.toContain("resize-y");
     } else {
       expect(host.querySelector("[data-suggestion-text]")?.textContent).toBe(item.suggestion.text);
     }
@@ -808,6 +810,9 @@ describe("收件箱事件：详情", () => {
     await press("修改");
     const area = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
     expect(area.value).toBe(reply.suggestion!.text);
+    expect(area.classList).toContain("resize-y");
+    expect(area.classList).toContain("max-h-[45vh]");
+    expect(area.rows).toBe(2);
     const say = host.querySelector<HTMLInputElement>("[data-suggestion-say]")!;
     const sayButton = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "补充说明")!;
     expect(sayButton().disabled).toBe(true);
@@ -825,6 +830,23 @@ describe("收件箱事件：详情", () => {
     expect(sent?.json).toMatchObject({ version: 2, action: "instruct", text: "别这么回，先问时间" });
     // it did not go through (offline here): the editor stays with the words
     expect(host.querySelector("[data-suggestion-editor]")).not.toBeNull();
+  });
+
+  it("fits the editor to wrapped text on open", async () => {
+    const longReply = {
+      ...reply,
+      suggestion: { ...reply.suggestion!, text: "我把确认过的时间和交付安排都写在这里，方便会前对照。".repeat(7) },
+    };
+    act(() => root.render(<EventBody item={longReply} onSource={() => {}} />));
+    const height = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockReturnValue(204);
+    try {
+      await press("修改");
+      const area = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
+      expect(area.value).toBe(longReply.suggestion.text);
+      expect(area.style.getPropertyValue("--reply-draft-height")).toBe("204px");
+    } finally {
+      height.mockRestore();
+    }
   });
   it("a chain entry goes to its source at its position, or opens its messages in place", async () => {
     const onSource = vi.fn();

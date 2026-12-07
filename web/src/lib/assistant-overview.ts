@@ -1,8 +1,9 @@
 import { t } from "../i18n";
-import { isInternalPrerequisiteHandoff, isNotStartedTask, unmetPrerequisiteIds, type RunningItem, type RunningTask } from "./assistant-entries";
+import { isInternalPrerequisiteHandoff, isNotStartedTask, taskAwaitsDecision, unmetPrerequisiteIds, type RunningItem, type RunningTask } from "./assistant-entries";
 import { backgroundWorkLine } from "./background-work";
 import { startInFlight, type TaskPlan } from "./feed";
 import { activityOf } from "./format";
+import { trayTaskRoots } from "./parked-task-roots";
 import { triage } from "./todo-triage";
 import { waitReason } from "./todo-wait-reason";
 import { isCancelled, makeSessionLookup, mostUrgentAgent, todoStatus, type SessionLookup, type Todo } from "./todos";
@@ -44,25 +45,20 @@ const PLAN_STEP_STATUSES = new Set<PlanStepStatus>(["pending", "in_progress", "d
 /** Patterns that look like raw internal IDs we should never surface in concise user-facing summaries. */
 const RAW_ID_PATTERN = /\b(?:ses_[a-zA-Z0-9_-]{4,}|agy-[a-zA-Z0-9_-]{4,}|todo_[a-zA-Z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
 
-export interface OverviewAgentLink {
-  machineId: string;
-  sessionId: string;
-  live: boolean;
-}
-
 export interface OverviewStep {
   todoId: string;
+  manager?: string;
   title: string;
-  state: "done" | "working" | "queued" | "waiting" | "open";
+  state: "done" | "working" | "queued" | "waiting" | "needs_you" | "not_started" | "shelved" | "open";
   statusText?: string;
   waitingOnTitles: string[];
-  agent?: OverviewAgentLink;
 }
 
 /** What the In progress tray hands the helpers below: its rows (running and shelved) and the store's lists. */
 export interface RunningTrayInput {
   running: readonly RunningItem[];
   shelved?: readonly RunningItem[];
+  roots?: ReadonlyMap<string, string>;
   todos: readonly Todo[];
   sessions: readonly Session[];
   plans?: Record<string, TaskPlan>;
@@ -79,6 +75,7 @@ export interface RunningDetailsPartition {
   working: RunningItem[];
   queued: QueuedRunningTask[];
   notStarted: RunningTask[];
+  shelved: RunningTask[];
 }
 
 /** Collapses multi-line or raw markdown text into a clean single-line summary without exposing raw session IDs. */
@@ -100,33 +97,6 @@ export function sanitizeOneLine(raw: string | undefined): string | undefined {
 
 function isTodoDone(todo: Todo): boolean {
   return Boolean(todo.done_at) || todo.view?.section === "done";
-}
-
-function findBestAgentLink(todo: Todo, lookup: SessionLookup): OverviewAgentLink | undefined {
-  const valid = (todo.agents ?? []).filter((a) => !a.dismissed_at && !a.start_error && a.machine_id && a.session_id);
-  if (!valid.length) return undefined;
-
-  const urgent = mostUrgentAgent({ ...todo, agents: valid }, lookup);
-  if (urgent?.agent) {
-    const live = Boolean(lookup(urgent.agent.machine_id, urgent.agent.session_id));
-    return { machineId: urgent.agent.machine_id, sessionId: urgent.agent.session_id, live };
-  }
-
-  // Prefer active non-released agents first, then fall back to most recently linked historical agent.
-  const sorted = [...valid].sort((a, b) => {
-    const aReleased = a.released_at ? 1 : 0;
-    const bReleased = b.released_at ? 1 : 0;
-    if (aReleased !== bReleased) return aReleased - bReleased;
-    const aTime = Date.parse(a.linked_at) || 0;
-    const bTime = Date.parse(b.linked_at) || 0;
-    return bTime - aTime;
-  });
-  const chosen = sorted[0];
-  return {
-    machineId: chosen.machine_id,
-    sessionId: chosen.session_id,
-    live: Boolean(lookup(chosen.machine_id, chosen.session_id)),
-  };
 }
 
 function extractPlanItems(plan: PlanInfo | undefined): PlanStep[] {
@@ -365,10 +335,8 @@ function activeActivitySummary(
   if (progressText) return progressText;
 
   const lead = liveLeadSession(todo, lookup);
-  const planCurrent = sanitizeOneLine(lead?.plan?.current);
-  if (planCurrent) return planCurrent;
-
-  return backgroundWorkLine(runningItem?.activity);
+  return sanitizeOneLine(lead?.activity_summary) ?? sanitizeOneLine(lead?.plan?.current) ??
+    backgroundWorkLine(runningItem?.activity) ?? sanitizeOneLine(lead?.activity);
 }
 
 function deriveStepStatusText(
@@ -378,13 +346,13 @@ function deriveStepStatusText(
   runningItem: Extract<RunningItem, { kind: "task" }> | undefined,
   lookup: SessionLookup,
 ): string | undefined {
-  if (state === "done") return undefined;
+  if (state === "done") return sanitizeOneLine(todo.done_reason);
   if (state === "working") {
     return activeActivitySummary(todo, runningItem, lookup);
   }
   const afterText = formatWaitingAfter(waitingOnTitles);
   if (afterText) return afterText;
-  return externalPrOrWaitSummary(todo);
+  return externalPrOrWaitSummary(todo) ?? sanitizeOneLine(todo.supervision?.progress?.text);
 }
 
 function stepOrder(state: OverviewStep["state"]): number {
@@ -396,24 +364,30 @@ function stepOrder(state: OverviewStep["state"]): number {
     case "queued":
       return 2;
     case "waiting":
+    case "needs_you":
       return 3;
     case "open":
       return 4;
+    case "not_started":
+      return 5;
+    case "shelved":
+      return 6;
   }
 }
 
 /**
- * Partitions In progress Details items into working items, Queued tasks and untouched personal to-dos,
- * preserving order within each group and attaching concise unmet `after` prerequisite hints.
+ * Partitions the top-level In progress rows, preserving order within each group and attaching prerequisite hints.
  */
-export function partitionRunningDetails({ running, shelved, todos, sessions, plans, now }: RunningTrayInput): RunningDetailsPartition {
+export function partitionRunningDetails({ running, shelved = [], todos, sessions, plans, now,
+  roots = trayTaskRoots([...running, ...shelved], todos),
+}: RunningTrayInput): RunningDetailsPartition {
   const byId = new Map<string, Todo>();
   for (const td of todos) byId.set(td.id, td);
   for (const item of running) {
     if (item.kind === "task" && !byId.has(item.todo.id)) byId.set(item.todo.id, item.todo);
   }
   const shelvedIds = new Set<string>();
-  for (const item of shelved ?? []) {
+  for (const item of shelved) {
     if (item.kind === "task") shelvedIds.add(item.todo.id);
   }
   const lookup = makeSessionLookup([...sessions]);
@@ -426,6 +400,7 @@ export function partitionRunningDetails({ running, shelved, todos, sessions, pla
       working.push(item);
       continue;
     }
+    if (roots.get(item.todo.id) !== item.todo.id) continue;
     const todo = byId.get(item.todo.id) ?? item.todo;
     if (isQueuedTodo(todo, { runningItem: item, byId, lookup, plans, shelvedIds, now })) {
       const waitingOnTitles = unmetPrerequisiteTitles(todo, byId);
@@ -441,16 +416,16 @@ export function partitionRunningDetails({ running, shelved, todos, sessions, pla
     }
   }
 
-  return { working, queued, notStarted };
+  return { working, queued, notStarted, shelved: shelved.filter((item): item is RunningTask =>
+    item.kind === "task" && roots.get(item.todo.id) === item.todo.id) };
 }
 
-/** What an In progress row opens onto (#24551): its subtasks as steps, else its live Agent's checklist, and the Agent
- *  to open. A row with none of these and nothing of the Agent's own words to show does not open. */
+/** What an In progress row opens onto (#24551): its subtasks as steps, else its live Agent's checklist.
+ *  A row with none of these and nothing of the Agent's own words to show does not open. */
 export interface RowSteps {
   steps: OverviewStep[];
   /** The live checklist of the row's own Agent, when the task has no `part_of` subtasks. */
   planItems?: PlanStep[];
-  agent?: OverviewAgentLink;
 }
 
 interface StepContext {
@@ -462,8 +437,7 @@ interface StepContext {
   now?: number;
 }
 
-/** A subtask as one step of its parent's row: done, working, queued (for a slot or a prerequisite), waiting on
- *  something outside, or open, with what it is doing or waits for. */
+/** A subtask's current state and what it is doing or waiting for. */
 function subtaskStep(child: Todo, { byId, runningByTodoId, lookup, plans, shelvedIds, now }: StepContext): OverviewStep {
   const childRunning = runningByTodoId.get(child.id);
   const done = isTodoDone(child);
@@ -471,39 +445,45 @@ function subtaskStep(child: Todo, { byId, runningByTodoId, lookup, plans, shelve
   const waitingOnTitles = done ? [] : unmetPrerequisiteTitles(child, byId);
   const stepExternal = !done && !working && isExternallyWaitingTodo(child, byId, lookup, now);
   const stepQueued = !done && !working && !stepExternal && isQueuedTodo(child, { runningItem: childRunning, byId, lookup, plans, shelvedIds, now });
-  const state: OverviewStep["state"] = done ? "done" : working ? "working" : stepQueued ? "queued" : stepExternal ? "waiting" : "open";
+  const status = childRunning?.status ?? todoStatus(child, lookup);
+  let state: OverviewStep["state"] = "open";
+  if (done) state = "done";
+  else if (working) state = "working";
+  else if (shelvedIds.has(child.id)) state = "shelved";
+  else if (status === "needs_you" || child.view?.section === "needs_you" || taskAwaitsDecision(child)) state = "needs_you";
+  else if (stepQueued) state = "queued";
+  else if (stepExternal) state = "waiting";
+  else if (childRunning ? isNotStartedTask(childRunning, byId, plans) : status === "not_started") state = "not_started";
   return {
     todoId: child.id,
+    manager: child.manager,
     title: child.title,
     state,
     statusText: deriveStepStatusText(child, state, waitingOnTitles, childRunning, lookup),
     waitingOnTitles,
-    agent: findBestAgentLink(child, lookup),
   };
 }
 
 /**
- * The steps each In progress row opens onto, by its to-do's id: its direct subtasks (`part_of`; cancelled ones and
- * unfinished shelved ones left out), done first, then working, queued, waiting and open, oldest first within each;
- * a task without subtasks shows its live Agent's checklist instead.
+ * The steps each root opens onto, including descendants through off-tray tasks. Other trays keep their own rows.
+ * A task without subtasks shows its live Agent's checklist.
  */
-export function buildRowSteps({ running, shelved, todos, sessions, plans, now }: RunningTrayInput): ReadonlyMap<string, RowSteps> {
+export function buildRowSteps({ running, shelved = [], todos, sessions, plans, now,
+  roots = trayTaskRoots([...running, ...shelved], todos),
+}: RunningTrayInput): ReadonlyMap<string, RowSteps> {
   const byId = new Map<string, Todo>();
   for (const td of todos) byId.set(td.id, td);
   const runningByTodoId = new Map<string, Extract<RunningItem, { kind: "task" }>>();
-  const rows: Todo[] = [];
   for (const item of running) {
     if (item.kind !== "task") continue;
     runningByTodoId.set(item.todo.id, item);
     if (!byId.has(item.todo.id)) byId.set(item.todo.id, item.todo);
-    rows.push(byId.get(item.todo.id)!);
   }
   const shelvedIds = new Set<string>();
-  for (const item of shelved ?? []) {
+  for (const item of shelved) {
     if (item.kind !== "task") continue;
     shelvedIds.add(item.todo.id);
     if (!byId.has(item.todo.id)) byId.set(item.todo.id, item.todo);
-    rows.push(byId.get(item.todo.id)!);
   }
   const lookup = makeSessionLookup([...sessions]);
   const context: StepContext = { byId, runningByTodoId, lookup, plans, shelvedIds, now };
@@ -511,26 +491,37 @@ export function buildRowSteps({ running, shelved, todos, sessions, plans, now }:
   const childrenOf = new Map<string, Todo[]>();
   for (const td of byId.values()) {
     const parent = td.part_of?.trim();
-    if (!parent || parent === td.id || isCancelled(td)) continue;
-    if (!isTodoDone(td) && isShelvedTodo(td, runningByTodoId.get(td.id), lookup, shelvedIds, now)) continue;
+    if (!parent || parent === td.id) continue;
     const list = childrenOf.get(parent);
     if (list) list.push(td);
     else childrenOf.set(parent, [td]);
   }
 
   const out = new Map<string, RowSteps>();
-  for (const todo of rows) {
-    const children = childrenOf.get(todo.id) ?? [];
-    const steps = children
-      .map((child) => subtaskStep(child, context))
-      .sort((a, b) => {
-        const orderDiff = stepOrder(a.state) - stepOrder(b.state);
-        if (orderDiff !== 0) return orderDiff;
-        const timeDiff = (Date.parse(byId.get(a.todoId)?.created_at ?? "") || 0) - (Date.parse(byId.get(b.todoId)?.created_at ?? "") || 0);
-        return timeDiff || a.todoId.localeCompare(b.todoId);
-      });
-    const planItems = children.length ? [] : extractPlanItems(liveLeadSession(todo, lookup)?.plan);
-    out.set(todo.id, { steps, ...(planItems.length ? { planItems } : {}), agent: findBestAgentLink(todo, lookup) });
+  for (const [id, root] of roots) {
+    if (id !== root) continue;
+    const todo = byId.get(id);
+    if (!todo) continue;
+    const visited = new Set([id]);
+    const pending = [...(childrenOf.get(id) ?? [])];
+    const steps: OverviewStep[] = [];
+    for (const child of pending) {
+      const childRoot = roots.get(child.id);
+      if (visited.has(child.id) || (childRoot !== undefined && childRoot !== id)) continue;
+      visited.add(child.id);
+      for (const descendant of childrenOf.get(child.id) ?? []) pending.push(descendant);
+      if (childRoot === id || (!isCancelled(child) && (isTodoDone(child) || !isShelvedTodo(child, undefined, lookup, shelvedIds, now)))) {
+        steps.push(subtaskStep(child, context));
+      }
+    }
+    steps.sort((a, b) => {
+      const orderDiff = stepOrder(a.state) - stepOrder(b.state);
+      if (orderDiff !== 0) return orderDiff;
+      const timeDiff = (Date.parse(byId.get(a.todoId)?.created_at ?? "") || 0) - (Date.parse(byId.get(b.todoId)?.created_at ?? "") || 0);
+      return timeDiff || a.todoId.localeCompare(b.todoId);
+    });
+    const planItems = steps.length ? [] : extractPlanItems(liveLeadSession(todo, lookup)?.plan);
+    out.set(id, { steps, ...(planItems.length ? { planItems } : {}) });
   }
   return out;
 }

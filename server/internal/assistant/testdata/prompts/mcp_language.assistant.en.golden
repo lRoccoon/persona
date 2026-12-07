@@ -15,7 +15,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask multiple-choice questions with explicit decision rights. Use decision_scope=internal for execution choices or advice. The designated supervisor wakes and answers for Assistant. Owner decisions need why_owner or owner_action. For a personal unlock, use owner_action=personal_unlock. The owner acts in their app. Never ask for passwords or private keys. Owners may type answers. With wait=true (default), a new user message withdraws the question. Queued input can release the turn after two minutes. With wait=false, return and end the turn without guessing. One receipt reports answer, cancellation, or expiry even after restart. Wait up to two hours, or until deadline. Unanswered internal questions grant no authority. Owner deadline defaults require reversible=true and a recommend per question. Outward, spending, personal, and irreversible actions never take defaults.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Ask multiple-choice questions. Use decision_scope=internal for execution choices or advice. The designated supervisor answers for Assistant. Unanswered internal asks grant no authority. Owner decisions need why_owner or owner_action. With owner_action=personal_unlock, the owner acts in their app. Never ask for passwords or private keys. Owners may type answers. Default wait=true holds, new input withdraws, and queued input can release the turn after two minutes. With wait=false, end without guessing. One receipt reports answer, cancellation, or expiry even after restart. Wait up to two hours or until deadline. Never default outward, spending, personal, or irreversible actions.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -28,7 +28,7 @@
             "internal",
             "owner"
           ],
-          "description": "Internal questions go to a supervisor. Supply decision rights on every call."
+          "description": "Supply decision rights for each call."
         },
         "why_owner": {
           "type": "string",
@@ -54,19 +54,19 @@
         },
         "wait": {
           "type": "boolean",
-          "description": "True holds the turn. False returns immediately and delivers the receipt in this conversation."
+          "description": "False returns now and sends the receipt here."
         },
         "deadline": {
           "type": "string",
-          "description": "Duration (30m, 4h) or RFC 3339, 1 minute to 30 days ahead. Requires reversible and a recommend per question."
+          "description": "Duration or RFC 3339, 1 minute to 30 days ahead. Requires reversible and recommend per question."
         },
         "reversible": {
           "type": "boolean",
-          "description": "Can the deadline default be undone? False for deletion, external sends, spending, or production changes."
+          "description": "Must be true to take the default. False for deletion, external sends, spending, or production changes."
         },
         "context_view": {
           "type": "object",
-          "description": "Read-only UI v14 View (32 KiB max) for tables, metrics, charts, diagrams or formulas. Requires a plain-text fallback. Keep the question answerable on its own. No html, pages, inputs, model or actions.",
+          "description": "Read-only UI v14 View (32 KiB max) for tables, metrics, charts, diagrams or formulas. Require plain-text fallback and a self-contained question. No html, pages, inputs, model or actions.",
           "required": [
             "fallback"
           ],
@@ -90,7 +90,17 @@
             ],
             "properties": {
               "question": {
-                "type": "string"
+                "type": "string",
+                "description": "Headline in 1–2 sentences. Used as the answer key."
+              },
+              "body": {
+                "type": "string",
+                "maxLength": 16384,
+                "description": "Multiline draft or rationale. Up to 16 KiB UTF-8 without NUL."
+              },
+              "body_format": {
+                "type": "string",
+                "description": "Use markdown for formatting. Other values mean plain text."
               },
               "header": {
                 "type": "string",
@@ -1468,7 +1478,7 @@
   },
   {
     "name": "inbox_suggest",
-    "description": "Submit recap \u0026 one suggestion (replaces prior; runs verbatim after user confirms). `kind`: `reply` send-ready draft in user's voice (no 【…】; omit unknowns, explain in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet/Base `changes`: ref/field/listed value); `agent` prompt in `text` (opt `machine`,`cwd`); `handoff` to own main/active leader/linked task (`machine`,`session`,`text`; processing chat only; no archived/unknown/other-manager); `todo` verb title in `text`, `due` stated deadline (`2006-01-02`/zoned RFC 3339), confirm files it; `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Include `recap` (≤600c), `title` (no chats/people; ignored for mail/docs/PRs/issues), `summary` (1 sentence), `note` (1-2 sentences), `related` (ids). Without `kind`, `follow` waits: `target_kind` (`counterparty`|`task`|`external_entity`), `task_id` (open confirmed task; default `72h`), `external_ref`, `who`, `next`, `check_at` (zoned RFC 3339)/`check_in` (`4h`,`2d`; default `24h`, 30m-14d). `reported` `{text,by}`: done external action, not plans (`agent`|`assistant`, ≤120c, open only, deduped). `task_link` (processing chat only, alone/combined): `confirm`/`reject` (`task_id`) or `rebind` (`to_task_id`, opt `task_id`). Handed-off chats pass `item`. Call at turn end.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Submit recap \u0026 one suggestion (replaces prior; runs verbatim on confirm). `kind`: `reply` ready draft in user's voice (no 【…】; omit unknowns, put in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet/Base `changes`: ref/field/listed value); `agent` prompt in `text` (opt `machine`,`cwd`); `handoff` to own main/active leader/linked task (`machine`,`session`,`text`; processing chat only; no archived/unknown/other-manager); `todo` verb title in `text`, `due` stated deadline (`2006-01-02`/RFC3339+tz), confirm files it; `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Include `recap` (≤600c; progress goes here), `title` (no chats/people; not mail/docs/PRs/issues), `summary` (1 sentence, external arrival only), `note` (1-2 lines), `related` (ids). No `kind`: `follow` waits (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` open confirmed, default `72h`; `external_ref`, `who`, `next`, `check_at` RFC3339+tz/`check_in` `4h`,`2d`, default `24h`, 30m-14d). `reported` `{text,by}`: done external action, not plans (`agent`|`assistant`, ≤120c, open only, deduped). `task_link` (processing chat only, alone/combined): `confirm`/`reject` (`task_id`) or `rebind` (`to_task_id`, opt `task_id`). Handed-off chats pass `item`. Call at turn end.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2146,7 +2156,7 @@
   },
   {
     "name": "persona_settings",
-    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets there, never in chat). Batch changes (incl. `tasks.trust`) via `changes`/`batch` in one card (omit single-item fields); for `model_led`, `get` `assistant.model_led_bundle` first. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Read or change Persona settings. Use `list` with `category` or `query`, then `get` a key. Change only what the owner asks for and approves. Enter secrets on the phone. For device settings, use `list` with `scope: \"device\"` and pass a listed `target` to `get`, `set`, or `reset`. Read the current value before retrying an `unconfirmed` change. See the `persona-settings` skill for batches, models, and standing authorizations.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2159,13 +2169,33 @@
             "test",
             "add",
             "remove",
-            "batch"
+            "batch",
+            "reset"
           ],
           "description": "default list"
         },
         "key": {
           "type": "string",
           "description": "key from list"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "device"
+          ],
+          "description": "Preferences kept by a browser or desktop app."
+        },
+        "target": {
+          "type": "string",
+          "description": "The selected target ID from the device settings list."
+        },
+        "category": {
+          "type": "string",
+          "description": "list only: a category name shown in the list. Omit to search all categories."
+        },
+        "query": {
+          "type": "string",
+          "description": "list only: search by setting key, title, or description. Use more specific words to narrow a long list."
         },
         "value": {
           "type": [
@@ -2232,7 +2262,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "secret_run",
@@ -3515,7 +3546,7 @@
   },
   {
     "name": "task_review",
-    "description": "Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope+follow_up_todo_id. Queryable waits: evidence.watch; chat replies: evidence.wake_on; else short timer. Non-main: accept/cancel.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope. Waits: evidence.watch or evidence.wake_on; else timer. Non-main: accept/cancel. Internal date delay needs owner consent before parking.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3897,9 +3928,10 @@
               "type": "string",
               "enum": [
                 "external",
+                "internal",
                 "owner"
               ],
-              "description": "owner-\u003eneeds_user"
+              "description": "internal date: consent; owner: needs_user"
             },
             "url": {
               "type": "string",
@@ -4123,7 +4155,7 @@
               "description": "exact lark-cli ids"
             }
           },
-          "description": "parked: kind=watch for queryable state; someone_else: prefer wake_on for Lark/IM replies"
+          "description": "parked: watch for queryable state; wake_on for replies"
         }
       }
     },

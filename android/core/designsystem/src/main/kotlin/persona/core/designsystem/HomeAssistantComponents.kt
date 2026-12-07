@@ -25,13 +25,24 @@ internal fun homeUserFill(palette: PersonaPalette, home: HomeChrome?): Color {
 
 /** Final home answers match iPhone's neutral message box; intermediate work narration stays unboxed. */
 @Composable
-fun AssistantAnswerFrame(boxed: Boolean, content: @Composable () -> Unit) {
+fun AssistantAnswerFrame(boxed: Boolean, content: @Composable () -> Unit) =
+    AssistantAnswerFrame(boxed, GroupPosition.Single, content)
+
+/** Adjacent lazy items join to form one home answer with padding and corners on its outer edges. */
+@Composable
+fun AssistantAnswerFrame(boxed: Boolean, position: GroupPosition, content: @Composable () -> Unit) {
     if (!boxesHomeAnswer(boxed, PersonaTheme.style, LocalHomeChrome.current)) {
         content()
         return
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.bubble))
-        .background(homeAnswerFill(PersonaTheme.palette)).padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.m)) {
+    val topRadius = if (position.first) Tokens.Radius.bubble else androidx.compose.ui.unit.Dp(0f)
+    val bottomRadius = if (position.last) Tokens.Radius.bubble else androidx.compose.ui.unit.Dp(0f)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topRadius, topRadius, bottomRadius, bottomRadius))
+        .background(homeAnswerFill(PersonaTheme.palette)).padding(
+            start = Tokens.Space.l, end = Tokens.Space.l,
+            top = if (position.first) Tokens.Space.m else androidx.compose.ui.unit.Dp(0f),
+            bottom = if (position.last) Tokens.Space.m else androidx.compose.ui.unit.Dp(0f),
+        )) {
         content()
     }
 }

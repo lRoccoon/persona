@@ -167,9 +167,11 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 		hubOut.Close()
 		managerOut.Close()
 	})
+	h.bus.mu.Lock()
 	h.bus.current = map[string]*busConn{
 		devicesOwner: {peer: hp, presence: busPresence{Capabilities: []string{devicewire.SharingCapability}}},
 	}
+	h.bus.mu.Unlock()
 
 	// Authenticate a Hub Admin session on LAN.
 	routes := h.routes()
@@ -368,6 +370,156 @@ func TestHubDevicesConfigForWithoutManagerShareHandleStore(t *testing.T) {
 	}
 	if len(cfg.ShareRoutingHandle) != 0 {
 		t.Fatalf("expected empty ShareRoutingHandle when store omits managerShareHandleStore, got %x", cfg.ShareRoutingHandle)
+	}
+}
+
+func TestHubAssistantSharingSingleOwnerAutoBindAndUnbindRespect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	store := setupTestDB(t)
+	h := newTestHub(t)
+	h.store = store
+	h.cfg.PublicURL = "http://app.example.test:18660"
+	h.cfg.Sharing = &SharingConfig{PublicOrigin: "http://share.example.test:18661"}
+	h.admin.container = func() bool { return false }
+	h.admin.prefixes = func() []ifacePrefix {
+		return []ifacePrefix{{prefix: netip.MustParsePrefix(ip4(192, 168, 1, 0) + "/24")}}
+	}
+	setAdmin(h, AdminConfig{Access: accessLAN})
+	if err := h.initHubID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	issuer := h.hubID()
+
+	// Single owner subject + only the built-in assistant manager.
+	subA, err := store.CreateOwnerSubject(ctx, issuer, "Solo Owner", "admin-seed", "seed solo owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tokA = "token-solo-owner-asst"
+	const credA = "cred-solo-owner-asst"
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: credA, Name: "Owner Phone", Role: roleFull, Kind: "phone"}, hashToken(tokA)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, issuer, credA, subA.Subject, "admin-seed", "enroll solo", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: devicesOwner, Role: "manager", Name: "Primary Assistant"}, "hash-mgr-solo"); err != nil {
+		t.Fatal(err)
+	}
+
+	hubIn, managerOut := io.Pipe()
+	managerIn, hubOut := io.Pipe()
+	hp, mp := rpc.New("hub-solo-test", hubOut), rpc.New("mgr-solo-test", managerOut)
+	mp.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req assistantwire.HTTPRequest
+		if method != assistantwire.MethodHTTP || json.Unmarshal(params, &req) != nil {
+			return nil, errors.New("unexpected request")
+		}
+		if req.Path == "/api/v1/admin/sharing/inventory" {
+			return assistantwire.HTTPResponse{Status: 200, Body: []byte(`{"ownerships":[],"shares":[]}`)}, nil
+		}
+		if strings.HasPrefix(req.Path, "/api/v1/assistant-shares/conversations/") {
+			return assistantwire.HTTPResponse{
+				Status:                  200,
+				Body:                    []byte(`{"can_share":true,"messages":[]}`),
+				AssistantShareAuthority: req.AssistantShareAuthority,
+			}, nil
+		}
+		return assistantwire.HTTPResponse{Status: 200, Body: []byte(`{"shares":[]}`)}, nil
+	}
+	go hp.Serve(ctx, hubIn)
+	go mp.Serve(ctx, managerIn)
+	t.Cleanup(func() {
+		cancel()
+		hp.Close(io.EOF)
+		mp.Close(io.EOF)
+		hubIn.Close()
+		managerIn.Close()
+		hubOut.Close()
+		managerOut.Close()
+	})
+	h.bus.mu.Lock()
+	h.bus.current = map[string]*busConn{
+		devicesOwner: {peer: hp, presence: busPresence{Capabilities: []string{devicewire.SharingCapability}}},
+	}
+	h.bus.mu.Unlock()
+
+	routes := h.routes()
+	adminClient := signedIn(t, routes, ip4(192, 168, 1, 20)+":1234")
+	deviceReq := func(method, path, bearer, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://app.example.test:18660"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(ManagerHeader, devicesOwner)
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Read-only Hub Admin overview does not auto-bind prematurely.
+	_, _, ovBeforeRec := adminClient.do(http.MethodGet, "/api/v1/admin/owner-subjects/overview", "")
+	if ovBeforeRec.Code != http.StatusOK {
+		t.Fatalf("overview before share: %d %s", ovBeforeRec.Code, ovBeforeRec.Body.String())
+	}
+	var ovBefore struct {
+		Managers []struct {
+			ID           string  `json:"id"`
+			OwnerSubject *string `json:"owner_subject"`
+			AutoBound    bool    `json:"auto_bound"`
+		} `json:"managers"`
+	}
+	if err := json.Unmarshal(ovBeforeRec.Body.Bytes(), &ovBefore); err != nil {
+		t.Fatal(err)
+	}
+	if len(ovBefore.Managers) != 1 || ovBefore.Managers[0].OwnerSubject != nil || ovBefore.Managers[0].AutoBound {
+		t.Fatalf("overview before share should stay unbound: %+v", ovBefore.Managers)
+	}
+
+	// 2. First assistant share-catalog call auto-binds built-in assistant to the sole owner and succeeds.
+	w := deviceReq(http.MethodGet, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-catalog", tokA, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"can_share":true`) {
+		t.Fatalf("auto-bound catalog: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Hub Admin overview and manager owner GET surface the automatic binding and audit row.
+	_, _, ovAfterRec := adminClient.do(http.MethodGet, "/api/v1/admin/owner-subjects/overview", "")
+	var ovAfter struct {
+		Managers []struct {
+			ID           string  `json:"id"`
+			OwnerSubject *string `json:"owner_subject"`
+			AutoBound    bool    `json:"auto_bound"`
+		} `json:"managers"`
+	}
+	if err := json.Unmarshal(ovAfterRec.Body.Bytes(), &ovAfter); err != nil {
+		t.Fatal(err)
+	}
+	if len(ovAfter.Managers) != 1 || ovAfter.Managers[0].OwnerSubject == nil || *ovAfter.Managers[0].OwnerSubject != subA.Subject || !ovAfter.Managers[0].AutoBound {
+		t.Fatalf("overview after auto-bind = %+v, want owner=%q auto_bound=true", ovAfter.Managers, subA.Subject)
+	}
+	_, _, mgrRec := adminClient.do(http.MethodGet, "/api/v1/admin/managers/"+devicesOwner+"/owner", "")
+	if mgrRec.Code != http.StatusOK || !strings.Contains(mgrRec.Body.String(), `"bound_by":"`+db.ManagerBindingActorAuto+`"`) {
+		t.Fatalf("manager owner GET after auto-bind: %d %s", mgrRec.Code, mgrRec.Body.String())
+	}
+
+	// 4. Explicit admin unbind permanently disables re-auto-bind.
+	_, _, unbindRec := adminClient.do(http.MethodDelete, "/api/v1/admin/managers/"+devicesOwner+"/owner",
+		`{"expected_revision":1,"reason":"Admin intentionally disabled assistant sharing"}`)
+	if unbindRec.Code != http.StatusOK {
+		t.Fatalf("unbind: %d %s", unbindRec.Code, unbindRec.Body.String())
+	}
+	w = deviceReq(http.MethodGet, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-catalog", tokA, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "manager_owner_unbound") {
+		t.Fatalf("catalog after explicit unbind: %d %s", w.Code, w.Body.String())
+	}
+	w = deviceReq(http.MethodPost, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-preview", tokA, `{}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "manager_owner_unbound") {
+		t.Fatalf("preview after explicit unbind: %d %s", w.Code, w.Body.String())
 	}
 }
 

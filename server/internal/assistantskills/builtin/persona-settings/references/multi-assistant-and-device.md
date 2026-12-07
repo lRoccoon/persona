@@ -8,7 +8,7 @@ When an owner-authorized copy flow is available, preview each target's changes a
 
 ## Change a device preference
 
-Identify the exact online browser or desktop and the requested preference. Use its local preference action if the device offers one. Report success only after that device acknowledges and reads back the saved value. If it is offline, the action is unavailable, or a user gesture is required, state what is needed and point to Settings on that device. Keep device preferences on the device that owns them.
+Use `persona_settings` with `action=list` and `scope="device"` to find the online browser or desktop and the exact preference. Pass the selected `target` to `get`, `set`, or `reset`. Report success only after that device acknowledges and reads back the saved value. On `conflict` or `unconfirmed`, read the current value before offering a retry. If the device is offline, the action is unavailable, or a user gesture is required, explain the next step in Settings on that device.
 
 ## Recover the Web UI
 

@@ -16,6 +16,7 @@ import androidx.compose.runtime.tooling.setObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -131,7 +132,10 @@ class ChatImeRecompositionTest {
             composition = currentComposer.composition
             page()
         }
-        rule.waitForIdle()
+        // History is projected off the main thread. Measure the IME slide once the transcript is visible.
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText("Message 40:", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         // The first steps settle what the first dispatch starts (the keyboard's visibility, the composer's room).
         ime(view, 0)
         ime(view, 1)

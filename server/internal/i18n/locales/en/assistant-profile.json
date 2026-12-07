@@ -24,6 +24,7 @@
   "bad_agy_idle_auto_compact_tokens": "agy_idle_auto_compact_tokens must be a whole number from 10000 to 10000000.",
   "bad_idle_release_minutes": "idle_release_minutes must be a whole number from 5 to 55.",
   "bad_supervision_batch_minutes": "supervision_batch_minutes must be a whole number from 0 to 1440.",
+  "bad_supervision_digest_minutes": "The same-to-do wake interval and reminder dedup window must be whole numbers from 0 to 1440 minutes.",
   "bad_question_timeout_minutes": "question_timeout_minutes must be a whole number from 0 to 1440.",
   "bad_cache_keepalive": "The cache interval must be a whole number from 1 to 55 minutes, and the refresh limit from 1 to 144.",
   "bad_orchestration_policy": "Task orchestration policy must be guided or model_led.",

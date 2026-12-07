@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,8 +57,13 @@ import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.LauncherRetryUnsupportedException
 import persona.core.contracts.api.PhoneQuickResults
 import persona.core.contracts.api.RequestManager
+import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.generated.TodoCounts
+import persona.core.contracts.generated.TodoLineKey
+import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoSharedBlocker
 import persona.core.domain.views.AssistantCardActions
 import persona.core.domain.views.AssistantViewStore
 
@@ -103,6 +109,30 @@ interface TodoCache {
     suspend fun write(todos: List<Todo>)
 }
 
+/** The whole-list projection returned with the window. History pages never replace it. */
+data class TodoListMetadata(
+    val counts: TodoCounts? = null,
+    val sharedBlockers: List<TodoSharedBlocker> = emptyList(),
+)
+
+data class TodoHistoryState(
+    val managers: Set<String?> = emptySet(),
+    val loading: Boolean = false,
+    val failedManagers: Set<String?> = emptySet(),
+)
+
+/** A cursor walks the whole list. Only closed rows belong in the history. */
+private fun Todo.isClosedHistoryRow(): Boolean =
+    (isDone && (startError.isNullOrEmpty() || isCancelled)) ||
+        view?.reason == TodoReason.Superseded || view?.line?.key == TodoLineKey.Superseded.raw
+
+private class TodoHistoryProgress(val start: String) {
+    var next: String? = start
+    var failed = false
+    val visited = mutableSetOf<String>()
+    val rows = mutableSetOf<String>()
+}
+
 /** How long a Today card is held before an open asks the hub again whether its day has moved on (#5194). */
 private val todayRecheck = Duration.ofMinutes(10)
 private const val maximumFeedPages = 64
@@ -113,6 +143,8 @@ private const val MAX_FEED_TEXT_CHARS = 4_000_000L
 
 /** Default settle window for coalescing bursts of hub `TodosEvent` notifications into one reload. */
 private const val defaultTodoEventDebounceMillis = 250L
+/** A page can be all open rows already in the window. Skip a few without doing a full history scan. */
+private const val todoHistoryPagesPerLoad = 3
 
 class TasksStore(
     private val api: TasksApi,
@@ -135,6 +167,14 @@ class TasksStore(
     private val quickResultLock = Any()
     private val _todos = MutableStateFlow<List<Todo>>(emptyList())
     val todos: StateFlow<List<Todo>> = _todos.asStateFlow()
+    private val _todoWindow = MutableStateFlow<List<Todo>>(emptyList())
+    val todoWindow: StateFlow<List<Todo>> = _todoWindow.asStateFlow()
+    private val _todoListMetadata = MutableStateFlow(TodoListMetadata())
+    val todoListMetadata: StateFlow<TodoListMetadata> = _todoListMetadata.asStateFlow()
+    private val _todoHistory = MutableStateFlow(TodoHistoryState())
+    val todoHistory: StateFlow<TodoHistoryState> = _todoHistory.asStateFlow()
+    private val historyByManager = mutableMapOf<String?, TodoHistoryProgress>()
+    private val exactTodoIds = mutableSetOf<String>()
     /** The connected hub's declared capabilities; seen controls are absent without `todo_seen`. */
     val features: StateFlow<Set<String>>? = api.features
     /** Guards [answered] with the list: the cached list never replaces one the hub has given. */
@@ -416,11 +456,11 @@ class TasksStore(
         refreshingTodos.withLock {
             try {
                 val completionsBeforeRead = synchronized(todosLock) { finishedTasks.toMap() }
-                val list = api.todos()
+                val snapshot = api.todoList()
                 _todosSupported.value = true
                 todosLoaded = true
                 synchronized(todosLock) {
-                    val shown = list.map { todo ->
+                    val shown = snapshot.todos.map { todo ->
                         val completion = finishedTasks[todo.id]?.takeIf { it != completionsBeforeRead[todo.id] }
                         when {
                             completion != null && (todo.ask == null || todo.ask == completion.first) -> completion.second
@@ -428,11 +468,27 @@ class TasksStore(
                             else -> todo
                         }
                     }
-                    finishedTasks.keys.retainAll(shown.map { it.id }.toSet())
+                    val windowIds = shown.mapTo(HashSet()) { it.id }
+                    finishedTasks.keys.retainAll(windowIds)
+                    val starts = snapshot.closedCursors.associate { it.manager to it.cursor }
+                    historyByManager.keys.retainAll(starts.keys)
+                    for ((manager, start) in starts) {
+                        if (historyByManager[manager]?.start != start) historyByManager[manager] = TodoHistoryProgress(start)
+                    }
+                    historyByManager.values.forEach { it.rows.removeAll(windowIds) }
+                    if (_todoWindow.value != shown) exactTodoIds.clear()
+                    val historyIds = historyByManager.values.flatMapTo(HashSet()) { it.rows }
                     answered = shown
                     // The list first, then the flag, in this block: a card must not see "the list is in" while it
                     // still holds the previous one and call a just-dispatched task gone (#5110).
-                    _todos.value = shown
+                    _todos.update { current ->
+                        shown + current.filter {
+                            it.id !in windowIds && (it.id in exactTodoIds || (it.id in historyIds && it.isClosedHistoryRow()))
+                        }
+                    }
+                    _todoWindow.value = shown
+                    _todoListMetadata.value = TodoListMetadata(snapshot.counts, snapshot.sharedBlockers)
+                    publishTodoHistory()
                     todosReady.value = true
                 }
                 dropStaleRoutes()
@@ -446,6 +502,11 @@ class TasksStore(
                     synchronized(todosLock) {
                         answered = emptyList()
                         _todos.value = emptyList()
+                        _todoWindow.value = emptyList()
+                        _todoListMetadata.value = TodoListMetadata()
+                        historyByManager.clear()
+                        exactTodoIds.clear()
+                        publishTodoHistory()
                         todosReady.value = true
                     }
                     remember()
@@ -453,6 +514,80 @@ class TasksStore(
                 // Failed reads retain the last confirmed binding; a reconnect or open retries the read.
             }
         }
+    }
+
+    /** Reads one older batch for the shown assistant, or for each manager if the list is unscoped. */
+    fun loadOlderTodos(managers: Set<String?>? = null) {
+        fun matches(owner: String?): Boolean = managers == null || owner in managers
+        synchronized(todosLock) {
+            val state = _todoHistory.value
+            if (state.loading || state.managers.none(::matches)) return
+            _todoHistory.value = state.copy(loading = true)
+        }
+        scope.launch {
+            try {
+                refreshingTodos.withLock {
+                    for ((owner, progress) in historyByManager) {
+                        if (matches(owner)) loadTodoHistory(owner, progress)
+                    }
+                }
+            } finally {
+                synchronized(todosLock) { publishTodoHistory(loading = false) }
+            }
+        }
+    }
+
+    private suspend fun loadTodoHistory(manager: String?, progress: TodoHistoryProgress) {
+        repeat(todoHistoryPagesPerLoad) {
+            val cursor = progress.next ?: return
+            val known = _todos.value.mapTo(HashSet()) { it.id }
+            val page = try {
+                api.todoHistory(TodoHistoryCursor(manager, cursor))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                synchronized(todosLock) { progress.failed = true }
+                return
+            }
+            val candidates = page.todos.filter { it.id !in known && it.isClosedHistoryRow() }.distinctBy { it.id }
+            val added = synchronized(todosLock) {
+                progress.failed = false
+                progress.visited.add(cursor)
+                progress.next = page.nextCursor?.takeUnless { it.isEmpty() || it in progress.visited }
+                if (candidates.isEmpty()) return@synchronized false
+                val before = _todos.getAndUpdate { current -> current + candidates.excludingIdsIn(current) }
+                val appended = candidates.excludingIdsIn(before)
+                progress.rows.addAll(appended.map { it.id })
+                appended.isNotEmpty()
+            }
+            if (added) return
+        }
+    }
+
+    private fun List<Todo>.excludingIdsIn(other: List<Todo>): List<Todo> {
+        val ids = other.mapTo(HashSet()) { it.id }
+        return filterNot { it.id in ids }
+    }
+
+    /** Called with [todosLock] held. */
+    private fun publishTodoHistory(loading: Boolean = _todoHistory.value.loading) {
+        val available = historyByManager.filterValues { it.next != null }
+        _todoHistory.value = TodoHistoryState(
+            managers = available.keys,
+            loading = loading,
+            failedManagers = available.filterValues { it.failed }.keys,
+        )
+    }
+
+    /** A detail link can name a closed row outside the window. Fetch exactly that row when it is opened. */
+    suspend fun readTodo(id: String): Todo? = refreshingTodos.withLock {
+        _todos.value.firstOrNull { it.id == id }?.let { return@withLock it }
+        val todo = api.todo(id) ?: return@withLock null
+        synchronized(todosLock) {
+            exactTodoIds.add(todo.id)
+            _todos.update { current -> if (current.any { it.id == id }) current else current + todo }
+        }
+        todo
     }
 
     /**

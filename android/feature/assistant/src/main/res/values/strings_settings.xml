@@ -202,6 +202,14 @@
     <string name="assistant_settings_auto_supervision_mode_outcomes">Results and decisions only</string>
     <string name="assistant_settings_auto_supervision_mode_off">Off</string>
     <string name="assistant_settings_auto_supervision_mode_unconfirmed">The assistant did not confirm the automatic supervision setting. Reload before trying again.</string>
+    <string name="assistant_settings_supervision_digest">Combine routine supervision reminders</string>
+    <string name="assistant_settings_supervision_digest_hint">Off by default. Only routine progress waits for one combined message. Completed work, acceptance, settled Agent replies, parked-time reminders, decisions, failures and uncertain urgency still wake the supervisor at once.</string>
+    <string name="assistant_settings_supervision_digest_unconfirmed">The assistant did not confirm the supervision digest setting. Reload before trying again.</string>
+    <string name="assistant_settings_supervision_digest_value">%1$d min</string>
+    <string name="assistant_settings_supervision_digest_range">Whole minutes from 0 to 1440.</string>
+    <string name="assistant_settings_supervision_digest_batch">Combined message window</string>
+    <string name="assistant_settings_supervision_digest_todo_interval">Minimum gap for the same task</string>
+    <string name="assistant_settings_supervision_digest_dedup_window">Similar reminder dedup window</string>
     <string name="assistant_settings_standing_memory">Memory kept in every chat</string>
     <string name="assistant_settings_standing_memory_hint">How much of a memory extension\'s always-on memory Persona carries in each chat.</string>
     <string name="assistant_settings_standing_memory_4kb">4 KB (default)</string>

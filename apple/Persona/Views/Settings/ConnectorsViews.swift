@@ -564,7 +564,7 @@ struct FeishuConnectorView: View {
                 if let at = status?.lastEventAt, at > 0 {
                     LabeledContent("Last Live Message") {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
+                            Text(WhenText.text(of: Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
                         }
                     }
                 }
@@ -767,7 +767,7 @@ struct HubConnectorView: View {
                 if let at = connector?.lastSync {
                     LabeledContent("Last Sync") {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.relative(at, now: ctx.date)).lineLimit(1)
+                            Text(WhenText.text(of: at, now: ctx.date)).lineLimit(1)
                         }
                     }
                 }

@@ -296,7 +296,7 @@ object ModelPanel {
     fun rowCustomizable(row: PanelRow, state: PanelState, live: Boolean): Boolean = when {
         row.kind == PanelRow.Kind.Recent || row.kind == PanelRow.Kind.Typed -> false
         row.kind == PanelRow.Kind.Model && row.current && live -> true
-        else -> rowBlock(row.provider, state) == null && row.model.efforts.isNotEmpty()
+        else -> rowBlock(row.provider, state) == null && (row.model.efforts.isNotEmpty() || row.model.speeds.isNotEmpty())
     }
 
     /** The search (every word, any case) over the model's names, folded aliases, description and provider's name. */

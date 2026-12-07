@@ -1240,7 +1240,7 @@ func TestMaxReworkRoundsConfigAndEnforcement(t *testing.T) {
 		toolCall := func(args string) proto.ToolResult {
 			return s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "c1", Arguments: json.RawMessage(args)})
 		}
-		listed := toolCall(`{"action":"list"}`)
+		listed := toolCall(`{"action":"list","query":"assistant.max_rework_rounds"}`)
 		if listed.IsError || !strings.Contains(listed.Content[0].Text, maxReworkRoundsKey) {
 			t.Fatalf("persona_settings list missing %s: %+v", maxReworkRoundsKey, listed)
 		}

@@ -174,9 +174,9 @@ type withoutOpened struct {
 	opened []string
 }
 
-// OpenTriageTasks are the open tasks but those, still at most limit.
-func (s withoutOpened) OpenTriageTasks(ctx context.Context, limit int) ([]db.TriageTask, error) {
-	tasks, err := s.DryStore.OpenTriageTasks(ctx, limit+len(s.opened))
+// TriageTasks are the span's tasks but those, still at most limit.
+func (s withoutOpened) TriageTasks(ctx context.Context, span db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
+	tasks, err := s.DryStore.TriageTasks(ctx, span, limit+len(s.opened))
 	if err != nil {
 		return nil, err
 	}

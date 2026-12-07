@@ -19,9 +19,13 @@ import (
 // reads), or working, starting or with background work; one
 // with a card waiting or queued input; one the manager is to wake or continue (session_work); one linked to an open
 // to-do; one the owner filed under a current direction (direction_sessions_keep.go, #11515); an assistant
-// conversation; a review's reviewer; a subagent's row; a session another tool owns (its archive would also move it in
-// that tool); a desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the
-// user's here takes it off, #3304); with no to-do, one whose last words ask the user something.
+// conversation; a review's reviewer; a subagent's row; a session another tool lists live (an app-server's row); a
+// desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the user's here
+// takes it off, #3304); with no to-do, one whose last words ask the user something.
+//
+// A closed Codex thread (codex_history) or runtime session is archived like the rest. Every automatic archive is
+// Persona's alone (personaOnly): the tool that owns the session is not asked to archive it (agent_archive_native.go),
+// nor to restore it when the archive is lifted. Only the user's archive changes another tool (#25036).
 
 const (
 	// defaultArchiveClosedDays is archive_closed_days when unset; 0 turns the pass off.
@@ -58,6 +62,20 @@ func (l sessionLinks) link(machine, session string) (open, onTodo, reviewer bool
 	key := [2]string{machine, session}
 	lastDone, onTodo = l.done[key]
 	return l.open[key], onTodo || l.open[key], l.reviewers[key], lastDone
+}
+
+// row is what the to-dos say of row: of its id and of every id it is also known by (an agy conversation a to-do or a
+// filing names by its pane's row, agyaliases.go). filed is the filing book by canonical machine and session.
+func (l sessionLinks) row(machine, canonical string, c proto.Session, filed map[[2]string]bool) (open, isFiled, onTodo, reviewer bool, lastDone time.Time) {
+	for _, id := range append([]string{c.SessionID}, c.Aliases()...) {
+		o, t, r, d := l.link(machine, id)
+		open, onTodo, reviewer = open || o, onTodo || t, reviewer || r
+		if d.After(lastDone) {
+			lastDone = d
+		}
+		isFiled = isFiled || filed[[2]string{canonical, id}]
+	}
+	return open, isFiled, onTodo, reviewer, lastDone
 }
 
 // sessionLinks reads the to-dos' links. A link that was released or dismissed no longer holds its session for an open
@@ -121,7 +139,7 @@ func autoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 	switch {
 	case idle <= 0 || c.Archived || onOpenTodo || filed || reviewer:
 		return false
-	case c.Assistant || c.IsSubagent || c.SourceKind != "":
+	case c.Assistant || c.IsSubagent || !autoArchiveSource(c.SourceKind):
 		return false
 	case c.AgentSurface == transcript.SurfaceDesktop:
 		// The node sets source_kind only while the app has the session open; the rows it lists offline as the app's
@@ -144,6 +162,19 @@ func autoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 		last = *at
 	}
 	return now.Sub(last) >= idle
+}
+
+// autoArchiveSource: rows of this source_kind may archive themselves: Persona's own (none), a Codex thread the node
+// reads from Codex's records, a runtime's session. Their automatic archive stays Persona's (personaOnly).
+func autoArchiveSource(kind string) bool {
+	return kind == "" || kind == "codex_history" || kind == proto.SourceRuntime
+}
+
+// personaOnly: an automatic archive (this pass's, or a finished task's automatic close, custody_release.go), which the
+// tool that owns the session is never asked to follow (#25036). The user's archive of it, or any later change, is an
+// ordinary one.
+func (a agentArchive) personaOnly() bool {
+	return a.Archived && a.Source != nil && a.Source.Kind == proto.ArchiveSourceAutoClosed
 }
 
 // autoArchiveCandidates are the sessions on reachable machines that may be archived now (autoArchivable), by machine
@@ -169,8 +200,8 @@ func (s *Service) autoArchiveCandidates(ctx context.Context, now time.Time) [][2
 			continue
 		}
 		for _, c := range list {
-			open, onTodo, reviewer, lastDone := links.link(d.ID, c.SessionID)
-			if autoArchivable(c, now, idle, open, filed[[2]string{s.canonical(d.ID), c.SessionID}], onTodo, reviewer, lastDone) {
+			open, isFiled, onTodo, reviewer, lastDone := links.row(d.ID, s.canonical(d.ID), c, filed)
+			if autoArchivable(c, now, idle, open, isFiled, onTodo, reviewer, lastDone) {
 				out = append(out, [2]string{d.ID, c.SessionID})
 			}
 		}
@@ -193,12 +224,12 @@ func (s *Service) archiveClosedSessions(ctx context.Context, now time.Time) int 
 		if err != nil {
 			continue // gone, or an assistant conversation after all
 		}
-		open, onTodo, reviewer, lastDone := s.sessionLinks().link(key[0], key[1])
 		filed, err := s.directionFiledSessions(ctx, s.settings(ctx))
 		if err != nil {
 			break // the book could not be read: the next pass tries again
 		}
-		if !autoArchivable(row, now, idle, open, filed[[2]string{s.canonical(key[0]), key[1]}], onTodo, reviewer, lastDone) {
+		open, isFiled, onTodo, reviewer, lastDone := s.sessionLinks().row(key[0], s.canonical(key[0]), row, filed)
+		if !autoArchivable(row, now, idle, open, isFiled, onTodo, reviewer, lastDone) {
 			continue
 		}
 		actx := withArchiveSource(ctx, &proto.ArchiveSource{

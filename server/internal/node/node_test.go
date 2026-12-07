@@ -503,14 +503,27 @@ func TestQuickMetaActivityWhileOnlyToolsRun(t *testing.T) {
 	if m.lastText != "先看代码" || m.doing != "在跑测试" || !m.doingAt.Equal(time.Date(2026, 11, 4, 1, 20, 13, 0, time.UTC)) {
 		t.Fatalf("doing %q at %v, last text %q", m.doing, m.doingAt, m.lastText)
 	}
-	doing, at := m.activityOf()
-	if doing != "在跑测试" || at == nil || !at.Equal(m.doingAt) {
-		t.Fatalf("activityOf %q %v", doing, at)
+	var s proto.Session
+	if m.putActivity(&s); s.Activity != "在跑测试" || s.ActivityAt == nil || !s.ActivityAt.Equal(m.doingAt) || s.Hierarchy != nil {
+		t.Fatalf("putActivity %q %v %+v", s.Activity, s.ActivityAt, s.Hierarchy)
 	}
 	lines = append(lines, `{"type":"assistant","timestamp":"2026-11-04T01:24:05Z","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"测试过了"}]}}`)
 	m = readQuickMeta(path, write())
-	if doing, at := m.activityOf(); doing != "" || at != nil || m.lastText != "测试过了" {
-		t.Fatalf("words come first again: %q %v %q", doing, at, m.lastText)
+	if m.putActivity(&s); s.Activity != "" || s.ActivityAt != nil || m.lastText != "测试过了" {
+		t.Fatalf("words come first again: %q %v %q", s.Activity, s.ActivityAt, m.lastText)
+	}
+	// A command the Agent described past the line's 40 characters: the row carries its words whole for the opened
+	// part (#24758), and words written after it take them off again.
+	desc := "Send the LSRBench group message with this week's summary and the three regressions"
+	lines = append(lines, `{"type":"assistant","timestamp":"2026-11-04T01:25:00Z","message":{"id":"m5","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"./notify.sh","description":"`+desc+`"}}]}}`)
+	m = readQuickMeta(path, write())
+	if m.putActivity(&s); !strings.HasSuffix(s.Activity, "…") || s.ActivityOriginal() != desc {
+		t.Fatalf("a long description: activity %q, original %q", s.Activity, s.ActivityOriginal())
+	}
+	lines = append(lines, `{"type":"assistant","timestamp":"2026-11-04T01:26:00Z","message":{"id":"m6","role":"assistant","content":[{"type":"text","text":"发好了"}]}}`)
+	m = readQuickMeta(path, write())
+	if m.putActivity(&s); s.Activity != "" || s.Hierarchy != nil {
+		t.Fatalf("words after it: activity %q, hierarchy %+v", s.Activity, s.Hierarchy)
 	}
 }
 

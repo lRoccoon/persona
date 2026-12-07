@@ -43,7 +43,7 @@ import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed,
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, markMessageQueued, observeMessageItems, resumeMessageHandoff, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { claimRestore, noteOwnSend, withdrawnOwnSend } from "../../lib/own-sends";
-import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
+import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../lib/assistant-chat";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
@@ -100,7 +100,7 @@ const PendingCards = lazyPage(() => import("./Interactions").then((m) => m.Pendi
 import { FoldRow } from "./FoldRow";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
-import { switchRefused } from "../../lib/session-models";
+import { mainDefault, subscribeModelLists, switchRefused } from "../../lib/session-models";
 import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { Answer, UserBubble } from "./SegmentView";
 import { LatestMessageTime } from "./latest-message-time";
@@ -144,6 +144,7 @@ import { UltracodeLostNote } from "./Ultracode";
 import { isUltracodeQueued, ultracodeQueueDone } from "../../lib/ultracode";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { preloadQueuePanel, QueueStrip } from "./QueueStrip";
+import { agentQueuesFollowUp, followUpDeliveryMode, type FollowUpDeliveryMode } from "./follow-up-delivery";
 import type { QueueCandidate, QueueSnapshot } from "./queue-entries";
 import { acceptQueuedIds, ownQueuedSlice, partitionPendingForRender, promoteDequeuedToHandoff, removeWithdrawnQueuedIds, setQueuedRemoving } from "./queue-handoff";
 import type { LoadOutcome } from "./ChatSearch";
@@ -217,7 +218,6 @@ const InboxBack = lazy(() => import("./InboxBack").then((m) => ({ default: m.Inb
 // the plan's pill and its flyout load once a plan wants it shown, off the first screen
 const PlanPill = lazy(() => import("./PlanCard").then((m) => ({ default: m.PlanPill })));
 // "Wrap up: <item>" over the main conversation's composer (#5932): with the hand-off card's chunk, not the first screen's
-const LazyWrapUpChips = lazy(() => import("../assistant/HandoffCard").then((m) => ({ default: m.WrapUpChips })));
 const TaskDecision = lazy(() => import("../assistant/TaskDecision"));
 // a chat that is nowhere (a stale or mistyped link): rare, so its notice and words are a chunk of their own
 const LazyNotFoundNotice = lazy(() => import("./NotFoundNotice").then((m) => ({ default: m.NotFoundNotice })));
@@ -348,14 +348,6 @@ interface Pending extends QueueCandidate {
   removing?: boolean;
   /** Dequeued from Session.queued before transcript echo arrived. */
   handoff?: boolean;
-}
-
-function queuesWhileWorking(row?: Session): boolean {
-  return Boolean(row && stateOf(row) === "working" && !row.background_working && !row.background_waiting && viewOf(row).reason?.kind !== "background" && (
-    (row.queued?.length ?? 0) > (row.queued_relayed ?? 0) || row.capabilities?.queue_edit || row.capabilities?.queue_send_now ||
-    row.space_kind === "codex_app" ||
-    (row.source_kind !== "runtime" && (!row.agent || row.agent === "claude" || row.agent === "agy"))
-  ));
 }
 
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
@@ -692,7 +684,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [sendFailure, setSendFailure] = useState<{ chat: string; failure: CodedFailure; entry: string } | null>(null);
   // the main conversation's setup gate, for deliver (defined before the gate is)
   const blockedRef = useRef<ReadinessGate["blocked"]>(undefined);
-  const backgroundEndedRef = useRef(false);
+  const deliveryModeRef = useRef<FollowUpDeliveryMode>("send");
   const [pending, setPending] = useState<Pending[]>(() => {
     const launch = Object.values(getState().launches).find((l) => l.phase === "ready" && l.machineId === mid && l.session?.session_id === sid);
     const out = launch?.outgoing;
@@ -708,10 +700,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
   const online = useStore((s) => s.conn === "online");
   const state = session ? activityOf(session) : "unknown";
-  const canQueueSend = queuesWhileWorking(session);
-  useEffect(() => {
-    if (canQueueSend) void preloadQueuePanel().catch(() => {});
-  }, [canQueueSend]);
   const cancelBeforePost = useRef(new Map<string, () => void>());
   const cancelQueued = useCallback((id: string) => {
     const cancel = cancelBeforePost.current.get(id);
@@ -1099,6 +1087,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const skillLauncher = usePickedLauncher(conversationKey(mid, sid));
+  const legacyModel = usePickedModel(conversationKey(mid, sid));
   const assistantLauncher = useStore((s) => assistant ? s.assistant?.launcher : undefined);
   const skillEnvironment = JSON.stringify([session?.launcher, session?.model_pick, session?.pending_switch, session?.source_kind, assistantLauncher]);
   const mention = useMemo(() => ({ cwd: session?.cwd, self: draftKey, files: () => chatFiles(items.current), workspaces: Boolean(assistant),
@@ -2002,7 +1991,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         noteOwnSend(`${mid}/${sid}`, id, out);
       }
       const flight = beginMessageSend(mid, sid, id, out.text);
-      const queueing = !backgroundEndedRef.current && queuesWhileWorking(row) && !out.sendNow && !out.edit && !meta?.afterRewind &&
+      const queueing = deliveryModeRef.current === "queue" && !out.sendNow && !out.edit && !meta?.afterRewind &&
         (out.images.length > 0 || !/^\/(compact|exit|quit)$/.test(out.text.trim()));
       const p: Pending = { id, raw: out.text, images: out.images, at: Date.now(), posting: true, queueing,
         msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
@@ -2365,7 +2354,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const backgroundEnded =
     backgroundRound || backgroundOnly ||
     Boolean(!streaming && outgoing === 0 && !awaiting && session && (session.background_working || session.background_waiting || viewOf(session).reason?.kind === "background"));
-  backgroundEndedRef.current = backgroundEnded;
   const foregroundWorking = !withdrawnTail && ((state === "working" && !backgroundEnded) || awaiting);
   const canStopForeground = !backgroundEnded && sessionCan(session, "interrupt");
 
@@ -3636,6 +3624,28 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // A card waits in this chat's dock (its own or a child's, a task decision here or in To Decide): the composer offers no
   // suggested reply, so the card stays the one place to answer it (#23226).
   const cardWaits = docked.length > 0 || taskDecisions.length > 0 || Boolean(decisionTodo && !decisionDeferred);
+  const waitsForBackground = heldBackground.length > 0 || (state === "working" && commandQueueHeld);
+  const mainSetup = useSyncExternalStore(subscribeModelLists, () => isMain ? mainDefault(displayMachineId) : undefined, () => undefined);
+  const claudeVersion = useStore((s) => isAssistantMode && session?.agent === "claude"
+    ? s.machines.find((m) => m.id === displayMachineId)?.claude_version : undefined);
+  const activeManager = mainCache?.manager || session?.manager || shownManager;
+  const interject = assistantInfo?.interject_background === true && (assistantInfo.manager || shownManager) === activeManager;
+  const nextOptions = !isAssistantMode ? undefined : skillLauncher || legacyModel
+    ? { launcher: skillLauncher, model: legacyModel }
+    : session?.model_pick ?? (mainSetup ? {
+      launcher: mainSetup.provider,
+      model: mainSetup.model_source !== "launcher" ? mainSetup.model : undefined,
+      effort: mainSetup.effort,
+      permissionMode: mainSetup.permission_mode,
+    } : undefined);
+  const deliveryMode = followUpDeliveryMode(session, {
+    assistant: isAssistantMode, interject, backgroundEnded, heldBackground: waitsForBackground, cardWaits,
+    next: nextOptions, claudeVersion,
+  });
+  deliveryModeRef.current = deliveryMode;
+  useEffect(() => {
+    if (deliveryMode === "queue") void preloadQueuePanel().catch(() => {});
+  }, [deliveryMode]);
   const routeCardKey = useSyncExternalStore(subscribeRoute, focusedCardKey, () => undefined);
   const routeCardId = routeCardKey?.split("\0")[0];
   const commandInSlot = stacked.some((request) => request.id === commandReveal?.id);
@@ -3752,6 +3762,18 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     await commentImagesRef.current?.(target, files, signal);
   }, []);
   const composerBlocked = gate.blocked ?? noRowBlock;
+  const composerPlaceholder = offlineLine || (
+    waitsFirst ? t("chat-chatview.codex_first_placeholder") :
+    refusedNoRow ? t(gone ? "chat-chatview.session_gone_placeholder" : "chat-chatview.connecting_placeholder") :
+    viewOnlyRow(session) ? t("chat-chatview.view_only") :
+    computerAway && awayLine ? awayLine :
+    !compacting && waitsForBackground && (isAssistantMode || (session && agentQueuesFollowUp(session))) ? t("chat-chatview.queue_placeholder_background") :
+    cardWaits && state !== "offline" ? t("chat-chatview.card_waits_placeholder") :
+    deliveryMode === "queue" ? t("chat-chatview.queue_placeholder") :
+    deliveryMode === "immediate" ? t("chat-chatview.immediate_placeholder") :
+    assistant ? askPlaceholder ?? (tr.items.length > 0 ? t("chat-chatview.reply_placeholder", { name: persona.name }) : t("chat-chatview.ask_placeholder", { name: persona.name })) :
+    state === "offline" ? t("chat-chatview.resume_placeholder") : t("chat-chatview.agent_placeholder")
+  );
   const agentCompactBlocked = Boolean(composerDisabled || composerBlocked || hasTaskRoute);
   // Assistant compaction calls the hub HTTP endpoint directly, so composer send disables (e.g. offlineLine) do not gate it.
   const compactBlocked = isAssistant ? Boolean(gate.blocked) : agentCompactBlocked;
@@ -4202,8 +4224,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               decisionScroll={decisionScroll} jump={jumpByDecision ? inlineJump : undefined}
               replying={foregroundWorking || (streaming && !backgroundEnded)} />
             {!takeover && <RouteChip conversation={sid} />}
-            {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932) */}
-            {!takeover && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
+            {/* items handed to this conversation that are still open ("Wrap up", #5932) are an entry in the capsule
+                row above, not a second row of chips of their own (#24989) */}
           </>
         )}
         {!showDecision && pendingCards}
@@ -4278,9 +4300,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             onDismiss={dismissBanner}
           />
         )}
-        {/* a logical conversation's input that has not gone in (#17431): which one waits for its receipt and how long,
-            what waits behind it, and the expired ones with Resend / Ignore. Never an idle chat that swallowed a message */}
-        {!detached && keptUndelivered.some((m) => m.reason) && (
+        {/* a logical conversation's input that has not gone in (#17431), or a kept message waiting on running background
+            tasks: never an idle chat that swallowed a message */}
+        {!detached && keptUndelivered.some((m) => m.reason || (m.state === "waiting" && !m.computer && m.blocker === "background_tasks")) && (
           <PageBoundary page="undelivered">
             <Suspense fallback={null}><DeliveryBanner mid={mid} sid={sid} list={keptUndelivered} compacting={compacting} /></Suspense>
           </PageBoundary>
@@ -4335,7 +4357,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         ) : !readOnlyTakeover && !stoppedTakeover && (
         <CollapsibleComposer
           draftKey={draftKey}
-          placeholder={offlineLine ? offlineLine : waitsFirst ? t("chat-chatview.codex_first_placeholder") : refusedNoRow ? t(gone ? "chat-chatview.session_gone_placeholder" : "chat-chatview.connecting_placeholder") : viewOnlyRow(session) ? t("chat-chatview.view_only") : computerAway && awayLine ? awayLine : !compacting && heldBackground.length > 0 && (isAssistantMode || queuesWhileWorking(session)) ? t("chat-chatview.queue_placeholder_background") : cardWaits && state !== "offline" ? t("chat-chatview.card_waits_placeholder") : compacting || (state === "working" && !backgroundEnded) || state === "needs_you" ? t("chat-chatview.queue_placeholder") : assistant ? askPlaceholder ?? (tr.items.length > 0 ? t("chat-chatview.reply_placeholder", { name: persona.name }) : t("chat-chatview.ask_placeholder", { name: persona.name })) : state === "offline" ? t("chat-chatview.resume_placeholder") : t("chat-chatview.agent_placeholder")}
+          placeholder={composerPlaceholder}
           isEmptyWelcome={tr.items.length === 0 && !tr.loading && !launching}
           needsImmediateInput={Boolean(waitsFirst || editingLast)}
           loadingDraft={editingLast}
@@ -4345,12 +4367,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             <Composer
               draftKey={draftKey}
               commentImagesRef={commentImagesRef}
-              placeholder={offlineLine ? offlineLine : waitsFirst ? t("chat-chatview.codex_first_placeholder") : refusedNoRow ? t(gone ? "chat-chatview.session_gone_placeholder" : "chat-chatview.connecting_placeholder") : viewOnlyRow(session) ? t("chat-chatview.view_only") : computerAway && awayLine ? awayLine : !compacting && heldBackground.length > 0 && (isAssistantMode || queuesWhileWorking(session)) ? t("chat-chatview.queue_placeholder_background") : cardWaits && state !== "offline" ? t("chat-chatview.card_waits_placeholder") : compacting || (state === "working" && !backgroundEnded) || state === "needs_you" ? t("chat-chatview.queue_placeholder") : assistant ? askPlaceholder ?? (tr.items.length > 0 ? t("chat-chatview.reply_placeholder", { name: persona.name }) : t("chat-chatview.ask_placeholder", { name: persona.name })) : state === "offline" ? t("chat-chatview.resume_placeholder") : t("chat-chatview.agent_placeholder")}
+              placeholder={composerPlaceholder}
               machineId={mid}
               agent={session?.agent}
               uploadDest={session?.space === "health" ? "health" : undefined}
               working={foregroundWorking}
               needsYou={state === "needs_you"}
+              deliveryMode={deliveryMode}
               onSend={send}
               onSendNow={session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
               disabled={composerDisabled}

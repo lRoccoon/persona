@@ -461,6 +461,9 @@ func TestTaskHandoffTerminalSourceProvenance(t *testing.T) {
 			f.launcherList[0].Source = source
 			// Managed entries alone are not a successful shell inventory; retain a real shell entry too.
 			f.launcherList = append(f.launcherList, proto.Launcher{Name: "claude", Source: "zshrc"})
+			if source == "persona" { // a managed launcher is the hub's record (#24899)
+				putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "test-runner", Agent: "codex"}})
+			}
 			prompt := taskHandoffTestStart(t, s, f, "agent_start")
 			if taskHandoffTestExecutable(t, prompt) != h.info["box"].Executable || strings.Contains(prompt, "todo_repositories_get") {
 				t.Fatalf("known terminal provenance lost its scoped CLI: %s", prompt)

@@ -7,7 +7,7 @@ import { compareWaitAge } from "../../lib/task-wait";
 import { openMergePRs } from "../../lib/todo-triage";
 import type { Todo } from "../../lib/todos";
 import { Icon } from "../../ui/icons";
-import { useNow } from "../../ui/atoms";
+import { cx, pillClass, useNow } from "../../ui/atoms";
 import { DisclosureChevron } from "../../ui/Disclosure";
 import { DisclosureBody } from "../../ui/DisclosureSection";
 import { TaskWaitInfo } from "./TaskWaitInfo";
@@ -115,7 +115,7 @@ export function ParkedTaskRow({
               aria-expanded={subtasksExpanded}
               aria-controls={subtasksId}
               onClick={onToggleSubtasks}
-              className="touch-hit ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line/70 bg-field/80 px-2 py-0.5 text-xs font-medium leading-4 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              className={cx("touch-hit ml-auto inline-flex gap-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink", pillClass({ tone: "outline" }))}
             >
               <span>{t("task-wait.parked_subtasks", { count: subtaskCount })}</span>
               {/* the shared fold's chevron, as every other fold in the trays turns one (#24596, S06) */}

@@ -192,6 +192,8 @@ private class RoutedAssistantManagement(
     override suspend fun deleteTask(id: String) = api().deleteTask(id)
     override suspend fun runTask(id: String) = api().runTask(id)
     override suspend fun freshTask(id: String) = api().freshTask(id)
+    override suspend fun previewCron(expression: String) = api().previewCron(expression)
+    override suspend fun revokeTaskStartGrant(id: String, kind: String?) = api().revokeTaskStartGrant(id, kind)
     override suspend fun runs() = api().runs()
     override suspend fun notes() = api().notes()
     override suspend fun setNotes(text: String) = api().setNotes(text)

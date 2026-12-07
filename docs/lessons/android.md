@@ -303,6 +303,11 @@ reads, many hints, a few watched rows): that is what regressed, not any single r
 When adding a defaulted method to a transport interface, look for `object : X by delegate` fakes that override the old method: the
 new default runs on the delegate and bypasses the override.
 
+A projection change also changes what the cursor names (#25102). A failed transition must keep the former list and its cursor.
+An item absent from a smaller projection can still exist, so preserve its draft until a read can establish whether it changed.
+Budget nested JSON per row and the whole response separately. A long list of ordinary rows can exceed the structural limit
+of a single document even when every row fits comfortably.
+
 ## Installed extension details need their own dependency metadata (#1315)
 
 Decoding dependency and pack fields in an installation preview does not retain them in the installed detail's separate
@@ -937,6 +942,12 @@ With the Settings card open, a tablet window that went below 600dp and back to a
 
 Keep the round's physical display baseline separate from the emulator's original overrides (#23196). Restore size and
 density independently and read back both overrides during cleanup, including after a failed round.
+## Keep early exits outside nested Compose key groups (#25105)
+
+The Kotlin compiler can emit a call to a synthetic method with the illegal JVM name `<anonymous>` for an early
+`return@key` inside nested Compose content lambdas. Kotlin compilation alone succeeded, but Robolectric could not load
+the class. Check for missing input before entering the keyed block and exercise the actual screen in a Compose test.
+
 ## Compose test: state delegates need imports, and one rule takes one setContent (#6969)
 
 Two failures that only show at `compileDebugUnitTestKotlin` / first composition, both from writing a fresh Robolectric test:

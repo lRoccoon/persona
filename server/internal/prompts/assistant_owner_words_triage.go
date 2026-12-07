@@ -14,9 +14,11 @@ func RenderOwnerWordsTriage(d OwnerWordsTriage) string {
 }
 
 // OwnerWordsTriageInput is one batch as the triage model reads it: the user message, JSON data and never instructions.
-// Lines are the owner's messages, oldest first; Tasks their open tasks; Projects and Lanes what a new task may name;
+// SortedAt is when it is sorted; Lines are the owner's messages, oldest first; Tasks the tasks open while they were written;
+// Projects and Lanes what a new task may name;
 // Corrections the owner's latest re-sortings, newest first.
 type OwnerWordsTriageInput struct {
+	SortedAt    string                       `json:"sorted_at"` // when the batch is sorted (RFC 3339): how old each line is
 	Lines       []OwnerWordsTriageLine       `json:"lines"`
 	Tasks       []OwnerWordsTriageTask       `json:"tasks"`
 	Projects    []string                     `json:"projects"`

@@ -29,7 +29,6 @@ export interface CategoryContentProps {
   agentSection: SettingsSection | null;
   manager: string | undefined;
   linkedManager: string | undefined;
-  scrollAnchor: string | null;
   search: string;
   phone: boolean;
   integration: IntegrationsRoute | undefined;

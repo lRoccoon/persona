@@ -237,6 +237,12 @@ data class HubManager(
     val hidden: Boolean = false,
     /** This connected assistant publishes a canonical counts view (`counts` WS messages); absent while offline or on older builds. */
     @SerialName("counts_view") val countsView: Boolean? = null,
+    /** Task Kernel contract read capability (`tasks_contracts_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_contracts_v1") val tasksContractsV1: Boolean? = null,
+    /** Task Kernel write route capability (`tasks_write_routes_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_write_routes_v1") val tasksWriteRoutesV1: Boolean? = null,
+    /** Task-to-Inbox governance capability (`tasks_inbox_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_inbox_v1") val tasksInboxV1: Boolean? = null,
 ) {
     val isInstalling: Boolean get() = !installing.isNullOrBlank()
 }

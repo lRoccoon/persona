@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Inbox events, phase 1 (docs/assistant/inbox.md "Events and handling chain"): an item is an event. Besides what it always had it
@@ -360,44 +360,20 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 	b.chainAdd(it, e)
 }
 
-// batchStart is the Feishu position of a batch's first message: the item's start for its first batch; else, the
-// positions being a chat's running number, the one n before the newest (never at or before what was there), else
-// the message the batch follows.
 func batchStart(it *InboxItem, prev inboxSeen, n int, fresh bool) string {
-	if fresh && it.Lark.StartPosition != "" {
-		return it.Lark.StartPosition
-	}
-	last, err1 := strconv.ParseInt(it.Last, 10, 64)
-	before, err2 := strconv.ParseInt(prev.last, 10, 64)
-	if err1 == nil && err2 == nil && last > before {
-		return strconv.FormatInt(max(last-int64(n)+1, before+1), 10)
-	}
-	if prev.last != "" {
-		return prev.last
-	}
-	return it.Last
+	return inboxview.LarkBatchStart(it.Lark.StartPosition, it.Last, prev.last, n, fresh)
 }
 
-// contextLine is a message line of a chat's context as the Feishu plugin writes it: "[01-02 15:04] <name>(@-mentioned me): ...",
-// with the full-width parentheses and colon matched below. The line's trailing notes for the AI ("(id=…, 回复 …)") are
-// left out of the text.
-var contextLine = lazyre.New(`^\[[^\]]{1,20}\] ([^：]{1,60}?)(（@了我）)?：(.*?)(?: \(id=[^()]*\))?$`)
-
-// contextMessages are the newest n message lines of a chat's context; nil when its lines don't read as messages.
 func contextMessages(context string, n int) []InboxChainMessage {
-	if context == "" || n <= 0 {
+	pairs := inboxview.ParseContextMessages(context, n, chainMessageText)
+	if len(pairs) == 0 {
 		return nil
 	}
-	var out []InboxChainMessage
-	for _, line := range strings.Split(context, "\n") {
-		if m := contextLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			out = append(out, InboxChainMessage{Sender: m[1], Text: clip(strings.TrimSpace(m[3]), chainMessageText)})
-		}
+	out := make([]InboxChainMessage, len(pairs))
+	for i, p := range pairs {
+		out[i] = InboxChainMessage{Sender: p[0], Text: p[1]}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out[max(len(out)-n, 0):]
+	return out
 }
 
 // file files an item (done_by by) and records it on the chain. Under b.mu.
@@ -415,6 +391,8 @@ func (b *inboxBook) file(it *InboxItem, at time.Time, by string) {
 		key = "done_read"
 	case doneByManager:
 		key = "done_manager"
+	case "superseded":
+		key = NowDoneSuperseded
 	}
 	if key != "" {
 		b.chainAdd(it, InboxChainEntry{Kind: ChainDone, At: at.UTC(), Text: i18n.T(b.userLang(), "assistant-inbox_chain."+key), By: by})
@@ -539,17 +517,20 @@ func (it *InboxItem) status() string {
 	return StatusAction
 }
 
-// handled: a processing conversation works on the event or waits on what it did (looking, agent, waiting), or a
-// suggestion of its waits for the user: what comes into it goes to that conversation, not to triage again.
-func (it *InboxItem) handled() bool {
-	if it.Suggestion != nil {
-		return true
+// handled protects active work and pending decisions when filing or applying rules.
+func (it *InboxItem) handled() bool { return it.Suggestion != nil || it.handlingActive() }
+
+func (it *InboxItem) handlingActive() bool {
+	h := it.Handling
+	return h != nil && (h.State == HandlingLooking || h.State == HandlingAgent || h.State == HandlingWaiting)
+}
+
+// handlesNewMessages requires a processing owner. A pending suggestion alone can only wait for the user.
+func (it *InboxItem) handlesNewMessages() bool {
+	a := it.Agent
+	if a != nil && a.SessionID == "" && a.State == AgentDrafted && it.Handling != nil && it.Handling.State == HandlingLooking {
+		return false // an older reply mirror took over the queue before it had a session
 	}
-	if h := it.Handling; h != nil {
-		switch h.State {
-		case HandlingLooking, HandlingAgent, HandlingWaiting:
-			return true
-		}
-	}
-	return false
+	return it.handlingActive() || a != nil && a.SessionID != "" &&
+		(it.Suggestion != nil || it.Handling == nil && (a.State == AgentRunning || a.State == AgentDrafted))
 }

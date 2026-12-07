@@ -109,12 +109,14 @@ describe("startupMatcher", () => {
       "linked_task", "suggested_task", "legacy_linked_task", "linked_personal_todo", "following_task",
       "confirm_task_link", "dismiss_task_link", "rebind_task_link", "unlink_task", "stop_following",
       "confirmed_task_toast", "confirm_task_failed", "dismiss_task_failed", "unlink_task_failed", "refresh_links_failed",
+      "leader_session", "open_leader_session", "open_leader_session_unnamed",
     ] as const) {
       expect(configured(`inbox-inboxdetail.${key}`), key).toBe(false);
       for (const catalog of [inboxDetailEn, inboxDetailJa, inboxDetailZh]) expect(catalog[key], key).toMatch(/\S/);
     }
     for (const key of [
       "waiting_task", "waiting_external", "waiting_fallback_check",
+      "thread_state_merged", "thread_state_closed",
     ] as const) {
       expect(configured(`inbox-inboxevent.${key}`), key).toBe(false);
       for (const catalog of [inboxEventEn, inboxEventJa, inboxEventZh]) expect(catalog[key], key).toMatch(/\S/);

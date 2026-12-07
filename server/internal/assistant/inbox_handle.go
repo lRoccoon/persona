@@ -263,7 +263,8 @@ func (b *inboxBook) setHandling(it *InboxItem, state, errText string, now time.T
 		a.WakeSlot = false
 	}
 	h.MachineID, h.SessionID = a.MachineID, a.SessionID
-	if g := it.Suggestion; g != nil && g.Kind == SuggestReply && !g.Handback && suggestionAttempt(it, g.Version) == nil {
+	if g := it.Suggestion; g != nil && g.Kind == SuggestReply && !g.Handback && suggestionAttempt(it, g.Version) == nil &&
+		(state != HandlingLooking || a.State != AgentQueued) { // a pending reply must leave a start queued until it has a session
 		at := g.At
 		a.State, a.Draft, a.Note, a.Changes, a.Error, a.DraftedAt = AgentDrafted, g.Text, g.Note, g.Changes, "", &at
 		return
@@ -346,9 +347,9 @@ func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicyS
 			a != nil && (a.Of == it.Last && !a.InterruptedByDisable || a.savingRetry) {
 			continue
 		}
-		handled := it.handled()
 		twin := b.policyTwin(it) // the user's policy (inbox_policies.go): first takes what is not Needs you too
-		if !handled && (twin == TwinNever || it.Tier != TierAction && twin != TwinFirst || !it.tiered()) {
+		if !it.handlesNewMessages() &&
+			(!it.tiered() || twin == TwinNever || !it.handled() && it.Tier != TierAction && twin != TwinFirst) {
 			continue
 		}
 		if !replyPolicyAllowsQueueLocked(it, policy) {

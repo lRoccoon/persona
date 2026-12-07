@@ -16,8 +16,13 @@ vi.mock("../lib/todo-owner-needs", async (original) => ({
 import { t } from "../i18n";
 import { MODULES } from "../modules";
 import { connectModuleHub } from "../core/module-host";
+import { forgetModuleSwitches } from "../core/module-switch";
+import { setModuleSwitchedOff } from "../core/module-switch-write";
+import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
+import { resetRoster, setRoster } from "../lib/managers";
 import { href } from "../lib/router";
 import { connect, getState, reset, subscribe } from "../lib/store";
+import { resetPersonalTodosExplicitlyDisabledForTest, syncPersonalTodosModuleView } from "../lib/todos-split";
 import { type NavPage, useNavPages } from "./Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,6 +68,10 @@ const keys = (pages: NavPage[]) => pages.map((p) => p.k);
 
 beforeEach(() => {
   localStorage.clear();
+  forgetModuleSwitches();
+  resetPersonalTodosExplicitlyDisabledForTest();
+  resetRoster();
+  resetManagerChoice();
   reset();
   read = undefined;
   FakeSocket.all = [];
@@ -74,6 +83,10 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  forgetModuleSwitches();
+  resetPersonalTodosExplicitlyDisabledForTest();
+  resetRoster();
+  resetManagerChoice();
   reset();
   vi.unstubAllGlobals();
 });
@@ -106,5 +119,51 @@ describe.runIf(withPersonalTodos)("To-dos split into Personal To-dos and Tasks",
     expect(keys(all)).toContain("todos");
     expect(keys(all)).not.toContain("tasks");
     expect(keys(all)).not.toContain("personal-todos");
+  });
+
+  it("omits Personal To-dos completely when hidden in this browser, whether served or not, and restores when unhidden", async () => {
+    setModuleSwitchedOff("personal-todos", true);
+    const { all } = await render(["tasks_contracts_v1", "modules", "module.personal-todos"]);
+    expect(keys(all)).toContain("tasks");
+    expect(keys(all)).not.toContain("todos");
+    expect(keys(all)).not.toContain("personal-todos");
+
+    // Unhiding in this browser immediately brings Personal To-dos back into the sidebar.
+    act(() => { setModuleSwitchedOff("personal-todos", false); });
+    await flush();
+    expect(keys(read!.all)).toContain("personal-todos");
+    expect(keys(read!.pages)).toContain("personal-todos");
+  });
+
+  it("omits the Personal To-dos placeholder when explicitly disabled on the shown manager without affecting other managers, and restores when re-enabled", async () => {
+    setRoster({
+      default: "assistant",
+      managers: [
+        { id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true },
+        { id: "work", name: "Work", online: true, tasks_contracts_v1: true },
+      ],
+    });
+    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
+
+    const { all } = await render(["tasks_contracts_v1", "modules"]);
+    expect(keys(all)).toContain("tasks");
+    expect(keys(all)).not.toContain("todos");
+    expect(keys(all)).not.toContain("personal-todos");
+
+    // Another manager still in default opt_in keeps the onboarding placeholder.
+    act(() => chooseManager("work"));
+    await flush();
+    expect(keys(read!.all)).toContain("personal-todos");
+    expect(keys(read!.pages)).toContain("personal-todos");
+
+    // Switching back to the disabled manager omits it again until re-enabled.
+    act(() => chooseManager(null));
+    await flush();
+    expect(keys(read!.all)).not.toContain("personal-todos");
+
+    act(() => syncPersonalTodosModuleView("assistant", { enabled: ["personal-todos"], disabled: [], loaded: [] }));
+    await flush();
+    expect(keys(read!.all)).toContain("personal-todos");
+    expect(keys(read!.pages)).toContain("personal-todos");
   });
 });

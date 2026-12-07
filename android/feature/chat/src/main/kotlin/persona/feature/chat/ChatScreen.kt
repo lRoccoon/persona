@@ -51,6 +51,8 @@ import persona.core.domain.chatBubbles
 import persona.core.domain.waitsAsCodex
 import persona.core.domain.shownUndelivered
 import persona.core.domain.lines.ChatLine
+import persona.core.domain.lines.isBotmuxNothingToSend
+import persona.core.domain.sort.isBotmux
 import persona.core.domain.models.AgentModelPanel
 import persona.core.domain.lines.isLiveStatus
 import persona.core.domain.lines.placeFailed
@@ -442,6 +444,7 @@ private class ChatPageContext(
     val modelActions: ChatPageModelActions,
     val pageCovered: Boolean,
     val pageListKeys: ChatPageListKeys,
+    val virtualReplies: VirtualChatReplies,
     val replacement: Session?,
     val pageLinks: ChatPageLinks,
     val liveAnswerId: String?,
@@ -892,11 +895,18 @@ private fun ChatPage(inputs: ChatPageInputs) {
     val pageCovered = chrome.covered || overlay || linkVisible || statusSheet || flags.activitySheet.value != null ||
         terminalHelp || taskPageVisible || fullText != null || pageHeaderFold.search.visible || pushedDetail != null
     val lifecycle = pageFolds.lifecycle.value
+    val virtualReplies = remember(pageReader.markdownCache) { VirtualChatReplies() }
+    val disclosureKeys = buildList {
+        if (rewindEdit.branchView.tailDisclosure != null) add("branch-tail-disclosure")
+        val edit = rewindEdit.inPlaceEdit
+        edit.active?.takeIf { edit.hasDetachedOverlay(viewSnapshot.items) }?.let { add("in-place-edit-detached-${it.itemId}") }
+    }
     val pageListKeys = rememberChatPageListKeys(
         chrome, snapshot, writtenAt, session, connection, chromeOverlay, pageRequests.requests, messages, statusSheet,
         overlay, terminalHelp, taskPageVisible, fullText, linkVisible, pageHeaderFold.chatList, pageHeaderFold.search,
         pageHeaderFold.foldsHeader, pageHeaderFold.headerFold, pageLines.lines, lifecycle, lastUserId,
-        glass && !agentChat, held.rows, tailRows, earlierEngines?.keys().orEmpty(),
+        glass && !agentChat, held.rows, tailRows + disclosureKeys,
+        keptMessages.asReversed().map { "undelivered-${it.id}" }, earlierEngines?.keys().orEmpty(),
     )
     val replacement = if (snapshot.replaced) sessionList.firstOrNull { candidate ->
         session != null && candidate.key != key && SessionRuntimeState.map(session, listOf(candidate), true).replaced
@@ -935,7 +945,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         computerLine = computerLine, persistModelPick = persistModelPick, messageMenu = messageMenuState,
         forkRewind = forkRewind, pageSubagents = pageSubagents, messageActions = messageActions,
         lastUserId = lastUserId, continueText = continueText, taskState = taskState, pushedDetail = pushedDetail,
-        modelActions = modelActions, pageCovered = pageCovered, pageListKeys = pageListKeys,
+        modelActions = modelActions, pageCovered = pageCovered, pageListKeys = pageListKeys, virtualReplies = virtualReplies,
         replacement = replacement, pageLinks = pageLinks, liveAnswerId = liveAnswerId,
         replyUsage = replyUsage, starredChat = starredChat,
     )
@@ -951,11 +961,33 @@ private fun ChatPage(inputs: ChatPageInputs) {
     )
     ChatPageAuxiliarySheets(ctx)
     val unreadEntry = pageListKeys.unreadEntry
+    val chatList = pageHeaderFold.chatList
+    val selection = messageMenuState.selecting
+    val picking = messageMenuState.forwardPick.selected != null
+    val listKeys = remember(pageListKeys.listKeys, pageLines.lines, virtualReplies, selection, picking) {
+        derivedStateOf { virtualReplies.expandKeys(pageListKeys.listKeys, pageLines.lines, selection, picking) }
+    }.value
+    val savedBlock = savedReplyBlock(chatList)
+    val restoreLine = savedBlock?.let { block -> pageLines.lines.firstOrNull { it.contentKey == transcriptLineKey(block) } }
+    val decodedBotmux = session?.isBotmux == true && rememberBotmuxMode() == BotmuxMode.Decode
+    val restoreItem = restoreLine?.replyItem()?.takeIf {
+        !(decodedBotmux && isBotmuxNothingToSend(it)) && !(messageActions.turnFix != null && restoreLine == pageLines.lines.firstOrNull())
+    }
+    val replyReady = restoreItem == null || !restoreItem.isLongReply(inputs.textUpdates[restoreItem.id]?.text) ||
+        virtualReplies.hasPlan(restoreLine?.contentKey.orEmpty(), restoreItem)
+    val navigationKey: suspend (String) -> String = { lineKey ->
+        val line = pageLines.lines.firstOrNull { it.contentKey == lineKey }
+        val reply = line?.replyItem()
+        if (reply != null && reply.isLongReply(inputs.textUpdates[reply.id]?.text) &&
+            !(decodedBotmux && isBotmuxNothingToSend(reply)) && !(messageActions.turnFix != null && line == pageLines.lines.firstOrNull())) {
+            virtualReplies.prepareNavigation(lineKey, reply.id)
+        } else reply?.let { virtualReplies.firstKey(lineKey, it.id) } ?: lineKey
+    }
     ChatPageListEffects(
-        key, repository, pageHeaderFold.chatList, pageHeaderFold.search, pageLines.lines, pageListKeys.listKeys,
+        key, repository, chatList, pageHeaderFold.search, pageLines.lines, listKeys,
         ready = !viewSnapshot.loading && (viewSnapshot.items.isEmpty() || pageLines.lines.isNotEmpty() ||
             (renderStyle.compactToolSummary && flags.projectedFrom.value === viewSnapshot.items && pageLines.assistantPresentation.foreground.isEmpty())) &&
-            (unreadEntry == null || pageFolds.markdownReadyFor.value == viewSnapshot.items),
+            (unreadEntry == null || pageFolds.markdownReadyFor.value == viewSnapshot.items) && replyReady,
         entry = unreadEntry,
         hasOlder = viewSnapshot.hasOlder, loadingOlder = viewSnapshot.loadingOlder, loading = viewSnapshot.loading,
         onFreeze = actions.onFreezeTimeline, onFollow = actions.onFollowTimeline, feedback = feedback,
@@ -970,6 +1002,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
             linkVisible || statusSheet || terminalHelp || taskPageVisible || pushedDetail != null ||
             lifecycle != Lifecycle.State.RESUMED || !snapshot.verified,
         currentLinesByKey = pageReader.currentLinesByKey, reportedSeen = pageReader.reportedSeen, canonicalItemIds = viewSnapshot.canonicalItemIds,
+        navigationKey = navigationKey,
     )
     ChatPageBodyHost(ctx)
 }
@@ -1042,6 +1075,7 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
     ) {
         val list = ctx.pageReader.list
         val isListScrolling = remember(list) { { list.isScrollInProgress } }
+        TrackGlassScroll(isListScrolling)
         ChatLinkHost(
             Modifier.fillMaxSize().background(PersonaTheme.palette.background)
                 .then(if (inputs.embedded) Modifier else Modifier.imePadding())
@@ -1686,6 +1720,16 @@ private fun ChatPageActiveFooter(
                     { fix(persona.core.designsystem.ReadinessActionId.EditProvider, null, switchSession.manager) }
                 },
                 onEffort = { effort -> ctx.controls.run(switchSession, ChatAction.Modes(effort = effort)) },
+                onServiceTier = { tier, done ->
+                    ctx.controls.run(switchSession, ChatAction.Modes(serviceTier = tier)) { ok ->
+                        done(ok)
+                        if (ok) ctx.scope.launch {
+                            try { ctx.pageSession.refreshDetail() }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { }
+                        }
+                    }
+                },
                 openRequested = flags.openModes.value || flags.openModelRoutePicker.value,
                 onOpenHandled = { flags.openModes.value = false; flags.openModelRoutePicker.value = false },
                 clearRequested = flags.clearModelPick.value,
@@ -1736,7 +1780,7 @@ private fun ChatPageReaderHost(ctx: ChatPageContext, pagePaddingValues: PaddingV
     val readOnly = ctx.readOnly
     ChatPageReaderContent(
         pagePaddingValues, ctx.pageCloseout.closeoutShown, ctx.pageCloseout.closeoutWork, ctx.key,
-        ctx.chatList, ctx.search, ctx.lines, pageReader.list, pageListKeys.listKeys,
+        ctx.chatList, ctx.search, ctx.lines, pageReader.list, pageListKeys.listKeys, ctx.virtualReplies,
         pageHeaderFold.foldsHeader, pageHeaderFold.headerScroll, pageContent.contentPlans, inputs.renderStyle,
         pageReader.planSheet, pageReader.sheetPlan, ctx.glass, ctx.agentChat,
         ctx.scope, ctx.timeline, ctx.pageAwait.timelineVersion, actions.onFreezeTimeline,

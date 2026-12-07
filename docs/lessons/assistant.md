@@ -1151,6 +1151,10 @@ An Agent report can wait behind its turn while an earlier reply already gave the
 When comparing the report with the park review, use the newest report's occurrence time. Folding reports preserves the
 oldest gathering time for scheduling, which can predate new evidence in the same entry.
 
+A worker's done report with a manual follow-up needs supervisor review (#24947). An unobserved external target's
+recheck time can trigger a timer, yet it supplies no evidence that the follow-up happened. Keep the target and reason
+in the report and reject automatic parking when recovery finds such a done report.
+
 An offline worker can still have an interaction registered under a former machine ID. A background task close must
 match that interaction by the configured canonical machine ID and the exact session ID, even without a live node row.
 
@@ -1488,3 +1492,15 @@ The fix's docs then said every turn of a screenshot alone counts, and review fou
 message with a picture is still refused: the node gives that line no client message id, and Start records only its
 words, so nothing vouches for a picture on it. Before writing what a provenance gate accepts, trace each kind of
 message to the record that vouches for it (here `humanSends.has` refuses an empty id) and test the ones it refuses.
+
+## A record naming a machine is not a copy on that machine (#25091)
+
+#24554 ranked competing projections of one assistant conversation and hid the weaker copies from the published list,
+with the explicit owner (the main conversation's machine, the background supervisor's, a direction record's) as the
+strongest authority. The check compared the owner's authority with the copy being published but never asked whether the
+owner carried a copy at all. A hub moved to a new computer without `machine_aliases` keeps direction records under the
+old hub's machine id, which no machine in the fleet has any more, so that id outranked the only real copy on the new hub
+and every such direction vanished from `/api/v1/sessions` (the web composer said the conversation was unavailable) while
+it kept running. Hiding a row is the destructive side of deduplication: let only a copy that exists (listed by its node,
+or a non-deleted logical root) shadow another, so a stale record can at worst leave a duplicate, never no row. Test
+deduplication with an owner that carries nothing, not only with two real copies.

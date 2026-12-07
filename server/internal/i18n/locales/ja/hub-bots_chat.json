@@ -26,5 +26,8 @@
   "chat_unknown": "このカードがどのチャットにあるか確認できませんでした。しばらくしてからもう一度お試しください。",
   "guest_busy": "このスレッドの前の質問にまだ回答しています。少し待ってからもう一度試してください。",
   "guest_rate_limited": "ここでは今、質問が多すぎます。後でもう一度試してください。",
-  "guest_too_long": "そのメッセージは長すぎて、ここでは答えられません。"
+  "guest_too_long": "そのメッセージは長すぎて、ここでは答えられません。",
+  "meeting_someone": "誰か",
+  "meeting_invite_declined": "{who}が Persona を会議に招待しようとしましたが、あなたの招待のみ受け付けるため拒否されました。",
+  "meeting_invite_declined_topic": "{who}が Persona を会議「{topic}」に招待しようとしましたが、あなたの招待のみ受け付けるため拒否されました。"
 }

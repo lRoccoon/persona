@@ -17,12 +17,12 @@ struct InboxDetailNowTests {
         for key in ["queued", "looking", "agent_working"] {
             #expect(InboxNow.symbol(for: item(now: key)) == .spinner, "\(key)")
         }
-        for key in ["confirm_reply", "confirm_agent", "decide", "follow_up_ask", "check_due", "needs_you"] {
+        for key in ["confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide", "follow_up_ask", "check_due", "needs_you"] {
             #expect(InboxNow.symbol(for: item(now: key)) == .needsYou, "\(key)")
         }
         #expect(InboxNow.symbol(for: item(now: "failed")) == .failed)
         for key in ["fyi", "folded", "done_replied", "done_manager", "done_user", "done_read", "done_dismissed",
-                    "done_muted", "done_superseded", "a_future_state"] {
+                    "done_muted", "done_superseded", "done_aged_out", "a_future_state"] {
             #expect(InboxNow.symbol(for: item(now: key)) == nil, "\(key)")
         }
         #expect(InboxNow.symbol(for: item()) == nil)

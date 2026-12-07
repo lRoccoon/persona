@@ -105,6 +105,10 @@ data class AssistantConfig(
      * decisions only) or `off`; null from a hub before it.
      */
     @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /** Opt-in routine supervision digest (#24025); null from a hub before it. */
+    @SerialName("supervision_digest_enabled") val supervisionDigestEnabled: Boolean? = null,
+    @SerialName("supervision_todo_interval_minutes") val supervisionTodoIntervalMinutes: Int? = null,
+    @SerialName("supervision_dedup_window_minutes") val supervisionDedupWindowMinutes: Int? = null,
     /**
      * How many bytes of a memory extension's standing memory every chat carries (#17862): 4096 (4 KB, default),
      * 8192 (8 KB) or 16384 (16 KB); null from a hub before it.
@@ -299,6 +303,11 @@ data class AssistantConfigUpdate(
     @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
     /** Three-state supervision mode (`all` / `outcomes` / `off`, #16475). */
     @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /** Routine supervision digest switch and minute windows (#24025); null leaves each unchanged. */
+    @SerialName("supervision_digest_enabled") val supervisionDigestEnabled: Boolean? = null,
+    @SerialName("supervision_batch_minutes") val supervisionBatchMinutes: Int? = null,
+    @SerialName("supervision_todo_interval_minutes") val supervisionTodoIntervalMinutes: Int? = null,
+    @SerialName("supervision_dedup_window_minutes") val supervisionDedupWindowMinutes: Int? = null,
     /** Standing memory budget in bytes (4096 / 8192 / 16384, #17862). */
     @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
     /** Consolidate durable preferences into memory (#18472). */

@@ -25,5 +25,8 @@
   "current_suggestion": "当前建议",
   "retry_after": "来源建议在 {seconds} 秒后重试。",
   "mentions_will": "将 @：",
-  "mentions_sent": "已 @："
+  "mentions_sent": "已 @：",
+  "head_reply": "等你确认发回",
+  "head_other": "等你确认",
+  "question_send_back": "把这段发回去？"
 }

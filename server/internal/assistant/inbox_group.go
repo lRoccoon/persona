@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -28,10 +29,8 @@ import (
 // event it touches. The connector writes each event (group.append: one event a call, its meta in and out; the hub never
 // reads meta) and the hub stores what comes back with the model's words, triaged_by "model". When the model can't (not
 // set up, held, failing, too slow, or an answer that does not hold up) the connector groups the batch by structure
-// itself (group.fallback). Its title, rule tier, "By rule" and triaged_by "rules" describe only events it opens. An
-// existing event takes the new messages but keeps its title, summary, urgency and triager. Its tier never falls: it may
-// rise to this batch's rule floor (the aggregated assignment and rewritten-entry floors for a direct-chat join), except
-// out of noise or while a processing conversation is handling the event. Only an actual rise replaces the reason with "By rule".
+// itself (group.fallback). Newly opened events get its title and rule tier. Appends preserve the event's wording
+// and use the tier rules in putEvent.
 
 const (
 	groupCalls        = 4                  // call allowances per batch (tools and a possible correction)
@@ -641,8 +640,36 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 	// No rollback here (#4366): the batch is spent once its events are written (a connector with meta stops sending
 	// what group.append took, and a repeated batch is related once), so an undone event would never come back and an
 	// existing one would hand the connector stale meta. Memory keeps the events; the row catches up at their next save.
+	rc := s.entityReconContext(ctx)
 	b.mu.Lock()
-	saved = b.followMerged(saved, time.Now())
+	now := time.Now()
+	saved = b.followMerged(saved, now)
+	savedIDs := make(map[string]bool, len(saved))
+	for _, it := range saved {
+		savedIDs[it.ID] = true
+	}
+	saved = b.reconcileExternalEntityStateItemsLocked(saved, savedIDs, now, false, rc)
+	if rc.ok {
+		ti := inboxVisibilityThingItem(c.ID, t)
+		if ti.Lark == nil {
+			for _, it := range saved {
+				if it.Lark != nil {
+					ti.Lark = it.Lark
+					break
+				}
+			}
+		}
+		setInboxExternalPath(ti, c.Via, t)
+		if ref, st, ok := inboxview.ExtractTerminalEntityState(ti.ExternalPath, t.ThreadState, t.Tags); ok &&
+			rc.providerAllowed != nil && rc.providerAllowed(c.ID) && !inboxVisibilityExcluded(ti, rc.visCfg) && mutedBy(b.mutes, ti) == nil {
+			extra, _ := b.reconcileExternalEntityStateLocked(savedIDs, ref, st, now, false, rc, nil)
+			for _, x := range extra {
+				if !containsItem(saved, x) {
+					saved = append(saved, x)
+				}
+			}
+		}
+	}
 	b.mu.Unlock()
 	s.prepareExternalInbox(ctx, saved)
 	for id := range s.saveInbox(ctx, saved) {
@@ -694,10 +721,11 @@ func (s *Service) appendEvent(ctx context.Context, source string, a connector.Gr
 	return connector.InboxThing{}, err
 }
 
-// keepsWords reports whether the handling conversation or the user owns the item's title and summary. Grouping still
-// advances the tier, reason and urgency, but leaves those words and their provenance alone.
+// keepsWords protects the user's wording, merged wording and a processing conversation's current summary.
 func keepsWords(it *InboxItem) bool {
-	return it.TitleBy == TitleByAssistant || it.TitleBy == TitleByUser || it.TitleBy == TitleByMerged
+	a := it.Agent
+	return it.TitleBy == TitleByUser || it.TitleBy == TitleByMerged || it.TitleBy == TitleByAssistant &&
+		(it.handlesNewMessages() || a != nil && a.SessionID != "" && a.Of == it.Last)
 }
 
 // fallbackEventTitle removes a redundant conversation-name prefix only when a real title remains.
@@ -722,7 +750,7 @@ func fallbackEventTitle(title, where string) string {
 // floor may raise it, except that noise stays noise and a processing conversation keeps deciding its event's tier;
 // only an actual rise replaces the reason with "By rule".
 // A done existing event reopens by default; reopen:false or a matching mute keeps it done while its messages advance.
-// It is triaged at this version either way. Its count is the hub's (the messages it put in it; extra.count is not read
+// An open event's fallback append can still need a fresh summary. Its count is the hub's (extra.count is not read
 // for an event) and its start is set when it is made. An answer at the version the item has already is a repeat:
 // nothing is stored or announced again (nil).
 func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e plannedEvent, thing connector.InboxThing, byModel bool) *InboxItem {
@@ -752,6 +780,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	}
 	count, started, title := it.Count, it.StartedAt, it.Title
 	doneAt, doneBy := it.DoneAt, it.DoneBy
+	triagedAt, triageRev := it.TriagedAt, it.TriageRev
 	summary, tier, reason, triagedBy, urgent := it.Summary, it.Tier, it.Reason, it.TriagedBy, it.Urgent
 	if thing.Extra != nil {
 		fillMigrated(it, thing)
@@ -782,9 +811,10 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 			Text: i18n.T(b.userLang(), "assistant-inbox_chain.reopened")})
 	}
 	tierBefore := it.Tier
+	owned := it.handlesNewMessages()
 	fallbackFloorRaised := false
 	raiseFallbackFloor := func() {
-		if tier == TierNoise || it.handled() {
+		if tier == TierNoise || owned || it.handled() {
 			return
 		}
 		floor := eventRuleTier(thing)
@@ -819,10 +849,10 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		it.Urgent = urgent
 		it.DoneAt, it.DoneBy = doneAt, doneBy
 		tierBefore = tier
-		if !byModel && !it.handled() {
+		if !byModel {
 			raiseFallbackFloor()
 		}
-	case prev.last != "" && it.handled() && !reopened:
+	case prev.last != "" && owned && !reopened:
 		// Messages that join an event being handled follow it: its tier, words and urgency stay, even for a rewritten
 		// direct-chat join; its processing conversation decides (inbox_handle.go). A reopen bypasses this branch so a
 		// model reopen takes the model's triage; raiseFallbackFloor keeps a fallback reopen's handled triage unchanged.
@@ -831,11 +861,13 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		it.Urgent = urgent
 		tierBefore = tier // The fill's provisional rule tier is not a triage change.
 	case byModel:
-		if keepsWords(it) {
-			it.Title, it.Summary = title, summary
-		} else {
-			it.Title, it.Summary, it.TitleBy = clip(oneLine(e.title), 40), clip(oneLine(e.summary), 80), TitleByModel
+		if !keepsWords(it) {
+			summary = clip(oneLine(e.summary), 80)
+			if it.TitleBy != TitleByAssistant {
+				title, it.TitleBy = clip(oneLine(e.title), 40), TitleByModel
+			}
 		}
+		it.Title, it.Summary = title, summary
 		it.Tier, it.Reason, it.TriagedBy = e.tier, clip(oneLine(e.reason), 30), "model"
 		it.Urgent = e.urgent && e.tier == TierAction
 		it.TriageRev = inboxTriageRev // decided now; a fallback append keeps the tier it had, and that tier's criteria
@@ -858,10 +890,10 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		it.TriageRev = inboxTriageRev
 	}
 	policyChanged := false
-	if !keepDone && !it.handled() { // what an event's conversation handles keeps its tier
+	if !keepDone && !owned && (byModel || !it.handled()) {
 		policyChanged = b.applyPolicyTier(it)
 	}
-	it.TriagedAt = it.Last
+	it.TriagedAt, it.RuleOf = it.Last, ""
 	switch {
 	case fallbackFloorRaised && !policyChanged && higherTier(tierBefore, it.Tier) != tierBefore:
 		// Only an actual final rise from this batch's fallback rule floor bypasses noteTriaged's same-text dedup: a
@@ -886,8 +918,12 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	if m != nil && it.open() {
 		b.fileMuted(it, now, m.Name)
 	}
-	if byModel && e.settled != "" && !keepDone && it.open() && it.Tier != TierAction && !it.handled() && currentSuggestion(it) == nil {
+	if byModel && e.settled != "" && !keepDone && it.open() && it.Tier != TierAction && !owned && currentSuggestion(it) == nil {
 		b.settleItem(it, e.settled, clip(oneLine(e.reason), 30), "", "", now)
+	}
+	it.GroupSummaryPending = !byModel && prev.last != "" && it.open() && !it.handlesNewMessages() && it.Context != ""
+	if it.GroupSummaryPending {
+		it.TriagedAt, it.TriageRev, it.RuleOf = triagedAt, triageRev, it.Last
 	}
 	b.items[it.ID] = it
 	delete(b.listMemo.kept, it.ID) // saved after the batch's other appends (writeGroup): listed as it is meanwhile
@@ -1037,19 +1073,7 @@ func (b *inboxBook) fallbackEventTier(thing connector.InboxThing, it *InboxItem)
 
 // higherTier compares rule floors as noise < fyi < action, keeping a on an equal or unknown rank.
 func higherTier(a, b string) string {
-	rank := func(tier string) int {
-		switch tier {
-		case TierNoise:
-			return 1
-		case TierFYI:
-			return 2
-		case TierAction:
-			return 3
-		default:
-			return 0
-		}
-	}
-	if rank(b) > rank(a) {
+	if tierRank(b) > tierRank(a) {
 		return b
 	}
 	return a

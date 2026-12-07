@@ -30,6 +30,7 @@
   "agent_placeholder": "今天我们来做些什么？",
   "card_waits_placeholder": "回答上面的卡片，或者说点别的",
   "queue_placeholder": "补充消息，排队发送",
+  "immediate_placeholder": "补充消息，立即发送",
   "queue_placeholder_background": "补充说明（将在后台任务完成后发送）",
   "draft_title": "电脑上的输入框中有未发送的内容",
   "not_now": "暂不发送",

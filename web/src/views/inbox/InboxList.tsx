@@ -48,8 +48,8 @@ import { DraftDialog } from "./InboxDialogs";
 import { TriageBanner } from "./TriageBanner";
 import { UnreadNotice } from "./UnreadNotice";
 import { ScopeNotice } from "./InboxScopes";
-import { EventMark } from "./InboxEvent";
-import { todoForwardLabel } from "./InboxTaskLinks";
+import { EventMark, showsWaitingOnTask, terminalThreadState, ThreadStateBadge } from "./InboxEvent";
+import { primaryConfirmedTaskProgress, TaskProgressIcon, taskProgressTone, todoForwardLabel } from "./InboxTaskLinks";
 import { canMerge, mergeItems } from "../../lib/inbox-actions";
 import { dueMenu, openTodoDialog } from "./InboxTodoDialog";
 import { openCreateTaskDialog, openLinkTaskDialog, preloadInboxTaskDialogs, taskActionMenu } from "./InboxTaskDialogsHost";
@@ -1080,7 +1080,15 @@ const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdi
   const needsYou = !done && barSectionOf(it) === "action";
   const plain = needsYou && it.now === "needs_you";
   const staleWaiting = done && it.now === "waiting";
-  const mark = !plain && ((!staleWaiting && nowText(it) !== undefined) || (done ? it.done_by === "manager" : Boolean(it.suggestion || it.handling))) ? <EventMark it={it} /> : null;
+  const now = staleWaiting ? undefined : nowText(it);
+  const threadState = terminalThreadState(it);
+  const supersededDone = done && now === undefined && it.done_by === "superseded";
+  const mark = !plain && (now !== undefined || (done ? (it.done_by === "manager" || supersededDone || Boolean(threadState)) : Boolean(it.suggestion || it.handling || threadState))) ? <EventMark it={it} /> : null;
+  const standaloneThreadState = !mark && threadState ? threadState : undefined;
+  const waitingOnTask = Boolean(mark && showsWaitingOnTask(it, now));
+  const confirmedProgress = !done && !waitingOnTask ? primaryConfirmedTaskProgress(it) : undefined;
+  const renderedNow = mark ? now : undefined;
+  const taskProgress = confirmedProgress && confirmedProgress.statusLine !== renderedNow ? confirmedProgress : undefined;
   const forward = it.todo_forward;
   const rows = !done ? it.doc?.rows ?? [] : [];
   const first = rows[0];
@@ -1162,7 +1170,7 @@ const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdi
       {!pick && !off && it.connector?.preview_media?.map((media, index) => <div key={media.ref || index} className="ml-12"><ConnectorPicture id={it.source} media={media} manager={it.manager} compact /></div>)}
       {/* what goes on under the row, in its text column: a document's row, the AI twin's draft, an Agent at work, a state of
           its own (a reply to confirm, the assistant on it, a failure) and where a to-do it became went */}
-      {(first || draft || working || mark || forward) && (
+      {(first || draft || working || mark || standaloneThreadState || taskProgress || forward) && (
         <div inert={picking} className="-mt-1 flex gap-2.5 px-2.5 pb-2">
           {pick && <span className="w-4 shrink-0" />}
           <span className="w-7 shrink-0" />
@@ -1178,6 +1186,22 @@ const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdi
             {draft && <DraftCard it={it} onEdit={() => onEdit(it)} onSend={(text, changes) => { if (!readOnly) void sendReply(it, text, changes); }} />}
             {working && <AgentWorking it={it} />}
             {mark}
+            {standaloneThreadState && (
+              <p className="flex min-w-0 items-center gap-1.5 text-submeta whitespace-nowrap text-ink-3" data-event-mark="thread-state">
+                <ThreadStateBadge state={standaloneThreadState} />
+              </p>
+            )}
+            {taskProgress && (
+              <p
+                className={cx("flex min-w-0 items-center gap-1.5 text-submeta whitespace-nowrap", taskProgressTone(taskProgress.task.progress_state))}
+                data-inbox-task-status={taskProgress.task.progress_state || "plain"}
+                data-inbox-task-status-id={taskProgress.task.id}
+                title={taskProgress.statusLine}
+              >
+                <TaskProgressIcon state={taskProgress.task.progress_state} />
+                <span className="min-w-0 truncate">{taskProgress.statusLine}</span>
+              </p>
+            )}
             {forward && (
               <p className={cx("flex min-w-0 items-center gap-1.5 text-submeta", forward.status === "failed" ? "text-red" : "text-ink-2")} data-inbox-forward-badge={forward.status}>
                 <Icon name="todo" size={12} className="shrink-0" />

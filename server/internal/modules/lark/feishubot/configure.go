@@ -27,13 +27,42 @@ func (c *Client) consoleURL() string {
 // The scopes and events the bot needs (docs/extensions/bots.md "What to do on the Open Platform"). Group messaging is
 // deliberately not opened here: im:message.group_msg is sensitive and usually needs the enterprise admin's
 // review, and the group gate works without it.
-var configureScopes = []string{"im:message:send_as_bot", "contact:user.base:readonly", "cardkit:card:write"}
-var configureEvents = []string{"im.message.receive_v1", "card.action.trigger", "p2p_chat_create", "im.message.recalled_v1", EventP2PEntered}
+var configureScopes = []string{
+	"im:message:send_as_bot",
+	"contact:user.base:readonly",
+	"cardkit:card:write",
+	"vc:meeting.bot.join:write",
+	"vc:meeting.meetingevent:read",
+	"vc:meeting:readonly",
+	"vc:meeting.bot.realtime:write",
+}
+var configureEvents = []string{
+	"im.message.receive_v1",
+	"card.action.trigger",
+	"p2p_chat_create",
+	"im.message.recalled_v1",
+	EventP2PEntered,
+	EventMeetingInvited,
+	EventMeetingEnded,
+}
 
 // AutoConfigure opens the scopes and events with the long-connection subscription mode, then submits the
 // publish (which creates the version when none is pending). It runs on the freshly saved credentials; the
 // caller shows the report on the bind step and never fails the bind on it.
 func (c *Client) AutoConfigure(ctx context.Context) ConfigureReport {
+	return c.configureApp(ctx, configureScopes, configureEvents,
+		"Persona bot", "Permissions, events and the long-connection subscription for the Persona bot", false)
+}
+
+// ConfigureMeeting applies the bot's configuration (including meeting scopes and events) and submits a publish
+// for an already-paired bot. Unlike AutoConfigure, a version already under review (210302) stays IssueUnderReview
+// (with Published set) so the settings page can tell the owner admin review is still required and show the apply link.
+func (c *Client) ConfigureMeeting(ctx context.Context) ConfigureReport {
+	return c.configureApp(ctx, configureScopes, configureEvents,
+		"Persona meeting bot", "Meeting permissions, events and the long-connection subscription for the Persona bot", true)
+}
+
+func (c *Client) configureApp(ctx context.Context, scopes, events []string, remark, changelog string, keepUnderReview bool) ConfigureReport {
 	if c.appID == "" {
 		return ConfigureReport{Skipped: true, Issue: IssueNoApp}
 	}
@@ -44,11 +73,11 @@ func (c *Client) AutoConfigure(ctx context.Context) ConfigureReport {
 	var rep ConfigureReport
 	body := map[string]any{
 		"scope": map[string]any{
-			"add_scopes": scopesPayload(configureScopes),
+			"add_scopes": scopesPayload(scopes),
 		},
 		"event": map[string]any{
 			"subscription_type": "websocket",
-			"add_events":        configureEvents,
+			"add_events":        events,
 		},
 	}
 	if err := c.call(ctx, "configure", http.MethodPatch, "/open-apis/application/v7/applications/"+c.appID+"/config", body, nil); err != nil {
@@ -57,14 +86,17 @@ func (c *Client) AutoConfigure(ctx context.Context) ConfigureReport {
 	}
 	rep.Configured = true
 
-	pub := map[string]any{"remark": "Persona bot", "changelog": "Permissions, events and the long-connection subscription for the Persona bot"}
+	pub := map[string]any{"remark": remark, "changelog": changelog}
 	var pubOut struct {
 		VersionID string `json:"version_id"`
 	}
 	if err := c.call(ctx, "publish", http.MethodPost, "/open-apis/application/v7/applications/"+c.appID+"/publish", pub, &pubOut); err != nil {
 		rep.Issue, rep.Detail = configureIssue(err)
 		if rep.Issue == IssueUnderReview {
-			rep.Published, rep.Issue, rep.Detail = true, IssueNone, "" // already submitted: nothing to do
+			rep.Published = true
+			if !keepUnderReview {
+				rep.Issue, rep.Detail = IssueNone, "" // already submitted: nothing to do during initial pairing
+			}
 		}
 		return rep
 	}

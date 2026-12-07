@@ -355,7 +355,7 @@ struct DelegatedHistorySection: View {
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         if let at = row.at {
-                            Text(Fmt.relative(at))
+                            Text(WhenText.text(of: at))
                                 .font(Theme.Font.caption)
                                 .foregroundStyle(.secondary)
                         }

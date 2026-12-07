@@ -61,6 +61,7 @@ struct PersonaApp: App {
                     }
                     #if os(iOS)
                     if ShortcutCallbacks.shared.handle(url) { return } // a shortcut Persona ran came back (#2283)
+                    if let action = HomeQuickAction(url: url) { model.openHomeQuickAction(action); return }
                     #endif
                     if Modules.registry.handle(url) { return } // a module's own URL, as the Meta AI app's callback (docs/apple/ios.md, "Modules")
                     #if os(iOS)

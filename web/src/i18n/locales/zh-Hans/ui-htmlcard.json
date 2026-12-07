@@ -1,6 +1,7 @@
 {
   "frame": "助手生成的页面",
   "frame_titled": "助手生成的页面 · {title}",
+  "stop": "停止",
   "retry": "重新运行",
   "run": "运行",
   "queued": "已暂停运行，以保持应用流畅",

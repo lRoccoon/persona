@@ -95,7 +95,7 @@ enum SettingsV2Registry {
             case .integrations, .channels, .connectors, .inboxSources, .plugins: self = .integrations
             case .meetings, .health, .alarms, .module, .assistantProfile(.replySpeech): self = .modules
             case .pairing, .phoneData, .computers: self = .devices
-            case .hubs, .hub: self = .hub
+            case .hubs, .hub, .publishedPages: self = .hub
             case .labs: self = .labs
             default: return nil
             }

@@ -142,7 +142,7 @@ class AssistantSharedAgentShotsTest {
         rule.onNodeWithTag("assistant-needs-task-release").assertDoesNotExist()
         // Its own review still needs the owner, with no duplicate Agent approval.
         sessions = listOf(shared)
-        api.rows = todos.map { if (it.id == "tests") it.copy(supervision = Supervision(state = "pending_review")) else it }
+        api.rows = todos.map { if (it.id == "tests") it.copy(supervision = Supervision(state = "user_check")) else it }
         tasks.reloadTodos(); settle()
         badge("needs", 2); badge("running", 1)
         rule.onNodeWithTag("assistant-review-todo:tests").assertIsDisplayed()

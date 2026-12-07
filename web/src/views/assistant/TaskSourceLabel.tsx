@@ -8,7 +8,7 @@ import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import { findTaskSource, shortSourceName, taskSourceId, type TaskSource } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
-import { cx } from "../../ui/atoms";
+import { cx, pillClass } from "../../ui/atoms";
 
 /** How the source conversation is called: the main chat's and the background supervisor's own names, a direction's name,
  *  else the conversation's title; "Another conversation" when the page knows nothing of it (the Needs you groups' word). */
@@ -58,7 +58,9 @@ export function TaskSourceLabel({ todo, conversation, className }: { todo: Todo;
   // only a conversation's own name is cut; "Another conversation" is the page's word and stays whole
   const label = t("assistant-tasks.source_from", { name: source.kind ? shortSourceName(name) : name });
   const full = t("assistant-tasks.source_from", { name });
-  const cls = cx("max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-line px-1.5 text-xs", source.archived ? "text-ink-3" : "text-ink-2", className);
+  // the shared pill, drawn on the label itself: it is a link, so it cannot be a span inside one (#24888). Its display
+  // comes from SOURCE_INLINE / SOURCE_NARROW, which decide whether the row has the width for it beside the title.
+  const cls = cx(pillClass({ tone: "outline" }), "max-w-full", source.archived ? "text-ink-3" : "text-ink-2", className);
   if (!canOpen(source)) return <span data-task-source={source.id} title={full} className={cls}>{label}</span>;
   const open = (e: React.SyntheticEvent) => {
     e.preventDefault();

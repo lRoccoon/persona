@@ -20,6 +20,9 @@ enum SidebarNavigationCatalog {
     nonisolated static let messages = NavigationPageID(rawValue: "messages")
     nonisolated static let starred = NavigationPageID(rawValue: "starred")
     nonisolated static let todos = NavigationPageID(rawValue: "todos")
+    /// To-dos' two pages once it has split (#24893, `TodosSplit`), the web's keys.
+    nonisolated static let personalTodos = NavigationPageID(rawValue: "personal-todos")
+    nonisolated static let tasks = NavigationPageID(rawValue: "tasks")
     nonisolated static let routines = NavigationPageID(rawValue: "routines")
     nonisolated static let knowledge = NavigationPageID(rawValue: "kb")
     nonisolated static let health = NavigationPageID(rawValue: "health")
@@ -48,6 +51,42 @@ enum SidebarNavigationCatalog {
         if arrangement.visibility(of: todos) == .hidden { hidden.insert(.todos) }
         if arrangement.visibility(of: routines) == .hidden { hidden.insert(.routines) }
         return hidden
+    }
+
+    /// What a saved page key (the sidebar's order, a page pinned to the tab bar, `/api/v1/navigation`) names now among
+    /// the pages there are (`availablePages`): the page itself while it is there; across To-dos' split (#24893) the page
+    /// in its place — To-dos as Tasks, where its needs-you count went (`todoNavigationCount`; what a pinned To-dos was
+    /// pinned for), one pin staying one pin; Tasks or Personal To-dos as To-dos once the Task Kernel is off; nil when no
+    /// page there answers to it (its module off, its extension gone), for the caller to drop quietly. The web has no
+    /// pinned pages and its sidebar keeps a missing page's place (`keepAbsent`), so this is the iPhone's rule for now.
+    /// Read-time only: what is saved stays the key the user chose. Written back as the page it resolved to, a pinned
+    /// To-dos saved as `tasks` would not come back as To-dos once the Task Kernel is off. Two saved keys may resolve to
+    /// the same page (Tasks and Personal To-dos both as To-dos); the caller keeps the first.
+    nonisolated static func resolve(_ saved: NavigationPageID, in available: [PageItem]) -> PageItem? {
+        if let page = available.first(where: { $0.id == saved }) { return page }
+        let stand: NavigationPageID? = switch saved {
+        case todos: tasks
+        case tasks, personalTodos: todos
+        default: nil
+        }
+        return stand.flatMap { id in available.first { $0.id == id } }
+    }
+
+    /// The side of the To-dos place `id` opens on once To-dos has split (#24893); nil for any other page.
+    nonisolated static func todosSurface(for id: NavigationPageID) -> TasksKernelSurface? {
+        switch id {
+        case personalTodos: .personal
+        case tasks: .core
+        default: nil
+        }
+    }
+
+    /// Opens `id` when it is a side of the split To-dos place: that side, then `show` (the To-dos place). False for any
+    /// other page, which its caller opens as it always has. The sidebar, More and the tab bar open them all here.
+    @MainActor @discardableResult static func openTodosSide(_ id: NavigationPageID, show: () -> Void) -> Bool {
+        guard let surface = todosSurface(for: id) else { return false }
+        TodosSurfaceRequest.shared.open(surface, then: show)
+        return true
     }
 
     /// Resolves whether a page is shown in the sidebar list. Explicit hidden always wins over shown and defaults.
@@ -85,6 +124,7 @@ enum SidebarNavigationCatalog {
         hasMessages: Bool,
         hasStarred: Bool,
         hasTodos: Bool,
+        todosSplit: Bool = false,
         hasHealth: Bool,
         extensionPages: [ExtensionUIPlace]
     ) -> [PageItem] {
@@ -97,7 +137,11 @@ enum SidebarNavigationCatalog {
         if hasStarred {
             items.append(PageItem(id: starred, title: String(localized: "Starred"), subtitle: nil, symbol: Theme.Icon.starredMessage, defaultVisible: true, isExtension: false))
         }
-        if hasTodos {
+        if hasTodos && todosSplit {
+            // To-dos split (#24893): Personal To-dos and Tasks in its place, as on the web
+            items.append(PageItem(id: personalTodos, title: String(localized: "Personal To-dos [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
+            items.append(PageItem(id: tasks, title: String(localized: "Tasks [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.goal, defaultVisible: true, isExtension: false))
+        } else if hasTodos {
             items.append(PageItem(id: todos, title: String(localized: "To-dos"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
         }
         items.append(PageItem(id: routines, title: String(localized: "Scheduled Tasks"), subtitle: nil, symbol: Theme.Icon.schedule, defaultVisible: true, isExtension: false))

@@ -281,7 +281,7 @@ describe("the task-workspace module", () => {
                 key: "dir_arch::repo_web",
                 direction_id: "dir_arch",
                 label: "persona-web",
-                repositories: [{ repo_id: "repo_web", label: "nwverse/persona" }],
+                repositories: [{ repo_id: "repo_web", label: "" }],
                 todo_ids: ["todo_ws_1"],
                 counts: { total: 1, open: 1, needs_you: 1 },
               },
@@ -304,10 +304,16 @@ describe("the task-workspace module", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ manager: "default", directions: [{ id: "dir_arch", name: "Tasks Architecture" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") {
+        if (url.pathname === "/api/v1/assistant/repositories") {
           return json({
             manager: "default",
-            repositories: [{ id: "repo_web", name: "nwverse/persona", provider_name: "GitHub" }],
+            repositories: [{
+              id: "repo_web",
+              provider: "github",
+              instance_url: "https://github.com",
+              path: "nwverse/persona",
+              canonical_url: "https://github.com/nwverse/persona",
+            }],
             catalog_revision: 1,
           });
         }
@@ -340,7 +346,9 @@ describe("the task-workspace module", () => {
     // Tier 2 External Sources, and the unified Relations & Orchestration module sits at the bottom after Tier 2.
     expect(host.querySelector('[data-testid="task-detail-breadcrumb"]')?.textContent).toContain("Tasks Architecture");
     const linksEl = host.querySelector('[data-testid="task-links-section"]')!;
-    expect(linksEl?.textContent).toContain("nwverse/persona");
+    const repository = linksEl.querySelector("[data-repo-header-link]");
+    expect(repository?.textContent).toContain("nwverse/persona");
+    expect(repository?.getAttribute("href")).toBe("https://github.com/nwverse/persona");
     const slotEl = host.querySelector('[data-testid="task-workspace-detail-context"]')!;
     expect(slotEl).not.toBeNull();
     expect(slotEl.querySelector('[data-testid="tw-orch-btn-hierarchy"]')?.getAttribute("aria-selected")).toBe("true");

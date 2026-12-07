@@ -32,10 +32,6 @@ func (p workspaceConfigPort) ProposeDirectionNotes(ctx context.Context, call mod
 	}, raw)
 }
 
-func (p workspaceConfigPort) ProposeRepository(ctx context.Context, call modapi.ToolCall, tool string, in modapi.WorkspaceRepositorySave) (string, error) {
-	return p.s.proposeRepositoryAdd(ctx, call.Machine.String(), call.Session.String(), tool, repositorySaveRequestOf(in))
-}
-
 func (p workspaceConfigPort) ProposeProfile(ctx context.Context, call modapi.ToolCall, tool string, edit modapi.WorkspaceProfileEdit) (string, error) {
 	raw, err := json.Marshal(edit)
 	if err != nil {

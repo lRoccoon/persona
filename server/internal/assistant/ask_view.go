@@ -58,10 +58,10 @@ func (s *Service) ixRoute(ctx context.Context, ix proto.Interaction) assistantwi
 	return out
 }
 
-// ixSensitive protects automatic broadcasts when a card is sensitive or its attached evidence cannot be tagged in full.
+// ixSensitive protects automatic broadcasts when a card is sensitive or its supporting content cannot be tagged in full.
 func (s *Service) ixSensitive(ctx context.Context, ix proto.Interaction) bool {
 	text := interactionText(ix)
-	return (len(ix.ContextView) > 0 && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
+	return ((len(ix.ContextView) > 0 || ix.HasQuestionBody()) && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
 }
 
 // ixState is the core's live record of interaction id: ended (interaction.ended came, maybe while its card was

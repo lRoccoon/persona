@@ -361,7 +361,8 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 		return n.finishPiStart(ctx, launch, created, cwd, launcher, model, prompt, done)
 	}
 	exited := &paneStartExit{file: typed.path}
-	id, agent, err := n.waitWorkAgent(ctx, pane, herdrName, exited)
+	var welcome agyWelcomeWatch
+	id, agent, err := n.waitWorkAgent(ctx, pane, herdrName, exited, &welcome)
 	if err != nil {
 		done()
 		if rpcCode(err) == proto.CodeAgyStartTimeout {
@@ -377,7 +378,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	}
 	if kind == agyAgent {
 		// In a folder agy has not trusted (a new worktree), its trust dialog holds the input box (agytrust.go, #11424).
-		if err := n.agyTrustFolder(ctx, pane, exited); err != nil {
+		if err := n.agyTrustFolder(ctx, pane, exited, &welcome); err != nil {
 			done()
 			return nil, n.abandonStart(ctx, created, kind, err)
 		}
@@ -482,12 +483,11 @@ var workAgentRegisterWait = 90 * time.Second
 
 // waitWorkAgent waits until herdr reports an agent of herdrName in pane, and answers its session id (its own when it
 // names one, else the pane's terminal row).
-func (n *Node) waitWorkAgent(ctx context.Context, pane, herdrName string, exited *paneStartExit) (string, host.Agent, error) {
+func (n *Node) waitWorkAgent(ctx context.Context, pane, herdrName string, exited *paneStartExit, welcome *agyWelcomeWatch) (string, host.Agent, error) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	registerDeadline := time.NewTimer(workAgentRegisterWait)
 	defer registerDeadline.Stop()
-	var welcome agyWelcomeWatch
 	for {
 		select {
 		case <-ctx.Done():
@@ -521,7 +521,7 @@ func (n *Node) waitWorkAgent(ctx context.Context, pane, herdrName string, exited
 		}
 		if herdrName == agyAgent {
 			shown, _ := n.readPane(ctx, pane, "visible", 40)
-			if err := n.agyStartupFailure(ctx, pane, shown, exited, &welcome); err != nil {
+			if err := n.checkAgyStartup(ctx, pane, shown, exited, welcome); err != nil {
 				return "", host.Agent{}, err
 			}
 		}

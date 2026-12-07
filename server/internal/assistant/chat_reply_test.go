@@ -474,7 +474,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	h.wrote(t, "server", "conv-a", replyOtherChat, now.Add(-30*time.Minute))
 
 	// List includes the per-chat mute key.
-	if listed := settingsTool(h.s, `{}`); listed.IsError || !strings.Contains(listed.Content[0].Text, chatReplyMutedChatsKey) {
+	if listed := settingsTool(h.s, `{"action":"list","query":"`+chatReplyMutedChatsKey+`"}`); listed.IsError || !strings.Contains(listed.Content[0].Text, chatReplyMutedChatsKey) {
 		t.Fatalf("list missing %s: %+v", chatReplyMutedChatsKey, listed)
 	}
 

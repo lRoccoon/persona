@@ -355,16 +355,18 @@ func TestInboxGroupAcceptsMoreThanThreeNewEvents(t *testing.T) {
 }
 
 // An answer that is still invalid after its correction is the model being unavailable: the connector's fallback groups
-// the batch, with the events the model would have seen. A new event keeps its rule tier ("By rule", triaged_by rules) for good. An existing
-// event keeps its words and triage, with triaged_at advanced so the model coming back sorts nothing again.
+// the batch, with the events the model would have seen. A new event keeps its rule tier. An existing event keeps its
+// words at append time and awaits a fresh summary for its new messages.
 func TestInboxGroupFallsBackOnABadAnswer(t *testing.T) {
 	g := &groupLark{batch: groupBatch(), placed: map[string]bool{}, fallback: connector.GroupFallbackResult{
 		Assign: []connector.GroupAssign{{Message: "m1060", Event: "lark:F1:1051"}},
 		New:    []connector.GroupNew{{Key: "k1", Messages: []string{"m1061"}, RuleTier: connector.TierNoise, Title: "示例结构分组"}}}}
 	model, client := newGroupModel(t, `{"assign":[{"message":"m1060","event":"lark:F1:1051"}],"events":[{"event":"lark:F1:1051","title":"示例","tier":"fyi"}]}`)
 	h, _ := groupHub(t, g, client)
+	h.Service.inbox.triaging.Lock()
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
+	h.Service.inbox.triaging.Unlock()
 
 	calls := model.asked()
 	if len(calls) != 2 || !strings.Contains(calls[1].User, "你上一次给的结果不合格：") {
@@ -383,18 +385,19 @@ func TestInboxGroupFallsBackOnABadAnswer(t *testing.T) {
 	}
 	old, fresh := h.Service.inbox.items["lark:F1:1051"], h.Service.inbox.items["lark:F1:1061"]
 	if old.Tier != TierAction || old.Reason != "示例" || old.TriagedBy != "model" || old.Summary != "等你定时间" ||
-		old.Title != "示例 A 方案评审" || old.Count != 2 || old.Last != "1060" || old.TriagedAt != old.Last {
+		old.Title != "示例 A 方案评审" || old.Count != 2 || old.Last != "1060" || old.TriagedAt != "1051" || !old.tiered() {
 		t.Fatalf("existing event %+v", old)
 	}
 	if fresh == nil || fresh.Tier != TierNoise || fresh.Title != "示例结构分组" || fresh.TriagedBy != "rules" || fresh.TitleBy != TitleByRules || fresh.Reason != "按规则" {
 		t.Fatalf("new event %+v", fresh)
 	}
-	before := len(model.asked())
+	triage, triageClient := newTriageModel(t, "ok", `{"tier":"fyi","summary":"Thursday works","reason":"Availability update"}`)
+	h.in.setModel(triageClient)
 	h.Service.triageInbox(context.Background())
-	h.Service.inbox.triaging.Lock()
-	h.Service.inbox.triaging.Unlock()
-	if len(model.asked()) != before || old.TriagedBy != "model" {
-		t.Fatal("an event triaged at this version was sorted again")
+	waitTriage(h)
+	if calls := triage.asked(); len(calls) != 1 || !strings.Contains(calls[0].User, "m1060") ||
+		old.Summary != "Thursday works" || old.Tier != TierAction || old.TriagedAt != old.Last || old.TriageRev != inboxTriageRev {
+		t.Fatalf("fallback summary did not catch up while keeping the tier: calls=%d item=%+v", len(calls), old)
 	}
 }
 
@@ -457,7 +460,7 @@ func TestInboxGroupFallbackKeepsExistingTriage(t *testing.T) {
 			h.waitGrouping()
 
 			if it.Title != tc.title || it.Summary != tc.summary || it.Tier != tc.tier || it.Reason != tc.reason ||
-				it.TriagedBy != tc.triagedBy || it.Urgent != tc.urgent || it.Count != 3 || it.Last != "1061" || it.TriagedAt != it.Last {
+				it.TriagedBy != tc.triagedBy || it.Urgent != tc.urgent || it.Count != 3 || it.Last != "1061" || it.TriagedAt != "1051" || !it.tiered() {
 				t.Fatalf("existing event %+v", it)
 			}
 		})
@@ -483,7 +486,7 @@ func TestInboxGroupFallbackKeepsExistingTriageWithoutMeta(t *testing.T) {
 		t.Fatalf("%d fallback call(s)", g.fallbacks)
 	}
 	if it.Title != "示例 A 方案评审" || it.Summary != "示例总结：等你定时间" || it.Tier != TierAction || it.Reason != "示例理由：等你定时间" ||
-		it.TriagedBy != "model" || it.Count != 3 || it.Last != "3" || it.TriagedAt != it.Last {
+		it.TriagedBy != "model" || it.Count != 3 || it.Last != "3" || it.TriagedAt != "1" || !it.tiered() {
 		t.Fatalf("existing event %+v", it)
 	}
 	if k := chainKinds(it); slices.Contains(k, ChainTriaged) {
@@ -506,7 +509,7 @@ func TestInboxGroupFallbackKeepsPolicyTier(t *testing.T) {
 	h.waitGrouping()
 
 	if it.Tier != TierAction || it.Reason == "示例理由：同步" || it.Title != "示例 A 方案评审" || it.Summary != "等你定时间" ||
-		it.TriagedBy != "model" || it.Count != 3 || it.TriagedAt != it.Last {
+		it.TriagedBy != "model" || it.Count != 3 || it.TriagedAt != "1051" || !it.tiered() {
 		t.Fatalf("existing event %+v", it)
 	}
 	if k := chainKinds(it); k[len(k)-1] != ChainTriaged {
@@ -1268,20 +1271,21 @@ func TestInboxGroupMutedDoneEventStaysDone(t *testing.T) {
 	}
 }
 
-// The same title guard applies to an open event: grouping still retiers it but cannot replace words written by the
-// handling conversation or the user, and their provenance stays unchanged.
+// Grouping retains an established title. The user's summary stays, while an inactive assistant's summary can age out.
 func TestInboxGroupModelKeepsEstablishedTitle(t *testing.T) {
-	for _, titleBy := range []string{TitleByAssistant, TitleByUser} {
-		t.Run(titleBy, func(t *testing.T) {
+	for _, tc := range []struct{ by, summary string }{
+		{TitleByAssistant, "丙说周四下午可以，等你确认"}, {TitleByUser, "已经写过的总结"},
+	} {
+		t.Run(tc.by, func(t *testing.T) {
 			g := &groupLark{batch: groupBatch(), placed: map[string]bool{}}
 			_, client := newGroupModel(t, groupAnswerOK)
 			h, _ := groupHub(t, g, client)
 			it := h.Service.inbox.items["lark:F1:1051"]
-			it.Tier, it.TitleBy, it.Summary = TierFYI, titleBy, "已经写过的总结"
+			it.Tier, it.TitleBy, it.Summary = TierFYI, tc.by, "已经写过的总结"
 			h.collectInbox(context.Background(), roundPoll)
 			h.waitGrouping()
 
-			if it.Title != "示例 A 方案评审" || it.Summary != "已经写过的总结" || it.TitleBy != titleBy ||
+			if it.Title != "示例 A 方案评审" || it.Summary != tc.summary || it.TitleBy != tc.by ||
 				it.Tier != TierAction || it.Reason != "等你确认" || it.TriagedBy != "model" {
 				t.Fatalf("open event %+v", it)
 			}
@@ -1289,21 +1293,23 @@ func TestInboxGroupModelKeepsEstablishedTitle(t *testing.T) {
 	}
 }
 
-// Titles and summaries written by the handling conversation or the user survive a reopen; the new triage still applies.
+// Reopening keeps the established title and refreshes an inactive assistant's summary.
 func TestInboxGroupReopenKeepsEstablishedTitle(t *testing.T) {
-	for _, titleBy := range []string{TitleByAssistant, TitleByUser} {
-		t.Run(titleBy, func(t *testing.T) {
+	for _, tc := range []struct{ by, summary string }{
+		{TitleByAssistant, "模型新总结"}, {TitleByUser, "已经写过的总结"},
+	} {
+		t.Run(tc.by, func(t *testing.T) {
 			answer := `{"assign":[{"message":"m1060","event":"lark:F1:900"},{"message":"m1061","event":"lark:F1:900"}],
 				"events":[{"event":"lark:F1:900","title":"模型新标题","summary":"模型新总结","tier":"action","reason":"继续追问"}]}`
 			g := &groupLark{batch: groupBatch(), placed: map[string]bool{}}
 			_, client := newGroupModel(t, answer)
 			h, _ := groupHub(t, g, client)
 			it := h.Service.inbox.items["lark:F1:900"]
-			it.Count, it.TitleBy, it.Summary = 1, titleBy, "已经写过的总结"
+			it.Count, it.TitleBy, it.Summary = 1, tc.by, "已经写过的总结"
 			h.collectInbox(context.Background(), roundPoll)
 			h.waitGrouping()
 
-			if !it.open() || it.Title != "示例上周的发布" || it.Summary != "已经写过的总结" || it.TitleBy != titleBy ||
+			if !it.open() || it.Title != "示例上周的发布" || it.Summary != tc.summary || it.TitleBy != tc.by ||
 				it.Tier != TierAction || it.Reason != "继续追问" || !slices.Contains(chainKinds(it), ChainReopened) {
 				t.Fatalf("reopened event %+v", it)
 			}
@@ -1680,7 +1686,7 @@ func TestInboxGroupDMFallbackNewJoinsLatestOpen(t *testing.T) {
 		t.Fatalf("the fallback opened another event: %v", h.Service.inbox.items)
 	}
 	if it.Title != "示例 A 方案评审" || it.Summary != "等你定时间" || it.Tier != TierAction || it.Reason != "按规则" ||
-		it.TriagedBy != "model" || it.Count != 3 || it.Last != "1061" || it.TriagedAt != it.Last ||
+		it.TriagedBy != "model" || it.Count != 3 || it.Last != "1061" || it.TriagedAt != "1051" || !it.tiered() ||
 		string(it.Meta) != `{"messages":["m1051","m1060","m1061"]}` {
 		t.Fatalf("joined event %+v", it)
 	}

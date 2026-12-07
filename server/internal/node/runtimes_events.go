@@ -508,8 +508,10 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 			}
 			secretDenied := badRawCwd || (inboxRawCwd != "" && n.inboxSecretPathDeniedWithMode(inboxRawCwd, sessionCwd, false))
 			if !secretDenied {
+				// Its own spilled tool outputs are the one thing an Antigravity conversation reads in the policy folder (#24923).
+				ownSteps := inboxOwnStepsFor(h.id(), ix.SessionID, ix.ToolName)
 				for _, base := range inboxBases {
-					if n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, base) {
+					if n.inboxRuntimePermissionSecretDeniedFor(ownSteps, ix.ToolName, ix.ToolInput, base) {
 						secretDenied = true
 						break
 					}
@@ -572,6 +574,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	ix.GatedCommand = nil
 	ix.ContextView = nil
+	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {
 		if sessionCwd != "" && execCwd != "" {
 			ix.Cwd = identity.CardCwd(sessionCwd, execCwd)

@@ -653,4 +653,50 @@ class AssistantManagementTest {
             assertEquals("", putBody.getValue("cron").jsonPrimitive.content)
         }
     }
+
+    @Test fun previewCronAndRevokeStartGrantMatchServerContract() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
+            server.enqueue(MockResponse().setBody(
+                """{"cron":"0 9 * * 1-5","text":"At 09:00 AM, Monday through Friday","timezone":"Asia/Shanghai","next_runs":["2026-11-02T01:00:00Z","2026-11-03T01:00:00Z"]}"""
+            ))
+            val preview = api.previewCron("0 9 * * 1-5")
+            val previewReq = server.takeRequest()
+            assertEquals("GET", previewReq.method)
+            assertEquals("/api/v1/assistant/tasks/cron", previewReq.requestUrl?.encodedPath)
+            assertEquals("0 9 * * 1-5", previewReq.requestUrl?.queryParameter("cron"))
+            assertEquals("0 9 * * 1-5", preview.cron)
+            assertEquals("At 09:00 AM, Monday through Friday", preview.text)
+            assertEquals("Asia/Shanghai", preview.timezone)
+            assertEquals(2, preview.nextRuns.size)
+
+            server.enqueue(MockResponse().setBody(
+                """{"tasks":[{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly","mac|/repo|edit"],"granted_at":"2026-11-02T00:00:00Z"}}]}"""
+            ))
+            val task = api.tasks().single()
+            server.takeRequest()
+            assertEquals(listOf("mac|/repo|readonly", "mac|/repo|edit"), task.startGrant?.kinds)
+            assertFalse("start_grant" in task.editable())
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly"]}}}"""
+            ))
+            val updated = api.revokeTaskStartGrant("t-grant", "mac|/repo|edit")
+            val revokeOne = server.takeRequest()
+            assertEquals("DELETE", revokeOne.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeOne.path)
+            assertEquals("mac|/repo|edit", JsonCodec.parseToJsonElement(revokeOne.body.readUtf8()).jsonObject["kind"]?.jsonPrimitive?.content)
+            assertEquals(listOf("mac|/repo|readonly"), updated.startGrant?.kinds)
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true}}"""
+            ))
+            val cleared = api.revokeTaskStartGrant("t-grant", null)
+            val revokeAll = server.takeRequest()
+            assertEquals("DELETE", revokeAll.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeAll.path)
+            assertEquals("", revokeAll.body.readUtf8())
+            assertNull(cleared.startGrant)
+        }
+    }
 }

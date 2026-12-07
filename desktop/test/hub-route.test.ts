@@ -9,9 +9,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { parseConnectInput, usesViaPairing, withInitialToken } from "../src/connect-input.js";
 import {
-  CENTER_GRACE_MS,
   CENTER_RECHECK_MS,
+  FAILOVER_COOLDOWN_MS,
   HubRouteController,
+  HubRoutePreferences,
+  ROUTE_STAGGER_MS,
   buildSavedHubRoute,
   classifyHealthResponse,
   inspectCandidate,
@@ -19,11 +21,11 @@ import {
   pairingCandidates,
   parseSavedHubRoute,
   pickRoute,
-  preferredCandidates,
   probePairing,
+  raceCandidates,
   routeCandidates,
 } from "../src/hub-route.js";
-import type { CandidateInspector, RouteCandidate } from "../src/hub-route.js";
+import type { CandidateInspector, HubRouteControllerOptions, ProbeOutcome, RouteCandidate } from "../src/hub-route.js";
 import { JSONStore } from "../src/store.js";
 import { parseHubAddress } from "../src/urls.js";
 
@@ -81,24 +83,85 @@ class FakeClock {
   };
 
   readonly now = (): number => this.nowMs;
+  readonly options = { now: this.now, setTimer: this.setTimer, clearTimer: this.clearTimer };
 
   get pendingCount(): number { return this.timers.size; }
 
   async advance(ms: number): Promise<void> {
-    this.nowMs += ms;
+    const until = this.nowMs + ms;
+    await new Promise(resolve => setImmediate(resolve));
     while (true) {
       let next: { id: number; due: number; fn: () => void } | undefined;
       for (const [id, entry] of this.timers) {
-        if (entry.due <= this.nowMs && (!next || entry.due < next.due)) {
+        if (entry.due <= until && (!next || entry.due < next.due)) {
           next = { id, ...entry };
         }
       }
       if (!next) break;
+      this.nowMs = next.due;
       this.timers.delete(next.id);
       next.fn();
       await new Promise(resolve => setImmediate(resolve));
     }
+    this.nowMs = until;
   }
+}
+
+const directRoute = {
+  primary: "https://primary.example/",
+  alt: ["https://secondary.example/", "https://third.example/"],
+};
+const [primary, secondary, third] = routeCandidates(directRoute) as readonly [RouteCandidate, RouteCandidate, RouteCandidate];
+
+/** Delay the probe on the same clock that measures RTT and schedules overlap. */
+function timedProbes(clock: FakeClock, samples: () => readonly (number | ProbeOutcome | undefined)[]) {
+  const started: Array<{ address: number; at: number }> = [];
+  const aborted: number[] = [];
+  const inspect: CandidateInspector = (candidate, signal) => {
+    const address = candidate.address;
+    started.push({ address, at: clock.now() });
+    const sample = samples()[address];
+    if (typeof sample === "string") return Promise.resolve({ outcome: sample });
+    return new Promise(resolve => {
+      const timer = sample === undefined ? undefined : clock.setTimer(() => {
+        signal.removeEventListener("abort", abort);
+        resolve({ outcome: "answers" });
+      }, sample);
+      const abort = () => {
+        if (timer !== undefined) clock.clearTimer(timer);
+        aborted.push(address);
+        resolve({ outcome: "unreachable" });
+      };
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  };
+  return { started, aborted, inspect };
+}
+
+function rttController(
+  clock: FakeClock,
+  samples: () => readonly (number | ProbeOutcome | undefined)[],
+  options?: Pick<HubRouteControllerOptions, "canRecheck" | "network" | "inspect">,
+) {
+  const probes = timedProbes(clock, samples);
+  const reroutes: string[] = [];
+  const controller = new HubRouteController({
+    route: directRoute,
+    active: primary.hub,
+    inspect: probes.inspect,
+    ...clock.options,
+    ...options,
+    onReroute: async target => {
+      reroutes.push(target.hub.url.href);
+      return true;
+    },
+  });
+  const recheck = async () => {
+    const checking = controller.recheckPreferred();
+    await clock.advance(1_000);
+    return checking;
+  };
+  return { controller, reroutes, recheck, started: probes.started };
 }
 
 test("classifyHealthResponse accepts matching hub_id or member center.hub_id and rejects unrelated hubs", () => {
@@ -144,7 +207,7 @@ test("classifyHealthResponse accepts matching hub_id or member center.hub_id and
   assert.equal(badJSON.outcome, "unreachable");
 });
 
-test("probePairing prefers center within grace, finishes immediately when center fails, and picks member when center hangs", async () => {
+test("probePairing advances through failed candidates and retains the verified member identity", async () => {
   const link = parseConnectInput(
     "persona://pair?url=https%3A%2F%2Fcenter.example.com&token=jp_1&hub=hub-center&alt=https%3A%2F%2Falt.example.com&via=https%3A%2F%2Fmember.example.com",
   );
@@ -160,59 +223,24 @@ test("probePairing prefers center within grace, finishes immediately when center
     ],
   );
 
-  // 1. Member answers first, center answers within grace -> center wins.
-  const centerWins = await probePairing(candidates, {
-    graceMs: 120,
-    inspect: async c => {
-      if (c.hub.url.href === "https://member.example.com/") {
-        return { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } };
-      }
-      if (c.hub.url.href === "https://center.example.com/") {
-        await new Promise(resolve => setTimeout(resolve, 25));
-        return { outcome: "answers", identity: { hubId: "hub-center" } };
-      }
-      return { outcome: "unreachable" };
+  const clock = new FakeClock();
+  const started: number[] = [];
+  const memberFast = probePairing(candidates, {
+    ...clock.options,
+    inspect: async candidate => {
+      started.push(clock.now());
+      return candidate.center
+        ? { outcome: "unreachable" }
+        : { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } };
     },
   });
-  assert.equal(centerWins.winner?.hub.url.href, "https://center.example.com/");
+  await clock.advance(0);
+  const result = await memberFast;
+  assert.deepEqual(started, [clock.now(), clock.now(), clock.now()]);
+  assert.equal(result.winner?.hub.url.href, "https://member.example.com/");
+  assert.deepEqual(result.identity, { hubId: "hub-member", centerHubId: "hub-center" });
 
-  // 2. Center and alt fail immediately while member answers -> returns immediately without waiting full grace.
-  const start = Date.now();
-  const memberFast = await probePairing(candidates, {
-    graceMs: 5_000,
-    inspect: async c => {
-      if (c.hub.url.href === "https://member.example.com/") {
-        return { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } };
-      }
-      return { outcome: "unreachable" };
-    },
-  });
-  assert.equal(memberFast.winner?.hub.url.href, "https://member.example.com/");
-  assert.ok(Date.now() - start < 1_000, "must not wait full grace when better-ranked probes already failed");
-
-  // 3. Center hangs, member answers -> member wins after grace and hanging center probe is aborted.
-  let centerAborted = false;
-  const memberAfterGrace = await probePairing(candidates, {
-    graceMs: 40,
-    inspect: async (c, signal) => {
-      if (c.hub.url.href === "https://member.example.com/") {
-        return { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } };
-      }
-      if (c.hub.url.href === "https://center.example.com/") {
-        await new Promise<void>(resolve => {
-          signal.addEventListener("abort", () => { centerAborted = true; resolve(); }, { once: true });
-        });
-        return { outcome: "unreachable" };
-      }
-      return { outcome: "unreachable" };
-    },
-  });
-  assert.equal(memberAfterGrace.winner?.hub.url.href, "https://member.example.com/");
-  assert.equal(centerAborted, true);
-
-  // 4. All candidates report another hub -> rejected with not_your_hub and no winner.
   const rejected = await probePairing(candidates, {
-    graceMs: 40,
     inspect: async () => ({ outcome: "not_your_hub", identity: { hubId: "hub-intruder" } }),
   });
   assert.equal(rejected.winner, undefined);
@@ -239,6 +267,102 @@ test("alt-only pairing checks the named hub's own identity before handing off th
   assert.equal(otherHub.tried[1]?.outcome, "not_your_hub");
   const unnamed = await probePairing(candidates, { inspect: inspectHealth({ ok: true }) });
   assert.equal(unnamed.winner, undefined);
+});
+
+test("the first verified route returns within its head start without a second probe", async () => {
+  const clock = new FakeClock();
+  const { inspect, started } = timedProbes(clock, () => [40, 10, 0]);
+  const start = clock.now();
+  const race = raceCandidates([primary, secondary, third], { ...clock.options, inspect });
+  await clock.advance(40);
+  const result = await race;
+  assert.equal(result.winner, primary);
+  assert.equal(result.tried[0]?.rttMs, 40);
+  assert.deepEqual(started, [{ address: 0, at: start }]);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("automatic dialing starts the overlap at 200 ms and compares RTT rather than arrival time", async () => {
+  const clock = new FakeClock();
+  const { inspect, started } = timedProbes(clock, () => [250, 70, 0]);
+  const start = clock.now();
+  const race = raceCandidates([primary, secondary, third], { ...clock.options, inspect });
+  assert.equal(ROUTE_STAGGER_MS, 200);
+  await clock.advance(199);
+  assert.deepEqual(started, [{ address: 0, at: start }]);
+  await clock.advance(1);
+  assert.deepEqual(started, [{ address: 0, at: start }, { address: 1, at: start + 200 }]);
+  await clock.advance(70);
+  const result = await race;
+  assert.equal(result.winner, secondary);
+  assert.deepEqual(result.tried.map(probe => probe.rttMs), [250, 70, undefined]);
+  assert.equal(started.length, 2);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("a quick secondary does not wait for an older probe that can no longer beat it", async () => {
+  const clock = new FakeClock();
+  const { inspect, aborted } = timedProbes(clock, () => [undefined, 10]);
+  const race = raceCandidates([primary, secondary], { ...clock.options, inspect });
+  await clock.advance(210);
+  assert.equal((await race).winner, secondary);
+  assert.deepEqual(aborted, [0]);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("an overlapping probe that might beat the winner is cancelled when the comparison window expires", async () => {
+  const clock = new FakeClock();
+  const { inspect, aborted } = timedProbes(clock, () => [300, undefined]);
+  const race = raceCandidates([primary, secondary], { ...clock.options, inspect });
+  await clock.advance(499);
+  assert.deepEqual(aborted, []);
+  await clock.advance(1);
+  assert.equal((await race).winner, primary);
+  assert.deepEqual(aborted, [1]);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("cancelling startup during comparison discards even an already verified result", async () => {
+  const clock = new FakeClock();
+  const { inspect, aborted } = timedProbes(clock, () => [250, undefined]);
+  const abort = new AbortController();
+  const picking = pickRoute([primary, secondary], { ...clock.options, inspect, signal: abort.signal });
+  await clock.advance(250);
+  abort.abort();
+  assert.equal(await picking, undefined);
+  assert.deepEqual(aborted, [1]);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("reconnect prefers the last verified route for its own network and verifies it again", async () => {
+  const clock = new FakeClock();
+  const preferences = new HubRoutePreferences();
+  let samples: readonly (number | ProbeOutcome)[] = ["unreachable", 35];
+  const { inspect, started } = timedProbes(clock, () => samples);
+  const pick = async (network: string) => {
+    started.length = 0;
+    const picking = pickRoute([primary, secondary], { ...clock.options, inspect, preferences, network });
+    await clock.advance(100);
+    return picking;
+  };
+
+  assert.equal(await pick("network-a"), secondary);
+  assert.deepEqual(started.map(probe => probe.address), [0, 1]);
+  samples = [15, 35];
+  assert.equal(await pick("network-b"), primary);
+  assert.deepEqual(started.map(probe => probe.address), [0]);
+  assert.equal(await pick("network-a"), secondary);
+  assert.deepEqual(started.map(probe => probe.address), [1]);
+
+  started.length = 0;
+  const explicit = await pickRoute([primary], { ...clock.options, inspect, preferences, network: "network-a" });
+  assert.equal(explicit, primary);
+  assert.equal(started.length, 0);
+  assert.equal(clock.pendingCount, 0);
+
+  samples = ["not_your_hub", "tls_error"];
+  assert.equal(await pick("network-a"), primary);
+  assert.deepEqual(started.map(probe => probe.address), [1, 0]);
 });
 
 test("alt-only pairing without a hub id saves addresses and pins for startup and live failover", async t => {
@@ -281,12 +405,10 @@ test("alt-only pairing without a hub id saves addresses and pins for startup and
 
   const controller = new HubRouteController({ route: restored, active: startup.hub, pins: saved.pins, inspect, onReroute: async () => true });
   t.after(() => controller.stop());
-  reachable.add(primary);
-  await controller.recheckPreferred();
-  assert.equal(controller.active.url.href, primary);
-  reachable.delete(primary);
+  reachable.add(tls);
+  reachable.delete(lan);
   await controller.handleActiveFailure();
-  assert.equal(controller.active.url.href, lan);
+  assert.equal(controller.active.url.href, tls);
 });
 
 test("an alt address does not enable via members without a hub id", () => {
@@ -367,7 +489,7 @@ test("inspectCandidate probes real local HTTP member and pinned HTTPS center wit
   );
   assert.equal(usesViaPairing(pairLink), true);
   if (!usesViaPairing(pairLink)) throw new Error("expected via pairing");
-  const probed = await probePairing(pairingCandidates(pairLink), { graceMs: 100 });
+  const probed = await probePairing(pairingCandidates(pairLink));
   assert.equal(probed.winner?.hub.url.href, `http://127.0.0.1:${memberPort}/persona/`);
   assert.equal(probed.identity?.hubId, "hub-member");
   assert.equal(probed.identity?.centerHubId, "hub-center");
@@ -454,21 +576,18 @@ test("SavedHubRoute persists through JSONStore and pickRoute routes cold starts 
 
   // Cold start when center is unreachable -> falls back to member.
   const viaMember = await pickRoute(candidates, {
-    graceMs: 50,
     inspect: async c => (c.hub.url.href === member.url.href ? { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } } : { outcome: "unreachable" }),
   });
   assert.equal(viaMember?.hub.url.href, member.url.href);
 
-  // Cold start when center is back -> prefers center.
+  // A fast first endpoint needs no overlapping probes.
   const viaCenter = await pickRoute(candidates, {
-    graceMs: 50,
     inspect: async () => ({ outcome: "answers", identity: { hubId: "hub-center" } }),
   });
   assert.equal(viaCenter?.hub.url.href, center.url.href);
 
   // Cold start when nothing responds -> falls back to primary.
   const noneUp = await pickRoute(candidates, {
-    graceMs: 50,
     inspect: async () => ({ outcome: "unreachable" }),
   });
   assert.equal(noneUp?.hub.url.href, center.url.href);
@@ -482,99 +601,211 @@ test("SavedHubRoute persists through JSONStore and pickRoute routes cold starts 
   assert.equal(probeCalls, 0);
 });
 
-test("HubRouteController falls back to member on center outage and returns to center on 5-minute recovery", async () => {
+test("the five-minute controller checks all routes from the primary and requires two threshold wins", async () => {
   const clock = new FakeClock();
-  const center = parseHubAddress("https://center.internal:18662/");
-  const member = parseHubAddress("https://member.example.com/");
-  const route = buildSavedHubRoute({ primary: center, hubId: "hub-center", via: [member] })!;
-
-  let centerOnline = false;
-  let memberOnline = true;
-  let allowRecheck = true;
-  const reroutes: string[] = [];
-  const probed: string[] = [];
-
-  const inspect: CandidateInspector = async c => {
-    probed.push(c.hub.url.href);
-    if (c.hub.url.href === center.url.href) {
-      return centerOnline ? { outcome: "answers", identity: { hubId: "hub-center" } } : { outcome: "unreachable" };
-    }
-    if (c.hub.url.href === member.url.href) {
-      return memberOnline ? { outcome: "answers", identity: { hubId: "hub-member", centerHubId: "hub-center" } } : { outcome: "unreachable" };
-    }
-    return { outcome: "unreachable" };
-  };
-
-  // Start paired on member while center is unreachable.
-  const controller = new HubRouteController({
-    route,
-    active: member,
-    inspect,
-    graceMs: 20,
-    recheckMs: CENTER_RECHECK_MS,
-    failoverCooldownMs: 10_000,
-    canRecheck: () => allowRecheck,
-    onReroute: async target => {
-      reroutes.push(target.hub.url.href);
-      return true;
-    },
-    setTimer: clock.setTimer,
-    clearTimer: clock.clearTimer,
-    now: clock.now,
-  });
-
-  assert.equal(CENTER_GRACE_MS, 1_500);
-  assert.equal(CENTER_RECHECK_MS, 5 * 60 * 1_000);
-  assert.equal(controller.onFallback, true);
-  assert.deepEqual(preferredCandidates(routeCandidates(route), member).map(c => c.hub.url.href), [center.url.href]);
+  const { controller, reroutes, started } = rttController(clock, () => [200, 150, "unreachable"]);
 
   controller.start();
-  assert.equal(clock.pendingCount, 1);
-
-  // First 5-minute tick: center still down -> stays on member and reschedules.
-  await clock.advance(CENTER_RECHECK_MS);
+  assert.equal(CENTER_RECHECK_MS, 5 * 60 * 1_000);
+  await clock.advance(CENTER_RECHECK_MS - 1);
+  assert.equal(started.length, 0);
+  await clock.advance(201);
+  assert.deepEqual(started.map(probe => probe.address), [0, 1, 2]);
+  assert.equal(controller.active, primary.hub);
   assert.deepEqual(reroutes, []);
-  assert.equal(controller.active.url.href, member.url.href);
+
+  await clock.advance(CENTER_RECHECK_MS + 200);
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+  assert.equal(controller.active.url.href, secondary.hub.url.href);
   assert.equal(clock.pendingCount, 1);
-
-  // Center recovers, but canRecheck is false (e.g. live call / screen locked) -> defers switch-back.
-  centerOnline = true;
-  allowRecheck = false;
-  await clock.advance(CENTER_RECHECK_MS);
-  assert.deepEqual(reroutes, []);
-  assert.equal(controller.active.url.href, member.url.href);
-
-  // Next 5-minute tick with canRecheck true -> probes center, switches back once, stops recheck timer!
-  allowRecheck = true;
-  await clock.advance(CENTER_RECHECK_MS);
-  assert.deepEqual(reroutes, [center.url.href]);
-  assert.equal(controller.active.url.href, center.url.href);
-  assert.equal(controller.onFallback, false);
-  assert.equal(clock.pendingCount, 0);
-
-  // Transient error while center is still healthy -> stays on center (no spurious switch to member).
-  await controller.handleActiveFailure();
-  assert.deepEqual(reroutes, [center.url.href]);
-  assert.equal(controller.active.url.href, center.url.href);
-
-  // Advance past cooldown; center goes down -> handleActiveFailure falls back to member and resumes 5-minute recheck.
-  clock.nowMs += 15_000;
-  centerOnline = false;
-  await controller.handleActiveFailure();
-  assert.deepEqual(reroutes, [center.url.href, member.url.href]);
-  assert.equal(controller.active.url.href, member.url.href);
-  assert.equal(controller.onFallback, true);
-  assert.equal(clock.pendingCount, 1);
-
-  // Explicit on-demand recheck (e.g. resume / unlock) when center is back switches immediately.
-  centerOnline = true;
-  await controller.recheckPreferred();
-  assert.deepEqual(reroutes, [center.url.href, member.url.href, center.url.href]);
-  assert.equal(controller.active.url.href, center.url.href);
-  assert.equal(clock.pendingCount, 0);
-
   controller.stop();
-  assert.ok(probed.length > 0);
+  assert.equal(clock.pendingCount, 0);
+});
+
+test("a large gain in only milliseconds or only percentage never qualifies", async t => {
+  for (const [active, challenger] of [[400, 340], [120, 80]] as const) {
+    await t.test(`${active} ms against ${challenger} ms`, async () => {
+      const { controller, reroutes, recheck } = rttController(new FakeClock(), () => [active, challenger, "unreachable"]);
+      await recheck();
+      await recheck();
+      assert.deepEqual(reroutes, []);
+      controller.stop();
+    });
+  }
+});
+
+test("a fast instant sample must also beat the moving average twice", async () => {
+  const clock = new FakeClock();
+  let challenger = 400;
+  const { controller, reroutes, recheck } = rttController(clock, () => [200, challenger, "unreachable"]);
+
+  await recheck();
+  challenger = 80;
+  // EWMA progresses 400 -> 240 -> 160 -> 120 -> 100. Only the final two qualify.
+  await recheck();
+  await recheck();
+  await recheck();
+  assert.deepEqual(reroutes, []);
+  await recheck();
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+  controller.stop();
+});
+
+test("a qualifying average cannot make up for a slow instant sample", async () => {
+  const clock = new FakeClock();
+  let challenger = 20;
+  const { controller, reroutes, recheck } = rttController(clock, () => [200, challenger, "unreachable"]);
+
+  await recheck();
+  challenger = 160;
+  await recheck();
+  challenger = 20;
+  await recheck();
+  assert.deepEqual(reroutes, []);
+  await recheck();
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+  controller.stop();
+});
+
+test("a failed active route needs the same verified replacement in two consecutive failure checks", async () => {
+  const clock = new FakeClock();
+  let samples: readonly (number | ProbeOutcome)[] = ["unreachable", 25, "not_your_hub"];
+  const { controller, reroutes, recheck } = rttController(clock, () => samples);
+
+  await recheck(); // Secondary verified while primary was down.
+  samples = ["unreachable", "tls_error", 25];
+  await recheck(); // Only third verified.
+  samples = [200, "tls_error", 25];
+  await recheck(); // A speed win cannot continue a failure streak.
+  samples = ["unreachable", "tls_error", 25];
+  await recheck();
+  assert.deepEqual(reroutes, []);
+  await recheck();
+  assert.deepEqual(reroutes, [third.hub.url.href]);
+  controller.stop();
+});
+
+test("blocked rechecks reset the streak and do not probe or interrupt the active route", async () => {
+  const clock = new FakeClock();
+  let canRecheck = true;
+  const { controller, reroutes, recheck, started } = rttController(
+    clock,
+    () => ["unreachable", 20, "unreachable"],
+    { canRecheck: () => canRecheck },
+  );
+  await recheck();
+  canRecheck = false;
+  const totalProbes = started.length;
+  await recheck();
+  assert.equal(started.length, totalProbes);
+  canRecheck = true;
+  await recheck();
+  assert.deepEqual(reroutes, []);
+  await recheck();
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+  controller.stop();
+});
+
+test("network changes reset the comparison streak and discard an old result even if its probe ignores abort", async () => {
+  const clock = new FakeClock();
+  let network = "network-a";
+  let pause = false;
+  let finishOldProbe!: () => void;
+  const oldProbe = new Promise<{ outcome: "answers" }>(resolve => {
+    finishOldProbe = () => resolve({ outcome: "answers" });
+  });
+  const samples = timedProbes(clock, () => [200, 20, "unreachable"]);
+  const { controller, reroutes, recheck } = rttController(clock, () => [], {
+    network: () => network,
+    inspect: (candidate, signal) => {
+      if (pause && network === "network-a" && candidate.address === 1) return oldProbe;
+      return samples.inspect(candidate, signal);
+    },
+  });
+
+  await recheck();
+  pause = true;
+  const obsolete = controller.recheckPreferred();
+  await clock.advance(200);
+  network = "network-b";
+  const interrupted = controller.refreshNetwork();
+  finishOldProbe();
+  assert.equal(await obsolete, undefined);
+  await clock.advance(200);
+  await interrupted;
+
+  const refresh = controller.refreshNetwork();
+  await clock.advance(200);
+  await refresh;
+  assert.deepEqual(reroutes, []);
+
+  const totalProbes = samples.started.length;
+  await controller.refreshNetwork();
+  assert.equal(samples.started.length, totalProbes);
+  await recheck();
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+  controller.stop();
+});
+
+test("a connection failure during a periodic probe triggers prompt failover and keeps the cooldown", async () => {
+  const clock = new FakeClock();
+  let samples: readonly (number | ProbeOutcome)[] = [180, 25, "unreachable"];
+  const { controller, reroutes, started } = rttController(clock, () => samples);
+
+  const periodic = controller.recheckPreferred();
+  await clock.advance(5);
+  assert.deepEqual(started.map(probe => probe.address), [0, 1, 2]);
+
+  samples = ["unreachable", 25, "unreachable"];
+  const failure = controller.handleActiveFailure();
+  await clock.advance(200);
+  assert.equal(await periodic, undefined);
+  await failure;
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+
+  samples = [20, "unreachable", "unreachable"];
+  const beforeCooldown = started.length;
+  assert.equal(await controller.handleActiveFailure(), undefined);
+  assert.equal(started.length, beforeCooldown);
+
+  await clock.advance(FAILOVER_COOLDOWN_MS);
+  const nextFailure = controller.handleActiveFailure();
+  await clock.advance(20);
+  await nextFailure;
+  assert.deepEqual(reroutes, [secondary.hub.url.href, primary.hub.url.href]);
+  controller.stop();
+});
+
+test("a confirmed handoff stays active even if its network changes before the callback returns", async () => {
+  const clock = new FakeClock();
+  const preferences = new HubRoutePreferences();
+  const { inspect } = timedProbes(clock, () => [200, 20, "unreachable"]);
+  let network = "network-a";
+  preferences.record("network-b", [{ candidate: third, outcome: "answers", rttMs: 15 }]);
+  preferences.prefer("network-b", third);
+  const controller = new HubRouteController({
+    route: directRoute,
+    active: primary.hub,
+    inspect,
+    preferences,
+    network: () => network,
+    onReroute: async () => {
+      network = "network-b";
+      return true;
+    },
+    ...clock.options,
+  });
+
+  const first = controller.recheckPreferred();
+  await clock.advance(200);
+  assert.equal(await first, undefined);
+  const second = controller.recheckPreferred();
+  await clock.advance(200);
+  assert.equal((await second)?.hub.url.href, secondary.hub.url.href);
+  assert.equal(controller.active.url.href, secondary.hub.url.href);
+  assert.equal(preferences.order("network-b", [primary, secondary, third])[0], third);
+  assert.equal(preferences.smoothedRtt("network-b", secondary), Infinity);
+  controller.stop();
 });
 
 test("HubRouteController keeps a healthy active member instead of flip-flopping and fails over when it drops", async () => {
@@ -589,8 +820,6 @@ test("HubRouteController keeps a healthy active member instead of flip-flopping 
   const controller = new HubRouteController({
     route,
     active: member1,
-    graceMs: 30,
-    failoverCooldownMs: 10_000,
     inspect: async c => {
       if (c.hub.url.href === member2.url.href) {
         return { outcome: "answers", identity: { hubId: "hub-member-2", centerHubId: "hub-center" } };
@@ -607,9 +836,7 @@ test("HubRouteController keeps a healthy active member instead of flip-flopping 
       reroutes.push(target.hub.url.href);
       return true;
     },
-    setTimer: clock.setTimer,
-    clearTimer: clock.clearTimer,
-    now: clock.now,
+    ...clock.options,
   });
 
   // Even when member2 answers slightly faster, healthy active member1 stays put.
@@ -617,9 +844,13 @@ test("HubRouteController keeps a healthy active member instead of flip-flopping 
   assert.deepEqual(reroutes, []);
   assert.equal(controller.active.url.href, member1.url.href);
 
-  // When member1 actually goes down, failover moves to member2.
-  clock.nowMs += 15_000;
+  // A second outage event during cooldown cannot launch a new failover.
   member1Online = false;
+  await clock.advance(FAILOVER_COOLDOWN_MS - 1);
+  await controller.handleActiveFailure();
+  assert.deepEqual(reroutes, []);
+
+  await clock.advance(1);
   await controller.handleActiveFailure();
   assert.deepEqual(reroutes, [member2.url.href]);
   assert.equal(controller.active.url.href, member2.url.href);

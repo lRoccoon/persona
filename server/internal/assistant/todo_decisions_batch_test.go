@@ -77,6 +77,38 @@ func newBatchDecisionEnv(t *testing.T, n int) (*Service, *fakeHub, []Todo) {
 	return s, f, todos
 }
 
+func TestBatchDecisionOptionResumesStoppedAgent(t *testing.T) {
+	s, f, todos := newBatchDecisionEnv(t, 1)
+	todo := todos[0]
+	raiseDecision(t, s, f, todo, todos, releaseDecision())
+	stopped := stoppedBoxAgent(todo.Agents[0].SessionID)
+	f.setSessions("box", stopped)
+	resumingNode(f)
+	before := len(startCalls(f))
+	body, _ := json.Marshal(batchDecisionRequest{Items: []batchDecisionItem{{
+		TodoID: todo.ID, Option: "Wait for Monday", ExpectedAskedAt: askOf(s, todo.ID).AskedAt.Format(timeKeyLayout),
+	}}})
+	w := batchDecisionsRequest(s, "full", string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch option status %d: %s", w.Code, w.Body.String())
+	}
+	var resp batchDecisionResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Succeeded != 1 || resp.Failed != 0 {
+		t.Fatalf("batch response: %+v", resp)
+	}
+	var resumes []map[string]any
+	for _, start := range startCalls(f)[before:] {
+		if start["resume_session_id"] != nil {
+			resumes = append(resumes, start)
+		}
+	}
+	if len(resumes) != 1 || resumes[0]["resume_session_id"] != stopped.SessionID {
+		t.Fatalf("batch option resumes = %v, want %s (all new starts: %+v)", resumes, stopped.SessionID, startCalls(f)[before:])
+	}
+	t.Logf("batch resume prompt: %#v", resumes[0]["prompt"])
+}
+
 func TestTodoDecisionsBatchDistinctOptions(t *testing.T) {
 	ctx := context.Background()
 	s, f, todos := newBatchDecisionEnv(t, 2)

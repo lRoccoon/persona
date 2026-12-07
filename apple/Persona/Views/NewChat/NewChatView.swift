@@ -13,6 +13,13 @@ nonisolated struct SpacePreset {
     /// Workspace IDs belong to their host; nil keeps directory-only and legacy starts on the machine's default.
     var host: String? = nil
 
+    /// A new tab in the space `s` is in, whose sessions are `space`: `s`'s machine, folder and workspace, on the space's host
+    /// (`NodeMenu.host(of:)`), not the kind of a conversation that joined the workspace (#24961).
+    static func newTab(at s: Session, in space: [Session]) -> Self? {
+        guard let ws = s.spaceID else { return nil }
+        return Self(machineID: s.machineRef.path, cwd: s.cwd, workspaceID: ws, spaceName: s.spaceName ?? "", host: NodeMenu.host(of: space))
+    }
+
     static func destination(preset: Self?, workspace: HostWorkspace?) -> Self? {
         preset ?? workspace?.preset
     }
@@ -525,7 +532,7 @@ struct NewChatView: View {
                                             .font(Theme.Font.label).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.head)
                                     }
                                     Spacer()
-                                    Text(Fmt.relative(r.lastUsed)).font(Theme.Font.label).foregroundStyle(Color.secondary)
+                                    Text(WhenText.text(of: r.lastUsed)).font(Theme.Font.label).foregroundStyle(Color.secondary)
                                 }
                             }
                         }

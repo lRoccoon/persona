@@ -391,9 +391,9 @@ func TestHubJobEndedSoonOnceThePhoneIsGone(t *testing.T) {
 }
 
 // attachedPhone waits until recording id's run has a socket other than before (a new one attached, not started).
-func (h *hubFixture) attachedPhone(id string, before *phoneSocket) *phoneSocket {
+func (h *hubFixture) attachedPhone(id string, before audioPeer) audioPeer {
 	h.t.Helper()
-	var p *phoneSocket
+	var p audioPeer
 	waitFor(h.t, "the socket attached", func() bool {
 		r := h.s.hubRunOf(id)
 		if r == nil {

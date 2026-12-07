@@ -75,7 +75,7 @@ func TestCoreTaskToolLoading(t *testing.T) {
 		t.Run(tc.role, func(t *testing.T) {
 			var want []string
 			for _, tool := range tc.before {
-				eager := slices.Contains(tc.legacyEager, tool.Name)
+				eager := slices.Contains(tc.legacyEager, tool.Name) && tool.Name != toolfold.SettingsToolName // Settings v2 (#25006)
 				if tool.DeferLoading == eager {
 					t.Errorf("Task Kernel off: %s deferred=%v", tool.Name, tool.DeferLoading)
 				}

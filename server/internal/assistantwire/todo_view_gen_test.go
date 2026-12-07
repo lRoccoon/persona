@@ -66,6 +66,15 @@ func TestTodoViewSamplesRoundTrip(t *testing.T) {
 	}
 }
 
+// A recorded answer whose Agent delivery is unconfirmed is a valid closed-enum value, not a schema violation.
+func TestTodoAskAnsweredPendingDeliveryHoldsToSchema(t *testing.T) {
+	root := todoViewSchema(t)
+	raw := []byte(`{"ask":"todo:decision@2026-12-07T02:06:15.609298Z","outcome":"answered","delivered":"pending"}`)
+	if p := checkTodoView(t, root, "TodoAskAnswered", raw); p != "" {
+		t.Fatalf("pending delivery does not hold to the schema: %s", p)
+	}
+}
+
 // A nil slice or map writes null, which the schema refuses for the required places: whoever builds one (the
 // projection, the hub's merge) allocates them, and checks what it writes the same way. The sections are a struct, so
 // a zero TodoCounts names every section with 0 and holds to the schema.

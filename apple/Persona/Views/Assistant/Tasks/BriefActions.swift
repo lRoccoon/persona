@@ -73,6 +73,15 @@ import SwiftUI
         }
     }
 
+    /// Single-tap Pass for a recovered or legacy `user_check` task whose `ask` payload is absent (`PATCH done=true`).
+    func passDirectly(todoID: String, group: String) async {
+        guard !todoID.isEmpty else { return }
+        await run(Self.key(accepting: todoID, askedAt: nil, group: group), group: group, done: .taken(.accept), took: taken,
+                  failure: { String(localized: "Couldn't accept: \($0)") }, terminalErrors: false) {
+            try await self.complete(todoID, $0)
+        }
+    }
+
     /// End a decision task through PATCH done=true, never through /accept or interaction resolution.
     func completeDirectly(_ row: BriefBody.Row, group: String) async {
         guard row.isDecision, !row.id.isEmpty, row.askedAt?.isEmpty == false else { return }

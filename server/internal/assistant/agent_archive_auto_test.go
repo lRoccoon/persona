@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -58,6 +59,16 @@ func TestAutoArchivable(t *testing.T) {
 		{"a review's reviewer", func(*proto.Session) {}, link{reviewer: true, onTodo: true, lastDone: old}, idle, false},
 		{"a subagent's row", func(s *proto.Session) { s.IsSubagent = true }, none, idle, false},
 		{"another tool's session", func(s *proto.Session) { s.SourceKind = "codex_app_server" }, none, idle, false},
+		// Closed Codex threads and runtime sessions archive themselves too, in Persona alone (#25036).
+		{"a closed Codex thread", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.Status, s.State = "codex", "codex_history", proto.StatusOffline, proto.StateOffline
+		}, none, idle, true},
+		{"a closed runtime session", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.Status, s.State = "agy", proto.SourceRuntime, proto.StatusOffline, proto.StateOffline
+		}, none, idle, true},
+		{"a runtime session its runtime still lists as idle", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.Status, s.State = "agy", proto.SourceRuntime, proto.StatusIdle, proto.StateIdle
+		}, none, idle, false},
 		{"the Claude desktop app's session, quiet in its sidebar", func(s *proto.Session) {
 			s.Agent, s.AgentSurface, s.Status, s.State = "claude", transcript.SurfaceDesktop, proto.StatusOffline, proto.StateOffline
 		}, doneLong, idle, false},
@@ -224,5 +235,104 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	}
 	if n := ft.s.archiveClosedSessions(ctx, time.Now().Add(2*time.Second)); n != 0 {
 		t.Fatalf("archived %d right after it was restored", n)
+	}
+}
+
+// The automatic archive of a Codex thread or a runtime session is Persona's alone: the tool is asked nothing when the
+// pass archives it, when a list comes in, nor when new activity or the user restores it. The user's own archive still
+// reaches the tool (#25036).
+func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		ft := newFleetTest(t)
+		ft.f.mu.Lock()
+		ft.f.sessions["mac"] = nil // the fake hub reaches mac's node
+		ft.f.mu.Unlock()
+		if err := ft.s.ensureTodosLoaded(ctx); err != nil {
+			t.Fatal(err)
+		}
+		nn := playNativeNode(ft, "mac")
+		old := time.Now().Add(-5 * 24 * time.Hour).UTC()
+		list := []proto.Session{
+			{MachineID: "mac", SessionID: "codex-thread", Agent: "codex", SourceKind: "codex_history", Title: "codex",
+				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+			{MachineID: "mac", SessionID: "agy-1", Agent: "agy", SourceKind: proto.SourceRuntime, Title: "agy",
+				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+		}
+		ft.d.setSessions("mac", slices.Clone(list))
+		// Archived and restored by hand once: Codex followed both, and its record says restored.
+		archiveNative(t, ft.s, "codex-thread", true)
+		archiveNative(t, ft.s, "codex-thread", false)
+		asked := nn.calls()
+		if len(asked) != 2 {
+			t.Fatalf("the user's archive and restore: %v", asked)
+		}
+		later := time.Now().Add(4 * 24 * time.Hour) // past the restore's own idle time
+		if n := ft.s.archiveClosedSessions(ctx, later); n != 2 {
+			t.Fatalf("archived %d sessions, want 2", n)
+		}
+		nativeArchiveList(ft, list...) // Persona has it archived and Codex not: that stays so
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("the automatic archive asked the tools: %v", c[len(asked):])
+		}
+		// New activity restores it, and the tool is not asked to restore what it never archived.
+		list[0].UpdatedAt = time.Now().UTC().Add(time.Second)
+		nativeArchiveList(ft, list...)
+		if archivedIDs(t, ft.s)["codex-thread"] {
+			t.Fatal("new activity did not restore the archive")
+		}
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("restoring the automatic archive asked the tool: %v", c[len(asked):])
+		}
+		// Nor when the user restores one by hand.
+		archiveNative(t, ft.s, "agy-1", false)
+		synctest.Wait()
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("restoring an automatic archive by hand asked the tool: %v", c[len(asked):])
+		}
+		// The user's archive is an ordinary one: Codex follows it.
+		archiveNative(t, ft.s, "codex-thread", true)
+		if c := nn.calls(); len(c) != len(asked)+1 || c[len(asked)] != deviceSessionArchive+" codex-thread" {
+			t.Fatalf("the user's archive: %v", c)
+		}
+	})
+}
+
+// A finished task's automatic close is an automatic archive too: closing the agent does not ask its tool to archive
+// it, whether the close went through or its metadata write failed (#25036).
+func TestAutomaticArchiveCloseLeavesTheToolAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, rows := archiveTestService(t)
+		nn := playNativeNode(ft, "mac")
+		actx := withArchiveSource(t.Context(), &proto.ArchiveSource{Kind: proto.ArchiveSourceAutoClosed,
+			Action: proto.ArchiveActionAutoClosed, Tool: "auto_close"})
+		row := rows[1] // the Codex session
+		at, err := ft.s.noteAgentArchiveAt(actx, row, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.ArchiveChangedAt = &at
+		if _, err := ft.s.noteAgentArchiveClosed(t.Context(), row, time.Now(), true); err != nil {
+			t.Fatal(err)
+		}
+		ft.s.retryNativeArchiveClosed(t.Context(), row)
+		synctest.Wait()
+		if c := nn.calls(); len(c) != 0 {
+			t.Fatalf("the automatic close asked the tool: %v", c)
+		}
+	})
+}
+
+// An agy conversation an open to-do or a filing names by its pane's row is known by that id as an alias: the pass
+// reads the links of every id the row has (agyaliases.go).
+func TestAutoArchiveReadsTheRowsAliases(t *testing.T) {
+	row := proto.Session{MachineID: "mac", SessionID: "agy-conversation", Agent: "agy", SourceKind: proto.SourceRuntime}
+	row.SetAliases([]string{"agy-ws-pane"})
+	done := time.Now().Add(-time.Hour)
+	l := sessionLinks{open: map[[2]string]bool{{"mac", "agy-ws-pane"}: true}, done: map[[2]string]time.Time{{"mac", "agy-ws-pane"}: done},
+		reviewers: map[[2]string]bool{}}
+	open, filed, onTodo, _, lastDone := l.row("mac", "mac", row, map[[2]string]bool{{"mac", "agy-ws-pane"}: true})
+	if !open || !filed || !onTodo || !lastDone.Equal(done) {
+		t.Fatalf("links through the alias: open %v filed %v on a to-do %v done %v", open, filed, onTodo, lastDone)
 	}
 }
