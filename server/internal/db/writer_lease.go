@@ -3,9 +3,11 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // ManagerWriterLeaseKey is the manager settings key holding the active single-writer lease and monotonic epoch.
@@ -13,6 +15,82 @@ const ManagerWriterLeaseKey = "assistant.writer_lease"
 
 // ErrWriterLeaseLost reports that this manager's writer lease was superseded by a newer epoch, expired, or released.
 var ErrWriterLeaseLost = errors.New("manager writer lease lost")
+
+// Writer-lease error phases distinguish connection pool acquisition from SQL execution.
+const (
+	WriterLeasePhasePoolAcquire = "pool_acquire"
+	WriterLeasePhaseSQLExec     = "sql_exec"
+)
+
+// WriterLeaseError reports the failing phase, selected pool and elapsed times while preserving the underlying error.
+type WriterLeaseError struct {
+	Op         string
+	Phase      string
+	PoolRole   PoolRole
+	AcquireDur time.Duration
+	ExecDur    time.Duration
+	Err        error
+}
+
+func (e *WriterLeaseError) Error() string {
+	pool := e.PoolRole.String()
+	if pool == "" {
+		pool = "primary"
+	}
+	return fmt.Sprintf("writer lease %s (%s, pool=%s, acquire=%s, sql_exec=%s): %v",
+		e.Op, e.Phase, pool, e.AcquireDur.Round(time.Millisecond), e.ExecDur.Round(time.Millisecond), e.Err)
+}
+
+func (e *WriterLeaseError) Unwrap() error { return e.Err }
+
+// WriterLeaseTiming records the selected pool and phase durations from one writer-lease DB call.
+type WriterLeaseTiming struct {
+	PoolRole   PoolRole
+	AcquireDur time.Duration
+	ExecDur    time.Duration
+}
+
+type writerLeaseTimingKey struct{}
+
+// WithWriterLeaseTiming attaches a timing recorder. Callers provide a separate recorder for concurrent calls.
+func WithWriterLeaseTiming(ctx context.Context, out *WriterLeaseTiming) context.Context {
+	if out == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, writerLeaseTimingKey{}, out)
+}
+
+// WriterLeaseTimingFromContext returns the attached recorder, or nil.
+func WriterLeaseTimingFromContext(ctx context.Context) *WriterLeaseTiming {
+	if ctx == nil {
+		return nil
+	}
+	out, _ := ctx.Value(writerLeaseTimingKey{}).(*WriterLeaseTiming)
+	return out
+}
+
+// withWriterLeaseConn measures the guarded control pool acquisition separately from the statement and scan.
+func (d *DB) withWriterLeaseConn(ctx context.Context, op string, run func(context.Context, *pgxpool.Conn) error) error {
+	ctx = Control(ctx)
+	start := time.Now()
+	conn, role, err := d.pool.acquireWithRole(ctx)
+	timing := WriterLeaseTiming{PoolRole: role, AcquireDur: time.Since(start)}
+	phase := WriterLeasePhasePoolAcquire
+	if err == nil {
+		defer conn.Release()
+		phase = WriterLeasePhaseSQLExec
+		start = time.Now()
+		err = run(ctx, conn)
+		timing.ExecDur = time.Since(start)
+	}
+	if out := WriterLeaseTimingFromContext(ctx); out != nil {
+		*out = timing
+	}
+	if err != nil {
+		return &WriterLeaseError{Op: op, Phase: phase, PoolRole: role, AcquireDur: timing.AcquireDur, ExecDur: timing.ExecDur, Err: err}
+	}
+	return nil
+}
 
 // ManagerWriterLease identifies the active single-writer lease a manager holds over its database.
 // Epoch increases strictly monotonically across acquisitions and takeovers (the row is kept on release).
@@ -83,16 +161,18 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 		return nil, errors.New("writer lease holder is required")
 	}
 	ttl = clampWriterLeaseTTL(ttl)
-	ctx = Control(ctx)
 	token := leaseRandom()
+	op := "acquire"
 	where := `WHERE COALESCE((s.value->>'released')::boolean, false) = true
 		OR (s.value->>'expires_at')::timestamptz <= clock_timestamp()
 		OR s.value->>'holder' = $2::text`
 	if force {
+		op = "takeover"
 		where = ""
 	}
 	l := &ManagerWriterLease{Holder: holder, Token: token}
-	err := d.pool.QueryRow(ctx, `INSERT INTO `+d.settingsTable()+` AS s (key, value, updated_at)
+	err := d.withWriterLeaseConn(ctx, op, func(ctx context.Context, conn *pgxpool.Conn) error {
+		err := conn.QueryRow(ctx, `INSERT INTO `+d.settingsTable()+` AS s (key, value, updated_at)
 		VALUES ($1, jsonb_build_object(
 			'epoch', 1,
 			'holder', $2::text,
@@ -113,10 +193,13 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 			updated_at = now()
 		`+where+`
 		RETURNING (value->>'epoch')::bigint, (value->>'expires_at')::timestamptz`,
-		ManagerWriterLeaseKey, holder, token, ttl.Seconds()).Scan(&l.Epoch, &l.ExpiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+			ManagerWriterLeaseKey, holder, token, ttl.Seconds()).Scan(&l.Epoch, &l.ExpiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			l = nil
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -144,10 +227,14 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		return ErrWriterLeaseLost
 	}
 	ttl = clampWriterLeaseTTL(ttl)
-	ctx = Control(ctx)
+	op := "renew"
+	if allowExpired {
+		op = "reclaim"
+	}
 	var expiresAt time.Time
 	// A write can report expiry after the renewal loop has already extended the lease.
-	err := d.pool.QueryRow(ctx, `UPDATE `+d.settingsTable()+`
+	err := d.withWriterLeaseConn(ctx, op, func(ctx context.Context, conn *pgxpool.Conn) error {
+		err := conn.QueryRow(ctx, `UPDATE `+d.settingsTable()+`
 		SET value = jsonb_set(value, '{expires_at}', to_jsonb(GREATEST(
 			clock_timestamp() + make_interval(secs => $5),
 			CASE WHEN $6::boolean THEN (value->>'expires_at')::timestamptz END
@@ -160,10 +247,12 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		  AND COALESCE((value->>'released')::boolean, false) = false
 		  AND ($6::boolean OR (value->>'expires_at')::timestamptz > clock_timestamp())
 		RETURNING (value->>'expires_at')::timestamptz`,
-		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds(), allowExpired).Scan(&expiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrWriterLeaseLost
-	}
+			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds(), allowExpired).Scan(&expiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrWriterLeaseLost
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -182,16 +271,17 @@ func (d *DB) ReleaseManagerWriterLease(ctx context.Context, l *ManagerWriterLeas
 	if d.sets == HubSet || l == nil {
 		return nil
 	}
-	ctx = Control(ctx)
-	_, err := d.pool.Exec(ctx, `UPDATE `+d.settingsTable()+`
+	return d.withWriterLeaseConn(ctx, "release", func(ctx context.Context, conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, `UPDATE `+d.settingsTable()+`
 		SET value = jsonb_set(value, '{released}', 'true'::jsonb),
 		    updated_at = now()
 		WHERE key = $1
 		  AND value->>'holder' = $2
 		  AND value->>'token' = $3
 		  AND (value->>'epoch')::bigint = $4`,
-		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch)
-	return err
+			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch)
+		return err
+	})
 }
 
 // checkWriterLeaseTx atomically verifies inside tx that l is still the live, active writer epoch.

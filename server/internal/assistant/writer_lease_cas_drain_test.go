@@ -104,12 +104,10 @@ type casTestClient struct {
 func (c *casTestClient) SetWriterLease(l *db.ManagerWriterLease) {
 	c.leaseMu.Lock()
 	defer c.leaseMu.Unlock()
-	if l == nil {
-		c.bound = nil
-		return
+	c.bound = nil
+	if l != nil {
+		c.bound = new(*l)
 	}
-	cp := *l
-	c.bound = &cp
 }
 
 func (c *casTestClient) WriterLease() *db.ManagerWriterLease {
@@ -118,8 +116,7 @@ func (c *casTestClient) WriterLease() *db.ManagerWriterLease {
 	if c.bound == nil {
 		return nil
 	}
-	cp := *c.bound
-	return &cp
+	return new(*c.bound)
 }
 
 func (c *casTestClient) AcquireManagerWriterLease(_ context.Context, holder string, ttl time.Duration) (*db.ManagerWriterLease, error) {
@@ -525,7 +522,10 @@ func TestWriterLeaseRenewalAfterExpiry(t *testing.T) {
 				const ttl = 150 * time.Millisecond
 				base := newCASTestStore()
 				var attempts atomic.Int32
-				client := &writerLeaseReclaimTestClient{casTestClient: base.client(), beforeReclaim: func(context.Context) error {
+				client := &writerLeaseReclaimTestClient{casTestClient: base.client(), beforeReclaim: func(ctx context.Context) error {
+					if role := db.PoolRoleFromContext(ctx); role != db.PoolControl {
+						t.Errorf("renewal reclaim uses %q, want control pool", role)
+					}
 					if attempt := attempts.Add(1); tc.timeout && attempt == 1 {
 						return context.DeadlineExceeded
 					}
@@ -543,7 +543,7 @@ func TestWriterLeaseRenewalAfterExpiry(t *testing.T) {
 					}
 				}
 				var lost atomic.Int32
-				stop := startWriterLeaseRenewal(t.Context(), client, lease, ttl, func() { lost.Add(1) }, testLogf(t))
+				stop := startWriterLeaseRenewal(db.Background(t.Context()), client, lease, ttl, func() { lost.Add(1) }, testLogf(t))
 				defer stop()
 				synctest.Wait()
 				tick := func() {
