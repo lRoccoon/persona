@@ -36,7 +36,7 @@ func TestWaitWorkAgentAgyRegisterDeadlineRefusesStartTimeout(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil)
+	_, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &agyWelcomeWatch{})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("bounded agy register wait took %s", elapsed)
 	}
@@ -73,7 +73,7 @@ func TestWaitWorkAgentOtherKindRegisterDeadlineBounded(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, _, err := n.waitWorkAgent(ctx, pane, cursorAgent, nil)
+	_, _, err := n.waitWorkAgent(ctx, pane, cursorAgent, nil, &agyWelcomeWatch{})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("bounded cursor register wait took %s", elapsed)
 	}

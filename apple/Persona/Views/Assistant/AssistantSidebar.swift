@@ -1129,6 +1129,8 @@ enum AssistantSidebarPart {
     /// What was said in the chats, found by the manager (#6284), merged into the title / last-message matches. Lazy (P3):
     /// made by the first search; it is observable itself, so the results redraw when its answer comes.
     @ObservationIgnored lazy var chatSearch = AssistantChatSearch()
+    /// Permanent deletion confirmation state for assistant conversations (`assistant_conversation_delete`). Lazy (P3).
+    @ObservationIgnored lazy var deleting = ConversationDeleteController()
 }
 
 /// A value measured from layout and written back to state that the same layout reads (docs/apple/performance.md, P7): a
@@ -1178,6 +1180,7 @@ struct AssistantSidebarPresenters: ViewModifier {
     func body(content: Content) -> some View {
         content
         .confirmClose(Bindable(ui).ending)
+        .confirmPermanentDelete(ui.deleting)
         .renameSessionAlert(Bindable(ui).renaming)
         .accessibleConfirmationDialog(
             ui.leaderConfirm.map { session in
@@ -1937,7 +1940,7 @@ extension AssistantSidebar {
     /// to all of them and no row stands under them for it.
     private var allChatsOnHeading: some View {
         Button { ui.autoList = AutoConversationsRoute(source: nil) } label: {
-            HStack(spacing: 2) {
+            HStack(spacing: Theme.Space.xxs) {
                 // The catalog's own "All", already translated, as the sidebar's directions row and Knowledge use it:
                 // a key of my own would have read as its English text in every other language until someone noticed
                 // (the l10n check passes a SwiftUI literal key the catalog lacks).
@@ -2110,7 +2113,7 @@ extension AssistantSidebar {
         .accessibilityIdentifier("sidebar-recent-fold")
         if tabDrawer {
             // Siblings, not one inside the other: a Button in a Button's label leaves both untappable (#24865).
-            HStack(spacing: 0) {
+            HStack(spacing: Theme.Space.flush) {
                 fold
                 Spacer(minLength: Theme.Space.s)
                 allChatsOnHeading
@@ -2253,12 +2256,20 @@ extension AssistantSidebar {
             if s.status.isLive, !builtIn {
                 Button(role: .destructive) { ui.ending = s } label: { Label("End…", systemImage: Theme.Icon.end) }
             }
+            if model.canDeleteAssistantConversation(s) {
+                Button(role: .destructive) {
+                    ui.deleting.requestConfirmation(for: s, canDelete: true)
+                } label: {
+                    Label(ConversationDeleteText.menuTitle, systemImage: Theme.Icon.delete)
+                }
+                .accessibilityIdentifier("sidebar-conversation-delete")
+            }
         }, preview: {
             // The long-press preview: what it last said (the row itself shows only the title).
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 Text(title).font(Theme.Font.heading).lineLimit(2)
                 if !preview.isEmpty { Text(preview).font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(6) }
-                Text(Fmt.relative(s.updatedAt)).font(Theme.Font.label).foregroundStyle(.tertiary)
+                Text(WhenText.text(of: s.updatedAt)).font(Theme.Font.label).foregroundStyle(.tertiary)
             }
             .padding(Theme.Space.l)
             .frame(width: Theme.Size.box280, alignment: .leading)
@@ -2324,7 +2335,7 @@ extension AssistantSidebar {
     private func stateWord(_ s: Session, under: Bool = false) -> String? {
         switch s.state {
         case .working, .needsYou, .unread: s.state.label
-        default: under ? AgentState.working.label : s.updatedAt.map { Fmt.relative($0) }
+        default: under ? AgentState.working.label : s.updatedAt.map { WhenText.text(of: $0) }
         }
     }
 

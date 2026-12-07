@@ -284,7 +284,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 					s.Model = n.shownModel(id, m.model) // the pick made in the app until a reply shows the real one (model_switch.go)
 				}
 				m.turnErr.set(&s)
-				s.Activity, s.ActivityAt = m.activityOf()
+				m.putActivity(&s)
 				n.setSessionContext(&s, m)
 				s.ModelFallback = m.modelFallback
 				s.WokeByTask = m.wake

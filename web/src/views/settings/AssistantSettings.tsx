@@ -277,6 +277,7 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
   const hasInboxSources = useInboxSourcesShown() === true;
   const machines = useStore((s) => s.machines);
   const [info, setInfo] = useState<AssistantState | null>(null);
+  const workspaceSettingsInModule = info?.tasks_kernel === true && moduleOn("task-workspace");
   const [dictationBusy, setDictationBusy] = useState(false);
   const [speechServices, setSpeechServices] = useState<HubExtension[]>([]);
   useEffect(() => {
@@ -1086,7 +1087,7 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
         <TaskTrust manager={manager} machineName={(id) => machines.find((machine) => machine.id === id)?.name || id} />
       </Group>
 
-      {info?.tasks_kernel === true && moduleOn("task-workspace") ? (
+      {workspaceSettingsInModule ? (
         <Group anchor="task-workspace-settings" title={t("settings-assistantsettings.task_workspace_moved_title")}>
           <a
             data-settings-row="task-workspace-moved"
@@ -1514,7 +1515,7 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
         </Group>
       )}
 
-      {!(info?.tasks_kernel === true && moduleOn("task-workspace")) && (
+      {!workspaceSettingsInModule && (
         <DirectionNotes deps={directionNotes} onOpenPermissions={() => {
           const select = document.querySelector<HTMLSelectElement>('[data-settings-row="default-permissions"] select');
           select?.scrollIntoView?.({ block: "center" });
@@ -1532,34 +1533,30 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
         </Group>
       )}
 
-      {!(info?.tasks_kernel === true && moduleOn("task-workspace")) && (
-        <>
-          <PageBoundary page="repositories">
-            <Suspense fallback={<Group title={t("settings-repositories.title")}><Loading /></Group>}>
-              <Repositories manager={manager} owner={owner} defaultExpanded={settingsHash === "repositories"} />
-            </Suspense>
-          </PageBoundary>
-          {typeof info?.tasks_kernel === "boolean" && (
-            <Group anchor="task-workspace-enable">
-              <a
-                data-task-workspace-enable-cta=""
-                href={`${BASE}${settingsHref("labs", null, false)}#configuration-assistant-tasks-kernel-tasks_kernel`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                  e.preventDefault();
-                  navigate(`${settingsHref("labs", null, false)}#configuration-assistant-tasks-kernel-tasks_kernel`);
-                }}
-                className="flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-meta text-ink">{t("settings-assistantsettings.task_workspace_enable_label")}</div>
-                  <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-assistantsettings.task_workspace_enable_hint")}</div>
-                </div>
-                <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
-              </a>
-            </Group>
-          )}
-        </>
+      <PageBoundary page="repositories">
+        <Suspense fallback={<Group title={t("settings-repositories.title")}><Loading /></Group>}>
+          <Repositories manager={manager} owner={owner} defaultExpanded={settingsHash === "repositories"} />
+        </Suspense>
+      </PageBoundary>
+      {!workspaceSettingsInModule && typeof info?.tasks_kernel === "boolean" && (
+        <Group anchor="task-workspace-enable">
+          <a
+            data-task-workspace-enable-cta=""
+            href={`${BASE}${settingsHref("labs", null, false)}#configuration-assistant-tasks-kernel-tasks_kernel`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              navigate(`${settingsHref("labs", null, false)}#configuration-assistant-tasks-kernel-tasks_kernel`);
+            }}
+            className="flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-meta text-ink">{t("settings-assistantsettings.task_workspace_enable_label")}</div>
+              <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-assistantsettings.task_workspace_enable_hint")}</div>
+            </div>
+            <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
+          </a>
+        </Group>
       )}
 
 

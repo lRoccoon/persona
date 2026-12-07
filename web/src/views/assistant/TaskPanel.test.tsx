@@ -271,6 +271,23 @@ describe("Agent panel new-window destination", () => {
     expect(new Set(labels()).size).toBe(labels().length);
   });
 
+  it("keeps the open conversation and its focused draft when another task Agent becomes more urgent", async () => {
+    await open({ kind: "task", todo: "example-task" }, task([first, second]), [first, second]);
+    const field = host.querySelector<HTMLTextAreaElement>("aside textarea")!;
+    expect(field).not.toBeNull();
+    act(() => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Part of a reply");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => applyCompleteSessions([first, { ...second, state: "needs_you" }]));
+    expect(host.querySelector("aside textarea")).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Part of a reply");
+    await expectSessionWindow();
+  });
+
   it("follows the Agent selected in a multi-Agent task, including its machine", async () => {
     await open({ kind: "task", todo: "example-task" }, task([first, second]), [first, second]);
     await expectSessionWindow();

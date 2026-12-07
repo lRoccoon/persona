@@ -57,6 +57,9 @@ type session struct {
 	feed  recordingwire.CaptureFeed
 	dirty bool
 
+	audioCancel context.CancelFunc
+	audioWG     sync.WaitGroup
+
 	endCh   chan string
 	endOnce sync.Once
 }
@@ -206,8 +209,27 @@ func (sess *session) openFeed(ctx context.Context, recordingID, attendance strin
 	}
 	sess.mu.Lock()
 	sess.feed = feed
+	audioCtx, audioCancel := context.WithCancel(ctx)
+	sess.audioCancel = audioCancel
 	sess.mu.Unlock()
+
+	sess.audioWG.Add(1)
+	go func() {
+		defer sess.audioWG.Done()
+		sess.runAudioStream(audioCtx, feed)
+	}()
 	return nil
+}
+
+func (sess *session) stopAudioStream() {
+	sess.mu.Lock()
+	cancel := sess.audioCancel
+	sess.audioCancel = nil
+	sess.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	sess.audioWG.Wait()
 }
 
 func (sess *session) run(ctx context.Context) {
@@ -518,6 +540,8 @@ func (sess *session) wrapUp(ctx context.Context, reason string) {
 	wrapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wrapUpTimeout)
 	defer cancel()
 
+	sess.stopAudioStream()
+
 	sess.mu.Lock()
 	feed := sess.feed
 	sess.feed = nil
@@ -545,6 +569,8 @@ func (sess *session) wrapUp(ctx context.Context, reason string) {
 // detachOnShutdown closes the capture feed without ending the recording or leaving the meeting,
 // flushing any pending captions/page_token so restart recovery can seamlessly resume it.
 func (sess *session) detachOnShutdown() {
+	sess.stopAudioStream()
+
 	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

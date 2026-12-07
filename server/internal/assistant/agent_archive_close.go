@@ -238,7 +238,7 @@ func (svc *Service) noteAgentArchiveClosed(ctx context.Context, s proto.Session,
 		b.unlock()
 		return 0, err
 	}
-	if retryNative {
+	if retryNative && !rec.personaOnly() { // an automatic archive leaves the tool alone (#25036)
 		svc.nativeArchiveWanted(proto.Session{MachineID: s.MachineID, SessionID: sid}, true) // its terminal is gone: the tool's archive goes through now
 	}
 	writes := b.writes.Load()
@@ -262,7 +262,7 @@ func (svc *Service) retryNativeArchiveClosed(ctx context.Context, s proto.Sessio
 	}
 	sid := archiveSessionOf(s)
 	rec, ok := b.records[runtimeListID(s.MachineID, sid)]
-	if !ok || !rec.Archived || s.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*s.ArchiveChangedAt) {
+	if !ok || !rec.Archived || s.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*s.ArchiveChangedAt) || rec.personaOnly() {
 		return
 	}
 	svc.nativeArchiveWanted(proto.Session{MachineID: s.MachineID, SessionID: sid}, true)

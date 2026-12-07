@@ -315,6 +315,19 @@ nonisolated struct APIClient: Sendable {
     /// hub from before the rename.
     func extensionPath(_ rest: String) -> String { (extensionsAPI ? "/api/v1/extensions" : "/api/v1/plugins") + rest }
 
+    /// GET /api/v1/extensions/-/notification-categories (#13402): every alert category of every enabled extension,
+    /// with localized titles and the owner's switch state (`ExtensionAlertCategories`, generated PersonaWire). The
+    /// route is a kept route the hub serves while its manager is away. Nil on 404: an older hub or manager without
+    /// the route, so Settings › Notifications hides the Extension alerts section. The caller also gates on the
+    /// `extension_notify_categories` feature before calling.
+    func extensionAlertCategories() async throws -> ExtensionAlertCategories? {
+        do {
+            return try await get(extensionPath("/-/notification-categories"))
+        } catch let error as APIError where error.status == 404 {
+            return nil
+        }
+    }
+
     /// This client for one Feishu account's chats; nil: the hub's own.
     func lark(_ account: Int?) -> APIClient {
         var c = self
@@ -666,24 +679,30 @@ nonisolated struct APIClient: Sendable {
     }
 
     /// A bounded, staged attachment sent from disk. The fake transport reads it only in tests.
-    func uploadBytes(file: URL, path: String, query: [String: String], timeout: TimeInterval = 180) async throws -> Data {
+    func uploadBytes(file: URL, path: String, query: [String: String], timeout: TimeInterval = 180,
+                     contentType: String = "application/octet-stream") async throws -> Data {
         if requestRoute != nil {
             let routed = try await preparedForRequest()
-            return try await routed.uploadBytes(file: file, path: path, query: query, timeout: timeout)
+            return try await routed.uploadBytes(file: file, path: path, query: query, timeout: timeout, contentType: contentType)
         }
         let query = larkScoped(path, query)
         try Self.refuseReplayed(path, query)
         if config.isDemo { throw APIError(status: 403, message: DemoText.notSent) }
         if let transport {
+            var headers = clientMetadata.headers.merging(routing(path, query)) { _, manager in manager }
+            headers["Content-Type"] = contentType
             return try await transport(LocalRequest(method: "POST", path: path, query: query, body: Data(contentsOf: file),
-                                                    headers: clientMetadata.headers.merging(routing(path, query)) { _, manager in manager }))
+                                                    headers: headers, timeout: timeout))
         }
-        var req = URLRequest(url: url(path, query: query), timeoutInterval: timeout)
+        // Go's form query parser turns a bare plus into a space, including in titles and file names.
+        var uploadURL = URLComponents(url: url(path, query: query), resolvingAgainstBaseURL: false)!
+        uploadURL.percentEncodedQuery = uploadURL.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        var req = URLRequest(url: uploadURL.url!, timeoutInterval: timeout)
         req.httpMethod = "POST"
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         clientMetadata.apply(to: &req)
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         let requestID = String(UUID().uuidString.prefix(8)).lowercased()
         req.setValue(requestID, forHTTPHeaderField: "X-Client-Request-Id")
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
@@ -2033,6 +2052,13 @@ nonisolated struct APIClient: Sendable {
         var memoryDreaming: Bool?
         /// Task orchestration policy (`"guided"` default or `"model_led"`, #18766); nil from a hub without the setting.
         var orchestrationPolicy: String?
+        /// Companion settings reported on `GET /api/v1/assistant` for the `model_led` enablement bundle (#24867, #25033);
+        /// nil from an older hub that omits them.
+        var agentCardSupervision: String?
+        var taskLessons: Bool?
+        var autoSupervisionMode: String?
+        var autoSupervisionMessages: Bool?
+        var autopullIdleDirections: Bool?
         /// Experimental Agents Highlights tab switch (#18803, #18885); off by default, nil from an older hub.
         var agentsHighlights: Bool?
         /// Settings preview Labs switch (#24134); off by default, nil from an older hub.
@@ -2067,6 +2093,11 @@ nonisolated struct APIClient: Sendable {
             case ownerReplyApprovalPhrases = "owner_reply_approval_phrases"
             case memoryDreaming = "memory_dreaming"
             case orchestrationPolicy = "orchestration_policy"
+            case agentCardSupervision = "agent_card_supervision"
+            case taskLessons = "task_lessons"
+            case autoSupervisionMode = "auto_supervision_mode"
+            case autoSupervisionMessages = "auto_supervision_messages"
+            case autopullIdleDirections = "autopull_idle_directions"
             case agentsHighlights = "agents_highlights"
             case settingsV2 = "settings_v2"
             case interjectBackground = "interject_background"

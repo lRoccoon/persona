@@ -1,0 +1,108 @@
+package node
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionhistory"
+)
+
+// traexHistory lists the full uncapped TRAE thread catalog through sessions.history: a thread older than the live
+// list's recent window is returned with the traex agent and source and its real update time, and the source is
+// reported honored/complete. The paginated thread enumeration is indirected via traexThreadsForHome, so the test
+// feeds synthetic threads without a SQLite CLI or database.
+func TestTraexHistoryUncappedAndReported(t *testing.T) {
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	n, _, _ := herdrNode(t)
+	oldMS := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
+	recentMS := time.Now().Add(-time.Minute).UnixMilli()
+	oldID := "01a10000-0000-7000-8000-000000000081"
+	recentID := "01a10000-0000-7000-8000-000000000082"
+	subID := "01a10000-0000-7000-8000-000000000083"
+
+	oldThreads := traexThreadsForHome
+	traexThreadsForHome = func(string) map[string]codexAppThread {
+		return map[string]codexAppThread{
+			oldID:    {ID: oldID, Title: "synthetic old traex", Cwd: "/synthetic/trae-old", Source: "cli", UpdatedAtMs: oldMS},
+			recentID: {ID: recentID, Title: "synthetic recent traex", Cwd: "/synthetic/trae-new", Source: "cli", UpdatedAtMs: recentMS},
+			subID:    {ID: subID, Title: "synthetic subagent", Cwd: "/synthetic/trae-sub", Source: `{"subagent":true}`, UpdatedAtMs: oldMS},
+		}
+	}
+	t.Cleanup(func() { traexThreadsForHome = oldThreads })
+
+	since := time.Now().Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
+	ans := historyCall(t, n, map[string]any{"since": since, "limit": 200})
+	rows := map[string]sessionhistory.Row{}
+	for _, r := range ans.Rows {
+		rows[r.Session.SessionID] = r
+	}
+	old, ok := rows[oldID]
+	if !ok {
+		t.Fatal("the 40+ day-old TRAE thread is absent from sessions.history")
+	}
+	if old.Session.Agent != traexAgent || old.Source != historySourceTraex {
+		t.Fatalf("old traex row mislabeled: agent=%q source=%q", old.Session.Agent, old.Source)
+	}
+	if !old.ActiveAt.Equal(time.UnixMilli(oldMS).UTC()) {
+		t.Fatalf("traex ActiveAt = %v, want %v", old.ActiveAt, time.UnixMilli(oldMS))
+	}
+	if _, ok := rows[recentID]; !ok {
+		t.Fatal("the recent TRAE thread is absent")
+	}
+	if _, ok := rows[subID]; ok {
+		t.Fatal("a TRAE subagent thread was listed as an independent conversation")
+	}
+	var state *sessionhistory.SourceState
+	for i := range ans.Sources {
+		if ans.Sources[i].Source == historySourceTraex {
+			state = &ans.Sources[i]
+		}
+	}
+	if state == nil || !state.Honored || !state.Complete {
+		t.Fatalf("traex source state not honored/complete: %+v", state)
+	}
+
+	// A window after the old thread's time excludes it.
+	q, err := sessionhistory.Parse(time.Now().Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 200, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := n.traexHistory(q, false)
+	for _, it := range items {
+		if it.V.Session.SessionID == oldID {
+			t.Fatal("the old traex thread inside a 1-day window")
+		}
+	}
+}
+
+// B6 regression: a warm Claude headless assistant process (the Persona assistant / scheduled / direction
+// conversations whose spare process stays registered, and which has no Codex cx context) must emit a non-empty,
+// accurate Agent on sessions.list. The old code set Agent only when p.cx != nil, leaving these rows empty.
+func TestAssistantSessionsNamesClaudeProcAgent(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	id := "01a10000-0000-7000-8000-000000000091"
+	n.mu.Lock()
+	n.procs[id] = &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: "/synthetic/assistant"}
+	n.mu.Unlock()
+
+	rows := n.assistantSessions()
+	var found *proto.Session
+	for i := range rows {
+		if rows[i].SessionID == id {
+			found = &rows[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("the injected claude assistant proc was not listed: %+v", rows)
+	}
+	if found.Agent != "claude" {
+		t.Fatalf("assistant proc row Agent = %q, want %q (empty Agent regression, B6)", found.Agent, "claude")
+	}
+
+	// Through the full sessions.list path the same invariant holds.
+	list := listSessions(t, n)
+	if s := onlyRow(t, list, id); s.Agent != "claude" {
+		t.Fatalf("sessions.list row Agent = %q, want claude", s.Agent)
+	}
+}

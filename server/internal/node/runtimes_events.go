@@ -508,8 +508,10 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 			}
 			secretDenied := badRawCwd || (inboxRawCwd != "" && n.inboxSecretPathDeniedWithMode(inboxRawCwd, sessionCwd, false))
 			if !secretDenied {
+				// Its own spilled tool outputs are the one thing an Antigravity conversation reads in the policy folder (#24923).
+				ownSteps := inboxOwnStepsFor(h.id(), ix.SessionID, ix.ToolName)
 				for _, base := range inboxBases {
-					if n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, base) {
+					if n.inboxRuntimePermissionSecretDeniedFor(ownSteps, ix.ToolName, ix.ToolInput, base) {
 						secretDenied = true
 						break
 					}

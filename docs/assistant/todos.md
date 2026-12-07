@@ -1085,9 +1085,11 @@ while the manager runs. A worktree on a branch the task was given explicitly is 
 - it has been **idle for `archive_closed_days`** (assistant setting, default 3, `0` turns the pass off, 0–3650, `GET` / `PUT /api/v1/assistant`), counted from the latest of its last step, the moment its latest to-do was done, and the last time its archive state changed (so a session the user restored is not taken straight back);
 - it is **on no to-do, or every to-do it is on is done**.
 
-It uses the archive the apps use ("Agent session archives" in `docs/protocol/protocol.md`): the session moves under Archived, nothing is deleted, the tool that owns it is asked to archive it too where it can, and new activity (the user's Resume) restores it for good. At most 20 sessions are archived per pass, so a long backlog clears over a few passes.
+It uses the archive the apps use ("Agent session archives" in `docs/protocol/protocol.md`): the session moves under Archived, nothing is deleted, the tool that owns it is not asked to archive it (see below), and new activity (the user's Resume) restores it for good. At most 20 sessions are archived per pass, so a long backlog clears over a few passes.
 
-Never archived by this pass: a session still in a host (a pane or an engine host), including one whose state the host cannot tell (`unknown`); one working, starting, or with background commands, subagents, workflows, a `/loop` or a server running; one with a card waiting for the user or queued input; one the manager is to wake or continue, or that waits on something the manager follows (`work.phase` `blocked`, or `work.wake_at` set); one linked to an open to-do; one the owner filed under a current direction (#11515, `docs/assistant/unified-entry.md` "The direction tree": once its direction ends it may be archived again; the owner's own Archive still archives it, and a session this pass archived before #11515 stays archived until the owner restores it); an assistant conversation; a review's reviewer; a subagent's row; a session another tool owns (`source_kind` set: archiving it would also move it in that tool); a desktop app's session (`agent_surface` `desktop`): the node lists the Claude desktop app's sessions as its sidebar does, whatever their age (#3304), but sets `source_kind` only while the app has one open, so only an archive in the app or the user's Archive here takes one off; with no to-do, one whose last reply asks the user something nobody answered (`awaits_reply`). Computers that are not connected are skipped, nothing runs until the to-dos are loaded, since they say which sessions open tasks count on, and a pass archives nothing while the direction filing book cannot be read, since it says which sessions a direction holds. Each candidate is looked at again just before its archive is written, with the to-dos and the book read again.
+Never archived by this pass: a session still in a host (a pane or an engine host), including one whose state the host cannot tell (`unknown`); one working, starting, or with background commands, subagents, workflows, a `/loop` or a server running; one with a card waiting for the user or queued input; one the manager is to wake or continue, or that waits on something the manager follows (`work.phase` `blocked`, or `work.wake_at` set); one linked to an open to-do; one the owner filed under a current direction (#11515, `docs/assistant/unified-entry.md` "The direction tree": once its direction ends it may be archived again; the owner's own Archive still archives it, and a session this pass archived before #11515 stays archived until the owner restores it); an assistant conversation; a review's reviewer; a subagent's row; a session another tool lists live (`source_kind` set, other than `codex_history` and `runtime`); a desktop app's session (`agent_surface` `desktop`): the node lists the Claude desktop app's sessions as its sidebar does, whatever their age (#3304), but sets `source_kind` only while the app has one open, so only an archive in the app or the user's Archive here takes one off; with no to-do, one whose last reply asks the user something nobody answered (`awaits_reply`). Computers that are not connected are skipped, nothing runs until the to-dos are loaded, since they say which sessions open tasks count on, and a pass archives nothing while the direction filing book cannot be read, since it says which sessions a direction holds. Each candidate is looked at again just before its archive is written, with the to-dos and the book read again.
+
+A closed Codex thread (`source_kind` `codex_history`) or runtime session (`source_kind` `runtime`, such as agy's) is archived by this pass too. Every automatic archive (this pass's, and a finished task's automatic close) is Persona's alone (#25036): the tool that owns the session is not asked to archive it, nor to restore it when new activity or the user restores it, unless the tool was asked to archive it before. Only the user's own Archive asks the tool (`docs/protocol/protocol.md` "Agent session archives"). The pass reads a row's to-do links and filings under each id it is known by (its `aliases`), so an agy conversation that a to-do names by its pane's row is kept.
 
 ## Nobody is working on this
 
@@ -2140,7 +2142,7 @@ when the current page has no rows. The last page omits `next_cursor`.
 
 ### Workspace configuration
 
-Paths below are relative to `/api/v1/modules/task-workspace`. Configuration writes and repository previews require
+Paths below are relative to `/api/v1/modules/task-workspace`. Configuration writes require
 an explicit manager in `X-Persona-Manager` or the `manager` query parameter. If a request sends both, they must agree.
 
 | Request | Configuration |
@@ -2148,22 +2150,24 @@ an explicit manager in `X-Persona-Manager` or the `manager` query parameter. If 
 | `GET /directions`, `GET /directions/{id}` | List directions or read one, including its notes and `notes_at` revision. |
 | `POST /directions` | Create an outside direction with `name` and `project`. The optional `machine_id` and `session_id` refer to an Agent on this manager. |
 | `PUT /directions/{id}/name`, `PUT /directions/{id}/notes`, `POST /directions/{id}/end` | Rename, replace notes, or end a direction. A notes edit sends the `notes_at` it read. Use an empty `notes` string to clear and `null` for the revision when there were no notes. A stale edit returns `409` with the current notes and revision. |
-| `GET /repositories`, `GET /repositories/{id}`, `GET /repositories/providers` | Read the manager's catalog, one binding, or the available providers. The catalog includes saved references awaiting verification. |
-| `POST /repositories/preview`, `POST /repositories`, `PUT /repositories/{id}` | Preview, create, or update a binding with the existing repository settings fields. Preview normalizes the identity. Saving applies the catalog's existing verification rules. |
-| `DELETE /repositories/{id}`, `POST /repositories/{id}/restore` | Remove a binding and return an undo `receipt`. Send it to restore the binding within ten minutes. |
 | `GET /workspace-profiles`, `PUT /workspace-profiles` | Read or patch this manager's workspace rules and `task_workspace_preference`. The response includes saved rules, effective rules, system defaults, and the naming version. A `null` rule restores the default. |
 | `GET /attention-prefs`, `PUT /attention-prefs` | Read or save `digest_window_minutes`. Valid values are 0, 30, 60 and 120. Zero turns grouping off. |
 
-The direction book, repository catalog, and workspace naming settings are shared with the compatibility routes
+The direction book and workspace naming settings are shared with the compatibility routes
 under `/api/v1/assistant`. Saved task plans and running workspace operations still use their original snapshots.
+
+Core owns repository bindings through `/api/v1/assistant/repositories` and its related routes. Manage those bindings
+in **Settings › Capabilities › Repositories** or **Settings › Assistant › Repositories** in legacy Settings.
+Task Workspace reads the Core catalog for task detail labels and uses saved binding IDs in the board and history
+`repository` filters. See [Repository references](managers.md#repository-references) for the Core API and MCP contracts.
 
 The digest reads the existing Assistant preference until the first workspace save. From that point, the single
 `tw_attention_prefs` row is authoritative. The compatibility settings route reads and writes that same value.
 The notification gate honors it after a restart with Task Workspace off, subject to the existing `todos_v2`
 switch and notification exemptions. Quiet hours and the other to-do preferences keep using Assistant settings.
 
-The `workspace_directions`, `workspace_repositories`, `workspace_profiles`, and `workspace_attention_prefs` tools
-are available when the module loads. Assistant sessions with tool discovery defer all four by default. The tools
+The `workspace_directions`, `workspace_profiles`, and `workspace_attention_prefs` tools are available when the module
+loads. Assistant sessions with tool discovery defer them by default. The tools
 inspect the same manager's saved configuration and use the existing owner confirmation cards for changes.
 
 ### Workspace orchestration

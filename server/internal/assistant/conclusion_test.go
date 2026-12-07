@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -249,11 +248,11 @@ func TestBriefingSaysTheSameVerdictAsTheCard(t *testing.T) {
 	}
 }
 
-// A recommendation that cannot reach the task's agent is not taken: the button answers why (not "already handled"), the
-// reply is told it did not go, nothing is recorded as decided, and the next press takes it once the agent is reachable.
-func TestRecommendationThatCannotReachTheAgentIsNotTaken(t *testing.T) {
-	needsLarkLayer(t)
-	s, f, todo, _, notes := conclusionService(t, false)
+// A recommendation whose transport fails is still the owner's recorded choice. The web receipt says delivery is
+// pending, the round ends, and a repeat replays the same receipt instead of inserting another decision.
+func TestRecommendationCannotReachTheAgentStillRecordsTheAnswer(t *testing.T) {
+	database := todoTestDB(t)
+	s, f, todo, _, _ := conclusionServiceOn(t, database, false)
 	ctx := context.Background()
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
@@ -261,39 +260,26 @@ func TestRecommendationThatCannotReachTheAgentIsNotTaken(t *testing.T) {
 	f.mu.Lock()
 	f.failSend = errors.New("node down")
 	f.mu.Unlock()
-	if ok, err := s.acceptReviewRound(ctx, todo.ID, a.AskedAt.UTC().Format(timeKeyLayout)); ok.taken || err == nil {
-		t.Fatalf("taken while the agent cannot be reached: %v %v", ok, err)
-	}
-	// The web button: 502 with the reason, not 409 "already handled" (the web app toasts it and the button works again).
 	asked, _ := json.Marshal(a.AskedAt)
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/todos/"+todo.ID+"/accept", strings.NewReader(`{"asked_at":`+string(asked)+`}`)))
-	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "node down") {
-		t.Fatalf("the web button: %d %s", rec.Code, rec.Body.String())
+	body := `{"asked_at":` + string(asked) + `}`
+	status, reply := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "zh-Hans", body)
+	if status != http.StatusAccepted || reply["delivered"] != "pending" {
+		t.Fatalf("the web button: %d %v", status, reply)
 	}
-	// The Lark button: an error toast with the reason, saying nothing was taken (not "kept in the todo").
-	notTaken := i18n.T(s.botLang(ctx), "assistant-reports.accept_not_taken", i18n.Args{"error": "node down"})
-	press := &botcard.CardAction{}
-	press.Action.Value = map[string]any{"a": "accept", "id": todo.ID}
-	if r := s.larkModule().Action(ctx, press, ""); r == nil || r.Toast == nil ||
-		r.Toast.Type != "error" || r.Toast.Content != notTaken {
-		t.Fatalf("the Lark button: %+v", r)
+	if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() || got.Answer == nil || todoNow(s, todo.ID).Supervision.State == reviewNeedsUser {
+		t.Fatalf("answer not settled: %+v", got)
 	}
-	s.acceptReply(ctx, "om_ok", "OK", false, a.MessageID)
-	if n := notes(); len(n) == 0 || n[len(n)-1] != notTaken {
-		t.Fatalf("the reply is not told it did not go: %q", n)
+	rows, err := database.ListTodoDecisions(ctx, todo.ID, true)
+	if err != nil || len(rows) != 1 || rows[0].Choice != "先灰度 10%" {
+		t.Fatalf("decisions: %+v %v", rows, err)
 	}
-	if got := askOf(s, todo.ID); !got.AcceptedAt.IsZero() || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
-		t.Fatalf("taken after all: %+v", got)
+	status, reply = serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "zh-Hans", body)
+	if status != http.StatusAccepted || reply["delivered"] != "pending" {
+		t.Fatalf("the repeated press: %d %v", status, reply)
 	}
-	f.mu.Lock()
-	f.failSend = nil
-	f.mu.Unlock()
-	if ok, err := s.acceptTry(ctx, todo.ID, ""); !ok.taken || err != nil {
-		t.Fatalf("not taken once the agent is reachable: %v %v", ok, err)
-	}
-	if got := sentToAgent(f); len(got) == 0 || !strings.Contains(got[len(got)-1], "先灰度 10%") {
-		t.Fatalf("to the agent: %q", got)
+	rows, err = database.ListTodoDecisions(ctx, todo.ID, true)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("repeat inserted another decision: %+v %v", rows, err)
 	}
 }
 
@@ -454,37 +440,29 @@ func TestRecommendationIsRecordedOnlyOnceItReachedTheAgent(t *testing.T) {
 	}
 }
 
-// The web button's 502 for a recommendation that did not reach the agent says nothing was taken: it used to say the
-// choice was kept in the to-do, while no decision was recorded and the ask still waits.
-func TestAcceptRouteSaysTheRecommendationWasNotTaken(t *testing.T) {
+// A failed recommendation transport returns 202 pending after committing the decision, not the old 502
+// accept_not_taken that claimed nothing had been recorded.
+func TestAcceptRouteRecordsRecommendationBeforeDeliveryFailure(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo, _, _ := conclusionServiceOn(t, database, false)
 	ctx := context.Background()
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
-	decisions := func() int {
-		list, err := database.ListTodoDecisions(ctx, todo.ID, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(list)
-	}
-	before := decisions()
 	a := askOf(s, todo.ID)
 	f.mu.Lock()
 	f.failSend = errors.New("node down")
 	f.mu.Unlock()
 	asked, _ := json.Marshal(a.AskedAt)
 	status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "zh-Hans", `{"asked_at":`+string(asked)+`}`)
-	want := i18n.T(i18n.ZhHans, "assistant-reports.accept_not_taken", i18n.Args{"error": "node down"})
-	if status != http.StatusBadGateway || body["error"] != want {
-		t.Fatalf("%d %v, want %q", status, body, want)
+	if status != http.StatusAccepted || body["delivered"] != "pending" {
+		t.Fatalf("%d %v, want recorded pending", status, body)
 	}
-	if n := decisions(); n != before {
-		t.Fatalf("decisions %d → %d though nothing was taken", before, n)
+	rows, err := database.ListTodoDecisions(ctx, todo.ID, true)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("decision not recorded: %+v %v", rows, err)
 	}
-	if got := askOf(s, todo.ID); !got.AcceptedAt.IsZero() {
-		t.Fatalf("taken after all: %+v", got)
+	if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() || got.Answer == nil {
+		t.Fatalf("ask not settled: %+v", got)
 	}
 }
 
@@ -521,8 +499,8 @@ func TestAcceptRouteReasonReadsInTheRequestLanguage(t *testing.T) {
 				}
 				continue
 			}
-			if want := i18n.T(tc.want, "assistant-reports.accept_not_taken", i18n.Args{"error": "node down"}); status != http.StatusBadGateway || body["error"] != want {
-				t.Fatalf("bot %s, request %s: %d %v, want %q", tc.bot, tc.request, status, body, want)
+			if status != http.StatusAccepted || body["delivered"] != "pending" {
+				t.Fatalf("bot %s, request %s: %d %v, want recorded pending", tc.bot, tc.request, status, body)
 			}
 		}
 	}

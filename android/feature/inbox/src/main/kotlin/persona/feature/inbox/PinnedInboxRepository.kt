@@ -33,6 +33,12 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override suspend fun personaContext(itemId: String) = withContext(pins) { base.personaContext(itemId) }
     override suspend fun draftReply(itemId: String, instruction: String) = withContext(pins) { base.draftReply(itemId, instruction) }
     override suspend fun actOnSuggestion(request: SuggestionRequest) = withContext(pins) { base.actOnSuggestion(request) }
+    override suspend fun confirmTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+        withContext(pins) { base.confirmTaskLink(itemId, task) }
+    override suspend fun unlinkTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+        withContext(pins) { base.unlinkTaskLink(itemId, task) }
+    override suspend fun rebindTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask, toTaskId: String) =
+        withContext(pins) { base.rebindTaskLink(itemId, task, toTaskId) }
     override fun peekInboxSenders(itemId: String, version: Long?, manager: String?) =
         base.peekInboxSenders(itemId, version, manager ?: pins.manager(listOf("inbox", InboxItemKey.hubId(itemId), "senders")))
     override suspend fun inboxSenders(itemId: String, version: Long?, force: Boolean) =

@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // writeOmpSession writes the head of an omp session file and returns its path.
@@ -142,9 +140,19 @@ func TestOmpOfflineRowAndCalls(t *testing.T) {
 		t.Fatalf("a live id was listed from disk: %+v", hidden)
 	}
 
+	// A header-only fixture has no conversation entries: the stopped session now answers with a real (empty)
+	// disk-transcript page instead of the old single stopped notice; rich transcript mapping is covered in
+	// omp_transcript_test.go.
 	res, err := request(t, n, "session.items", map[string]any{"session_id": id, "turns": 2})
-	if err != nil || !strings.Contains(fmt.Sprint(res), transcript.OmpStoppedNotice) {
-		t.Fatalf("items %v %v", res, err)
+	if err != nil {
+		t.Fatalf("items: %v", err)
+	}
+	items, _ := res["items"].([]any)
+	if len(items) != 0 {
+		t.Fatalf("header-only omp file mapped to %d items: %v", len(items), res["items"])
+	}
+	if res["history"] != "omp-disk:"+id || res["has_more"] != false {
+		t.Fatalf("unexpected page contract: %+v", res)
 	}
 	// A send resumes it in herdr (ompresume.go); this session's directory is gone, so it is refused before a tab.
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": id, "text": "go on", "client_msg_id": "m-1"}); !isRefusal(err, "not_running") {

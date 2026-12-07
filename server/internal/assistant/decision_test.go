@@ -674,7 +674,7 @@ func TestDecisionWithoutLiveAgentIsRecordedForSupervisor(t *testing.T) {
 			f.mu.Lock()
 			f.failSend = errors.New("temporary network break")
 			f.mu.Unlock()
-		}, http.StatusBadGateway},
+		}, http.StatusAccepted},
 	} {
 		for _, option := range []string{"直接全量", "先灰度 10%"} {
 			t.Run(tc.name+"/"+option, func(t *testing.T) {
@@ -695,8 +695,8 @@ func TestDecisionWithoutLiveAgentIsRecordedForSupervisor(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
 				}
-				if body["code"] != "accept_not_taken" && tc.want == http.StatusBadGateway {
-					t.Fatalf("error code %v", body["code"])
+				if tc.want == http.StatusAccepted && body["delivered"] != "pending" {
+					t.Fatalf("transient failure did not return a recorded pending receipt: %v", body)
 				}
 				if got := len(sentToAgent(f)); got != sent {
 					t.Fatalf("%d sends after the failed one", got-sent)
@@ -714,10 +714,10 @@ func TestDecisionWithoutLiveAgentIsRecordedForSupervisor(t *testing.T) {
 				told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
 				s.supervise.mu.Unlock()
 				s.supervise.dedupMu.Unlock()
-				if tc.want == http.StatusBadGateway {
-					if len(decisions) != 0 || askOf(s, todo.ID).AcceptedAt.IsZero() == false ||
-						todoNow(s, todo.ID).Supervision.State != reviewNeedsUser || pending && g.Key == key || told {
-						t.Fatalf("retryable failure took the decision: decisions=%+v ask=%+v signal=%+v", decisions, askOf(s, todo.ID), g)
+				if tc.want == http.StatusAccepted {
+					if len(decisions) != 1 || askOf(s, todo.ID).AcceptedAt.IsZero() ||
+						todoNow(s, todo.ID).Supervision.State == reviewNeedsUser {
+						t.Fatalf("transient failure lost the decision: decisions=%+v ask=%+v", decisions, askOf(s, todo.ID))
 					}
 					return
 				}

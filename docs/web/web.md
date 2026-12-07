@@ -1237,6 +1237,9 @@ use it only on the intranet / VPN, and put an HTTPS reverse proxy in front befor
   Assistant (`settings/AssistantSettings.tsx`): On its own (opens scheduled tasks), About me (`PUT /assistant {notes}`, saved on Save or leaving),
   Memory (`/assistant/memory`: titles first use the Chinese titles from the MEMORY.md index; view / edit the whole file / delete, with a read-only index), Skills (`GET /skills`, skills on the computer running the assistant, read-only, `settings/Skills.tsx`), and Runs on (read-only; no model entry, models are under Model configuration › Main chat).
   **Repositories** (#5330, Web only, `settings/Repositories.tsx`) manages the current assistant's saved references on demand.
+  In Settings v2, open **Capabilities › Repositories**. Legacy links to `settings/persona#repositories` open
+  **Assistant › Repositories** in legacy Settings, including when Task Workspace is enabled. Task Workspace reads the
+  Core catalog for board and history filters and task detail labels.
   Local preview immediately parses HTTP(S)/SSH links and repository subpages into a canonical web root, explicitly
   unconfirmed until **Check existence and save** obtains matching provider metadata. Name, comma-separated aliases and purpose are optional. Descriptive edits
   preserve the verification time without probing again. Unbind confirms the exact canonical URL and offers the shared

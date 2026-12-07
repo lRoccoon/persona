@@ -39,11 +39,20 @@ type meetingClient = interface {
 	UserName(ctx context.Context, openID string) (string, error)
 }
 
+// meetingAudioConn matches botport.MeetingAudioConn structurally so this module never imports botport.
+type meetingAudioConn = interface {
+	Read(ctx context.Context) (isBinary bool, data []byte, err error)
+	WriteText(ctx context.Context, data []byte) error
+	Close() error
+}
+
 // Host is what the Lark meeting service asks of the extension manager (matching botport.MeetingHost).
 type Host interface {
 	BotClient() (client meetingClient, ownerOpenID, ownerChatID, botOpenID string, ok bool)
 	MeetingsEnabled() bool
 	Capture() recordingwire.Capture
+	HasMeetingAudio(kind string) bool
+	DialMeetingAudio(ctx context.Context, kind string) (meetingAudioConn, error)
 	MeetingPreferences(ctx context.Context) (transcription, attendance string)
 	RunContext() context.Context
 	Logf(format string, args ...any)
@@ -64,6 +73,7 @@ type Service struct {
 	pollInterval   time.Duration
 	uploadInterval time.Duration
 	eventsPageSize int
+	audioRetry     time.Duration
 	now            func() time.Time
 
 	startOnce sync.Once
@@ -79,6 +89,7 @@ func NewService(host Host) *Service {
 		pollInterval:   defaultPollInterval,
 		uploadInterval: defaultUploadInterval,
 		eventsPageSize: defaultEventsPageSize,
+		audioRetry:     audioRetryBaseDelay,
 		now:            time.Now,
 	}
 }
@@ -139,6 +150,22 @@ func (s *Service) clock() time.Time {
 		return fn()
 	}
 	return time.Now()
+}
+
+// SetAudioRetryDelay overrides the reconnect backoff when the meeting_audio stream ends unexpectedly (for tests).
+func (s *Service) SetAudioRetryDelay(d time.Duration) {
+	if s == nil || d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.audioRetry = d
+	s.mu.Unlock()
+}
+
+func (s *Service) audioRetryDelay() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.audioRetry
 }
 
 func (s *Service) intervals() (poll, upload time.Duration, pageSize int) {
@@ -390,7 +417,11 @@ func (s *Service) resolveMeetingPreferences(ctx context.Context) (transcription,
 	case recordingwire.TranscriptionDevice:
 		transcription = recordingwire.TranscriptionDevice
 	default:
-		transcription = recordingwire.TranscriptionHub
+		if s.host != nil && s.host.HasMeetingAudio(string(recordingwire.CaptureKindLark)) {
+			transcription = recordingwire.TranscriptionHub
+		} else {
+			transcription = recordingwire.TranscriptionDevice
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(prefAtt)) {
 	case recordingwire.AttendanceOff, recordingwire.AttendanceNotes,

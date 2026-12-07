@@ -854,6 +854,10 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
     /// The routine sends its local date and language to this extension and may include its facts and report sections
     /// in the briefing.
     public var routineFacts: Bool?
+    /// The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+    /// recording capture port, and supplies per-meeting endpoints when requested. Needed by
+    /// contributes.meeting_audio.
+    public var meetingAudio: Bool?
     /// It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
     /// user names, machine names or IP addresses). Needed by contributes.error_reports.
     public var errorReports: Bool?
@@ -863,7 +867,7 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
     /// contributes.auth_relay.
     public var authRelay: Bool?
 
-    public init(browser: ExtensionBrowserPermission? = nil, network: [String]? = nil, hubApi: Bool? = nil, hub: [String]? = nil, launcherKeys: Bool? = nil, ghLogin: Bool? = nil, usageGateways: Bool? = nil, agentRuntimes: Bool? = nil, routineFacts: Bool? = nil, errorReports: Bool? = nil, storage: ExtensionStoragePermission? = nil, authRelay: Bool? = nil) {
+    public init(browser: ExtensionBrowserPermission? = nil, network: [String]? = nil, hubApi: Bool? = nil, hub: [String]? = nil, launcherKeys: Bool? = nil, ghLogin: Bool? = nil, usageGateways: Bool? = nil, agentRuntimes: Bool? = nil, routineFacts: Bool? = nil, meetingAudio: Bool? = nil, errorReports: Bool? = nil, storage: ExtensionStoragePermission? = nil, authRelay: Bool? = nil) {
         self.browser = browser
         self.network = network
         self.hubApi = hubApi
@@ -873,6 +877,7 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         self.usageGateways = usageGateways
         self.agentRuntimes = agentRuntimes
         self.routineFacts = routineFacts
+        self.meetingAudio = meetingAudio
         self.errorReports = errorReports
         self.storage = storage
         self.authRelay = authRelay
@@ -888,6 +893,7 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         case usageGateways = "usage_gateways"
         case agentRuntimes = "agent_runtimes"
         case routineFacts = "routine_facts"
+        case meetingAudio = "meeting_audio"
         case errorReports = "error_reports"
         case storage
         case authRelay = "auth_relay"
@@ -904,6 +910,7 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         self.usageGateways = try? c.decodeIfPresent(Bool.self, forKey: .usageGateways)
         self.agentRuntimes = try? c.decodeIfPresent(Bool.self, forKey: .agentRuntimes)
         self.routineFacts = try? c.decodeIfPresent(Bool.self, forKey: .routineFacts)
+        self.meetingAudio = try? c.decodeIfPresent(Bool.self, forKey: .meetingAudio)
         self.errorReports = try? c.decodeIfPresent(Bool.self, forKey: .errorReports)
         self.storage = try? c.decodeIfPresent(ExtensionStoragePermission.self, forKey: .storage)
         self.authRelay = try? c.decodeIfPresent(Bool.self, forKey: .authRelay)
@@ -967,6 +974,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
     public var connectors: [ExtensionConnectorItem]?
     public var voice: [ExtensionNamedItem]?
     public var transcription: [ExtensionNamedItem]?
+    public var meetingAudio: [ExtensionMeetingAudioItem]?
     public var speech: [ExtensionNamedItem]?
     public var computer: [ExtensionNamedItem]?
     public var browser: [ExtensionNamedItem]?
@@ -1012,10 +1020,11 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
     /// Extra keys stay at this object's level on the wire; declared fields always win.
     public var additionalProperties: [String: JSONValue]
 
-    public init(connectors: [ExtensionConnectorItem]? = nil, voice: [ExtensionNamedItem]? = nil, transcription: [ExtensionNamedItem]? = nil, speech: [ExtensionNamedItem]? = nil, computer: [ExtensionNamedItem]? = nil, browser: [ExtensionNamedItem]? = nil, iphone: [ExtensionNamedItem]? = nil, quota: [ExtensionQuotaItem]? = nil, usage: [ExtensionUsageItem]? = nil, providers: [ExtensionProviderItem]? = nil, modelChannels: [ExtensionModelChannelItem]? = nil, api: [ExtensionAPIItem]? = nil, assistant: [ExtensionAssistantItem]? = nil, mcpServers: [ExtensionMCPServerItem]? = nil, mcpTools: [ExtensionMCPToolItem]? = nil, promptSections: [ExtensionPromptSectionItem]? = nil, ui: [ExtensionUIItem]? = nil, trackKinds: [ExtensionTrackKindItem]? = nil, agentSources: [ExtensionAgentSourceItem]? = nil, channel: [ExtensionChannelItem]? = nil, events: [ExtensionEventsItem]? = nil, shortcuts: [ExtensionShortcutItem]? = nil, skills: [ExtensionSkillItem]? = nil, prompts: [ExtensionPromptItem]? = nil, themes: [ExtensionThemeItem]? = nil, looks: [ExtensionLookItem]? = nil, triageTemplates: [ExtensionTriageTemplateItem]? = nil, agentFilters: [ExtensionAgentFilterItem]? = nil, tunnels: [ExtensionTunnelItem]? = nil, routineFacts: [ExtensionRoutineFactsItem]? = nil, schedules: [ExtensionScheduleItem]? = nil, notificationCategories: [ExtensionNotificationCategoryItem]? = nil, inboxScopes: [ExtensionInboxScopeItem]? = nil, errorReports: [ExtensionErrorReportsItem]? = nil, authRelay: [ExtensionAuthRelayItem]? = nil, secretProviders: [ExtensionSecretProviderItem]? = nil, repositoryProviders: [ExtensionRepositoryProviderItem]? = nil, textLookup: [ExtensionTextLookupItem]? = nil, memorySources: [ExtensionMemorySourceItem]? = nil, diskOffload: [ExtensionDiskOffloadItem]? = nil, webShells: [ExtensionWebShellItem]? = nil, webSurfaces: [ExtensionWebSurfaceItem]? = nil, cloudHosts: [ExtensionCloudHostItem]? = nil, codeIntelligence: [ExtensionCodeIntelligenceItem]? = nil, messaging: [ExtensionMessagingItem]? = nil, additionalProperties: [String: JSONValue] = [:]) {
+    public init(connectors: [ExtensionConnectorItem]? = nil, voice: [ExtensionNamedItem]? = nil, transcription: [ExtensionNamedItem]? = nil, meetingAudio: [ExtensionMeetingAudioItem]? = nil, speech: [ExtensionNamedItem]? = nil, computer: [ExtensionNamedItem]? = nil, browser: [ExtensionNamedItem]? = nil, iphone: [ExtensionNamedItem]? = nil, quota: [ExtensionQuotaItem]? = nil, usage: [ExtensionUsageItem]? = nil, providers: [ExtensionProviderItem]? = nil, modelChannels: [ExtensionModelChannelItem]? = nil, api: [ExtensionAPIItem]? = nil, assistant: [ExtensionAssistantItem]? = nil, mcpServers: [ExtensionMCPServerItem]? = nil, mcpTools: [ExtensionMCPToolItem]? = nil, promptSections: [ExtensionPromptSectionItem]? = nil, ui: [ExtensionUIItem]? = nil, trackKinds: [ExtensionTrackKindItem]? = nil, agentSources: [ExtensionAgentSourceItem]? = nil, channel: [ExtensionChannelItem]? = nil, events: [ExtensionEventsItem]? = nil, shortcuts: [ExtensionShortcutItem]? = nil, skills: [ExtensionSkillItem]? = nil, prompts: [ExtensionPromptItem]? = nil, themes: [ExtensionThemeItem]? = nil, looks: [ExtensionLookItem]? = nil, triageTemplates: [ExtensionTriageTemplateItem]? = nil, agentFilters: [ExtensionAgentFilterItem]? = nil, tunnels: [ExtensionTunnelItem]? = nil, routineFacts: [ExtensionRoutineFactsItem]? = nil, schedules: [ExtensionScheduleItem]? = nil, notificationCategories: [ExtensionNotificationCategoryItem]? = nil, inboxScopes: [ExtensionInboxScopeItem]? = nil, errorReports: [ExtensionErrorReportsItem]? = nil, authRelay: [ExtensionAuthRelayItem]? = nil, secretProviders: [ExtensionSecretProviderItem]? = nil, repositoryProviders: [ExtensionRepositoryProviderItem]? = nil, textLookup: [ExtensionTextLookupItem]? = nil, memorySources: [ExtensionMemorySourceItem]? = nil, diskOffload: [ExtensionDiskOffloadItem]? = nil, webShells: [ExtensionWebShellItem]? = nil, webSurfaces: [ExtensionWebSurfaceItem]? = nil, cloudHosts: [ExtensionCloudHostItem]? = nil, codeIntelligence: [ExtensionCodeIntelligenceItem]? = nil, messaging: [ExtensionMessagingItem]? = nil, additionalProperties: [String: JSONValue] = [:]) {
         self.connectors = connectors
         self.voice = voice
         self.transcription = transcription
+        self.meetingAudio = meetingAudio
         self.speech = speech
         self.computer = computer
         self.browser = browser
@@ -1065,6 +1074,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         case connectors
         case voice
         case transcription
+        case meetingAudio = "meeting_audio"
         case speech
         case computer
         case browser
@@ -1114,6 +1124,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.connectors = ExtensionWireJSON.decode([ExtensionConnectorItem].self, from: raw["connectors"])
         self.voice = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["voice"])
         self.transcription = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["transcription"])
+        self.meetingAudio = ExtensionWireJSON.decode([ExtensionMeetingAudioItem].self, from: raw["meeting_audio"])
         self.speech = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["speech"])
         self.computer = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["computer"])
         self.browser = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["browser"])
@@ -1156,16 +1167,17 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.cloudHosts = ExtensionWireJSON.decode([ExtensionCloudHostItem].self, from: raw["cloud_hosts"])
         self.codeIntelligence = ExtensionWireJSON.decode([ExtensionCodeIntelligenceItem].self, from: raw["code_intelligence"])
         self.messaging = ExtensionWireJSON.decode([ExtensionMessagingItem].self, from: raw["messaging"])
-        let known: Set<String> = ["connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"]
+        let known: Set<String> = ["connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"]
         additionalProperties = raw.filter { !known.contains($0.key) }
     }
 
     public func encode(to encoder: Encoder) throws {
-        let known: Set<String> = ["connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"]
+        let known: Set<String> = ["connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"]
         var fields = additionalProperties.filter { !known.contains($0.key) }
         if let value = connectors { fields["connectors"] = try ExtensionWireJSON.encode(value) }
         if let value = voice { fields["voice"] = try ExtensionWireJSON.encode(value) }
         if let value = transcription { fields["transcription"] = try ExtensionWireJSON.encode(value) }
+        if let value = meetingAudio { fields["meeting_audio"] = try ExtensionWireJSON.encode(value) }
         if let value = speech { fields["speech"] = try ExtensionWireJSON.encode(value) }
         if let value = computer { fields["computer"] = try ExtensionWireJSON.encode(value) }
         if let value = browser { fields["browser"] = try ExtensionWireJSON.encode(value) }
@@ -2540,6 +2552,58 @@ public nonisolated struct ExtensionRoutineFactsItem: Codable, Hashable, Sendable
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? c.decodeIfPresent(ExtensionRoutineContributionID.self, forKey: .id)) ?? ExtensionRoutineContributionID("")
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+    }
+}
+
+/// Identifies one meeting audio contribution within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionMeetingAudioContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by
+/// the manager. Requires an HTTP runtime and permissions.meeting_audio.
+public nonisolated struct ExtensionMeetingAudioItem: Codable, Hashable, Sendable {
+    public var id: ExtensionMeetingAudioContributionID
+    public var name: String?
+    public var kinds: [String]
+
+    public init(id: ExtensionMeetingAudioContributionID = ExtensionMeetingAudioContributionID(""), name: String? = nil, kinds: [String] = []) {
+        self.id = id
+        self.name = name
+        self.kinds = kinds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kinds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionMeetingAudioContributionID.self, forKey: .id)) ?? ExtensionMeetingAudioContributionID("")
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.kinds = (try? c.decodeIfPresent([String].self, forKey: .kinds)) ?? []
     }
 }
 

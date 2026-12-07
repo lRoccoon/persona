@@ -255,10 +255,13 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 					t.Errorf("%s: tool absent or deferred incorrectly (index %d, want %v)", name, i, tc.deferred)
 				}
 			}
-			for _, tool := range res.Tools {
-				if slices.Contains(toolfold.LegacyCoreTools, tool.Name) && tool.DeferLoading {
-					t.Errorf("shared core tool %s was deferred", tool.Name)
+			for _, tool := range res.Tools { // Settings v2, on by default (#25006), defers persona_settings; it stays listed
+				if slices.Contains(toolfold.LegacyCoreTools, tool.Name) && tool.DeferLoading != (tool.Name == toolfold.SettingsToolName) {
+					t.Errorf("shared core tool %s: deferred %v", tool.Name, tool.DeferLoading)
 				}
+			}
+			if !slices.ContainsFunc(res.Tools, func(tool proto.Tool) bool { return tool.Name == toolfold.SettingsToolName }) {
+				t.Errorf("%s is not listed", toolfold.SettingsToolName)
 			}
 		})
 	}

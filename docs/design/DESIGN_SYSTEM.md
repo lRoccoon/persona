@@ -3628,7 +3628,9 @@ When something happened reads one way on every screen and client (the card audit
 - Days split by the calendar in the device's time zone, never by 24 hours: yesterday afternoon is a date even 19 hours
   later, so all the records of one day read alike instead of "19 hr. ago" beside "12/4/26, 2:09 AM".
 - The exact time (date and minute) is the long-press (Apple, Android), the tooltip (web) and the screen-reader label.
-- Not covered: times ahead (a deadline, a next run) and durations keep their own wording.
+- **A time ahead** (the owner chose this on 2026-12-06): one that asks the owner to act or to wait says how long is
+  left ("in 2 hr.") — a decision's deadline, how long a question is kept, when an allowance resets; a span kept for the
+  long term says its date instead. Apple: `WhenText.ahead`. Durations keep their own wording.
 
 The rule fixes the form, not the letters: relative words within today, the date before today, the exact time on hover
 or long-press. Each client writes those words in its own localization style, and the case table pins the form only.
@@ -3640,7 +3642,9 @@ mistake to fix.
 (`apple/Persona/DesignSystem/WhenText.swift`, `PersonaTests/WhenTextTests`) replays it, and so does the web's `when()`
 (`web/src/lib/format.ts`, drawn by `web/src/ui/When.tsx`; `web/src/lib/when.test.ts`, #23234). The Inbox History list
 uses it first (on the web also the Inbox list and its detail); the other time formats move over in batches, each with
-its own issue.
+its own issue. In the iPhone app every past moment that `Fmt.relative` said is now said through `WhenText.text(of:)` (#23844);
+`Fmt.relative` is left for the targets that cannot see `WhenText` (the share extension, modules, Shared) and for a time
+ahead marked `// when-ok:`, and `scripts/test/test_apple_when_text.py` keeps the rest of the app off it.
 
 ## 6. Dark mode, Dynamic Type, accessibility baseline
 

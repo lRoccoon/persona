@@ -92,6 +92,17 @@ function isoTime(value) {
   return ms > 0 && Number.isFinite(time.getTime()) ? time.toISOString() : undefined
 }
 
+// stableIso resolves a record's real persistence time through the ordered candidates and always returns a valid ISO
+// string: the transcript file's mtime is the durable last resort (a persisted value, never the read clock), so an item
+// without any timestamp field still carries a stable ts instead of being dropped by downstream day windows.
+function stableIso(candidates, fallbackMs) {
+  for (const value of candidates) {
+    const iso = isoTime(value)
+    if (iso) return iso
+  }
+  return isoTime(fallbackMs) ?? new Date(fallbackMs).toISOString()
+}
+
 // Cursor adds a timestamp and a user_query envelope to interactive prompts.
 // Keep those transport details out of the visible message and its title.
 export function cursorPrompt(text) {
@@ -157,22 +168,29 @@ async function snapshot(entry, previous) {
     let toSeq = samePrefix ? previous.toSeq : 0
     const lines = content.toString('utf8').split('\n')
     lines.pop() // A newline commits a record. Do not show a partial write.
+    const fileMs = stat.mtimeMs
     for (const line of lines) {
       const record = parseLine(line)
       toSeq++
       if (record?.role !== 'user' && record?.role !== 'assistant') continue
       for (const [i, part] of textParts(record).entries()) {
         const prompt = record.role === 'user' ? cursorPrompt(part.text) : { text: part.text }
-        const ts = isoTime(record.timestamp) ?? isoTime(record.ts) ?? prompt.ts
-        items.push({ id: `${toSeq}#${i}`, seq: toSeq, role: record.role, kind: 'text', text: prompt.text, ...(ts && { ts }) })
+        // Ordered fidelity chain: the record's own timestamp fields, the <timestamp> envelope Cursor wraps prompts
+        // with, other persisted time fields, then the file's stable mtime. Never the current read time.
+        const ts = stableIso(
+          [record.timestamp, record.ts, prompt.ts, record.created_at, record.createdAt, record.createdAtMs],
+          fileMs,
+        )
+        items.push({ id: `${toSeq}#${i}`, seq: toSeq, role: record.role, kind: 'text', text: prompt.text, ts })
       }
     }
     const digest = hash(bytes)
     const first = bytes.subarray(0, bytes.indexOf(10) + 1)
     // Inode plus the first record identifies a generation after a restart.
     // Within this process the prefix comparison also catches in-place rewrites.
-    // A new projection generation makes cached pages reload the normalized prompts and timestamps.
-    const identity = hash(Buffer.from(`prompt-v2:${entry.id}:${stat.dev}:${stat.ino}:${hash(first)}`))
+    // A new projection generation makes cached pages reload the normalized prompts and timestamps
+    // (v3: every item now keeps a stable fallback ts instead of omitting it).
+    const identity = hash(Buffer.from(`prompt-v3:${entry.id}:${stat.dev}:${stat.ino}:${hash(first)}`))
     const history = samePrefix ? previous.history
       : `cursor-${identity.slice(0, 24)}${previous ? `-${digest.slice(0, 12)}` : ''}`
     return { rev: revision(stat), history, toSeq, items, length: bytes.length, digest }

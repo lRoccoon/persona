@@ -66,6 +66,7 @@ type quickMeta struct {
 	// doing / doingAt: what the agent's latest tool call does, when no text came after it (transcript.Activity).
 	doing        string
 	doingAt      time.Time
+	doingWords   string // the Agent's own words doing quotes, unclipped for the row's opened part (transcript.ActivityWords)
 	tool         string // the name of that call (transcript.Meta.LastTool)
 	wake         bool   // the latest turn was a background task waking the agent
 	readAt       time.Time
@@ -462,7 +463,8 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		m.asks = closeout.AskOf(m.lastText)
 	}
 	if t := tm.LastTool; t != nil {
-		m.doing, m.doingAt, m.tool = transcript.Activity(t.Name, t.Input), t.At, t.Name
+		m.doing, m.doingWords = transcript.ActivityWords(t.Name, t.Input)
+		m.doingAt, m.tool = t.At, t.Name
 	}
 	m.turnOpen = tm.Codex && (tm.TurnOpen || off > 0 && !tm.TurnClosed)
 	m.claudeTurn = !tm.Codex && tm.TurnOpen
@@ -802,16 +804,15 @@ func lineTime(line []byte) time.Time {
 	return t
 }
 
-// activityOf is the session's activity for the list: what its latest tool call does, and since when.
-func (m quickMeta) activityOf() (string, *time.Time) {
-	if m.doing == "" {
-		return "", nil
+// putActivity puts the session's activity on s for the list: what its latest tool call does, since when, and the
+// Agent's own words its line quotes, whole (Session.ActivityOriginal, #24758; the manager adds the summary).
+func (m quickMeta) putActivity(s *proto.Session) {
+	s.Activity, s.ActivityAt = m.doing, nil
+	if m.doing != "" && !m.doingAt.IsZero() {
+		at := m.doingAt.UTC()
+		s.ActivityAt = &at
 	}
-	if m.doingAt.IsZero() {
-		return m.doing, nil
-	}
-	at := m.doingAt.UTC()
-	return m.doing, &at
+	s.SetActivityParts(s.ActivitySummary(), m.doingWords)
 }
 
 // lastUsed is when the session was last really used: its last exchange, or the file time for transcripts

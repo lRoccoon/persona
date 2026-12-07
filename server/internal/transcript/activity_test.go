@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -218,7 +219,7 @@ func TestActivityPartsKeepTheAgentsWordsApart(t *testing.T) {
 		{"TodoWrite", `{}`, "在更新计划", ""},
 	} {
 		line := Activity(c.tool, json.RawMessage(c.input))
-		summary, original := ActivityParts(line)
+		summary, original := ActivityParts(line, "")
 		if summary != c.summary || original != c.original {
 			t.Errorf("%s %s: ActivityParts(%q) = %q, %q; want %q, %q", c.tool, c.input, line, summary, original, c.summary, c.original)
 		}
@@ -229,7 +230,38 @@ func TestActivityPartsKeepTheAgentsWordsApart(t *testing.T) {
 			}
 		}
 	}
-	if summary, original := ActivityParts("在做一件新事"); summary != "" || original != "" {
+	if summary, original := ActivityParts("在做一件新事", ""); summary != "" || original != "" {
 		t.Errorf("a line it does not know: %q, %q", summary, original)
+	}
+}
+
+// The line clips the Agent's words at 40 characters with its verb; ActivityWords gives them whole, up to 400, for a
+// row's opened part (#24758), and ActivityParts takes those over the line's. An older node sends none and the line's
+// stand; words never stand in for a line that quotes none or one it does not know.
+func TestActivityWordsReachPastTheLine(t *testing.T) {
+	desc := "Send the LSRBench group message with this week's summary and the three regressions"
+	input := json.RawMessage(`{"command":"./notify.sh","description":"` + desc + `"}`)
+	line, words := ActivityWords("Bash", input)
+	if line != Activity("Bash", input) || words != desc {
+		t.Fatalf("ActivityWords = %q, %q; want Activity's line and %q", line, words, desc)
+	}
+	if _, clipped := ActivityParts(line, ""); !strings.HasSuffix(clipped, "…") || !strings.HasPrefix(desc, strings.TrimSuffix(clipped, "…")) {
+		t.Fatalf("an older node's words: %q, want the line's clipped copy", clipped)
+	}
+	if summary, original := ActivityParts(line, words); summary != "在跑命令" || original != desc {
+		t.Fatalf("ActivityParts(line, words) = %q, %q; want 在跑命令, %q", summary, original, desc)
+	}
+	long := strings.Repeat("a", 500)
+	if _, words := ActivityWords("Bash", json.RawMessage(`{"command":"`+long+`"}`)); words != long[:399]+"…" {
+		t.Fatalf("500 characters: %d characters, want 400 ending in …", utf8.RuneCountInString(words))
+	}
+	if _, words := ActivityWords("Read", json.RawMessage(`{"file_path":"/work/app/tasks.go"}`)); words != "" {
+		t.Fatalf("a line that quotes none: words %q", words)
+	}
+	for _, line := range []string{"在读 tasks.go", "在跑测试", "在做一件新事"} {
+		want, _ := ActivityParts(line, "")
+		if summary, original := ActivityParts(line, "stale words"); summary != want || original != "" {
+			t.Errorf("ActivityParts(%q, words) = %q, %q; want %q, \"\"", line, summary, original, want)
+		}
 	}
 }

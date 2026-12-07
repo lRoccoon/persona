@@ -1699,7 +1699,7 @@ func (s *Service) taskRoutes() {
 		var it FeedItem
 		var err error
 		if in.Verification {
-			it, err = s.routeVerificationFeedback(r.Context(), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
+			it, err = s.routeVerificationFeedback(withOwnerDecisionAnswer(r.Context()), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
 		} else if in.AskedAt != "" {
 			it, err = s.routeDecisionAnswer(r.Context(), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
 		} else {

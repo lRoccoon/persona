@@ -185,5 +185,7 @@
   "placement_hit_scratch_unsupported": "节点版本过旧，不支持受管 scratch 工作区",
   "admission_disk_full": "{mount} 所在的磁盘只剩 {free}。",
   "admission_out_of_processes": "电脑的进程数到了上限（{limit} 个里已有 {used} 个）。",
-  "admission_out_of_files": "电脑上的 Persona 打开了 {used} 个文件，到了上限 {limit}。"
+  "admission_out_of_files": "电脑上的 Persona 打开了 {used} 个文件，到了上限 {limit}。",
+  "answer_takeover_note": "无法恢复原来的 Agent；继续走现有的主管/新 Agent 接手流程：{reason}",
+  "answer_resume_why": "用户回答了关于这个任务的决策，继续使用原会话的上下文"
 }

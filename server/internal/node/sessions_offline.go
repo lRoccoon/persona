@@ -329,7 +329,7 @@ func (n *Node) scanOffline() []proto.Session {
 			Subagents: subagentsIn(id, filepath.Join(strings.TrimSuffix(c.path, ".jsonl"), "subagents")),
 			LastText:  snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		n.setSessionContext(&s, m)
 		m.turnErr.set(&s) // Preserve the full gateway error and its reset after the terminal Agent exits.
 		s.ModelFallback = m.modelFallback
@@ -409,7 +409,7 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 			SessionID: c.id, Title: m.title, Cwd: c.cwd, Status: proto.StatusOffline, Model: m.model, Agent: "codex",
 			LastText: snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		setContext(&s, m)
 		s.ModelFallback = m.modelFallback
 		s.PermissionMode, s.Effort = n.currentModes(c.id, m)

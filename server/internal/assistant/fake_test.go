@@ -1136,6 +1136,13 @@ func (f *fakeHub) forget(id string) {
 }
 
 // setSessions replaces the sessions machine has.
+// setFailStart makes every session.start fail with err; nil lets them start again.
+func (f *fakeHub) setFailStart(err error) {
+	f.mu.Lock()
+	f.failStart = err
+	f.mu.Unlock()
+}
+
 func (f *fakeHub) setSessions(machine string, list ...proto.Session) {
 	f.mu.Lock()
 	f.sessions[machine] = slices.Clone(list)

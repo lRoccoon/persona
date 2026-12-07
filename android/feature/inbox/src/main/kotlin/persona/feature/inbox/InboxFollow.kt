@@ -4,8 +4,16 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.compositionLocalOf
 import persona.core.contracts.InboxEventFields
+import persona.core.contracts.InboxLinkedTask
 import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.Status
+import persona.core.domain.inbox.InboxFollowTarget
+import persona.core.domain.inbox.InboxTerminalThreadState
+import persona.core.domain.inbox.isInboxItemDone
+import persona.core.domain.inbox.isInboxItemWaiting
+import persona.core.domain.inbox.primaryConfirmedTaskProgress
+import persona.core.domain.inbox.resolveInboxFollowTarget
+import persona.core.domain.inbox.showsWaitingOnTask
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -39,10 +47,31 @@ internal fun inboxNowText(
     fun withNext(base: String) = base + next?.let { text(R.string.inbox_now_next, it) }.orEmpty()
 
     return when (event.now) {
-        "waiting" -> buildString {
-            append(who?.let { text(R.string.inbox_now_waiting, it) } ?: text(R.string.inbox_now_waiting_anyone))
-            again?.let { append(text(R.string.inbox_now_look_again, it)) }
-            next?.let { append(text(R.string.inbox_now_next, it)) }
+        "waiting" -> {
+            val target = resolveInboxFollowTarget(follow, event.linkedTasks)
+            if (target != null) {
+                buildString {
+                    append(
+                        when (target) {
+                            is InboxFollowTarget.Task -> text(R.string.inbox_now_waiting_task, target.label)
+                            is InboxFollowTarget.ExternalEntity -> text(R.string.inbox_now_waiting_external, target.label)
+                        },
+                    )
+                    again?.let { append(text(R.string.inbox_now_waiting_fallback_check, it)) }
+                    next?.let {
+                        append(
+                            if (again != null) text(R.string.inbox_now_next, it)
+                            else text(R.string.inbox_now_waiting_next_plain, it),
+                        )
+                    }
+                }
+            } else {
+                buildString {
+                    append(who?.let { text(R.string.inbox_now_waiting, it) } ?: text(R.string.inbox_now_waiting_anyone))
+                    again?.let { append(text(R.string.inbox_now_look_again, it)) }
+                    next?.let { append(text(R.string.inbox_now_next, it)) }
+                }
+            }
         }
         "check_due" -> withNext(text(R.string.inbox_now_check_due))
         "failed" -> event.handling?.error?.takeIf { it.isNotBlank() }
@@ -51,6 +80,8 @@ internal fun inboxNowText(
             @StringRes val id = when (event.now) {
                 "confirm_reply" -> R.string.inbox_now_confirm_reply
                 "confirm_agent" -> R.string.inbox_now_confirm_agent
+                "confirm_handoff" -> R.string.inbox_now_confirm_handoff
+                "confirm_todo" -> R.string.inbox_now_confirm_todo
                 "decide" -> R.string.inbox_now_decide
                 "queued" -> R.string.inbox_now_queued
                 "looking" -> R.string.inbox_now_looking
@@ -66,6 +97,7 @@ internal fun inboxNowText(
                 "done_dismissed" -> R.string.inbox_now_done_dismissed
                 "done_muted" -> R.string.inbox_now_done_muted
                 "done_superseded" -> R.string.inbox_now_done_superseded
+                "done_aged_out" -> R.string.inbox_now_done_aged_out
                 else -> return null
             }
             text(id)
@@ -73,23 +105,91 @@ internal fun inboxNowText(
     }
 }
 
-/** A row never shows a done key on an open item, even if a malformed hub response pairs the two. */
+/**
+ * A row never shows a done key on an open item, nor a stale `waiting` key on a done item.
+ * When a done item lacks `now` but carries `done_by == "superseded"`, surface `done_superseded`.
+ */
 internal fun inboxNowForRow(
     record: InboxRecord,
     res: Resources,
     locale: Locale,
     now: Instant = Instant.now(),
     zone: ZoneId = ZoneId.systemDefault(),
-): String? = inboxNowText(record.event, res, locale, now, zone)?.takeUnless {
-    record.event.now?.startsWith("done_") == true && !record.item.isDone
+    done: Boolean = record.item.isDone,
+): String? {
+    if (done && record.event.now == "waiting") return null
+    val formatted = inboxNowText(record.event, res, locale, now, zone)?.takeUnless {
+        record.event.now?.startsWith("done_") == true && !done
+    }
+    if (formatted != null) return formatted
+    if (done && record.event.now == null && record.event.doneBy == "superseded") {
+        return res.getString(R.string.inbox_now_done_superseded)
+    }
+    return null
 }
 
 /** The state color already used by the corresponding row mark; the new words do not invent a second state model. */
 internal fun inboxNowStatus(key: String?): Status = when (key) {
     "queued", "looking", "agent_working", "waiting" -> Status.Working
-    "confirm_reply", "confirm_agent", "decide", "follow_up_ask", "check_due", "failed", "needs_you" -> Status.NeedsYou
+    "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide", "follow_up_ask", "check_due", "failed", "needs_you" -> Status.NeedsYou
     "done_muted" -> Status.Muted
     else -> Status.Idle
+}
+
+/**
+ * Canonical done predicate for an inbox record: honors an in-flight optimistic toggle ([optimisticDone]) when present,
+ * otherwise treats either `done_at` or a `done_*` `now` state key as done.
+ */
+internal fun inboxRecordIsDone(record: InboxRecord, optimisticDone: Boolean? = null): Boolean =
+    optimisticDone ?: isInboxItemDone(record.item.doneAt, record.event.now)
+
+/**
+ * Primary confirmed linked task progress line for an open Inbox list row:
+ * hidden on done/optimistic-done items, hidden only when the row actually renders an active waiting-on-task `now` line,
+ * and deduplicated against the rendered `now` string.
+ */
+internal fun inboxRowTaskProgress(
+    record: InboxRecord,
+    done: Boolean,
+    nowText: String?,
+): InboxLinkedTask? {
+    if (done || isInboxItemDone(record.item.doneAt, record.event.now)) return null
+    val renderedWaitingOnTask = nowText != null &&
+        record.event.now == "waiting" &&
+        showsWaitingOnTask(
+            isDone = false,
+            now = record.event.now,
+            hasSuggestion = record.event.suggestion != null,
+            handlingState = record.event.handling?.state,
+            follow = record.event.follow,
+            linkedTasks = record.event.linkedTasks,
+        )
+    if (renderedWaitingOnTask) return null
+    val primary = primaryConfirmedTaskProgress(record.event.linkedTasks) ?: return null
+    val line = primary.statusLine?.trim().orEmpty()
+    if (line.isEmpty() || line == nowText?.trim()) return null
+    return primary
+}
+
+/** Structured follow target strictly gated by active waiting state (non-waiting/done items never render stale follow). */
+internal fun inboxActiveFollowTarget(
+    record: InboxRecord,
+    done: Boolean = record.item.isDone,
+): InboxFollowTarget? {
+    val waiting = isInboxItemWaiting(
+        isDone = done || isInboxItemDone(record.item.doneAt, record.event.now),
+        now = record.event.now,
+        hasSuggestion = record.event.suggestion != null,
+        handlingState = record.event.handling?.state,
+    )
+    if (!waiting) return null
+    return resolveInboxFollowTarget(record.event.follow, record.event.linkedTasks)
+}
+
+@StringRes
+internal fun inboxThreadStateLabelRes(state: InboxTerminalThreadState): Int = when (state) {
+    InboxTerminalThreadState.Merged -> R.string.inbox_thread_state_merged
+    InboxTerminalThreadState.Closed -> R.string.inbox_thread_state_closed
 }
 
 private fun clockTime(at: Instant, locale: Locale, zone: ZoneId): String =

@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 const repositoriesKey = "assistant.repositories"
@@ -83,7 +82,16 @@ func (doc repositoryDocument) taskCatalog() repository.Catalog {
 	return out
 }
 
-type repositoryInput modapi.WorkspaceRepositoryInput
+type repositoryInput struct {
+	URL           string   `json:"url"`
+	Provider      string   `json:"provider"`
+	Name          string   `json:"name"`
+	Aliases       []string `json:"aliases"`
+	Purpose       string   `json:"purpose"`
+	CloneURL      *string  `json:"clone_url,omitempty"`
+	TaskWorkflow  string   `json:"task_workflow,omitempty"`
+	AgentCheckURL string   `json:"agent_check_url,omitempty"`
+}
 
 const repositorySaveReference = "reference"
 

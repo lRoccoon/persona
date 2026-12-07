@@ -131,7 +131,7 @@ private struct BusySpaceRow: View {
                     Text(lead.slotLabel ?? lead.displayTitle).fontWeight(.medium).lineLimit(1).layoutPriority(1)
                     if let t = lead.lastText, !t.isEmpty { Text(t).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer(minLength: 4)
-                    Text(Fmt.relative(group.updatedAt)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                    Text(WhenText.text(of: group.updatedAt)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                 }
                 .font(Theme.Font.label)
                 .padding(.leading, 28)

@@ -112,6 +112,12 @@ nonisolated struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     var folder: String? = nil
     /// Who last filed this item (model or user). Older hubs and untouched items omit it.
     var folderBy: FolderBy? = nil
+    /// Stage 1 / Stage 3 projected task links and rolling progress (`linked_tasks`). Older hubs omit it.
+    var linkedTasks: [InboxLinkedTask]? = nil
+    /// Projected linked personal to-dos (`linked_personal_todos`). Older hubs omit it.
+    var linkedPersonalTodos: [InboxLinkedPersonalTodo]? = nil
+    /// Bindable external entities projected onto this item (`external_entities`). Older hubs omit it.
+    var externalEntities: [InboxExternalEntity]? = nil
 
     /// One row merged into another: where it came from.
     nonisolated struct MergeRef: Codable, Hashable, Sendable {
@@ -126,23 +132,8 @@ nonisolated struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
-    /// The follow-up facts a client reads (spec/fixtures/inbox/now.json); the manager keeps the counters and due flag.
-    nonisolated struct Follow: Codable, Hashable, Sendable {
-        var who: String?
-        var next: String?
-        var checkAt: Date?
-
-        init(who: String? = nil, next: String? = nil, checkAt: Date? = nil) {
-            self.who = who
-            self.next = next
-            self.checkAt = checkAt
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case who, next
-            case checkAt = "check_at"
-        }
-    }
+    /// The follow-up facts a client reads (`spec/fixtures/inbox/now.json` + Stage 2 structured wait targets).
+    typealias Follow = InboxFollow
 
     /// One hand-off of the item to a conversation (POST /api/v1/inbox/{id}/handoff).
     nonisolated struct Handoff: Codable, Hashable, Sendable {
@@ -198,14 +189,20 @@ nonisolated struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         /// the other person of a private chat, a group's own. Apart from the item's `avatar` (Feishu's URL); nil draws the
         /// initial (an older hub, a connector that sends none).
         var avatarURL: String?
+        /// Objective thread lifecycle state (`open` | `merged` | `closed` | `draft`). Older hubs omit it.
+        var threadState: String? = nil
 
         enum CodingKeys: String, CodingKey {
             case thread, label, url
             case openURL = "open_url", replyTo = "reply_to", canReply = "can_reply", avatarURL = "avatar_url"
+            case threadState = "thread_state"
         }
 
         /// The thread as people write it (example-org/example-repo#12), nil when it is only an id.
         var reference: String? { thread.contains("#") ? thread : nil }
+
+        /// Parsed lifecycle state of the connector thread, preserving unknown future values safely.
+        var parsedThreadState: InboxConnectorThreadState? { InboxConnectorThreadState.parse(threadState) }
     }
 
     nonisolated struct Moment: Codable, Hashable, Sendable {
@@ -375,12 +372,50 @@ nonisolated struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         case mergedFrom = "merged_from"
         case folder
         case folderBy = "folder_by"
+        case linkedTasks = "linked_tasks"
+        case linkedPersonalTodos = "linked_personal_todos"
+        case externalEntities = "external_entities"
         case mailBodyClipping = "mail_body_truncated"
         case accountName = "account_name", startedAt = "started_at", updatedAt = "updated_at", doneAt = "done_at", doneBy = "done_by"
         case chainCount = "chain_count"
     }
 
-    var isDone: Bool { doneAt != nil }
+    var isDone: Bool { InboxProjectionLogic.isDone(doneAt: doneAt, now: now) }
+    /// Suppresses stale `"waiting"` when an item is already done (e.g. optimistic local filing).
+    var effectiveNow: String? { InboxProjectionLogic.effectiveNowKey(doneAt: doneAt, now: now) }
+    /// Waiting predicate strictly aligned with Web (`InboxEvent.tsx:363`); prevents stale `follow` on non-waiting/done items.
+    var isWaiting: Bool {
+        InboxProjectionLogic.isWaiting(
+            doneAt: doneAt,
+            now: now,
+            hasEffectiveNow: InboxNow.recognizes(effectiveNow),
+            hasSuggestion: currentSuggestion != nil,
+            handlingState: handling?.state
+        )
+    }
+    /// Active structured `task` or `external_entity` follow target; nil whenever `!isWaiting` or legacy counterparty wait.
+    var activeFollowTarget: InboxFollowTarget? {
+        InboxProjectionLogic.resolveFollowTarget(
+            follow: follow,
+            linkedTasks: linkedTasks ?? [],
+            isWaiting: isWaiting
+        )
+    }
+    /// Deterministic primary confirmed linked task with non-blank `status_line` for lightweight row projection.
+    var primaryConfirmedLinkedTask: InboxLinkedTask? {
+        InboxProjectionLogic.primaryConfirmedLinkedTask(linkedTasks ?? [])
+    }
+    /// Confirmed and suggested linked tasks partitioned deterministically (unknown states excluded).
+    var partitionedLinkedTasks: (confirmed: [InboxLinkedTask], suggested: [InboxLinkedTask]) {
+        InboxProjectionLogic.partitionLinkedTasks(linkedTasks ?? [])
+    }
+    /// True when the item has any active structured follow target, confirmed/suggested linked task, or linked personal to-do.
+    var hasTaskLinksContent: Bool {
+        if activeFollowTarget != nil { return true }
+        let parts = partitionedLinkedTasks
+        if !parts.confirmed.isEmpty || !parts.suggested.isEmpty { return true }
+        return (linkedPersonalTodos ?? []).contains { !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
     /// Projection fields for `PersonaWire`'s `InboxFolders` tree, counts and suggestions.
     var folderFields: InboxFolderItemFields {
         InboxFolderItemFields(folder: folder, folderBy: folderBy, doneAt: doneAt)
@@ -899,6 +934,72 @@ extension APIClient {
     func moveInboxItem(_ id: String, to folder: InboxFolderMove) async throws -> InboxItem {
         let data = try await perform(.move(InboxItemID(id), to: folder))
         return try JSON.decoder.decode(InboxItem.self, from: data)
+    }
+
+    // MARK: Task Link Governance (RFC #23350 Stage 3)
+
+    /// Executes a `TaskInboxRequest` strictly scoped to `manager`.
+    /// Multi-manager routing invariant: `manager == nil` (or blank) clears `shownManager` and routes to the default
+    /// manager, never inheriting `shownManager`.
+    private func perform(_ taskRequest: TaskInboxRequest, manager: String?) async throws {
+        let trimmed = manager?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped = self.manager(trimmed?.isEmpty == false ? trimmed : nil)
+        _ = try await scoped.request(
+            taskRequest.method.rawValue,
+            taskRequest.percentEncodedPath,
+            body: taskRequest.rebindBody
+        )
+    }
+
+    /// Confirms a suggested Inbox-to-Task link (`POST /api/v1/tasks/{id}/inbox-items/{inbox_id}/confirm`).
+    func confirmInboxTaskLink(taskID: String, inboxID: String, manager: String? = nil) async throws {
+        guard TaskInboxRoutes.isValidSegment(taskID), TaskInboxRoutes.isValidSegment(inboxID) else {
+            throw APIError(status: 400, message: String(localized: "This task link action is not valid [Inbox Task Links]"))
+        }
+        try await perform(TaskInboxRoutes.confirm(taskID: taskID, inboxID: inboxID), manager: manager)
+    }
+
+    /// Unlinks a confirmed link or dismisses a suggested link (`DELETE /api/v1/tasks/{id}/inbox-items/{inbox_id}`).
+    func unlinkInboxTaskLink(taskID: String, inboxID: String, manager: String? = nil) async throws {
+        guard TaskInboxRoutes.isValidSegment(taskID), TaskInboxRoutes.isValidSegment(inboxID) else {
+            throw APIError(status: 400, message: String(localized: "This task link action is not valid [Inbox Task Links]"))
+        }
+        try await perform(TaskInboxRoutes.unlink(taskID: taskID, inboxID: inboxID), manager: manager)
+    }
+
+    /// Rebinds an Inbox-to-Task link to another task (`POST /api/v1/tasks/{id}/inbox-items/{inbox_id}/rebind`).
+    func rebindInboxTaskLink(taskID: String, inboxID: String, toTaskID: String, manager: String? = nil) async throws {
+        guard TaskInboxRoutes.isValidSegment(taskID),
+              TaskInboxRoutes.isValidSegment(inboxID),
+              TaskInboxRoutes.isValidSegment(toTaskID) else {
+            throw APIError(status: 400, message: String(localized: "This task link action is not valid [Inbox Task Links]"))
+        }
+        try await perform(TaskInboxRoutes.rebind(taskID: taskID, inboxID: inboxID, toTaskID: toTaskID), manager: manager)
+    }
+
+    /// Deletes a live external source binding (`DELETE /api/v1/assistant/external-source-bindings/{id}`).
+    func deleteExternalBinding(_ id: String, manager: String? = nil) async throws {
+        guard TaskInboxRoutes.isValidSegment(id) else {
+            throw APIError(status: 400, message: String(localized: "This task link action is not valid [Inbox Task Links]"))
+        }
+        try await perform(TaskInboxRoutes.deleteExternalBinding(id: id), manager: manager)
+    }
+
+    /// Unlinks or stops following a task link. For `via == .entity`, requires a non-empty `binding_id`, deletes the
+    /// external binding first treating HTTP 404 as idempotent, and then unlinks the task-inbox association.
+    func removeInboxTaskLink(_ task: InboxLinkedTask, inboxID: String, manager: String? = nil) async throws {
+        if task.via == .entity {
+            guard let bindingID = task.bindingID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bindingID.isEmpty else {
+                throw APIError(status: 400, message: String(localized: "This task link action is not valid [Inbox Task Links]"))
+            }
+            do {
+                try await deleteExternalBinding(bindingID, manager: manager)
+            } catch let error as APIError where error.status == 404 {
+                // Binding already removed on hub: proceed idempotently to clear the projected link.
+            }
+        }
+        try await unlinkInboxTaskLink(taskID: task.id, inboxID: inboxID, manager: manager)
     }
 }
 

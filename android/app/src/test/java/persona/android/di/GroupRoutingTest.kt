@@ -176,6 +176,57 @@ class GroupRoutingTest {
         assertEquals("bg_1", editedGroupId)
     }
 
+    @Test fun inboxRecordAndSnapshotInGroupTranslateLinkedTaskLeaderAndHandlingMachines() {
+        val rawRecord = persona.core.inbox.InboxRecord(
+            item = persona.core.domain.inbox.InboxItem("item-1"),
+            agent = persona.core.inbox.InboxAgent("running", "", "", "", machineId = "mac-a", sessionId = "s-agent"),
+            event = InboxEventFields(
+                handling = InboxHandling(state = "looking", machineId = "mac-h", sessionId = "s-handling"),
+                chain = listOf(
+                    InboxChainEntry(
+                        id = "c1",
+                        kind = "handling",
+                        link = InboxChainLink(type = "session", machineId = "mac-c", sessionId = "s-chain"),
+                    ),
+                    InboxChainEntry(
+                        id = "c2",
+                        kind = "received",
+                        link = InboxChainLink(type = "source", url = "https://example.invalid/pr/1"),
+                    ),
+                ),
+                linkedTasks = listOf(
+                    InboxLinkedTask(
+                        id = "t-1",
+                        title = "Ship",
+                        leaderMachineId = "mac-leader",
+                        leaderSessionId = "s-leader",
+                    ),
+                    InboxLinkedTask(
+                        id = "t-2",
+                        title = "No leader",
+                        leaderMachineId = null,
+                    ),
+                ),
+            ),
+        )
+
+        // Primary (plain) group passes record and snapshot through unchanged.
+        assertSame(rawRecord, rawRecord.inGroup(primary))
+        val rawSnapshot = persona.core.inbox.InboxSnapshot(records = listOf(rawRecord))
+        assertSame(rawSnapshot, rawSnapshot.inGroup(primary))
+
+        // Secondary group namespaces agent, handling, session chain link, and linkedTasks[].leaderMachineId.
+        val translated = rawRecord.inGroup(other)
+        assertEquals("mac-a~g0a1b2c3d", translated.agent?.machineId)
+        assertEquals("mac-h~g0a1b2c3d", translated.event.handling?.machineId)
+        assertEquals("mac-c~g0a1b2c3d", translated.event.chain[0].link?.machineId)
+        assertNull(translated.event.chain[1].link?.machineId)
+        assertEquals("mac-leader~g0a1b2c3d", translated.event.linkedTasks[0].leaderMachineId)
+        assertEquals("s-leader", translated.event.linkedTasks[0].leaderSessionId)
+        assertNull(translated.event.linkedTasks[1].leaderMachineId)
+        assertEquals(translated, rawSnapshot.inGroup(other).records.single())
+    }
+
     @Test fun receiptEventsAndMainSendersKeepTheirHubNamespaceWithoutChangingOperationIds() = runBlocking<Unit> {
         val at = java.time.Instant.parse("2026-11-12T10:00:00.123456789Z")
         val event = MessageSendStateEvent("m", "s", "same-operation", "processing", at.toString())

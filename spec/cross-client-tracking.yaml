@@ -125,7 +125,7 @@ items:
         note: Labs toggle `tasks_kernel` (default off) activates `/tasks` (`TasksBasicPage`) and split Personal To-dos views via `tasks_contracts_v1` capability discovery.
       ios:
         status: experiment
-        note: "`apple/Packages/TasksKernel` (`TasksKernel` and `PersonalTodos`), `apple/project.yml`, `TasksKernelTransport.swift`, `TasksKernelSession.swift`, `TasksKernelPlaceView.swift`, `CoreTasksListView.swift`, `CoreTaskDetailView.swift`, `PersonalTodosView.swift`, `PersonalTodosCalendar.swift` (the to-dos calendar, `TodoCalendarView`, over the module's calendar, #24892), and `TasksKernelLabSection.swift` wire manager-scoped `TasksDiscovery`, assistant-scoped `tasks_kernel` Labs toggle, server-ordered `/api/v1/tasks` cursor/ETag/revision split views, isolated Personal To-dos CRUD/calendar/delegation to Core `TaskAddress`, and smooth fallback to `TodosView` when `tasks_contracts_v1` is absent."
+        note: "`apple/Packages/TasksKernel` (`TasksKernel` and `PersonalTodos`), `apple/project.yml`, `TasksKernelTransport.swift`, `TasksKernelSession.swift`, `TasksKernelPlaceView.swift`, `CoreTasksListView.swift`, `CoreTaskDetailView.swift`, `PersonalTodosView.swift`, `PersonalTodosCalendar.swift` (the to-dos calendar, `TodoCalendarView`, over the module's calendar, #24892), `TodosSplit.swift` and `PersonalTodosStartingView.swift` (To-dos split into Personal To-dos and Tasks as soon as the Task Kernel is on, Personal To-dos' page while its module is not up, #24893), and `TasksKernelLabSection.swift` wire manager-scoped `TasksDiscovery`, assistant-scoped `tasks_kernel` Labs toggle, server-ordered `/api/v1/tasks` cursor/ETag/revision split views, isolated Personal To-dos CRUD/calendar/delegation to Core `TaskAddress`, and smooth fallback to `TodosView` when `tasks_contracts_v1` is absent."
       android:
         status: gap
         note: No Core Tasks `/tasks` view or `tasks_kernel` capability routing; remains on the existing To-dos surface.
@@ -1033,8 +1033,8 @@ items:
         status: shipped
         note: "`lib/card-reply-place.ts` places each answer against its card; `views/chat/CardReplyNote.tsx` draws the line or the receipt."
       ios:
-        status: gap
-        note: Draws a card's answer as a user bubble with "From a card".
+        status: shipped
+        note: "`CardReplyPlace.swift` places each answer against its card; `CardReplyNote.swift` and `UserBubble` draw the quiet line or one-line receipt."
       android:
         status: shipped
         note: "`CardReplyNote.kt` places and draws the answer the same way on Glass, Brief and Board."
@@ -1043,10 +1043,12 @@ items:
         note: Draws a card's answer as an ordinary user bubble.
     exit_bar: Every client draws a card's answer as one line under its card or a one-line receipt, keeps outbox states and attachments, and leaves ordinary messages unchanged.
     evidence:
-      issues: [24844]
+      issues: [24844, 24998]
       paths:
         - web/src/lib/card-reply-place.ts
         - web/src/views/chat/CardReplyNote.tsx
+        - apple/Persona/Views/Chat/CardReplyPlace.swift
+        - apple/Persona/Views/Chat/CardReplyNote.swift
         - android/feature/chat/src/main/kotlin/persona/feature/chat/CardReplyNote.kt
         - docs/assistant/assistant-views.md
 
@@ -1101,8 +1103,8 @@ items:
         status: shipped
         note: Admin console removes computers via `DELETE /api/v1/admin/machines/{id}` (`web/src/admin/pages/Machines.tsx`).
       ios:
-        status: gap
-        note: No Remove computer entry on iOS machine details yet.
+        status: shipped
+        note: "`RemovalRules.machine`, `AppModel.removeMachine`, and `MachineRemoveSection` remove paired computers from `MachineDetailView` behind `machine_remove` and `kind != \"hub\"`, with destructive confirmation, `409 link_switch_in_progress` localized errors, and restart-required notices."
       android:
         status: shipped
         note: "`MachineManagement.remove`, `MachineActionsViewModel.remove`, and `RemoveMachineDialog` remove paired computers across Glass, Brief, and Board with feature and `kind != \"hub\"` gating."
@@ -1111,9 +1113,12 @@ items:
         note: No Remove computer entry on HarmonyOS machine details yet.
     exit_bar: Every full client offers Remove computer when `machine_remove` is advertised, requires destructive confirmation, surfaces localized hub refusals, and refreshes its computer list immediately.
     evidence:
-      issues: [15257]
+      issues: [15257, 24997]
       paths:
         - server/internal/hub/machine_remove.go
+        - apple/Shared/Removal.swift
+        - apple/Persona/Views/Machines/MachineRemovalView.swift
+        - apple/Persona/Views/Machines/MachineDetailView.swift
         - android/feature/machines/src/main/kotlin/persona/feature/machines/MachineManagementSections.kt
         - android/feature/machines/src/main/kotlin/persona/feature/machines/MachineActions.kt
         - docs/protocol/protocol.md
@@ -1135,8 +1140,8 @@ items:
         status: shipped
         note: "`conversationDeleteAllowed` and `DeleteConversationDialog` permanently delete eligible chats from the sidebar and archived lists (`web/src/lib/conversation-delete.ts`)."
       ios:
-        status: gap
-        note: No permanent assistant conversation deletion UI on iOS yet.
+        status: shipped
+        note: "`RemovalRules.conversation`, `AppModel.deleteAssistantConversation`, and `ConversationDeleteView` permanently delete eligible chats from the Assistant sidebar, conversation menus, and Archived sheet while dropping `deleted: true` tombstones and falling back to routed main."
       android:
         status: shipped
         note: "`HttpAssistantManagement.deleteConversation`, `ConversationDelete.kt`, and `ConversationHistory.kt` delete eligible open and archived chats across Glass, Brief, and Board while protecting main, background supervisor, and busy chats."
@@ -1145,10 +1150,15 @@ items:
         note: No permanent assistant conversation deletion UI on HarmonyOS yet.
     exit_bar: "Every client deletes eligible non-main and archived assistant chats behind `assistant_conversation_delete`, drops `deleted: true` tombstones everywhere, and switches safely back to main when the open chat is deleted."
     evidence:
-      issues: [6172, 15257]
+      issues: [6172, 15257, 24997]
       paths:
         - server/internal/assistant/conversation_delete.go
         - web/src/lib/conversation-delete.ts
+        - apple/Shared/Removal.swift
+        - apple/Persona/Views/Assistant/ConversationDeleteView.swift
+        - apple/Persona/Views/Assistant/AssistantSidebar.swift
+        - apple/Persona/Views/Assistant/AssistantTopBar.swift
+        - apple/Persona/Views/Assistant/ArchivedConversationsView.swift
         - android/feature/assistant/src/main/kotlin/persona/feature/assistant/ConversationDelete.kt
         - docs/protocol/protocol.md
 

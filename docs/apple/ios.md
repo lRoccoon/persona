@@ -3685,6 +3685,44 @@ group's. With one installed manager, or a hub without a roster, nothing below sh
   default (on), starts over at it for another hub, keeps it through a read without an answer, and a `push_grading` event
   without `enabled` reads the switch again instead of turning it off. Tests `LowDistractionSettingsTests`,
   `AssistantNotificationsTests`. `docs/server/server.md` "Push grading (push urgency filtering, `hub/push_grading.go`)".
+- **Extension alerts** (#13402): the last section of Settings › Notifications, after push grading, is **Extension alerts**
+  (`ExtensionAlertsModel` / `ExtensionAlertsSection.swift`): one switch per declared `notification_categories` item of every
+  enabled extension from `GET /api/v1/extensions/-/notification-categories` (`APIClient.extensionAlertCategories`, the
+  generated `ExtensionAlertCategories` PersonaWire type; nil on 404). The model fetches only when the hub features contain
+  `extension_notify_categories` and the section draws only when the list is non-empty, so an older hub or manager hides it
+  exactly as the web and Android clients do. Each row is a `SettingsSwitchRow` keyed on the stable
+  `ExtensionAlertCategory.rowKey` (`extension/id`), using only `Theme` tokens and `Theme.Icon.notifications`, with the
+  category title and a secondary line from `ExtensionAlertsModel.rowDetail(_:)`: the extension name, plus a middle dot and
+  a plain-language reason when the switch is dimmed — a read-only extension's category (`can_disable == false`, configured
+  in the assistant's configuration file) shows "Set in this assistant's configuration file; change it there" (en / zh-Hans /
+  ja, matching the web and Android clients), and an in-flight write appends "Saving…"; a client without full owner
+  credentials also disables the switch. Toggling updates the row at once and calls the same contribution PUT as an
+  extension page's Provides list (`APIClient.setExtensionContribution(..., point: "notification_categories", ...)`); a
+  refusal reverts the switch and the footer shows "Couldn't change this alert: …" (en / zh-Hans / ja in
+  `Localizable.xcstrings`, exact words from design section 14). The mute is owner-wide and enforced by the hub on every
+  device. Tests `ExtensionAlertsModelTests` (feature gate, load, optimistic toggle, revert with FakeHub, 404, credential
+  gating, read-only row detail in zh-Hans, and stable `rowKey` identity).
+- **Automatic runs on an extension's page** (#13402): the extension detail page (`ExtensionDetailView`) draws an
+  **Automatic runs** section (`ExtensionsViews.schedules(_:)`) immediately after **Provides** when the details carry
+  `schedules: [ExtensionScheduleView]` (`HubExtensionDetail.schedules`, generated PersonaWire `ExtensionSchedulesWire`); an
+  older hub or an extension with no jobs omits the field and the section stays hidden. Each row shows the translated job
+  title on the first line and, on the second, the server's `rule_text` verbatim, then the Next component, the state word
+  `Off` / the held sentence when `state` is `off` / `held` (the server computes state; the client never does), and
+  `Last: <status_text>` from the newest run. The Next component is the server-worded `next_text` (T13402-10b) whenever the
+  hub sends it: one phrase in the request language built in the owner's configured time zone — the same zone the scheduler
+  matches the cron rule in — carrying an explicit GMT offset label (for example `Next: Mon, Dec 7, 07:00 GMT+8`); the app
+  shows it verbatim and never derives the owner's zone, so the rule and the next run cannot disagree when the device is
+  elsewhere. Only an older hub that omits `next_text` falls back to formatting `next_run` in the device zone and appending
+  the same locale-independent offset label (`ExtensionScheduleText.zoneLabel`, shaped like the server's `GMT+8` / `GMT-5` /
+  `GMT+5:30`), so the fallback zone is stated explicitly. The composed line is the pure
+  `ExtensionScheduleText.secondaryLine` / `nextComponent` in `ExtensionsModel.swift`, tested against every case of
+  `spec/fixtures/extension-schedules/views.json` and by dedicated `next_text`-verbatim, older-hub device-zone fallback,
+  blank-`next_text` and offset-label cases in `ExtensionSchedulesTextTests` (the suite runs in zh-Hans and asserts the
+  Chinese Off / Held / Next / Last words). The per-job on/off switch remains the existing
+  `schedules/<id>` contribution switch in the Provides list above; the section footer says the jobs run on the hub machine
+  and to stop one there. The new point labels `Automatic run` and `Alert` are added to `ExtensionText.point` so the
+  Provides rows name the `schedules` and `notification_categories` points instead of showing their raw ids. The regenerated
+  PersonaWire types are shared by the iOS app, the Mac (iOS-on-Mac) and the watch target.
 - **Quiet hours**: Settings › Notifications has this device's quiet hours (a switch, then From / Until), only when the prefs answer
   has `quiet`; each change sends `quiet` alone with this device's time zone (`APIClient.setQuietHours`), as the web does. Hours set
   in another zone: the section's footer names that zone instead of this device's (`QuietHours.elsewhere`) until they are changed here.

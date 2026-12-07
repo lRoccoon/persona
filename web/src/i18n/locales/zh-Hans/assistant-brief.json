@@ -41,7 +41,7 @@
   "setup_intro": "以下建议基于 Persona 过去 7 天的运行记录生成（已另行注明时间范围的项目除外）。目前尚未做任何更改，在你手动修改前，各项设置都将保持原样。",
   "setup_open": "打开设置",
   "supervision_deferred": "留到早晚报查看的跟进",
+  "recorded_pending_delivery": "选择已记录，正在转交 Agent…",
   "sec_accept": "待验收",
   "sec_later": "可稍后处理",
-  "sec_progress": "进行中"
-}
+  "sec_progress": "进行中"}

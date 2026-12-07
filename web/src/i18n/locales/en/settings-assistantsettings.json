@@ -335,8 +335,8 @@
   "model_led_bundle_saved_toast": "Model-led setup applied.",
   "cache_keepalive_warning": "Off by default. Keepalive resends requests outside Claude Code using the original authentication. Subscription-backed services may put the account at risk of suspension or a ban. Enable only after checking the provider terms and regional availability.",
   "task_workspace_moved_title": "Task Workspace",
-  "task_workspace_moved_label": "Workspace naming, directions & repositories",
+  "task_workspace_moved_label": "Workspace naming & direction notes",
   "task_workspace_moved_hint": "Managed in Settings › Task Workspace.",
   "task_workspace_enable_label": "Manage in Task Workspace",
-  "task_workspace_enable_hint": "Turn on Task Workspace in Labs to manage naming, directions, repositories, and attention preferences together."
+  "task_workspace_enable_hint": "Turn on Task Workspace in Labs to manage workspace naming, directions, and task notifications together."
 }

@@ -107,7 +107,7 @@ private struct AlwaysGrantRow: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(grant.toolName.isEmpty ? String(localized: "Unnamed permission") : grant.toolName)
                     .font(Theme.Font.body).lineLimit(1)
-                Text(Fmt.relative(grant.createdAt)).font(Theme.Font.caption).foregroundStyle(.secondary)
+                Text(WhenText.text(of: grant.createdAt)).font(Theme.Font.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Button { confirming = true } label: { Text("Revoke").lineLimit(1) }

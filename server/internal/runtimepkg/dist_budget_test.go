@@ -251,7 +251,9 @@ func TestDistBudget(t *testing.T) {
 	// Forwarding node keep_sessions to runtimes (runtime.hello keep_sessions + runtime.keep in runtime-sdk,
 	// rt.recent kept protection without consuming the 80-row quota, and rt.kept guards in antigravity runtime.js)
 	// adds 182 B (426,173 B -> 426,355 B).
-	const budget = 426_355
+	// Letting an Antigravity Inbox conversation read its own spilled step outputs under the policy directory
+	// (antigravity/lib/inbox-policy.js inboxOwnSteps, runtime.js; #24923) adds 508 B (426,355 B -> 426,863 B).
+	const budget = 426_863
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

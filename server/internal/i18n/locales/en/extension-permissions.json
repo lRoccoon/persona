@@ -135,6 +135,8 @@
   "event_lark_messages": "New Lark messages were synced (binding, chat ID, message ID, sender open ID, time and type; no message bodies; requires Lark message event access)",
   "routine_facts_title": "Contribute to scheduled briefings",
   "routine_facts_detail": "Receives the briefing date and language, and can add facts and report sections.",
+  "meeting_audio_title": "Stream live online meeting audio",
+  "meeting_audio_detail": "Decodes realtime audio for online meetings and streams PCM audio to Persona for transcription. Receives per-meeting stream endpoints when requested, never your bot credentials.",
   "error_reports_title": "Receive error and crash reports",
   "error_reports_detail": "Errors and crashes of the hub and your devices, scrubbed first: no message text, tokens, user names, machine names or IP addresses. It decides where they go (for example an error tracker)",
   "auth_relay_title": "Complete sign-in links for your Agents",

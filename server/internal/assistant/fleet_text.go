@@ -80,7 +80,7 @@ func runtimeFailureText(l i18n.Lang, s string) string {
 // background command's stand-in description, the sender of a queued message, what its workflow agents' and subagents'
 // latest tool calls do. The node's slices are shared: changed ones are copied.
 func localizeSession(l i18n.Lang, s *proto.Session) {
-	summary, original := transcript.ActivityParts(s.Activity) // the owner's words apart from the Agent's (#24549)
+	summary, original := transcript.ActivityParts(s.Activity, s.ActivityOriginal()) // the owner's words apart from the Agent's, whole from a newer node (#24549, #24758)
 	s.SetActivityParts(activityText(l, summary), original)
 	if l == i18n.ZhHans || !i18n.Valid(l) {
 		return

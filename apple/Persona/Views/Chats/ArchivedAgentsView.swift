@@ -107,7 +107,7 @@ struct ArchivedAgentsView: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(s.displayTitle).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                     .accessibilityIdentifier("archived-agent")
-                Text([model.machine(s.machineRef)?.title, s.folderName.isEmpty ? nil : s.folderName, s.updatedAt.map { Fmt.relative($0) }]
+                Text([model.machine(s.machineRef)?.title, s.folderName.isEmpty ? nil : s.folderName, s.updatedAt.map { WhenText.text(of: $0) }]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }

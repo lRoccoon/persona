@@ -325,8 +325,8 @@
   "model_led_bundle_saved_toast": "「原則ベース」のおすすめ設定を適用しました。",
   "cache_keepalive_warning": "初期設定はオフです。キャッシュ維持は元の認証情報を使い Claude Code の外でリクエストを再送します。サブスクリプションを使う中継サービスではアカウント停止などのリスクがあります。有効にする前に利用規約と対応地域を確認してください。",
   "task_workspace_moved_title": "タスクワークスペース",
-  "task_workspace_moved_label": "ワークスペース命名・方向メモ・リポジトリ",
+  "task_workspace_moved_label": "ワークスペースの命名規則と方向メモ",
   "task_workspace_moved_hint": "「設定 › タスクワークスペース」で管理されています。",
   "task_workspace_enable_label": "タスクワークスペースで管理",
-  "task_workspace_enable_hint": "ラボでタスクワークスペースを有効にすると、命名・方向・リポジトリ・通知設定をまとめて管理できます。"
+  "task_workspace_enable_hint": "ラボでタスクワークスペースを有効にすると、ワークスペースの命名規則、方向、タスク通知をまとめて管理できます。"
 }

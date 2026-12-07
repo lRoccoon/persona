@@ -47,6 +47,10 @@ val ServerWordedRefusalCodes = setOf(
     "not_supported",
     "no_session",
     "session_review_send_failed",
+    "task_not_found",
+    "inbox_item_not_found",
+    "inbox_item_changed",
+    "tasks_contracts_unavailable",
 )
 data class OperationFailure(val reason: FailureReason, val action: FailureAction, val offline: Boolean = false)
 

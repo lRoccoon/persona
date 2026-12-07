@@ -140,7 +140,7 @@ func webBundleReviewPermissions(p Permissions) *wire.Permissions {
 	out := &wire.Permissions{
 		Network: slices.Clone(p.Network), Hub: slices.Clone(p.Hub), HubAPI: p.HubAPI,
 		LauncherKeys: p.LauncherKeys, GhLogin: p.GhLogin, UsageGateways: p.UsageGateways, AgentRuntimes: p.AgentRuntimes,
-		ErrorReports: p.ErrorReports, RoutineFacts: p.RoutineFacts, AuthRelay: p.AuthRelay,
+		ErrorReports: p.ErrorReports, RoutineFacts: p.RoutineFacts, MeetingAudio: p.MeetingAudio, AuthRelay: p.AuthRelay,
 	}
 	if p.Browser != nil {
 		out.Browser = &wire.BrowserPermission{Sites: slices.Clone(p.Browser.Sites)}

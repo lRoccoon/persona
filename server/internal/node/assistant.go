@@ -2493,7 +2493,11 @@ func (n *Node) assistantSessions() []proto.Session {
 		}
 		s := proto.Session{SessionID: p.id, Cwd: p.cwd, Status: status, Launcher: p.launcher, UpdatedAt: updated.UTC(),
 			Queued: queued}
-		if p.cx != nil {
+		// The proc's agent kind is authoritative for both stream-json Claude processes (cx is nil) and Codex
+		// app-server ones (cx set). Gating this on cx used to leave every warm Claude assistant conversation with
+		// an empty Agent on sessions.list (the observed ~22/208 empty-agent rows: scheduled and direction
+		// supervisor chats whose spare Claude process stays registered).
+		if p.agent != "" {
 			s.Agent = p.agent
 		}
 		var record turnFailure // the transcript's word on a failed turn

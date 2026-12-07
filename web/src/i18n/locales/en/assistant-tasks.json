@@ -307,5 +307,6 @@
   "today_review_detail": "Waiting for your check",
   "tray_wrapup": "Wrap up",
   "tray_empty_wrapup": "Nothing to wrap up",
-  "tray_inbox": "Inbox"
+  "tray_inbox": "Inbox",
+  "list_separator": ", "
 }

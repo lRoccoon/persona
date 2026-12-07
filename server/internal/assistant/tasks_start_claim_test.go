@@ -18,29 +18,6 @@ import (
 // plan taking the to-do over share one claim (claimTaskStart), so whichever comes first is the one start; the others
 // start nothing and say so when they asked for a launcher. Machine and launcher names are placeholders.
 
-// failWritableOnWork is failOnWork with a writable task the owner started: a writable todo_id plan then takes the to-do
-// over without widening a read-only scope, which needs a continuation and the owner's Start (#24899).
-func failWritableOnWork(t *testing.T, s *Service, f *fakeHub) Todo {
-	t.Helper()
-	f.mu.Lock()
-	f.failStart = errDiskFull
-	f.mu.Unlock()
-	args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Inspect", "prompt": "Inspect the logs", "machine": "box",
-		"cwd": "/code/app", "launcher": "work", "model": "glm-4.6", "permission": "bypassPermissions", "why": "the logs are on box"}}})
-	res, err := s.toolTaskPlan(context.Background(), "conv1", args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.startPlan(ownerStart(context.Background()), planID(t, res), nil, false); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the start to fail", func() bool { return onlyTodo(s).StartError != "" && s.taskStarting.Load() == 0 })
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
-	return onlyTodo(s)
-}
-
 // waitingTodoIDPlan plans, from conv1, a task on to-do id that waits for the owner's Start (not read-only), and
 // answers the plan's id.
 func waitingTodoIDPlan(t *testing.T, s *Service, id string) string {
@@ -98,7 +75,7 @@ func startPlanBounded(t *testing.T, s *Service, id string) *TaskPlan {
 // that task (the to-do is starting again already), and only the Retry's agent starts.
 func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
-	todo := failWritableOnWork(t, s, f)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	release := holdLaunchers(t, s, f)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
@@ -133,7 +110,7 @@ func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 // had; only the plan's agent starts.
 func TestRetryWhileATodoIDPlanIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
-	todo := failWritableOnWork(t, s, f)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	release := holdLaunchers(t, s, f)
 	if p := startPlanBounded(t, s, plan); p.Tasks[0].Error != "" {
@@ -168,7 +145,7 @@ func TestTodoIDPlanAfterAnotherReopenedTheFailedStart(t *testing.T) {
 	_, f := launcherRetryHub(t)
 	database := todoTestDB(t)
 	s := newServiceOn(t, f, database)
-	todo := failWritableOnWork(t, s, f)
+	todo, _ := failOnWork(t, s, f, errDiskFull, true)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
 	if _, run, err := database.RetryTodo(context.Background(), todo.ID, time.Now()); err != nil || run == nil {
 		t.Fatalf("the other assistant's reopen: run = %+v, error = %v", run, err)

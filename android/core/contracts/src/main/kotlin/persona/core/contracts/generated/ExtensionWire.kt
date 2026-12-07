@@ -462,6 +462,11 @@ data class ExtensionPermissions(
      */
     @SerialName("routine_facts") val routineFacts: Boolean? = null,
     /**
+     * The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+     * recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio.
+     */
+    @SerialName("meeting_audio") val meetingAudio: Boolean? = null,
+    /**
      * It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
      * user names, machine names or IP addresses). Needed by contributes.error_reports.
      */
@@ -506,6 +511,7 @@ data class ExtensionContributes(
     val connectors: List<ExtensionConnectorItem>? = null,
     val voice: List<ExtensionNamedItem>? = null,
     val transcription: List<ExtensionNamedItem>? = null,
+    @SerialName("meeting_audio") val meetingAudio: List<ExtensionMeetingAudioItem>? = null,
     val speech: List<ExtensionNamedItem>? = null,
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
@@ -557,6 +563,7 @@ private data class ExtensionContributesKnown(
     val connectors: List<ExtensionConnectorItem>? = null,
     val voice: List<ExtensionNamedItem>? = null,
     val transcription: List<ExtensionNamedItem>? = null,
+    @SerialName("meeting_audio") val meetingAudio: List<ExtensionMeetingAudioItem>? = null,
     val speech: List<ExtensionNamedItem>? = null,
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
@@ -603,7 +610,7 @@ private data class ExtensionContributesKnown(
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -615,6 +622,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             connectors = fields.connectors,
             voice = fields.voice,
             transcription = fields.transcription,
+            meetingAudio = fields.meetingAudio,
             speech = fields.speech,
             computer = fields.computer,
             browser = fields.browser,
@@ -667,6 +675,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             connectors = value.connectors,
             voice = value.voice,
             transcription = value.transcription,
+            meetingAudio = value.meetingAudio,
             speech = value.speech,
             computer = value.computer,
             browser = value.browser,
@@ -1504,6 +1513,26 @@ value class ExtensionRoutineContributionID(val raw: String) {
 data class ExtensionRoutineFactsItem(
     val id: ExtensionRoutineContributionID = ExtensionRoutineContributionID(""),
     val title: String = "",
+)
+
+/**
+ * Identifies one meeting audio contribution within its extension. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionMeetingAudioContributionID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the
+ * manager. Requires an HTTP runtime and permissions.meeting_audio.
+ */
+@Serializable
+data class ExtensionMeetingAudioItem(
+    val id: ExtensionMeetingAudioContributionID = ExtensionMeetingAudioContributionID(""),
+    val name: String? = null,
+    val kinds: List<String> = emptyList(),
 )
 
 /**

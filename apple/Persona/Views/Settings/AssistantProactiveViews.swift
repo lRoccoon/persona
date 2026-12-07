@@ -669,7 +669,7 @@ struct AssistantTaskEditor: View {
                             Label("View Last Result", systemImage: Theme.Icon.conversation).lineLimit(1)
                             Spacer()
                             if let at = saved?.lastRun {
-                                Text(Fmt.relative(at)).font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
+                                Text(WhenText.text(of: at)).font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                     }
@@ -1472,7 +1472,7 @@ struct AssistantMemoryDetail: View {
                     HStack(spacing: Theme.Space.s) {
                         AssistantMemoryTag(title: AssistantMemoryEntry.categoryTitle(entry.type ?? ""), color: entry.typeColor)
                         if let at = entry.file.updatedAt {
-                            Text("Updated \(Fmt.relative(at))").font(Theme.Font.label).foregroundStyle(.secondary)
+                            Text("Updated \(WhenText.text(of: at))").font(Theme.Font.label).foregroundStyle(.secondary)
                         }
                     }
                     if let description = entry.description {

@@ -1390,7 +1390,8 @@ public nonisolated struct TodoAskAnswered: Codable, Hashable, Sendable {
     public var ask: String
     public var outcome: String
     /// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
-    /// Absent when it reached the Agent or nothing had to be sent.
+    /// pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo
+    /// reconciliation. Absent when it reached the Agent or nothing had to be sent.
     public var delivered: String?
     /// With outcome declined: the receipt outcome undo takes.
     public var receipt: String?

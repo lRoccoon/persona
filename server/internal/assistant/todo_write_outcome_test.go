@@ -235,22 +235,21 @@ func TestTodoWriteOutcomeFixtures(t *testing.T) {
 // that never went out is recorded for the supervisor instead: TestDecisionWithoutLiveAgentIsRecordedForSupervisor.)
 func TestAcceptRouteSaysWhatItTyped(t *testing.T) {
 	for _, c := range []struct {
-		name      string
-		fail      error
-		option    string
-		status    int
-		code      string
-		delivered string
+		name     string
+		fail     error
+		option   string
+		status   int
+		code     string
+		recorded bool
 	}{
-		{"the recommendation in doubt", context.DeadlineExceeded, "", http.StatusBadGateway, codeSendInDoubt, "unknown"},
-		{"an option in doubt", rpc.ErrClosed, "Kaede", http.StatusBadGateway, codeSendInDoubt, "unknown"},
+		{"the recommendation in doubt", context.DeadlineExceeded, "", http.StatusAccepted, "", true},
+		{"an option in doubt", rpc.ErrClosed, "Kaede", http.StatusAccepted, "", true},
 		{"the node not sure", &rpc.Error{Code: "peer_unconfirmed", Message: "the inbox read it",
-			Data: json.RawMessage(`{"delivered":"unknown"}`)}, "Kaede", http.StatusBadGateway, codeSendInDoubt, "unknown"},
-		{"failed, nothing typed", errors.New("the link dropped"), "Kaede", http.StatusBadGateway, "accept_not_taken", "none"},
-		{"refused by the node", &rpc.Error{Code: "dialog_open", Message: "a dialog is open"}, "", http.StatusLocked,
-			"dialog_open", "none"},
+			Data: json.RawMessage(`{"delivered":"unknown"}`)}, "Kaede", http.StatusAccepted, "", true},
+		{"failed, nothing typed", errors.New("the link dropped"), "Kaede", http.StatusAccepted, "", true},
+		{"refused by the node", &rpc.Error{Code: "dialog_open", Message: "a dialog is open"}, "", http.StatusLocked, "dialog_open", true},
 		{"refused with a code it does not word", &rpc.Error{Code: "held_full", Message: "too many held"}, "Kaede",
-			http.StatusLocked, "held_full", "none"},
+			http.StatusLocked, "held_full", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f, todo := newDecisionAnswerServiceOn(t, todoTestDB(t))
@@ -265,15 +264,24 @@ func TestAcceptRouteSaysWhatItTyped(t *testing.T) {
 			}
 			rec := answerAsk(s, todo.ID, body)
 			var reply map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != c.status || reply["code"] != c.code ||
-				reply["delivered"] != c.delivered {
-				t.Fatalf("%d %s, want %d %s delivered %s", rec.Code, rec.Body, c.status, c.code, c.delivered)
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != c.status {
+				t.Fatalf("%d %s, want %d", rec.Code, rec.Body, c.status)
 			}
-			if c.code == codeSendInDoubt && reply["error"] != i18n.T(i18n.En, answerInDoubtKeys["unknown"]) {
-				t.Fatalf("in doubt, in other words: %s", rec.Body)
+			if c.code != "" && reply["code"] != c.code {
+				t.Fatalf("code: %s", rec.Body)
 			}
-			if listedAsk(t, s, todo.ID) == nil {
-				t.Fatal("the decision no longer waits")
+			if c.recorded {
+				if reply["recorded"] == true {
+					// 423 carries it explicitly; 202 is itself the recorded receipt.
+				} else if c.status != http.StatusAccepted || reply["delivered"] != "pending" {
+					t.Fatalf("not a recorded pending reply: %s", rec.Body)
+				}
+				if got := askOf(s, todo.ID); got == nil || got.AcceptedAt.IsZero() || got.Answer == nil {
+					t.Fatalf("answer was not recorded: %+v", got)
+				}
+				if state := todoNow(s, todo.ID).Supervision.State; state == reviewNeedsUser {
+					t.Fatal("supervision still needs_user")
+				}
 			}
 			s.waitWorkEvents()
 		})
@@ -344,9 +352,8 @@ func TestConversationRouteAnswerInDoubtSaysAnAnswer(t *testing.T) {
 	}
 }
 
-// The Lark card's Take the recommendation and an "OK" reply take the accept route's paths: a send that may have
-// reached the Agent says so and to look first, never "nothing was changed; you can try again". The decision still
-// waits, so the button works again.
+// The Lark card and OK reply record an uncertain answer and say delivery is unconfirmed, rather than claiming the
+// answer was not taken. Repeating the same round replays its receipt.
 func TestLarkSaysTheRecommendationMayHaveArrived(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, _, notes := conclusionService(t, false)
@@ -355,55 +362,47 @@ func TestLarkSaysTheRecommendationMayHaveArrived(t *testing.T) {
 	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Which ryokan?", "recommend": "Ryokan Hanami"})
 	a := askOf(s, todo.ID)
 	failSends(f, context.DeadlineExceeded)
-	inDoubt := i18n.T(s.botLang(ctx), answerInDoubtKeys["unknown"])
+	pending := i18n.T(s.botLang(ctx), "assistant-reports.decision_chosen_pending_delivery", i18n.Args{"option": "Ryokan Hanami"})
 	press := &botcard.CardAction{}
 	press.Action.Value = map[string]any{"a": "accept", "id": todo.ID}
-	if r := s.larkModule().Action(ctx, press, ""); r == nil || r.Toast == nil || r.Toast.Type != "error" || r.Toast.Content != inDoubt {
-		t.Fatalf("the Lark button: %+v", r)
+	if r := s.larkModule().Action(ctx, press, ""); r == nil || r.Toast == nil || r.Toast.Type != "success" || r.Toast.Content != pending {
+		t.Fatalf("the Lark button: %+v, toast=%+v, want %q", r, r.Toast, pending)
 	}
 	s.acceptReply(ctx, "om_ok", "OK", false, a.MessageID)
-	if n := notes(); len(n) == 0 || n[len(n)-1] != inDoubt {
-		t.Fatalf("the reply: %q", n)
+	if n := notes(); len(n) == 0 || n[len(n)-1] != i18n.T(s.botLang(ctx), "assistant-feishu_cards.already_handled") {
+		t.Fatalf("the repeated reply: %q", n)
 	}
-	if got := askOf(s, todo.ID); !got.AcceptedAt.IsZero() {
-		t.Fatalf("taken: %+v", got)
+	if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() || got.Answer == nil {
+		t.Fatalf("answer not recorded: %+v", got)
 	}
 }
 
-// The owner's OK whose recommendation may be with the Agent keeps the decision's deadline handled: no default at the
-// deadline sends it a second time. One that typed nothing leaves the default to the deadline, as before.
+// The owner's answer is settled before delivery. A failed/uncertain send therefore neither revives the deadline default
+// nor leaves the decision open; the durable receipt can be retried without a second decision row.
 func TestOwnerOKInDoubtTakesNoDefaultAtTheDeadline(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		fail error
-		sent int // what reaches the Agent at the deadline
-	}{
-		{"in doubt", context.DeadlineExceeded, 0},
-		{"failed, nothing typed", errors.New("the link dropped"), 1},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s, f, todo, _, _ := conclusionService(t, false)
-			waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-			reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
-				"deadline": "2h", "reversible": true})
-			failSends(f, c.fail)
-			if result, err := s.acceptTry(context.Background(), todo.ID, ""); result.taken || err == nil {
-				t.Fatalf("taken: %+v %v", result, err)
-			}
-			failSends(f, nil)
-			before := len(sentToAgent(f))
-			pastDeadline(t, s, todo.ID)
-			s.sweepDecisionDeadlines(time.Now())
-			if got := sentToAgent(f)[before:]; len(got) != c.sent {
-				t.Fatalf("at the deadline: %q, want %d", got, c.sent)
-			}
-		})
+	for _, fail := range []error{context.DeadlineExceeded, errors.New("the link dropped")} {
+		s, f, todo, _, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
+		reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
+			"deadline": "2h", "reversible": true})
+		failSends(f, fail)
+		result, err := s.acceptTry(context.Background(), todo.ID, "")
+		if !result.taken || err != nil || result.delivery != "pending" {
+			t.Fatalf("recorded answer: %+v %v", result, err)
+		}
+		failSends(f, nil)
+		before := len(sentToAgent(f))
+		pastDeadline(t, s, todo.ID)
+		s.sweepDecisionDeadlines(time.Now())
+		if got := len(sentToAgent(f)) - before; got != 0 {
+			t.Fatalf("deadline resent a settled answer: %d", got)
+		}
 	}
 }
 
-// Taking the recommended option keeps the open ask visible (with selectable options) while sending to the Agent and
-// after a failed/uncertain send, hiding it only once delivery settles.
-func TestAcceptRecommendationKeepsAskVisibleWhileSendingAndOnFailure(t *testing.T) {
+// The decision and supervision settle before the Agent send returns. An uncertain delivery leaves a pending receipt,
+// not an open owner question; repeating the same round resumes delivery and keeps the same stable message id.
+func TestAcceptRecommendationSettlesBeforeDeliveryAndRetriesTheReceipt(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
 	reviewTask(t, s, todo.ID, ryokanDecision())
@@ -419,53 +418,31 @@ func TestAcceptRecommendationKeepsAskVisibleWhileSendingAndOnFailure(t *testing.
 	f.mu.Unlock()
 
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		done <- answerAsk(s, todo.ID, map[string]string{})
-	}()
-
+	go func() { done <- answerAsk(s, todo.ID, map[string]string{}) }()
 	<-inFlight
-	inFlightAsk := listedAsk(t, s, todo.ID)
-	if opts, _ := inFlightAsk["options"].([]any); inFlightAsk == nil || len(opts) == 0 {
+	if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() || a.Answer == nil {
 		close(release)
-		t.Fatalf("ask hidden or missing options while send is in flight: %+v", inFlightAsk)
+		t.Fatalf("answer not committed while send is in flight: %+v", a)
 	}
-	if a := askOf(s, todo.ID); a == nil || !a.AcceptedAt.IsZero() {
+	if state := todoNow(s, todo.ID).Supervision.State; state == reviewNeedsUser {
 		close(release)
-		t.Fatalf("ask marked accepted while send is in flight: %+v", a)
+		t.Fatalf("supervision still needs_user while send is in flight")
 	}
-	if state := todoNow(s, todo.ID).Supervision.State; state != reviewNeedsUser {
-		close(release)
-		t.Fatalf("supervision state changed while send is in flight: %q", state)
-	}
-
 	close(release)
 	rec := <-done
-	var reply map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusBadGateway ||
-		reply["code"] != codeSendInDoubt || reply["delivered"] != "unknown" {
-		t.Fatalf("expected 502 send_in_doubt after failed send, got %d %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("pending receipt: %d %s", rec.Code, rec.Body)
 	}
-	afterFailAsk := listedAsk(t, s, todo.ID)
-	if opts, _ := afterFailAsk["options"].([]any); afterFailAsk == nil || len(opts) == 0 {
-		t.Fatalf("ask missing options after failed send: %+v", afterFailAsk)
+	if got := listedAsk(t, s, todo.ID); got != nil {
+		t.Fatalf("answered ask still listed: %+v", got)
 	}
-	if a := askOf(s, todo.ID); a == nil || !a.AcceptedAt.IsZero() {
-		t.Fatalf("ask marked accepted after failed send: %+v", a)
-	}
-
 	failSends(f, nil)
 	retry := answerAsk(s, todo.ID, map[string]string{})
 	if retry.Code != http.StatusOK {
 		t.Fatalf("retry after cleared failure failed: %d %s", retry.Code, retry.Body)
 	}
-	if got := listedAsk(t, s, todo.ID); got != nil {
-		t.Fatalf("ask still listed after successful delivery: %+v", got)
-	}
-	if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() {
-		t.Fatalf("ask not marked accepted after success: %+v", a)
-	}
-	if state := todoNow(s, todo.ID).Supervision.State; state == reviewNeedsUser {
-		t.Fatalf("supervision still needs_user after success")
+	if a := askOf(s, todo.ID); a == nil || a.Answer.Delivery != decisionAnswerSent {
+		t.Fatalf("delivery not confirmed: %+v", a)
 	}
 	s.waitWorkEvents()
 }
@@ -495,19 +472,27 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 					return map[string]any{"ok": true}, nil
 				})
 
+				round := viewRound(t, s, todo.ID, askDecisionPrefix)
 				send := func() *httptest.ResponseRecorder {
 					if mode == "recommended_accept" {
-						return answerAsk(s, todo.ID, map[string]string{})
+						return answerAsk(s, todo.ID, map[string]string{"asked_at": round})
 					}
-					round := viewRound(t, s, todo.ID, askDecisionPrefix)
 					rec := httptest.NewRecorder()
 					s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+todo.ID+"/asks/"+askDecisionPrefix+round+"/answer",
 						strings.NewReader(`{"option":"Kaede"}`)))
 					return rec
 				}
 
-				if rec := send(); rec.Code != http.StatusBadGateway {
-					t.Fatalf("first attempt: %d %s", rec.Code, rec.Body)
+				if rec := send(); rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+					t.Fatalf("first attempt should record pending: %d %s", rec.Code, rec.Body)
+				} else {
+					var body struct {
+						Delivered string `json:"delivered"`
+					}
+					_ = json.Unmarshal(rec.Body.Bytes(), &body)
+					if body.Delivered != "pending" {
+						t.Fatalf("first attempt did not report pending: %d %s", rec.Code, rec.Body)
+					}
 				}
 				if rec := send(); rec.Code != http.StatusOK {
 					t.Fatalf("retry attempt: %d %s", rec.Code, rec.Body)
@@ -578,8 +563,8 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 		if echoCalls.Load() != 0 {
 			t.Fatalf("echoCalls = %d on delivered=none refusal, want 0", echoCalls.Load())
 		}
-		if listedAsk(t, s, todo.ID) == nil {
-			t.Fatal("ask disappeared on dialog_open refusal")
+		if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() || a.Answer == nil {
+			t.Fatalf("dialog_open refusal rolled back the recorded answer: %+v", a)
 		}
 		s.waitWorkEvents()
 	})
@@ -595,11 +580,11 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 		})
 
 		rec := answerAsk(s, todo.ID, map[string]string{})
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("expected 502 send_in_doubt, got %d %s", rec.Code, rec.Body)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected a recorded pending receipt, got %d %s", rec.Code, rec.Body)
 		}
 		a := askOf(s, todo.ID)
-		if a == nil || !a.AcceptedAt.IsZero() || a.DueAt.IsZero() {
+		if a == nil || a.AcceptedAt.IsZero() || a.Answer == nil || a.Answer.Delivery != decisionAnswerPending {
 			t.Fatalf("unexpected ask state after EchoUnknown: %+v", a)
 		}
 		s.waitWorkEvents()
@@ -665,7 +650,8 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 			return map[string]any{"ok": true}, nil
 		})
 
-		if rec := answerAsk(s, todo.ID, map[string]string{}); rec.Code != http.StatusBadGateway {
+		round := viewRound(t, s, todo.ID, askDecisionPrefix)
+		if rec := answerAsk(s, todo.ID, map[string]string{"asked_at": round}); rec.Code != http.StatusAccepted {
 			t.Fatalf("first attempt to s1: %d %s", rec.Code, rec.Body)
 		}
 		f.setSessions("box", proto.Session{
@@ -673,7 +659,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
 			Capabilities: &proto.SessionCapabilities{Send: true, Read: true},
 		})
-		if rec := answerAsk(s, todo.ID, map[string]string{}); rec.Code != http.StatusOK {
+		if rec := answerAsk(s, todo.ID, map[string]string{"asked_at": round}); rec.Code != http.StatusOK {
 			t.Fatalf("retry attempt to s2: %d %s", rec.Code, rec.Body)
 		}
 		if len(attempts) != 2 {

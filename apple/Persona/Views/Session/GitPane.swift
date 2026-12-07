@@ -618,7 +618,7 @@ struct GitCommitRow: View {
             HStack(spacing: Theme.Space.sm) {
                 Text(commit.short).font(Theme.Font.code).foregroundStyle(Theme.accent)
                 Text(commit.author).lineLimit(1)
-                if let d = commit.date { Text("· " + Fmt.relative(d)).lineLimit(1) }
+                if let d = commit.date { Text("· " + WhenText.text(of: d)).lineLimit(1) }
             }
             .font(Theme.Font.label)
             .foregroundStyle(.secondary)

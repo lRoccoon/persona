@@ -325,8 +325,8 @@
   "model_led_bundle_saved_toast": "「原则优先」配套设置已生效。",
   "cache_keepalive_warning": "默认关闭。缓存保活会沿用原请求的认证信息，在 Claude Code 以外自行补发请求；订阅代理可能因此带来账号受限或封禁风险。启用前请确认服务条款和地区支持。",
   "task_workspace_moved_title": "任务工作台",
-  "task_workspace_moved_label": "工作区命名、方向笔记与仓库",
+  "task_workspace_moved_label": "工作区命名和方向笔记",
   "task_workspace_moved_hint": "已统一在「设置 › 任务工作台」中管理。",
   "task_workspace_enable_label": "在任务工作台中统一管理",
-  "task_workspace_enable_hint": "在实验室中开启任务工作台后，可在专属设置页集中管理工作区命名、方向、仓库与通知偏好。"
+  "task_workspace_enable_hint": "在实验室中开启任务工作台，即可集中管理工作区命名、方向和任务通知。"
 }

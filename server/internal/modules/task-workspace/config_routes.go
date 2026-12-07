@@ -16,26 +16,12 @@ type directionResponse struct {
 	Direction modapi.WorkspaceDirection `json:"direction"`
 }
 
-type repositoryResponse struct {
-	Manager    modapi.WorkspaceManagerID  `json:"manager"`
-	Repository modapi.WorkspaceRepository `json:"repository"`
-}
-
-type receiptBody struct {
-	Receipt string `json:"receipt"`
-}
-
 type directionNameResponse struct {
 	Name string `json:"name"`
 }
 
 type directionEndResponse struct {
 	Ended bool `json:"ended"`
-}
-
-type repositoryProvidersResponse struct {
-	Manager   modapi.WorkspaceManagerID            `json:"manager"`
-	Providers []modapi.WorkspaceRepositoryProvider `json:"providers"`
 }
 
 func configRoutes(p modapi.WorkspaceConfigPort) []workspaceRoute {
@@ -74,30 +60,6 @@ func configRoutes(p modapi.WorkspaceConfigPort) []workspaceRoute {
 			ended, err := p.EndDirection(r.Context(), directionID(r))
 			return directionEndResponse{Ended: ended}, err
 		})},
-		{"GET", "/repositories", serveWorkspace(p, func(r *http.Request) (modapi.WorkspaceRepositoryCatalog, error) {
-			return p.Repositories(r.Context())
-		})},
-		{"GET", "/repositories/{id}", serveWorkspace(p, func(r *http.Request) (repositoryResponse, error) {
-			item, err := p.Repository(r.Context(), repositoryID(r))
-			return repositoryResponse{p.Manager(), item}, err
-		})},
-		{"GET", "/repositories/providers", serveWorkspace(p, func(r *http.Request) (repositoryProvidersResponse, error) {
-			return repositoryProvidersResponse{p.Manager(), p.RepositoryProviders(r.Context())}, nil
-		})},
-		{"POST", "/repositories/preview", serveConfigBody(p, func(r *http.Request, in modapi.WorkspaceRepositorySave) (repositoryResponse, error) {
-			item, err := p.PreviewRepository(r.Context(), in)
-			return repositoryResponse{p.Manager(), item}, err
-		})},
-		{"POST", "/repositories", saveRepository(p)},
-		{"PUT", "/repositories/{id}", saveRepository(p)},
-		{"DELETE", "/repositories/{id}", serveWorkspace(p, func(r *http.Request) (receiptBody, error) {
-			receipt, err := p.RemoveRepository(r.Context(), repositoryID(r))
-			return receiptBody{receipt}, err
-		})},
-		{"POST", "/repositories/{id}/restore", serveConfigBody(p, func(r *http.Request, in receiptBody) (repositoryResponse, error) {
-			item, err := p.RestoreRepository(r.Context(), repositoryID(r), in.Receipt)
-			return repositoryResponse{p.Manager(), item}, err
-		})},
 		{"GET", "/workspace-profiles", serveWorkspace(p, func(r *http.Request) (modapi.WorkspaceProfile, error) {
 			return p.Profile(r.Context())
 		})},
@@ -122,17 +84,6 @@ type attentionEdit struct {
 
 func directionID(r *http.Request) modapi.WorkspaceDirectionID {
 	return modapi.WorkspaceDirectionID(r.PathValue("id"))
-}
-
-func repositoryID(r *http.Request) modapi.WorkspaceRepositoryID {
-	return modapi.WorkspaceRepositoryID(r.PathValue("id"))
-}
-
-func saveRepository(p modapi.WorkspaceConfigPort) http.HandlerFunc {
-	return serveConfigBody(p, func(r *http.Request, in modapi.WorkspaceRepositorySave) (repositoryResponse, error) {
-		item, err := p.SaveRepository(r.Context(), repositoryID(r), in)
-		return repositoryResponse{p.Manager(), item}, err
-	})
 }
 
 func serveConfigBody[I, O any](p modapi.WorkspaceConfigPort, run func(*http.Request, I) (O, error)) http.HandlerFunc {

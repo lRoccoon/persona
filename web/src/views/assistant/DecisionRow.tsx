@@ -126,7 +126,8 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   const menu = useMenu();
   const fit = Math.min(options.length, OPTION_ROWS);
   const busy = answering.state === "busy";
-  const disabled = busy || blocked || replyBusy || replyUncertain;
+  const done = answering.state === "done";
+  const disabled = busy || done || blocked || replyBusy || replyUncertain;
   const open = () => openTask(todo.id);
 
 
@@ -138,11 +139,21 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
     setBlocker(undefined);
     acceptBrief(todo.id, ask.asked_at, body).then(
       (res) => {
-        setAnswering({ state: "done", text: res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : done });
+        setAnswering({ state: "done", text: res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : res === "pending" ? t("assistant-brief.recorded_pending_delivery") : done });
         onAnswered?.();
         if (res === "handled") void refreshTodos(); // acceptBrief reads them again only when the hub took it
       },
       (e) => {
+        const recorded = e instanceof ApiError && e.status === 423 && e.body.recorded === true;
+        if (recorded) {
+          admitted.current = false; // a later retry resumes this same recorded round after the terminal is cleared
+          onBusyChange?.(false);
+          setAnswering({ state: "idle" });
+          const b = dialogBlocker(e);
+          if (b) setBlocker(b);
+          setAnswering({ state: "done", text: t("assistant-brief.recorded_pending_delivery") });
+          return;
+        }
         admitted.current = false;
         onBusyChange?.(false);
         setAnswering({ state: "idle" });
@@ -268,10 +279,10 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           {t("assistant-decisionrow.responded")}
         </p>
       )}
-      {terminal && !ask.terminal_option && answering.state === "idle" && !replyDone && (
+      {terminal && !ask.terminal_option && answering.state !== "busy" && !replyDone && (
         <Button tone="secondary" onClick={openTerminal}>{t("assistant-decisionrow.open_terminal")}</Button>
       )}
-      {blocker && answering.state === "idle" && !replyDone && (
+      {blocker && !replyDone && (
         <div data-decision-blocked role="alert" className="flex min-w-0 items-center gap-2 rounded-control bg-orange-tint px-2.5 py-1.5 text-label text-orange">
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {blocker.dialog ? t("assistant-decisionrow.dialog_open", { dialog: blocker.dialog }) : t("assistant-decisionrow.dialog_open_unnamed")}

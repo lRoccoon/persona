@@ -303,6 +303,9 @@ func ClearAdoption(dir string, p Pending) {
 //go:embed webdev.py
 var developmentHelper string
 
+//go:embed macsign.py
+var developmentMacSigner []byte
+
 type backupFailure struct {
 	Reason   string `json:"reason"`
 	ExitCode int    `json:"exit_code,omitempty"`
@@ -349,6 +352,11 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 			_ = os.RemoveAll(work)
 		}
 	}()
+	if runtime.GOOS == "darwin" && operation == "build" {
+		if err := os.WriteFile(filepath.Join(work, "macsign.py"), developmentMacSigner, 0o600); err != nil {
+			return err
+		}
+	}
 	logPath := filepath.Join(dir, operation+".log")
 	if inspection {
 		logPath = filepath.Join(work, "inspection.log")

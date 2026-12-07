@@ -193,11 +193,18 @@ describe("Assistant Needs you / In progress trays", () => {
     mainChat = main ? conversation : undefined;
     await act(async () => refresh());
     expect(entry("needs")).not.toBeNull();
-    await act(async () => entry("needs").click());
+    // the opened row's body is the decision parts' lazy chunk: loaded with the tray, as the other cases here do, and then
+    // waited for by the verdict it draws (a fresh query each time), not by how long the chunk took under load
+    await act(async () => { entry("needs").click(); await import("./TaskDecision"); });
     await openRows("task:verify-task");
     const row = host.querySelector('[data-needs-row="task:verify-task"][data-needs-open]');
     expect(row).not.toBeNull();
-    await expect.poll(() => row?.textContent).toContain("Please verify the result");
+    const verdict = await vi.waitFor(() => {
+      const shown = host.querySelector('[data-needs-row="task:verify-task"][data-needs-open] [data-brief-verdict]');
+      expect(shown).not.toBeNull();
+      return shown!;
+    });
+    expect(verdict.textContent).toContain("Please verify the result");
     const other = host.querySelector('[data-needs-row="task:other-verify"]');
     if (main) {
       expect(other).not.toBeNull();

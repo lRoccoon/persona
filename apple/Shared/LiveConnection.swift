@@ -289,6 +289,12 @@ nonisolated enum ServerEvent: Sendable {
         }
     }
 
+    /// Isolated decode for `wsHello.read_only` so no other event's field can collide with `Envelope`.
+    private struct HelloReadOnly: Decodable {
+        var readOnly: Bool?
+        enum CodingKeys: String, CodingKey { case readOnly = "read_only" }
+    }
+
     static func decode(_ data: Data) -> ServerEvent? {
         // A source subscription was saved, ran or was deleted (#2041): its pages are drawn again, as an invalidate of theirs.
         // Read before the envelope, whose fields may belong to other event shapes; the hub's compact JSON is
@@ -304,7 +310,8 @@ nonisolated enum ServerEvent: Sendable {
                                              channel: e.channel, build: e.build, protocolVersion: e.protocolVersion,
                                              minAppBuild: e.minAppBuild, publicURL: e.publicURL.flatMap { URL(string: $0) },
                                              sendReceipts: SendReceiptTrust.decode(hello: data),
-                                             imageLimits: ImageLimitsTable.decode(hello: data)))
+                                             imageLimits: ImageLimitsTable.decode(hello: data),
+                                             readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true))
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
         case SendReceipt.messageType, SendReceipt.todoType: return SendReceipt.decode(type: e.type, data).map { .sendReceipt($0) }
         case "hub_update": return e.update.map { .hubUpdate($0) }
