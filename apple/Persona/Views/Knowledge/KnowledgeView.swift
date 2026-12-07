@@ -604,7 +604,7 @@ struct KBRow: View {
                     Text(entry.name).font(Theme.Font.heading).lineLimit(2)
                     Spacer(minLength: 4)
                     if let d = entry.updated, d.realDate != nil {
-                        Text(Fmt.relative(d)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                        Text(WhenText.text(of: d)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
                 }
                 if let line = entry.oneLine, !line.isEmpty {
@@ -1422,7 +1422,7 @@ struct KBMomentRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HStack(spacing: Theme.Space.sm) {
                 Text(moment.author).font(Theme.Font.labelStrong).lineLimit(1)
-                if let at = moment.at { Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
+                if let at = moment.at { Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
                 Spacer(minLength: 0)
                 if moment.comments > 0 {
                     HStack(spacing: Theme.Space.xxs) {

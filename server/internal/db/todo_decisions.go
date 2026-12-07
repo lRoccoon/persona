@@ -37,18 +37,21 @@ var ErrNotConcern = errors.New("the todo is not a concern")
 // replaces; SupersededBy is filled in when listing: the newest decision that supersedes this one, empty while it is
 // in effect.
 type TodoDecisionRow struct {
-	ID            string    `json:"id"`
-	TodoID        string    `json:"todo_id"`
-	Question      string    `json:"question"`
-	Choice        string    `json:"choice"`
-	Reason        string    `json:"reason"`
-	Source        string    `json:"source"`
-	SourceMachine string    `json:"source_machine"`
-	SourceSession string    `json:"source_session"`
-	SourceMessage string    `json:"source_message"`
-	SupersedesID  string    `json:"supersedes_id"`
-	SupersededBy  string    `json:"superseded_by"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string `json:"id"`
+	TodoID        string `json:"todo_id"`
+	Question      string `json:"question"`
+	Choice        string `json:"choice"`
+	Reason        string `json:"reason"`
+	Source        string `json:"source"`
+	SourceMachine string `json:"source_machine"`
+	SourceSession string `json:"source_session"`
+	SourceMessage string `json:"source_message"`
+	// AskID binds an owner's card answer to its exact ask round. Unlike SourceMessage it is unique even for
+	// recommended options, which have no conversation message to dedupe on. Empty for other decision writers.
+	AskID        string    `json:"ask_id,omitempty"`
+	SupersedesID string    `json:"supersedes_id"`
+	SupersededBy string    `json:"superseded_by"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // ListTodoDecisions returns a todo's decisions, oldest first: only those in effect, or all of them with all.
@@ -63,7 +66,7 @@ func ListTodoDecisionsTx(ctx context.Context, tx pgx.Tx, todoID string) ([]TodoD
 
 func listTodoDecisions(ctx context.Context, q rowQuerier, todoID string, all bool) ([]TodoDecisionRow, error) {
 	rows, err := q.Query(ctx, `SELECT d.id, d.todo_id, d.question, d.choice, d.reason, d.source, d.source_machine,
-			d.source_session, d.source_message, COALESCE(d.supersedes_id, ''),
+			d.source_session, d.source_message, COALESCE(d.ask_id, ''), COALESCE(d.supersedes_id, ''),
 			COALESCE((SELECT n.id FROM todo_decisions n WHERE n.supersedes_id = d.id ORDER BY n.created_at DESC, n.id DESC LIMIT 1), ''),
 			d.created_at
 		FROM todo_decisions d WHERE d.todo_id = $1
@@ -76,7 +79,7 @@ func listTodoDecisions(ctx context.Context, q rowQuerier, todoID string, all boo
 	for rows.Next() {
 		var r TodoDecisionRow
 		if err := rows.Scan(&r.ID, &r.TodoID, &r.Question, &r.Choice, &r.Reason, &r.Source, &r.SourceMachine,
-			&r.SourceSession, &r.SourceMessage, &r.SupersedesID, &r.SupersededBy, &r.CreatedAt); err != nil {
+			&r.SourceSession, &r.SourceMessage, &r.AskID, &r.SupersedesID, &r.SupersededBy, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		if all || r.SupersededBy == "" {
@@ -146,11 +149,11 @@ func InsertTodoDecisionTx(ctx context.Context, tx pgx.Tx, r TodoDecisionRow) (bo
 		}
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO todo_decisions (id, todo_id, question, choice, reason, source, source_machine,
-			source_session, source_message, supersedes_id, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11)
-		ON CONFLICT (todo_id, source_message, question) WHERE source_message <> '' DO NOTHING`,
+			source_session, source_message, ask_id, supersedes_id, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, NULLIF($10, ''), $11)
+		ON CONFLICT DO NOTHING`,
 		r.ID, r.TodoID, r.Question, r.Choice, r.Reason, r.Source, r.SourceMachine, r.SourceSession, r.SourceMessage,
-		r.SupersedesID, r.CreatedAt)
+		r.SupersedesID, r.CreatedAt, r.AskID)
 	if err != nil {
 		return false, err
 	}

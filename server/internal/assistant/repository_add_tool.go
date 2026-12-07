@@ -16,14 +16,11 @@ import (
 )
 
 func (s *Service) toolRepositoryAdd(ctx context.Context, machine, self string, raw json.RawMessage) (string, error) {
+	const tool = "repository_add"
 	var in repositorySaveRequest
 	if err := repositoryArguments(raw, &in); err != nil {
 		return "", repositoryAddNotApplied(err)
 	}
-	return s.proposeRepositoryAdd(ctx, machine, self, "repository_add", in)
-}
-
-func (s *Service) proposeRepositoryAdd(ctx context.Context, machine, self, tool string, in repositorySaveRequest) (string, error) {
 	binding, err := s.repositorySaveBinding(withProviderBudget(ctx), in, "", false)
 	if err != nil {
 		return "", repositoryAddNotApplied(s.repositoryToolError(ctx, err))

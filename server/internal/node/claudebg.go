@@ -316,7 +316,7 @@ func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePane
 			}
 		}
 		s.ModelFallback = m.modelFallback
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		var level string
 		var observedAt time.Time
 		if source == proto.SourceClaudeDesktop {

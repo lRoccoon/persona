@@ -58,7 +58,7 @@ func TestAgyTrustFolderScreenReadiness(t *testing.T) {
 			f.reply("agent.get", agentWithStatus(agyAgent, proto.StatusIdle)(0, home))
 			// A second read always sees a ready screen, so a missed or premature match changes the read count.
 			f.screenSteps(pane, func(c herdrCall) bool { return c.Method == "pane.read" }, tc.frame, agyIdleScreen)
-			if err := n.agyTrustFolder(t.Context(), pane); err != nil {
+			if err := n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(f.trace("pane.read")); got != tc.wantReads {
@@ -76,12 +76,12 @@ func TestAgyStartupErrorsPreemptReadiness(t *testing.T) {
 	const pane = "w1:p2"
 	const diagnostic = `error: invalid model selection (--model "" --effort "max"): model has no "max" effort`
 	f.setScreen(pane, diagnostic+"\n"+agyIdleScreen)
-	if err := n.agyTrustFolder(t.Context(), pane); err == nil || err.Error() != diagnostic {
+	if err := n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); err == nil || err.Error() != diagnostic {
 		t.Fatalf("readiness accepted an invalid selection: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil); err == nil || err.Error() != diagnostic {
+	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &agyWelcomeWatch{}); err == nil || err.Error() != diagnostic {
 		t.Fatalf("process discovery missed an exit before agy was detected: %v", err)
 	}
 }
@@ -234,7 +234,7 @@ func TestAgyWelcomeScreenThatClearsPassesEachStartWait(t *testing.T) {
 	const pane = "w1:p2"
 	f.reply("agent.get", agentWithStatus(agyAgent, proto.StatusIdle)(0, home))
 	f.screenSteps(pane, func(c herdrCall) bool { return c.Method == "pane.read" }, agyWelcomeScreen, agyIdleScreen)
-	if err := n.agyTrustFolder(t.Context(), pane); err != nil {
+	if err := n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); err != nil {
 		t.Fatalf("the trust wait failed on a welcome screen that cleared: %v", err)
 	}
 
@@ -248,7 +248,7 @@ func TestAgyWelcomeScreenThatClearsPassesEachStartWait(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil); err != nil {
+	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &agyWelcomeWatch{}); err != nil {
 		t.Fatalf("process discovery failed on a welcome screen that cleared: %v", err)
 	}
 }
@@ -261,7 +261,7 @@ func TestAgyWelcomeScreenThatStaysIsFirstRunSetup(t *testing.T) {
 	const pane = "w1:p2"
 	f.setScreen(pane, agyWelcomeScreen)
 	began := time.Now()
-	err := n.agyTrustFolder(t.Context(), pane)
+	err := n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{})
 	if err == nil || !strings.Contains(err.Error(), "first-run setup") {
 		t.Fatalf("the trust wait accepted a welcome screen that stayed: %v", err)
 	}
@@ -270,8 +270,88 @@ func TestAgyWelcomeScreenThatStaysIsFirstRunSetup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil); err == nil || !strings.Contains(err.Error(), "first-run setup") {
+	if _, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &agyWelcomeWatch{}); err == nil || !strings.Contains(err.Error(), "first-run setup") {
 		t.Fatalf("process discovery accepted a welcome screen that stayed: %v", err)
+	}
+}
+
+func TestAgyStartAcceptsOnlyTheHighlightedColorBeforeDelivering(t *testing.T) {
+	withAgyTrustWait(t, 3*time.Second)
+	withAgyWelcomeGrace(t, 30*time.Millisecond)
+	x := newWorkFirstFixture(t, agyAgent, func(submissions int, home string) any {
+		status := proto.StatusIdle
+		if submissions > 0 {
+			status = proto.StatusWorking
+		}
+		return agentWithStatus(agyAgent, status)(submissions, home)
+	})
+	x.f.setScreen("w1:p2", "Welcome to the Antigravity CLI. You are currently not signed in.\n"+agyWelcomeScreen)
+	var colors atomic.Int32
+	x.f.after(func(c herdrCall) {
+		if isEnter(c) {
+			colors.Add(1)
+			x.f.setScreen("w1:p2", agyIdleScreen)
+		}
+	})
+	x.start(t, agyAgent)
+	if colors.Load() != 1 || len(x.f.trace("agent.prompt")) != 1 {
+		t.Fatalf("color confirmations = %d, first prompts = %d", colors.Load(), len(x.f.trace("agent.prompt")))
+	}
+}
+
+func TestAgyPartialWelcomeCanFinishAfterTheColorGrace(t *testing.T) {
+	withAgyTrustWait(t, time.Second)
+	withAgyWelcomeGrace(t, time.Millisecond)
+	n, f, home := herdrNode(t)
+	const pane = "w1:p2"
+	f.reply("agent.get", agentWithStatus(agyAgent, proto.StatusIdle)(0, home))
+	frame := "Welcome to Antigravity CLI\nChoose your color scheme:"
+	f.screenSteps(pane, func(c herdrCall) bool { return c.Method == "pane.read" }, frame, frame, agyIdleScreen)
+	if err := n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); err != nil || len(f.trace("pane.send_keys")) != 0 {
+		t.Fatalf("slow welcome received keys or failed the start: %v, %v", err, f.trace("pane.send_keys"))
+	}
+}
+
+func TestAgyColorPickerWithNativePreview(t *testing.T) {
+	text := "Welcome to Antigravity CLI\nChoose your color scheme:\n" +
+		"> terminal (current)     ╭───────────────╮\n" +
+		"  light                  │ > you: sample │\n" +
+		"  solarized dark         │ example       │\n" +
+		"  colorblind-friendly dark ╰─────────────╯\nKeyboard: ↑/↓ Navigate  enter Save  esc Cancel"
+	if !agyColorPicker(text) {
+		t.Fatal("the preview column hid the native theme selection")
+	}
+	if agyColorPicker(text+"\nAccept the terms?") || agyColorPicker(strings.Replace(text, "> terminal (current)", "> Sign in", 1)) {
+		t.Fatal("a non-color selection received Enter")
+	}
+}
+
+func TestAgyColorPickerThatChangesBeforeConfirmationReceivesNoKey(t *testing.T) {
+	n, f, _ := herdrNode(t)
+	f.setScreen("w1:p2", agyIdleScreen)
+	watch := &agyWelcomeWatch{since: time.Now().Add(-agyWelcomeGrace)}
+	if err := n.checkAgyStartup(t.Context(), "w1:p2", agyWelcomeScreen, nil, watch); err != nil {
+		t.Fatal(err)
+	}
+	if watch.confirmed || len(f.trace("pane.send_keys")) != 0 {
+		t.Fatal("sent a key to the screen that replaced the picker")
+	}
+}
+
+func TestAgySetupLeavesOwnerDecisionsUntouched(t *testing.T) {
+	withAgyTrustWait(t, time.Second)
+	withAgyWelcomeGrace(t, time.Millisecond)
+	for _, frame := range []string{
+		strings.Replace(agyWelcomeScreen, "> Dark", "> Allow", 1),
+		strings.Replace(agyWelcomeScreen, "Choose your color scheme", "Choose your color scheme\nAccept the terms?", 1),
+		"Welcome to the Antigravity CLI. You are currently not signed in.\n > Sign in\n   Exit\n ↑/↓ Navigate · enter Select",
+	} {
+		n, f, _ := herdrNode(t)
+		f.setScreen("w1:p2", frame)
+		err := n.agyTrustFolder(t.Context(), "w1:p2", nil, &agyWelcomeWatch{})
+		if err != errAgySetup || len(f.trace("pane.send_keys")) != 0 {
+			t.Fatalf("owner setup received keys or was accepted: %v, keys %v", err, f.trace("pane.send_keys"))
+		}
 	}
 }
 

@@ -380,13 +380,19 @@ install_bin() {
       previous=$(python3 ../scripts/persona_identity.py --service hub --shell) || return 1
       eval "$previous"
       PERSONA_HOME="$root" sh -c "$hub_program_recovery_guard" || return 1
-      [ ! -f "$_PERSONA_HUB_BIN" ] || cp -p "$_PERSONA_HUB_BIN" "$root/bin/personad.prev" || return 1
     fi
     { cp "$bin" "$root/bin/personad.new"; } || return 1
+    if [[ "$plat" == darwin-* && "$(uname -s)" == Darwin ]]; then
+      python3 internal/update/macsign.py binary "$root/bin/personad.new" "$root/bin/personad" "$root" personad ||
+        { rm -f "$root/bin/personad.new"; return 1; }
+    fi
     if ! out=$(PERSONA_HOME="$root" "$root/bin/personad.new" version 2>&1); then
       rm -f "$root/bin/personad.new"
       echo "$id: the $plat build does not run there: $out" >&2
       return 1
+    fi
+    if [ "$role" = hub ] && [ -f "$_PERSONA_HUB_BIN" ]; then
+      cp -p "$_PERSONA_HUB_BIN" "$root/bin/personad.prev" || { rm -f "$root/bin/personad.new"; return 1; }
     fi
     mv "$root/bin/personad.new" "$root/bin/personad" || return 1
     python3 ../scripts/persona_identity.py --alias-binaries "$root/bin" || return 1
@@ -443,6 +449,10 @@ install_program() {
     fi
     target="$root/bin/$name"
     cp "$bin" "$target.new" && chmod 755 "$target.new" || return 1
+    if [[ "$plat" == darwin-* && "$(uname -s)" == Darwin ]]; then
+      python3 internal/update/macsign.py binary "$target.new" "$target" "$root" "$name" ||
+        { rm -f "$target.new"; return 1; }
+    fi
     if ! out=$(PERSONA_HOME="$root" "$target.new" version 2>&1); then
       rm -f "$target.new"
       echo "$id: the $name $plat build does not run there: $out" >&2

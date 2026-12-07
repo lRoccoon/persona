@@ -532,7 +532,7 @@ struct NewChatView: View {
                                             .font(Theme.Font.label).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.head)
                                     }
                                     Spacer()
-                                    Text(Fmt.relative(r.lastUsed)).font(Theme.Font.label).foregroundStyle(Color.secondary)
+                                    Text(WhenText.text(of: r.lastUsed)).font(Theme.Font.label).foregroundStyle(Color.secondary)
                                 }
                             }
                         }

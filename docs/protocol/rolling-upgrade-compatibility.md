@@ -571,6 +571,16 @@ each language; `activity` itself is unchanged. No route, capability or node chan
 | New client, older manager | No summary: the client shows "Step n/m" from `plan`, or `activity` without a plan, as it decides. |
 | New manager, older or newer node | A line the manager does not know (another node version's wording) gets no summary and no original; `activity` passes as before. |
 
+Since #24758 the node also sends `activity_original` itself: the words its line quotes, the first line up to 400
+characters, where the 40-character line clips them. The manager keeps those words when the line quotes some.
+
+| Pair | What happens |
+| --- | --- |
+| New node, older manager | The manager sets `activity_original` from the line as before, over the node's: the words stay clipped. |
+| Older node, new manager | No words from the node: the manager takes the line's, clipped, as before. |
+| New node, hub older than #24549 | The hub's session type has no `activity_original` and drops it on the way to the manager: the line's words, clipped. |
+| New node, new manager | The opened row gets the whole words; a line that quotes none, or one the manager does not know, still gets no original. |
+
 ### A pending card's class and actions (`card`, #24104)
 
 `card` (`PendingCard`: `card_class` and the ordered `actions`) is a new optional field on an Agent's card (written by

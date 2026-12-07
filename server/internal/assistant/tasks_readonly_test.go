@@ -508,8 +508,7 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 					other := e.create("Another task")
 					e.must("PUT", "/api/v1/todos/"+other.ID+"/agents/"+oldAgent.MachineID+"/"+oldAgent.SessionID, "")
 				}
-				task.Readonly, task.Permission = false, "bypassPermissions"
-				task.Continues, task.ContinuesWhy = todo.ID, "The inspection is done; fix what it found."
+				task.Readonly, task.Permission, task.Continues, task.ContinuesWhy = false, "bypassPermissions", todo.ID, "The inspection is done; fix what it found."
 				result, err := s.toolTaskPlan(ctx, "reuse-chat", readonlyTaskArgs(t, task))
 				if err != nil {
 					t.Fatal(err)

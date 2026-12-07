@@ -313,6 +313,9 @@ type Permissions struct {
 	// The routine sends its local date and language to this extension and may include its facts and report sections in
 	// the briefing.
 	RoutineFacts bool `json:"routine_facts,omitempty"`
+	// The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+	// recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio.
+	MeetingAudio bool `json:"meeting_audio,omitempty"`
 	// It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens, user
 	// names, machine names or IP addresses). Needed by contributes.error_reports.
 	ErrorReports bool               `json:"error_reports,omitempty"`
@@ -346,6 +349,7 @@ type Contributes struct {
 	Connectors             []ConnectorItem            `json:"connectors,omitempty"`
 	Voice                  []NamedItem                `json:"voice,omitempty"`
 	Transcription          []NamedItem                `json:"transcription,omitempty"`
+	MeetingAudio           []MeetingAudioItem         `json:"meeting_audio,omitempty"`
 	Speech                 []NamedItem                `json:"speech,omitempty"`
 	Computer               []NamedItem                `json:"computer,omitempty"`
 	Browser                []NamedItem                `json:"browser,omitempty"`
@@ -398,7 +402,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -430,7 +434,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging":
+		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging":
 			continue
 		}
 		fields[key] = value
@@ -1012,6 +1016,20 @@ func (v RoutineContributionID) String() string { return string(v) }
 type RoutineFactsItem struct {
 	ID    RoutineContributionID `json:"id"`
 	Title string                `json:"title"`
+}
+
+// MeetingAudioContributionID: identifies one meeting audio contribution within its extension.
+type MeetingAudioContributionID string
+
+// String returns the ID as it is on the wire.
+func (v MeetingAudioContributionID) String() string { return string(v) }
+
+// MeetingAudioItem: A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws),
+// dialed only by the manager. Requires an HTTP runtime and permissions.meeting_audio.
+type MeetingAudioItem struct {
+	ID    MeetingAudioContributionID `json:"id"`
+	Name  string                     `json:"name,omitempty"`
+	Kinds []string                   `json:"kinds"`
 }
 
 // ScheduleContributionID: identifies one scheduled job within its extension.
@@ -12193,6 +12211,7 @@ var newDef = map[string]func() any{
 	"MemorySourceItem":               func() any { return new(MemorySourceItem) },
 	"RepositoryLinkLabel":            func() any { return new(RepositoryLinkLabel) },
 	"RoutineFactsItem":               func() any { return new(RoutineFactsItem) },
+	"MeetingAudioItem":               func() any { return new(MeetingAudioItem) },
 	"ScheduleItem":                   func() any { return new(ScheduleItem) },
 	"NotificationCategoryItem":       func() any { return new(NotificationCategoryItem) },
 	"InboxScopeItem":                 func() any { return new(InboxScopeItem) },

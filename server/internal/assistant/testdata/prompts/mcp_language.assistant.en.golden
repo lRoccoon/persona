@@ -3536,7 +3536,7 @@
   },
   {
     "name": "task_review",
-    "description": "Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope+follow_up_todo_id. Queryable waits: evidence.watch; chat replies: evidence.wake_on; else short timer. Non-main: accept/cancel.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope. Waits: evidence.watch or evidence.wake_on; else timer. Non-main: accept/cancel. Internal date delay needs owner consent before parking.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3918,9 +3918,10 @@
               "type": "string",
               "enum": [
                 "external",
+                "internal",
                 "owner"
               ],
-              "description": "owner-\u003eneeds_user"
+              "description": "internal date: consent; owner: needs_user"
             },
             "url": {
               "type": "string",
@@ -4144,7 +4145,7 @@
               "description": "exact lark-cli ids"
             }
           },
-          "description": "parked: kind=watch for queryable state; someone_else: prefer wake_on for Lark/IM replies"
+          "description": "parked: watch for queryable state; wake_on for replies"
         }
       }
     },

@@ -5439,7 +5439,7 @@ struct AgentTimeText: View {
         // No time: nothing, not an empty line the source label under it would sit below (#3043).
         if let at, at.isMeaningful {
             VisibleTimelineView(interval: 30) { now in
-                Text(Fmt.relative(at, now: now)).font(font).foregroundStyle(.secondary).lineLimit(1)
+                Text(WhenText.text(of: at, now: now)).font(font).foregroundStyle(.secondary).lineLimit(1)
             }
             .fixedSize()
         }
@@ -5607,7 +5607,7 @@ struct QuietSpaceRow: View {
                     .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Text(Fmt.relative(group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary)
+            Text(WhenText.text(of: group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary)
         }
     }
 }
@@ -5756,7 +5756,7 @@ struct QuietSpaceCardHead: View {
                 .scaledFrame(width: Theme.Size.icon)
         } trailing: {
             HStack(spacing: Theme.Space.s) {
-                Text(Fmt.relative(group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                Text(WhenText.text(of: group.updatedAt(feed))).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(open ? 90 : 0))
             }

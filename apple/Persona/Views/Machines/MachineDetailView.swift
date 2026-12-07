@@ -150,6 +150,7 @@ struct MachineDetailView: View {
                                 .font(Theme.Font.label).foregroundStyle(.secondary)
                                 .padding(.horizontal, Theme.Space.xs)
                         }
+                        MachineRemoveSection(ref: ref, machine: machine)
                     } else if model.machines.isEmpty {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, Theme.Space.xxl)
                     } else {

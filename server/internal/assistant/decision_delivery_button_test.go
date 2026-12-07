@@ -82,7 +82,8 @@ func TestDecisionButtonReceiptMatchesCard(t *testing.T) {
 				f.mu.Lock()
 				f.failSend = errors.New("temporary network break")
 				f.mu.Unlock()
-				wantType = "error"
+				wantType = "success"
+				key = "assistant-reports.decision_chosen_pending_delivery"
 			}
 			var mu sync.Mutex
 			var updated []string
@@ -111,7 +112,7 @@ func TestDecisionButtonReceiptMatchesCard(t *testing.T) {
 			before := len(sentToAgent(f))
 			resp := invoke()
 			if resp == nil || resp.Toast == nil || resp.Toast.Type != wantType {
-				t.Fatalf("button response: %+v", resp)
+				t.Fatalf("button response: %+v, want type %s (toast %+v)", resp, wantType, resp.Toast)
 			}
 			after := askOf(s, todo.ID)
 			if wantType != "success" {

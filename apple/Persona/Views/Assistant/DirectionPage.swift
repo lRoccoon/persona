@@ -94,7 +94,7 @@ enum DirectionPageLogic {
         case .notKnownYet: String(localized: "Not known yet [Filed Session]")
         case .added(let at): String(localized: "Added \(at.formatted(.relative(presentation: .named))) [Filed Session]")
         case .computerRemoved: String(localized: "Computer removed [Filed Session]")
-        case .offline(let since): String(localized: "Offline · \(Fmt.relative(since))")
+        case .offline(let since): String(localized: "Offline · \(WhenText.text(of: since))")
         }
     }
 

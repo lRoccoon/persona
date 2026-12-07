@@ -120,6 +120,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `connectors` (version 2) | `connector.` | The manifest fields of the connector protocol: `id` (`^[a-z][a-z0-9]*$`), `name`, `capabilities`, `hosts`, `agent_tools`, `unlisted`, `confirm_always?` (globs of write-operation names; `connector_gate`'s `allow` is also always clamped to confirm-on-phone, `deny` unchanged), `poll_seconds`, `kinds`, plus `kind_descriptions?` (kind → one line "Type: …" shown to the model, used by Inbox triage, drafting and the AI twin), `archive_sources?` (other names the archive may also go under), `cli?` (a command line on the assistant's PATH, see `docs/protocol/connector-protocol.md` ("Command line")), `sends_as_user?` (the connector sends messages in the user's name by itself, outside the write gate; see "Sent as the user: `sent.record`" below) | Process speaks the protocol | The connector registry (**Settings › Connectors**, Inbox, knowledge base, the assistant's tools); methods in `docs/protocol/connector-protocol.md`, including optional `catalog` source discovery/read calls and recipes (`docs/extensions/subscriptions.md`) |
 | `voice` (version 1) | — | `id`, `name?` | `runtime.http` | The App's voice chat; contract under "Voice" below |
 | `transcription` (version 1) | — | `id`, `name?` | `runtime.http` | Meeting transcription on the hub, for the manager only (#3862 phase 5); contract under "Transcription" below |
+| `meeting_audio` (version 1) | — | `id`, `name?`, `kinds` | `runtime.http` | Realtime meeting audio streams pushed into the recording capture port, for the manager only; requires `permissions.meeting_audio`; contract under "Meeting audio" below |
 | `speech` (version 1) | — | `id`, `name?` | `runtime.http` | A text read aloud for the apps (#8712): a meeting answer the iPhone says when Persona takes part; contract under "Speech" below |
 | `computer` (version 1) | — | `id`, `name?` | — | The assistant's computer-control tools and the toggle on the machine page (only the built-in `cua`), see [computer-use.md](computer-use.md) |
 | `browser` (version 1) | — | `id`, `name?` | — | The assistant's browser tools (`browser_run` / `browser_look`) and **Browser** on the machine page (only the built-in `ego`), see [plan-ego-browser.md](../plans/plan-ego-browser.md) |
@@ -6031,6 +6032,18 @@ the program stores nothing. The contract (the job's frames both ways, which cont
   mode ("Transcription for extensions"); the contribution sees a job like any other, and gets no meeting audio through it.
 - **A job is a request**: it holds the program's open request (`host.Proc.BeginHTTP`) until it ends, so an extension started by requests is not stopped mid-meeting.
   The phone's audio socket to the manager, by contrast, does not count in the manager's open requests (`Manager.Serving`): a meeting never holds a redeploy, and the phone sends again from where the hub's audio ends.
+
+## Meeting audio
+
+The `meeting_audio` point lets an installed extension decode realtime audio for an online meeting source and stream 16 kHz mono PCM16LE audio into Persona's recording capture port (`recordingwire.CaptureFeed`). Only the manager dials it, over the extension's own HTTP socket (`server/internal/extmgr/meeting_audio.go`); extensions never hold bot credentials.
+
+- **Manifest and permission**: declare `contributes.meeting_audio: [{"id": "<cid>", "name"?: "…", "kinds": ["<kind>"]}]` alongside `runtime.http: true` and `permissions.meeting_audio: true`. Installing or upgrading an extension that adds `permissions.meeting_audio` asks for the owner's consent.
+- **Endpoint**: `GET /meeting-audio/{cid}/ws` on the extension's unix HTTP socket. External app forwarding (`/api/v1/extensions/<id>/…`, legacy `/api/v1/plugins/<id>/…`, and node forwards) answers `404 not_found` for every path under `/meeting-audio/` (`meetingAudioPath`), matching `/transcription/`.
+- **Wire protocol (`extwire.MeetingAudioProtocol` = 1, `sdk/go/wire/meeting_audio.go`)**:
+  - Manager → extension (JSON `MeetingAudioFrame` text frames): `start` (`protocol`, `kind`, `meeting_id`, `recording_id`, `sample_rate: 16000`), `endpoint` (`request_id`, `url` or `code`), and `stop`.
+  - Extension → manager (JSON text frames): `ready`, `get_endpoint` (`request_id`), `seek` (`at` in recording seconds), `warning`, `error` (`fatal`), and `done`.
+  - Extension → manager (binary frames): raw 16 kHz mono PCM16LE audio pushed directly into `CaptureFeed.Audio`. Endpoint URLs may carry live credentials and must never be logged by either side.
+- **Lifecycle**: each active stream holds an open HTTP request (`host.Proc.BeginHTTP`), so an `on_http` extension starts on demand and stays running until the meeting ends.
 
 ## Speech
 

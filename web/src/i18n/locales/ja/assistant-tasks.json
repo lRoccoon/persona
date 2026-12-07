@@ -288,5 +288,6 @@
   "today_review_detail": "確認待ち",
   "tray_wrapup": "仕上げ",
   "tray_empty_wrapup": "仕上げるものはありません",
-  "tray_inbox": "受信トレイ"
+  "tray_inbox": "受信トレイ",
+  "list_separator": "、"
 }

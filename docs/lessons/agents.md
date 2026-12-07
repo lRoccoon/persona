@@ -1872,6 +1872,10 @@ fails on that screen only when it stays up for `agyWelcomeGrace`. The zero-cost 
 Linux and Windows agy keeps an ordinary sign-in in the system keyring and writes no file. A missing file is unknown
 there and the real probe decides. Treat a state read once, or a file a CLI may not use, as unknown, not as the answer.
 
+A persistent color picker is also distinct from sign-in. On a Hub start the node can confirm a recognized
+highlighted color once. Registration and input readiness share that receipt so a second poll cannot advance a
+later setup decision. A signed-out prompt still requires the owner (#25059).
+
 ## Codex speed has separate native metadata (#3865)
 
 Reasoning effort and speed are independent. Read `serviceTiers` rather than deriving Fast support from a model name,

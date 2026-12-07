@@ -232,9 +232,7 @@ func TestARetryThatFailsWithoutATabFailsForGood(t *testing.T) {
 	ctx := context.Background()
 	todo, p := remedyingTask(t, s, f, keptRefusal(proto.CodeShellWaiting))
 	waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
-	f.mu.Lock()
-	f.failStart = &rpc.Error{Code: proto.CodeStartLineRejected, Message: "the new tab's shell did not take the start line, twice"}
-	f.mu.Unlock()
+	f.setFailStart(&rpc.Error{Code: proto.CodeStartLineRejected, Message: "the new tab's shell did not take the start line, twice"})
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "reason": "再试一次"})
 	if _, err := s.runTool(ctx, "server", "conv1", "task_retry", raw); err != nil {
 		t.Fatal(err)
@@ -417,9 +415,7 @@ func TestSideSupervisorRemediesItsOwnStart(t *testing.T) {
 	if result := sideRemedyTool(t, s, "side1", "task_start_keys", task.ID); result.IsError || typed != 1 {
 		t.Fatalf("supervisor's keys = %q, sent %d times", toolText(result), typed)
 	}
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	checkTaskRetried(t, s, "side1", task.ID, "the same tab")
 }
 
@@ -470,9 +466,7 @@ func TestMainRetriesAnotherConversationsTask(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			s, f := sideRemedyService(t)
-			f.mu.Lock()
-			f.failStart = errors.New("the Agent could not start")
-			f.mu.Unlock()
+			f.setFailStart(errors.New("the Agent could not start"))
 			task := startSideTask(t, s)
 			waitFor(t, "a failed start", func() bool { return todoNow(s, task.ID).failedStart() })
 			if archive {
@@ -484,9 +478,7 @@ func TestMainRetriesAnotherConversationsTask(t *testing.T) {
 				}
 				checkRemedyRefused(t, s, "side1", "task_retry", task.ID, "Ask the main conversation")
 			}
-			f.mu.Lock()
-			f.failStart = nil
-			f.mu.Unlock()
+			f.setFailStart(nil)
 			checkTaskRetried(t, s, "conv1", task.ID, "a new tab")
 		})
 	}
@@ -494,9 +486,7 @@ func TestMainRetriesAnotherConversationsTask(t *testing.T) {
 
 func TestFormerSideSupervisorCannotRemedy(t *testing.T) {
 	s, f := sideRemedyService(t)
-	f.mu.Lock()
-	f.failStart = keptRefusal(proto.CodeShellWaiting)
-	f.mu.Unlock()
+	f.setFailStart(keptRefusal(proto.CodeShellWaiting))
 	task := startSideTask(t, s)
 	waitFor(t, "the kept start told to its supervising conversation", func() bool {
 		return len(supervisionTo(f, "side1", sigFailed)) == 1

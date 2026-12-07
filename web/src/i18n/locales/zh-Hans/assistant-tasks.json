@@ -288,5 +288,6 @@
   "today_review_detail": "等你验收",
   "tray_wrapup": "收尾",
   "tray_empty_wrapup": "暂无要收尾的事",
-  "tray_inbox": "收件箱"
+  "tray_inbox": "收件箱",
+  "list_separator": "、"
 }

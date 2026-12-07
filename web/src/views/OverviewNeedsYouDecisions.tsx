@@ -75,7 +75,7 @@ function OverviewDecisionRow({ todo, interactions }: { todo: Todo; interactions:
     setSending(option);
     try {
       const res = await acceptBrief(todo.id, ask.asked_at, { option }, todo.manager || defaultManager());
-      setAnswered(res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : t("assistant-decisionrow.chosen", { option }));
+      setAnswered(res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : res === "pending" ? t("assistant-brief.recorded_pending_delivery") : t("assistant-decisionrow.chosen", { option }));
       if (res === "handled") void refreshTodos();
     } catch (e) {
       toast(t("assistant-brief.accept_failed", { error: errorText(e) }), "error");

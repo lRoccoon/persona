@@ -701,17 +701,13 @@ func TestPlanTimeSubstitutionStaysPlanOwned(t *testing.T) {
 	if pt := p.Tasks[0]; pt.Launcher != "claude" || pt.Model != "model-three" {
 		t.Fatalf("plan-time substitution saved %q/%q, want claude with the explicit model", pt.Launcher, pt.Model)
 	}
-	f.mu.Lock()
-	f.failStart = errors.New("the example start failed")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("the example start failed"))
 	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	todo := todoIDOfPlan(t, s, id)
 	waitFor(t, "the substituted start to fail", func() bool { return todoNow(s, todo).StartError != "" && s.taskStarting.Load() == 0 })
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.gateway", Model: "model-four", Effort: "low"})
 	before := len(startsOf(f))
 	if _, err := s.retryTask(ctx, todo); err != nil {
@@ -810,17 +806,13 @@ func TestTaskPlanEditDoesNotPromoteSettledPermission(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, f := restartHub(t)
 			id := planRestartTask(t, s, nil)
-			f.mu.Lock()
-			f.failStart = errors.New("the example start failed")
-			f.mu.Unlock()
+			f.setFailStart(errors.New("the example start failed"))
 			if _, err := s.startPlan(context.Background(), id, []PlanTask{c.edit}, false); err != nil {
 				t.Fatal(err)
 			}
 			todo := todoIDOfPlan(t, s, id)
 			waitFor(t, "the edited start to fail", func() bool { return todoNow(s, todo).StartError != "" && s.taskStarting.Load() == 0 })
-			f.mu.Lock()
-			f.failStart = nil
-			f.mu.Unlock()
+			f.setFailStart(nil)
 			setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.other", Model: "model-two", PermissionMode: "plan"})
 			if st := retryRestart(t, s, f, todo, nil); st["permission_mode"] != c.want {
 				t.Fatalf("retry after card edit carried %v, want %q", st["permission_mode"], c.want)

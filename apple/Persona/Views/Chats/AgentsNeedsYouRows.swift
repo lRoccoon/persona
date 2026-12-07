@@ -220,7 +220,7 @@ struct CompactWaitingRow: View {
             }
             Spacer(minLength: Theme.Space.xs)
             VisibleTimelineView(interval: 30) { now in
-                Text(Fmt.relative(since, now: now)).font(CompactList.meta.monospacedDigit())
+                Text(WhenText.text(of: since, now: now)).font(CompactList.meta.monospacedDigit())
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .fixedSize()

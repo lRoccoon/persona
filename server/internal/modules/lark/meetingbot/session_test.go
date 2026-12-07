@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
@@ -27,24 +28,27 @@ type fakeFeishuServer struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu            sync.Mutex
-	botOpenID     string
-	joinMeetingID string
-	joinCalls     []map[string]any
-	joinErrCode   int
-	joinErrMsg    string
-	leaveCalls    []string
-	leaveCode     int
-	meetingStatus int
-	meetingTopic  string
-	participants  []map[string]any
-	eventPages    []map[string]any // served sequentially; last page repeats or returns empty once drained
-	eventCursor   int
-	eventErrCode  int
-	eventErrMsg   string
-	eventsTokens  []string
-	eventsHits    atomic.Int32
-	meetingHits   atomic.Int32
+	mu                 sync.Mutex
+	botOpenID          string
+	joinMeetingID      string
+	joinCalls          []map[string]any
+	joinErrCode        int
+	joinErrMsg         string
+	leaveCalls         []string
+	leaveCode          int
+	meetingStatus      int
+	meetingTopic       string
+	participants       []map[string]any
+	eventPages         []map[string]any // served sequentially; last page repeats or returns empty once drained
+	eventCursor        int
+	eventErrCode       int
+	eventErrMsg        string
+	eventsTokens       []string
+	eventsHits         atomic.Int32
+	meetingHits        atomic.Int32
+	realtimeEndpoint   string
+	realtimeEndpointFn func(call int) string
+	endpointHits       atomic.Int32
 }
 
 func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
@@ -146,6 +150,24 @@ func (f *fakeFeishuServer) handle(w http.ResponseWriter, r *http.Request) {
 				},
 			},
 		})
+	case r.Method == http.MethodGet && r.URL.Path == "/open-apis/vc/v1/realtime/endpoint":
+		call := int(f.endpointHits.Add(1))
+		f.mu.Lock()
+		epURL := f.realtimeEndpoint
+		epFn := f.realtimeEndpointFn
+		f.mu.Unlock()
+		if epFn != nil {
+			epURL = epFn(call)
+		}
+		if epURL == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 9999, "msg": "endpoint unavailable"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"websocket_url": epURL},
+		})
 	default:
 		http.NotFound(w, r)
 	}
@@ -185,6 +207,8 @@ type fakeCaptureFeed struct {
 	ended   bool
 	closed  bool
 	endAt   float64
+	audio   [][]byte
+	seeks   []float64
 	done    chan struct{}
 }
 
@@ -198,8 +222,18 @@ func (f *fakeCaptureFeed) Start(*recordingwire.Timeline) error {
 	f.started = true
 	return nil
 }
-func (f *fakeCaptureFeed) Audio([]byte) error                   { return nil }
-func (f *fakeCaptureFeed) Seek(float64) error                   { return nil }
+func (f *fakeCaptureFeed) Audio(pcm []byte) error {
+	f.mu.Lock()
+	f.audio = append(f.audio, slices.Clone(pcm))
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeCaptureFeed) Seek(pos float64) error {
+	f.mu.Lock()
+	f.seeks = append(f.seeks, pos)
+	f.mu.Unlock()
+	return nil
+}
 func (f *fakeCaptureFeed) Role(float64, string) error           { return nil }
 func (f *fakeCaptureFeed) Speaking(bool, float64, string) error { return nil }
 func (f *fakeCaptureFeed) End(at float64) error {
@@ -379,6 +413,12 @@ func (c *fakeCapturePort) putCount() int {
 	return len(c.puts)
 }
 
+func (c *fakeCapturePort) allPuts() []recordingwire.RecordingUpload {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.puts)
+}
+
 func (c *fakeCapturePort) lastPut() (recordingwire.RecordingUpload, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -391,17 +431,21 @@ func (c *fakeCapturePort) lastPut() (recordingwire.RecordingUpload, bool) {
 // ---- fake Host ----
 
 type fakeHost struct {
-	t           *testing.T
-	runCtx      context.Context
-	client      meetingClient
-	ownerOpenID string
-	ownerChatID string
-	botOpenID   string
-	enabled     bool
-	member      bool
-	cap         recordingwire.Capture
-	prefTr      string
-	prefAtt     string
+	t              *testing.T
+	runCtx         context.Context
+	client         meetingClient
+	ownerOpenID    string
+	ownerChatID    string
+	botOpenID      string
+	enabled        bool
+	member         bool
+	cap            recordingwire.Capture
+	prefTr         string
+	prefAtt        string
+	noMeetingAudio bool
+	dialAudio      func(ctx context.Context, kind string) (meetingAudioConn, error)
+	logMu          sync.Mutex
+	logs           []string
 }
 
 func (h *fakeHost) BotClient() (meetingClient, string, string, string, bool) {
@@ -410,14 +454,63 @@ func (h *fakeHost) BotClient() (meetingClient, string, string, string, bool) {
 	}
 	return h.client, h.ownerOpenID, h.ownerChatID, h.botOpenID, true
 }
-func (h *fakeHost) MeetingsEnabled() bool                               { return h.enabled }
-func (h *fakeHost) Capture() recordingwire.Capture                      { return h.cap }
+func (h *fakeHost) MeetingsEnabled() bool          { return h.enabled }
+func (h *fakeHost) Capture() recordingwire.Capture { return h.cap }
+func (h *fakeHost) HasMeetingAudio(kind string) bool {
+	return !h.noMeetingAudio && kind == string(recordingwire.CaptureKindLark)
+}
+func (h *fakeHost) DialMeetingAudio(ctx context.Context, kind string) (meetingAudioConn, error) {
+	if h.dialAudio != nil {
+		return h.dialAudio(ctx, kind)
+	}
+	if !h.HasMeetingAudio(kind) {
+		return nil, errors.New("no meeting audio provider")
+	}
+	return newIdleMeetingAudioConn(), nil
+}
 func (h *fakeHost) MeetingPreferences(context.Context) (string, string) { return h.prefTr, h.prefAtt }
 func (h *fakeHost) RunContext() context.Context                         { return h.runCtx }
-func (h *fakeHost) Logf(format string, args ...any)                     { h.t.Logf(format, args...) }
-func (h *fakeHost) UserLang() i18n.Lang                                 { return i18n.En }
-func (h *fakeHost) Audit(context.Context, string, map[string]any)       {}
-func (h *fakeHost) IsMember() bool                                      { return h.member }
+func (h *fakeHost) Logf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	h.logMu.Lock()
+	h.logs = append(h.logs, msg)
+	h.logMu.Unlock()
+	h.t.Log(msg)
+}
+func (h *fakeHost) UserLang() i18n.Lang                           { return i18n.En }
+func (h *fakeHost) Audit(context.Context, string, map[string]any) {}
+func (h *fakeHost) IsMember() bool                                { return h.member }
+
+type idleMeetingAudioConn struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newIdleMeetingAudioConn() *idleMeetingAudioConn {
+	return &idleMeetingAudioConn{closed: make(chan struct{})}
+}
+
+func (c *idleMeetingAudioConn) Read(ctx context.Context) (bool, []byte, error) {
+	select {
+	case <-c.closed:
+		return false, nil, errors.New("closed")
+	case <-ctx.Done():
+		return false, nil, ctx.Err()
+	}
+}
+
+func (c *idleMeetingAudioConn) WriteText(_ context.Context, data []byte) error {
+	var f extwire.MeetingAudioFrame
+	if json.Unmarshal(data, &f) == nil && f.Type == extwire.MAFStop {
+		_ = c.Close()
+	}
+	return nil
+}
+
+func (c *idleMeetingAudioConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
 
 func waitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()

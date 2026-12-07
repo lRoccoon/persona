@@ -187,5 +187,7 @@
   "placement_hit_scratch_unsupported": "managed scratch workspace not supported (upgrade Persona Node)",
   "admission_disk_full": "The disk at {mount} has only {free} free.",
   "admission_out_of_processes": "The computer's processes are at their limit ({used} of {limit}).",
-  "admission_out_of_files": "Persona on the computer has {used} files open, at its limit of {limit}."
+  "admission_out_of_files": "Persona on the computer has {used} files open, at its limit of {limit}.",
+  "answer_takeover_note": "The original Agent could not be resumed; continuing through the existing supervisor/new-Agent fallback: {reason}",
+  "answer_resume_why": "The owner answered a decision about this task; continue with this session's context"
 }

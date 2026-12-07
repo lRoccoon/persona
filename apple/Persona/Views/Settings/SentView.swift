@@ -166,7 +166,7 @@ private struct SentRow: View {
                         Text(name).font(Theme.Font.bodyStrong).lineLimit(1).layoutPriority(1)
                         Text(target).font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(1)
                         Spacer(minLength: Theme.Space.s)
-                        Text(Fmt.relative(item.at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                        Text(WhenText.text(of: item.at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                     }
                     if lines.isEmpty {
                         Text("No text recorded").font(Theme.Font.secondary).foregroundStyle(.secondary)

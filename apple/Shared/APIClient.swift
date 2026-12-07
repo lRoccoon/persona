@@ -2052,6 +2052,13 @@ nonisolated struct APIClient: Sendable {
         var memoryDreaming: Bool?
         /// Task orchestration policy (`"guided"` default or `"model_led"`, #18766); nil from a hub without the setting.
         var orchestrationPolicy: String?
+        /// Companion settings reported on `GET /api/v1/assistant` for the `model_led` enablement bundle (#24867, #25033);
+        /// nil from an older hub that omits them.
+        var agentCardSupervision: String?
+        var taskLessons: Bool?
+        var autoSupervisionMode: String?
+        var autoSupervisionMessages: Bool?
+        var autopullIdleDirections: Bool?
         /// Experimental Agents Highlights tab switch (#18803, #18885); off by default, nil from an older hub.
         var agentsHighlights: Bool?
         /// Settings preview Labs switch (#24134); off by default, nil from an older hub.
@@ -2086,6 +2093,11 @@ nonisolated struct APIClient: Sendable {
             case ownerReplyApprovalPhrases = "owner_reply_approval_phrases"
             case memoryDreaming = "memory_dreaming"
             case orchestrationPolicy = "orchestration_policy"
+            case agentCardSupervision = "agent_card_supervision"
+            case taskLessons = "task_lessons"
+            case autoSupervisionMode = "auto_supervision_mode"
+            case autoSupervisionMessages = "auto_supervision_messages"
+            case autopullIdleDirections = "autopull_idle_directions"
             case agentsHighlights = "agents_highlights"
             case settingsV2 = "settings_v2"
             case interjectBackground = "interject_background"

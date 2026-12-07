@@ -135,6 +135,8 @@
   "event_lark_messages": "飞书同步到新消息（绑定、会话 ID、消息 ID、发送人 open_id、时间和类型；不含正文；需要飞书消息事件权限）",
   "routine_facts_title": "为定时简报提供内容",
   "routine_facts_detail": "接收简报日期和语言，可向简报添加信息和报告章节。",
+  "meeting_audio_title": "接入在线会议实时音频",
+  "meeting_audio_detail": "解码在线会议的实时音频流并送给 Persona 转写；按需接收单场会议的实时流地址，不接触机器人凭据。",
   "error_reports_title": "接收错误和崩溃报告",
   "error_reports_detail": "hub 和你各台设备上的错误和崩溃，先脱敏：不含消息正文、token、用户名、机器名和 IP 地址；发到哪里由它决定（比如错误追踪服务）",
   "auth_relay_title": "替你的 Agent 完成授权链接",

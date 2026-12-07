@@ -114,9 +114,7 @@ func failedDirectionTodoStart(t *testing.T, e *threadEnv, failure error) (Todo, 
 	if piece.PlanID != "" || piece.Origin != "c1x1x1" {
 		t.Fatalf("not a piece of the leader's direction: %+v", piece)
 	}
-	e.f.mu.Lock()
-	e.f.failStart = failure
-	e.f.mu.Unlock()
+	e.f.setFailStart(failure)
 	if _, err := e.s.toolTaskPlan(ctx, "c1x1x1", reuseArgs(true, piece.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +123,7 @@ func failedDirectionTodoStart(t *testing.T, e *threadEnv, failure error) (Todo, 
 		p, err := e.s.loadPlan(ctx, plan.ID)
 		return err == nil && p.Tasks[0].TodoID == piece.ID && p.Tasks[0].Error != "" && e.s.taskStarting.Load() == 0
 	})
-	e.f.mu.Lock()
-	e.f.failStart = nil
-	e.f.mu.Unlock()
+	e.f.setFailStart(nil)
 	if cur := todoNow(e.s, piece.ID); cur.PlanID != "" {
 		t.Fatalf("the fixture gave the to-do a plan id: %+v", cur)
 	}
@@ -366,9 +362,7 @@ func TestRemedyWatchSharesTheSweepsPlanHistoryRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				piece := mustTodo(t, s, title)
-				f.mu.Lock()
-				f.failStart = keptRefusal(proto.CodeShellWaiting)
-				f.mu.Unlock()
+				f.setFailStart(keptRefusal(proto.CodeShellWaiting))
 				if _, err := s.toolTaskPlan(ctx, "lead1", reuseArgs(true, piece.ID)); err != nil {
 					t.Fatal(err)
 				}
@@ -389,9 +383,7 @@ func TestRemedyWatchSharesTheSweepsPlanHistoryRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				plans = append(plans, plan)
-				f.mu.Lock()
-				f.failStart = nil
-				f.mu.Unlock()
+				f.setFailStart(nil)
 			}
 			var counting *countingPlanHistoryStore
 			if base != nil {

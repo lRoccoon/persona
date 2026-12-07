@@ -136,11 +136,36 @@ import SwiftUI
         }
     }
 
+    /// State of the one-stop `model_led` enablement bundle confirmation sheet (#24867, #25033).
+    struct ModelLedBundlePresentation: Equatable, Identifiable {
+        let id: UUID
+        var preview: ModelLedBundlePreview
+        var selection: ModelLedBundleSelection
+        var applying: Bool = false
+        var error: String? = nil
+
+        init(preview: ModelLedBundlePreview, id: UUID = UUID()) {
+            self.id = id
+            self.preview = preview
+            self.selection = ModelLedBundleSelection(preview: preview)
+        }
+    }
+
     private(set) var state: APIClient.AssistantState?
     /// Why the first read failed; with values on screen a failed refresh says so in a toast instead.
     private(set) var error: String?
     /// Fields with a write out: their control waits for it.
     private(set) var saving: Set<Change.Field> = []
+    /// Non-nil while the `model_led` enablement bundle sheet is presented.
+    private(set) var modelLedBundle: ModelLedBundlePresentation?
+    /// True while fetching `GET /api/v1/assistant/settings/model-led-bundle`.
+    private(set) var modelLedBundleLoading = false
+
+    /// Whether the compact bundle review row is shown under Task Orchestration.
+    var modelLedBundleEntryShown: Bool { ModelLedBundle.isEntryShown(for: state) }
+
+    /// Count of companion settings reported on `GET /api/v1/assistant` that are not yet at `model_led` recommendations.
+    var unmetModelLedCompanionCount: Int { ModelLedBundle.unmetCompanionCount(for: state) }
 
     @ObservationIgnored private let deps: Deps
     /// The client of the assistant the page opened for, kept from its first use.
@@ -226,6 +251,141 @@ import SwiftUI
             let text = error.shown ?? String(localized: "Can't reach the hub")
             deps.toast(Toast(String(localized: "Couldn't save: \(text) [Agent Follow-Up]"), style: .error))
         }
+    }
+
+    /// Picks an orchestration policy from the settings UI (#24867, #25033). Switching into `model_led` first previews
+    /// the recommended companion bundle; older hubs (`404` → `nil`) or already-satisfied hubs fall back to a plain `PUT`.
+    func chooseOrchestrationPolicy(_ policy: String) async {
+        guard let before = state, let current = before.orchestrationPolicy,
+              policy != current, AgentFollowUpText.orchestrationPolicies.contains(policy),
+              !saving.contains(.orchestrationPolicy), !modelLedBundleLoading, modelLedBundle == nil else { return }
+        guard policy == ModelLedBundle.targetPolicy else {
+            await set(.orchestrationPolicy(policy))
+            return
+        }
+        guard let api = writer else { return }
+        let read = reads
+        saving.insert(.orchestrationPolicy)
+        modelLedBundleLoading = true
+        let preview: ModelLedBundlePreview?
+        do {
+            preview = try await api.modelLedBundlePreview()
+        } catch {
+            saving.remove(.orchestrationPolicy)
+            modelLedBundleLoading = false
+            guard read == reads, !error.isCancellation else { return }
+            let text = error.shown ?? String(localized: "Can't reach the hub")
+            deps.toast(Toast(String(localized: "Couldn't save: \(text) [Agent Follow-Up]"), style: .error))
+            return
+        }
+        saving.remove(.orchestrationPolicy)
+        modelLedBundleLoading = false
+        guard read == reads else { return }
+        if let preview,
+           Self.ownerMatches(expected: before.manager, actual: preview.manager),
+           preview.hasPendingItems {
+            modelLedBundle = ModelLedBundlePresentation(preview: preview)
+            return
+        }
+        await set(.orchestrationPolicy(policy))
+    }
+
+    /// Opens the recommended companion bundle while already in `model_led` mode.
+    func openModelLedBundle() async {
+        guard let before = state, let api = writer,
+              saving.isEmpty, !modelLedBundleLoading, modelLedBundle == nil else { return }
+        let read = reads
+        modelLedBundleLoading = true
+        let preview: ModelLedBundlePreview?
+        do {
+            preview = try await api.modelLedBundlePreview()
+        } catch {
+            modelLedBundleLoading = false
+            guard read == reads, !error.isCancellation else { return }
+            let text = error.shown ?? String(localized: "Can't reach the hub")
+            deps.toast(Toast(String(localized: "Couldn't save: \(text) [Agent Follow-Up]"), style: .error))
+            return
+        }
+        modelLedBundleLoading = false
+        guard read == reads else { return }
+        guard let preview,
+              Self.ownerMatches(expected: before.manager, actual: preview.manager),
+              preview.hasPendingItems else {
+            deps.toast(Toast(String(localized: "Model-led mode and all recommended companion settings and folders are already set. [Model-Led Bundle]"), style: .info))
+            return
+        }
+        modelLedBundle = ModelLedBundlePresentation(preview: preview)
+    }
+
+    func toggleBundleSetting(_ key: ModelLedBundleSettingKey) {
+        guard var presentation = modelLedBundle, !presentation.applying else { return }
+        presentation.selection.toggleSetting(key)
+        modelLedBundle = presentation
+    }
+
+    func toggleBundleDirectory(_ key: String) {
+        guard var presentation = modelLedBundle, !presentation.applying else { return }
+        presentation.selection.toggleDirectory(key)
+        modelLedBundle = presentation
+    }
+
+    func dismissModelLedBundle() {
+        guard modelLedBundle?.applying != true else { return }
+        modelLedBundle = nil
+    }
+
+    /// Atomically applies `orchestration_policy = "model_led"` with the checked companion settings and trust directories
+    /// (or empty lists when `modeOnly` is true). Keeps the sheet open with an inline notice if the hub refuses.
+    func applyModelLedBundle(modeOnly: Bool = false) async {
+        guard let before = state, let api = writer,
+              var presentation = modelLedBundle, !presentation.applying else { return }
+        let request = presentation.selection.applyRequest(for: presentation.preview, modeOnly: modeOnly)
+        let read = reads
+        presentation.applying = true
+        presentation.error = nil
+        modelLedBundle = presentation
+        do {
+            let result = try await api.applyModelLedBundle(request)
+            guard read == reads else { return }
+            guard Self.ownerMatches(expected: before.manager, actual: result.manager),
+                  result.orchestrationPolicy == ModelLedBundle.targetPolicy else {
+                let message = String(localized: "The assistant did not confirm the task orchestration policy. Reload before trying again.")
+                if var current = modelLedBundle {
+                    current.applying = false
+                    current.error = message
+                    modelLedBundle = current
+                }
+                deps.toast(Toast(message, style: .error))
+                return
+            }
+            var next = state ?? before
+            ModelLedBundle.apply(result, to: &next)
+            state = next
+            modelLedBundle = nil
+            deps.saved(next)
+            deps.toast(Toast(String(localized: "Model-led setup applied. [Model-Led Bundle]"), style: .success))
+        } catch {
+            guard read == reads, !error.isCancellation else {
+                if var current = modelLedBundle {
+                    current.applying = false
+                    modelLedBundle = current
+                }
+                return
+            }
+            let text = error.shown ?? String(localized: "Can't reach the hub")
+            let message = String(localized: "Couldn't save: \(text) [Agent Follow-Up]")
+            if var current = modelLedBundle {
+                current.applying = false
+                current.error = message
+                modelLedBundle = current
+            }
+            deps.toast(Toast(message, style: .error))
+        }
+    }
+
+    private static func ownerMatches(expected: String?, actual: String) -> Bool {
+        guard let expected, !expected.isEmpty, !actual.isEmpty else { return true }
+        return expected == actual
     }
 }
 
@@ -437,6 +597,9 @@ struct AgentFollowUpView: View {
         } message: { c in
             Text("A whole number from \(c.range.lowerBound) to \(c.range.upperBound).")
         }
+        .sheet(item: Binding(get: { page.modelLedBundle }, set: { if $0 == nil { page.dismissModelLedBundle() } })) { _ in
+            ModelLedBundleSheet(page: page)
+        }
     }
 
     // MARK: Sections
@@ -473,7 +636,7 @@ struct AgentFollowUpView: View {
             Section {
                 Picker(selection: Binding(get: { policy }, set: { value in
                     guard value != policy, AgentFollowUpText.orchestrationPolicies.contains(value) else { return }
-                    Task { await page.set(.orchestrationPolicy(value)) }
+                    Task { await page.chooseOrchestrationPolicy(value) }
                 })) {
                     if !AgentFollowUpText.orchestrationPolicies.contains(policy) {
                         Text(policy).lineLimit(1).tag(policy)
@@ -485,8 +648,19 @@ struct AgentFollowUpView: View {
                     Label { Text("Task Orchestration").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.supervised) }
                 }
                 .pickerStyle(.menu)
-                .disabled(page.saving.contains(.orchestrationPolicy))
+                .disabled(page.saving.contains(.orchestrationPolicy) || page.modelLedBundleLoading)
+                .trailingProgress(page.modelLedBundleLoading && !page.modelLedBundleEntryShown)
                 .accessibilityIdentifier("followup-orchestration-policy")
+
+                if page.modelLedBundleEntryShown {
+                    ModelLedBundleEntryRow(
+                        unmetCount: page.unmetModelLedCompanionCount,
+                        loading: page.modelLedBundleLoading,
+                        disabled: !page.saving.isEmpty
+                    ) {
+                        Task { await page.openModelLedBundle() }
+                    }
+                }
             } footer: {
                 Text("Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models.")
             }

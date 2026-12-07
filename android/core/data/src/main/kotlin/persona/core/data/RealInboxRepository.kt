@@ -4,6 +4,7 @@ import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.InboxEvent
+import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.LarkEvent
 import persona.core.contracts.ManagersEvent
 import persona.core.contracts.JsonCodec
@@ -93,6 +94,14 @@ class RealInboxRepository(
     }
     private val current = MutableStateFlow(InboxSnapshot())
     override val snapshot = current.asStateFlow()
+    private val _viewerRole = MutableStateFlow<String?>(null)
+    override val viewerRole: StateFlow<String?> = _viewerRole.asStateFlow()
+    private val viewerRoleRetry = MutableStateFlow(0L)
+    private val probingViewerRole = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val taskLinkInFlightLock = Any()
+    private val taskLinkInFlightTokens = mutableMapOf<InboxTaskLinkKey, Any>()
+    private val _taskLinkInFlight = MutableStateFlow<Set<InboxTaskLinkKey>>(emptySet())
+    override val taskLinkInFlight: StateFlow<Set<InboxTaskLinkKey>> = _taskLinkInFlight.asStateFlow()
     override val entries = snapshot.map { state -> state.records.map {
         InboxEntry(it.item.id, it.item.title, it.item.preview, if (it.feedId != null) "lark" else "mail")
     } }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -193,6 +202,10 @@ class RealInboxRepository(
                             ?: AgentPreferences()) }
                     outbox.value = emptyList()
                     sync.value = emptyMap()
+                    synchronized(taskLinkInFlightLock) {
+                        taskLinkInFlightTokens.clear()
+                        _taskLinkInFlight.value = emptySet()
+                    }
                     synchronized(windowsLock) { windows.entries.removeAll { it.value.transport !== transport } }
                     versions.clear()
                     restoredScope = null
@@ -243,6 +256,51 @@ class RealInboxRepository(
                         }
                     }
                 }
+            }
+        }
+        scope.launch {
+            var probedTransport: InboxAssistantTransport? = null
+            var probedGeneration: Long? = null
+            var sawSocketHello = false
+            combine(
+                connection.current,
+                hubConnection?.state ?: flowOf(ConnectionState.Online),
+                hubConnection?.currentHello ?: flowOf(null),
+                viewerRoleRetry,
+            ) { transport, state, socketHello, _ ->
+                Triple(transport, state, socketHello)
+            }.collectLatest { (transport, state, socketHello) ->
+                if (transport == null || state != ConnectionState.Online) {
+                    probedTransport = null
+                    probedGeneration = null
+                    sawSocketHello = false
+                    _viewerRole.value = null
+                    return@collectLatest
+                }
+                if (probedTransport !== transport) {
+                    probedTransport = transport
+                    probedGeneration = null
+                    sawSocketHello = false
+                    _viewerRole.value = null
+                }
+                if (socketHello != null) {
+                    sawSocketHello = true
+                    if (probedGeneration != socketHello.generation) {
+                        probedGeneration = socketHello.generation
+                        _viewerRole.value = null
+                    }
+                } else if (sawSocketHello) {
+                    // Socket dropped during Online grace (#1574): fail closed until replacement hello arrives.
+                    probedGeneration = null
+                    _viewerRole.value = null
+                    return@collectLatest
+                }
+                val readOnly = socketHello?.hello?.readOnly ?: (hubConnection?.lastHello?.readOnly == true)
+                if (readOnly) {
+                    _viewerRole.value = "readonly"
+                    return@collectLatest
+                }
+                refreshViewerRole(transport, socketHello)
             }
         }
         scope.launch {
@@ -372,6 +430,9 @@ class RealInboxRepository(
                 mutes = mute?.let { m -> AgentPreferences(m.strings("spaces"), m.strings("sessions"), m.strings("allowed").toSet()) } ?: it.mutes,
                 loading = false, error = null, triage = triage, storedSources = storedSources, refreshes = it.refreshes + 1) }
             persistInbox(transport)
+            if (_viewerRole.value == null && actions != null && !probingViewerRole.get() && owns(transport) && online()) {
+                viewerRoleRetry.update { it + 1 }
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             if (owns(transport)) current.update { it.copy(loading = false, error = DataText.of(Key.InboxRefreshFailed)) }
@@ -1045,6 +1106,174 @@ class RealInboxRepository(
             replaceRecord(lineageRecord(data, transport, item))
         }
     }
+
+    private suspend fun refreshViewerRole(
+        transport: InboxAssistantTransport,
+        socketHello: persona.core.contracts.api.SocketHello?,
+    ) {
+        if (!owns(transport)) return
+        val helloReadOnly = socketHello?.hello?.readOnly ?: (hubConnection?.lastHello?.readOnly == true)
+        if (helloReadOnly) {
+            _viewerRole.value = "readonly"
+            return
+        }
+        val act = actions ?: run {
+            _viewerRole.value = null
+            return
+        }
+        probingViewerRole.set(true)
+        val role = try {
+            act.viewerRole()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            probingViewerRole.set(false)
+        }
+        if (!owns(transport)) return
+        val liveHello = hubConnection?.currentHello?.value
+        if (socketHello != null && liveHello != null && liveHello.generation != socketHello.generation) return
+        val stillReadOnly = (liveHello ?: socketHello)?.hello?.readOnly ?: (hubConnection?.lastHello?.readOnly == true)
+        _viewerRole.value = if (stillReadOnly) "readonly" else role
+    }
+
+    private fun isAuthFailure(error: Throwable): Boolean {
+        val coded = hubCodedFailure(error)
+        return coded?.status == 401 || coded?.code in setOf("pairing_expired", "unauthorized", "device_revoked")
+    }
+
+    private fun taskLinkTargetManager(old: InboxRecord?, itemId: String, hubItemId: String): String? =
+        (old?.manager ?: InboxItemKey.managerOf(itemId) ?: AssistantManagerChoice.itemManager(listOf("inbox", hubItemId)))
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    private suspend fun runTaskLinkGovernance(
+        itemId: String,
+        task: InboxLinkedTask,
+        action: suspend (InboxActionsTransport, hubItemId: String, manager: String?) -> Unit,
+    ) {
+        val taskId = task.id.trim()
+        require(taskId.isNotEmpty()) { "Task id is blank" }
+        val transport = requireTransport()
+        val act = checkNotNull(actions) { "Task inbox governance unavailable" }
+        val old = recordOf(itemId)
+        val appItemId = old?.item?.id ?: itemId
+        val hubItemId = old?.hubItemId ?: InboxItemKey.hubId(itemId)
+        val targetManager = taskLinkTargetManager(old, itemId, hubItemId)
+        val key = InboxTaskLinkKey(appItemId, taskId)
+        val token = Any()
+        val acquired = synchronized(taskLinkInFlightLock) {
+            if (key in taskLinkInFlightTokens) false
+            else {
+                taskLinkInFlightTokens[key] = token
+                _taskLinkInFlight.value = taskLinkInFlightTokens.keys.toSet()
+                true
+            }
+        }
+        if (!acquired) return
+        try {
+            var mutationFailure: Throwable? = null
+            try {
+                action(act, hubItemId, targetManager)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutationFailure = error
+            }
+            if (mutationFailure != null && isAuthFailure(mutationFailure)) {
+                throw mutationFailure
+            }
+            if (!owns(transport)) throw CancellationException("Pairing changed")
+            // Non-401 path: refresh the item projection on both success and 404/409 conflicts.
+            try {
+                refreshItemProjection(transport, appItemId, hubItemId, targetManager, old)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (refreshError: Exception) {
+                if (mutationFailure == null && isAuthFailure(refreshError)) throw refreshError
+            }
+            if (mutationFailure != null) throw mutationFailure
+        } finally {
+            synchronized(taskLinkInFlightLock) {
+                if (taskLinkInFlightTokens[key] === token) {
+                    taskLinkInFlightTokens.remove(key)
+                    _taskLinkInFlight.value = taskLinkInFlightTokens.keys.toSet()
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshItemProjection(
+        transport: InboxAssistantTransport,
+        appItemId: String,
+        hubItemId: String,
+        stampedManager: String?,
+        previous: InboxRecord?,
+    ) {
+        val data = try {
+            asStamped(stampedManager) { transport.item(hubItemId) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (isAuthFailure(error)) throw error
+            synchronized(pagedBack) { pagedBack.remove("${transport.scope}:$appItemId") }
+            if (hubCodedFailure(error)?.status == 404) {
+                quietly { refresh() }
+            } else {
+                reconciliation.trySend(Unit)
+            }
+            return
+        }
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        val itemData = data.obj("item") ?: data
+        if (itemData.optional("id") != hubItemId) {
+            synchronized(pagedBack) { pagedBack.remove("${transport.scope}:$appItemId") }
+            quietly { refresh() }
+            return
+        }
+        refreshLock.withLock {
+            if (!owns(transport)) return
+            val base = current.value.records.firstOrNull { it.item.id == appItemId } ?: previous
+            val updated = record(itemData, transport, base)
+            val normalized = updated.copy(
+                item = updated.item.copy(id = base?.item?.id ?: appItemId),
+                manager = updated.manager ?: stampedManager,
+            )
+            if (current.value.records.any { it.item.id == normalized.item.id }) {
+                replaceRecord(normalized)
+            } else {
+                notePagedBack(transport, listOf(normalized))
+            }
+        }
+    }
+
+    override suspend fun confirmTaskLink(itemId: String, task: InboxLinkedTask) =
+        runTaskLinkGovernance(itemId, task) { act, hubItemId, manager ->
+            act.confirmInboxTaskLink(task.id, hubItemId, manager)
+        }
+
+    override suspend fun unlinkTaskLink(itemId: String, task: InboxLinkedTask) =
+        runTaskLinkGovernance(itemId, task) { act, hubItemId, manager ->
+            if (task.via == "entity") {
+                val bindingId = task.bindingId?.trim().orEmpty()
+                check(bindingId.isNotEmpty()) { "Entity task link is missing binding_id" }
+                try {
+                    act.deleteExternalBinding(bindingId, manager)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // Always preserve 401; only treat 404 as idempotent deletion before unlinking.
+                    if (isAuthFailure(error)) throw error
+                    if (hubCodedFailure(error)?.status != 404) throw error
+                }
+            }
+            act.unlinkInboxTaskLink(task.id, hubItemId, manager)
+        }
+
+    override suspend fun rebindTaskLink(itemId: String, task: InboxLinkedTask, toTaskId: String) =
+        runTaskLinkGovernance(itemId, task) { act, hubItemId, manager ->
+            act.rebindInboxTaskLink(task.id, hubItemId, toTaskId, manager)
+        }
 
     /** A tree is one manager's line: raw hub ids become the same app ids as the merged list, never request targets. */
     private fun lineageRecord(data: JsonObject, transport: InboxAssistantTransport, owner: InboxRecord): InboxRecord {
@@ -1921,8 +2150,15 @@ class RealInboxRepository(
         val moment = data.obj("moment")
         val connector = data.obj("connector")?.let { c ->
             c.optional("thread")?.let { thread ->
-                persona.core.inbox.InboxConnectorRef(thread, c.optional("label"), c.flag("can_reply"), c.optional("reply_to"), c.optional("url"),
-                    c.optional("avatar_url"))
+                persona.core.inbox.InboxConnectorRef(
+                    thread = thread,
+                    label = c.optional("label"),
+                    canReply = c.flag("can_reply"),
+                    replyTo = c.optional("reply_to"),
+                    url = c.optional("url"),
+                    avatarUrl = c.optional("avatar_url"),
+                    threadState = c.optional("thread_state"),
+                )
             }
         }
         val connectorManager = data.optional("manager") ?: previous?.takeIf { it.hubItemId == data.string("id") }?.manager

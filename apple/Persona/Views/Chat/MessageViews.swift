@@ -316,10 +316,13 @@ struct UserBubble: View, Equatable {
     var branchSwitcher: BranchSwitcherState? = nil
     var onBranchPrev: (() -> Void)? = nil
     var onBranchNext: (() -> Void)? = nil
+    /// Where a card reply sits against its card (`CardReplyPlacement`, #24998).
+    var cardReplyPlace: CardReplyPlace? = nil
     /// Only the message itself: the chat page re-evaluates its body on every hub push, and without this every row on
     /// screen (and in the lazy list's buffer) ran its body again too (about 45 a push on a long Persona conversation).
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.item == b.item && a.external == b.external && a.opener == b.opener && a.branchSwitcher == b.branchSwitcher
+        a.item == b.item && a.external == b.external && a.opener == b.opener
+            && a.branchSwitcher == b.branchSwitcher && a.cardReplyPlace == b.cardReplyPlace
     }
     @Environment(\.openFile) private var openFile
     @Environment(\.loadImage) private var loadImage
@@ -333,42 +336,73 @@ struct UserBubble: View, Equatable {
         let parsed = (refs: d.refs, rest: d.text)
         let shown = d.shown
         let images = d.images
-        // What the user picked to go with it opens the bubble as quotes; the hub's own context folds above it.
-        let quotes = ContextRef.quotes(parsed.refs) ?? []
-        VStack(alignment: .trailing, spacing: Theme.Space.sm) {
-            if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
-            if !images.isEmpty, let loadImage {
-                AttachedImages(paths: images, load: loadImage.load)
-            }
-            if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
-            if !shown.isEmpty || !quotes.isEmpty {
-                UserBubbleGutterLayout {
-                    let fold = BubbleFoldKey(id: item.id)
-                    UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead, fold: fold)
-                        .messageLongPress(id: item.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
-                            UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead)
-                        }
+        let hasExternalSource = ChannelSource.possible(item.clientMsgID) || external != nil
+        let presentation = CardReplyPlacement.presentation(row: d, place: cardReplyPlace, hasExternalSource: hasExternalSource)
+        Group {
+            switch presentation {
+            case .attached(let source):
+                VStack(alignment: .leading, spacing: Theme.Space.sm) {
+                    CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: true, cardLineID: nil)
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
                 }
-            }
-            if let openFile { FileChips(paths: d.chips, open: openFile.open) }
-            // Came in from a channel (WeChat, the Feishu bot…): 「来自 微信」 under it; an extension opened the conversation
-            // with it: 「来自 飞书 /agent」.
-            if ChannelSource.possible(item.clientMsgID) {
-                ChannelSourceLine(clientMsgID: item.clientMsgID)
-            } else if let external {
-                ExternalSourceLine(source: external, opener: opener)
-            }
-            if d.cardSource != nil {
-                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .accessibilityIdentifier("assistant-card-source")
-            }
-            if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
-            if let branchSwitcher, let onBranchPrev, let onBranchNext {
-                BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .receipt(let source, let cardLineID):
+                VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+                    if !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
+                    if !images.isEmpty, let loadImage {
+                        AttachedImages(paths: images, load: loadImage.load)
+                    }
+                    if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
+                    if let openFile, !d.chips.isEmpty { FileChips(paths: d.chips, open: openFile.open) }
+                    CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: false, cardLineID: cardLineID)
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            case .bubble:
+                // What the user picked to go with it opens the bubble as quotes; the hub's own context folds above it.
+                let quotes = ContextRef.quotes(parsed.refs) ?? []
+                VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+                    if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
+                    if !images.isEmpty, let loadImage {
+                        AttachedImages(paths: images, load: loadImage.load)
+                    }
+                    if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
+                    if !shown.isEmpty || !quotes.isEmpty {
+                        UserBubbleGutterLayout {
+                            let fold = BubbleFoldKey(id: item.id)
+                            UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead, fold: fold)
+                                .messageLongPress(id: item.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
+                                    UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead)
+                                }
+                        }
+                    }
+                    if let openFile { FileChips(paths: d.chips, open: openFile.open) }
+                    // Came in from a channel (WeChat, the Feishu bot…): 「来自 微信」 under it; an extension opened the conversation
+                    // with it: 「来自 飞书 /agent」.
+                    if ChannelSource.possible(item.clientMsgID) {
+                        ChannelSourceLine(clientMsgID: item.clientMsgID)
+                    } else if let external {
+                        ExternalSourceLine(source: external, opener: opener)
+                    }
+                    if d.cardSource != nil {
+                        Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .accessibilityIdentifier("assistant-card-source")
+                    }
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .lookUpFiles(d.asked)
-        .frame(maxWidth: .infinity, alignment: .trailing)
         .messageActionBar(id: item.id, text: shown, isUser: true, date: item.ts, starItem: item)
     }
 }
@@ -508,13 +542,14 @@ struct PendingBubble: View {
     @Environment(\.chatPin) private var pin
 
     var body: some View {
-        let parsed = ContextRef.parse(msg.text)
+        let cardSource = AssistantActionSource.parse(msg.text)
+        let parsed = ContextRef.parse(cardSource?.text ?? msg.text)
         let shown = AttachedFile.parse(parsed.rest).rest
         let quotes = ContextRef.quotes(parsed.refs) ?? []
         let shouldRevealClock = msg.state == .sending && sendPhase != .processing
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
             if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "pending-" + msg.id.uuidString) }
-            let files = AttachedFile.parse(msg.text).files
+            let files = AttachedFile.parse(cardSource?.text ?? msg.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
             if !msg.images.isEmpty {
                 // The same block and viewer as the pictures the transcript has (`SentPhotos`), while it is being sent.
@@ -601,6 +636,10 @@ struct PendingBubble: View {
                     .accessibilityIdentifier("chat.editRetrySend")
                 }
             }
+            if cardSource != nil {
+                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityIdentifier("assistant-card-source")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         // The bar's last item on one only on this phone (#4626): what its mark's menu says, doing the same.
@@ -640,14 +679,15 @@ struct UndeliveredBubble: View {
     }
 
     var body: some View {
-        let parsed = ContextRef.parse(message.text)
+        let cardSource = AssistantActionSource.parse(message.text)
+        let parsed = ContextRef.parse(cardSource?.text ?? message.text)
         let shown = AttachedFile.parse(parsed.rest).rest
         let quotes = ContextRef.quotes(parsed.refs) ?? []
         let heldStatus = message.heldStatus
         let reason = message.error ?? String(localized: "The assistant could not start")
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
             if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "undelivered-" + message.id) }
-            let files = AttachedFile.parse(message.text).files
+            let files = AttachedFile.parse(cardSource?.text ?? message.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
             UserBubbleGutterLayout {
                 let split = MessageComments.inBubble(shown)
@@ -710,6 +750,10 @@ struct UndeliveredBubble: View {
             .multilineTextAlignment(.trailing)
             if let n = message.images, n > 0 {
                 Text("Pictures: \(n)").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if cardSource != nil {
+                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityIdentifier("assistant-card-source")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1311,7 +1355,7 @@ struct RecapCard: View {
                 ThemedIcon("arrow.uturn.backward.circle.fill").foregroundStyle(Theme.accent)
                 Text("While You Were Away").lineLimit(1)
                 if items.count > 1 { Text("· \(items.count)×").lineLimit(1) }
-                if let ts = newest.ts, ts.isMeaningful { Text("· " + Fmt.relative(ts)).lineLimit(1) }
+                if let ts = newest.ts, ts.isMeaningful { Text("· " + WhenText.text(of: ts)).lineLimit(1) }
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong)
             }
             .font(Theme.Font.caption)
@@ -1351,7 +1395,7 @@ struct RecapStrip: View {
                         ThemedIcon("arrow.uturn.backward.circle.fill").foregroundStyle(Theme.accent)
                         Text("While You Were Away").font(Theme.Font.captionStrong).lineLimit(1)
                         if let ts = item.ts, ts.isMeaningful {
-                            Text("· " + Fmt.relative(ts)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("· " + WhenText.text(of: ts)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         ThemedIcon(Theme.Icon.close).font(Theme.Font.labelHeavy).foregroundStyle(.tertiary)
@@ -1385,7 +1429,7 @@ struct RecapDrawer: View {
 
     /// When a recap was written; the newest of several says so.
     private static func written(_ ts: Date, latest: Bool) -> String {
-        let when = Fmt.relative(ts)
+        let when = WhenText.text(of: ts)
         return latest ? String(localized: "Latest · Written \(when)") : String(localized: "Written \(when)")
     }
 

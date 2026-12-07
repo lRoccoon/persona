@@ -625,7 +625,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                         }
                     }
                 } else records[row.id]?.let { record ->
-                    val done = pending[record.item.id] ?: record.item.isDone
+                    val done = inboxRecordIsDone(record, optimisticDone = pending[record.item.id])
                     InboxItemRow(record, repository, navigator, composers, position, done, record.item.id in pending, onlineSince,
                         onDone = { markDone(record.item.id, !done) }, onHandOff = { handingOff = record.item.id },
                         onMute = { option -> mute(record, option) }, onRule = { ruleTarget = InboxPolicyTarget.of(record, it) },

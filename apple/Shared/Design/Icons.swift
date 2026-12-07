@@ -226,6 +226,8 @@ extension Theme {
         static let resume = run
         static let add = "plus"
         static let send = "arrow.up"
+        /// Jump back from a card reply receipt to the card it answered (`CardReplyNote`).
+        static let goToCard = send
         /// Move up, the up-arrow key: the same arrow as `send`.
         static let up = send
         /// The round send button beside a composer.

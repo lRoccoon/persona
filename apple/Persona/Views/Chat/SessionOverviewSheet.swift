@@ -682,7 +682,7 @@ private struct SubagentOverviewRow: View {
                 .fixedSize()
         case .ended:
             if let time = item.updatedAt ?? item.startedAt {
-                Text(Fmt.relative(time, now: .now))
+                Text(WhenText.text(of: time, now: .now))
                     .font(Theme.Font.label.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

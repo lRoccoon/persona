@@ -79,7 +79,7 @@ struct FeishuBotView: View {
             if let at = model.status?.lastEventAt, at > 0 {
                 LabeledContent("Last Received") {
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
+                        Text(WhenText.text(of: Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
                     }
                 }
             }

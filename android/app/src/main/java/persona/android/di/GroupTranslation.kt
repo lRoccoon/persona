@@ -7,6 +7,7 @@ import persona.feature.agents.AgentsDraftSource
 import persona.feature.agents.AgentsOperationsBindings
 import persona.feature.agents.AgentsWiringState
 import persona.feature.chat.ChatAppBindings
+import persona.core.inbox.InboxRecord
 import persona.core.inbox.InboxSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
@@ -656,11 +657,38 @@ internal fun SessionFiles.inGroup(names: GroupNames): SessionFiles {
     }
 }
 
+/** Translates one inbox record's group-local machine IDs into the merged multi-hub namespace. */
+internal fun InboxRecord.inGroup(names: GroupNames): InboxRecord {
+    if (names.plain) return this
+    val translatedAgent = agent?.let { a ->
+        a.copy(machineId = a.machineId?.takeIf(String::isNotBlank)?.let(names::machineId))
+    }
+    val translatedHandling = event.handling?.let { h ->
+        h.copy(machineId = h.machineId?.takeIf(String::isNotBlank)?.let(names::machineId))
+    }
+    val translatedChain = event.chain.map { entry ->
+        val link = entry.link
+        if (link != null && link.type == "session" && !link.machineId.isNullOrBlank()) {
+            entry.copy(link = link.copy(machineId = names.machineId(link.machineId!!)))
+        } else entry
+    }
+    val translatedLinkedTasks = event.linkedTasks.map { task ->
+        val rawMachine = task.leaderMachineId?.takeIf(String::isNotBlank)
+        if (rawMachine != null) task.copy(leaderMachineId = names.machineId(rawMachine)) else task
+    }
+    return copy(
+        agent = translatedAgent,
+        event = event.copy(
+            handling = translatedHandling,
+            chain = translatedChain,
+            linkedTasks = translatedLinkedTasks,
+        ),
+    )
+}
+
 /** The inbox items and Persona outbox of the selected group, whose own transports speak plain ids. */
 internal fun InboxSnapshot.inGroup(names: GroupNames) = if (names.plain) this else copy(
-    records = records.map { record -> record.agent?.let { agent ->
-        record.copy(agent = agent.copy(machineId = agent.machineId?.let(names::machineId)))
-    } ?: record },
+    records = records.map { it.inGroup(names) },
 )
 
 /**

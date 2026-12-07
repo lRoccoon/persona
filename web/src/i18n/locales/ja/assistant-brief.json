@@ -41,7 +41,7 @@
   "setup_intro": "Persona 自身の過去 7 日間の記録から計算しました（期間を明記している項目を除く）。何も変更していません。以下はどれも、あなたが自分で変更するまで今のままです。",
   "setup_open": "設定を開く",
   "supervision_deferred": "ブリーフィングに回した進捗確認",
+  "recorded_pending_delivery": "選択を記録しました。Agent へ引き渡しています…",
   "sec_accept": "確認待ち",
   "sec_later": "後でよいもの",
-  "sec_progress": "進行中"
-}
+  "sec_progress": "進行中"}

@@ -3,6 +3,9 @@ package extmgr
 import (
 	"context"
 	"strings"
+	"sync"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -42,6 +45,44 @@ func (a larkMeetingHost) MeetingsEnabled() bool {
 
 func (a larkMeetingHost) Capture() recordingwire.Capture {
 	return a.h.RecordingCapture()
+}
+
+func (a larkMeetingHost) HasMeetingAudio(kind string) bool {
+	return a.h.HasMeetingAudio(kind)
+}
+
+func (a larkMeetingHost) DialMeetingAudio(ctx context.Context, kind string) (botport.MeetingAudioConn, error) {
+	conn, done, err := a.h.MeetingAudioDial(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	return &wsMeetingAudioConn{conn: conn, done: done}, nil
+}
+
+type wsMeetingAudioConn struct {
+	conn *websocket.Conn
+	done func()
+	once sync.Once
+}
+
+func (w *wsMeetingAudioConn) Read(ctx context.Context) (bool, []byte, error) {
+	typ, data, err := w.conn.Read(ctx)
+	return typ == websocket.MessageBinary, data, err
+}
+
+func (w *wsMeetingAudioConn) WriteText(ctx context.Context, data []byte) error {
+	return w.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (w *wsMeetingAudioConn) Close() error {
+	var err error
+	w.once.Do(func() {
+		err = w.conn.CloseNow()
+		if w.done != nil {
+			w.done()
+		}
+	})
+	return err
 }
 
 func (a larkMeetingHost) MeetingPreferences(ctx context.Context) (transcription, attendance string) {

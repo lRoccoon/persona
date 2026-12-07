@@ -16,13 +16,14 @@ import (
 )
 
 var taskWorkspaceTools = []string{
-	"workspace_directions", "workspace_repositories", "workspace_profiles", "workspace_attention_prefs",
+	"workspace_directions", "workspace_profiles", "workspace_attention_prefs",
 	"workspace_hierarchy_get", "workspace_hierarchy_set", "workspace_split", "workspace_merge",
 	"workspace_write_conflicts", "workspace_merge_train",
 	"workspace_decision_groups", "workspace_decisions_batch", "workspace_reorganize", "workspace_retitle", "workspace_task_trace",
 }
 
 func TestTaskWorkspaceToolsStayDeferred(t *testing.T) {
+	const retired = "workspace_repositories"
 	st := &memStore{}
 	if err := st.PutSetting(t.Context(), settingsKey, map[string]bool{"tasks_kernel": true}); err != nil {
 		t.Fatal(err)
@@ -43,10 +44,13 @@ func TestTaskWorkspaceToolsStayDeferred(t *testing.T) {
 		if !ok || len(tools) == 0 {
 			t.Fatal("assistant discovery list is empty")
 		}
-		for _, name := range []string{"todo_split", "todo_merge"} {
+		for _, name := range []string{"todo_split", "todo_merge", "repositories_list", "repository_get", "repository_add"} {
 			if !slices.ContainsFunc(tools, func(tool proto.Tool) bool { return tool.Name == name }) {
-				t.Errorf("legacy tool %s missing from discovery", name)
+				t.Errorf("Core tool %s missing from discovery", name)
 			}
+		}
+		if slices.ContainsFunc(tools, func(tool proto.Tool) bool { return tool.Name == retired }) {
+			t.Errorf("retired tool %s appears in discovery", retired)
 		}
 		var found, resident []string
 		for _, tool := range tools {
@@ -80,8 +84,13 @@ func TestTaskWorkspaceToolsStayDeferred(t *testing.T) {
 		return
 	}
 	enableTaskWorkspaceConfig(t, st)
-	if resident := check(taskWorkspaceEnv(t, st), true, true); !slices.Equal(resident, baseline) {
+	on := taskWorkspaceEnv(t, st)
+	if resident := check(on, true, true); !slices.Equal(resident, baseline) {
 		t.Fatalf("enabling the module changed the resident inventory: %v -> %v", baseline, resident)
+	}
+	result := on.s.Tool(t.Context(), ToolCall{Name: retired, MachineID: "macbook", SessionID: "owner"})
+	if !result.IsError || len(result.Content) != 1 || result.Content[0].Text != "unknown tool "+retired {
+		t.Errorf("calling %s = %+v, want unknown tool", retired, result)
 	}
 	if err := st.PutSetting(t.Context(), settingsKey, map[string]bool{"tasks_kernel": true, "load_all_tools": true}); err != nil {
 		t.Fatal(err)
@@ -265,18 +274,6 @@ func TestTaskWorkspaceConfigToolWritesAwaitTheOwnerPostgres(t *testing.T) {
 		if got := e.s.settings(ctx).WorkspaceRules.BranchTemplate; out.IsError || got != want {
 			t.Fatalf("profile after allow=%v: got %q, want %q (%+v)", allowed, got, want, out)
 		}
-	}
-
-	const repo = `{"add":{"url":"https://code.example.test/team/project","save_mode":"reference"}}`
-	out = approve("workspace_repositories", repo, true, func() {
-		doc, err := e.s.repositoryDocument(ctx)
-		if err != nil || len(doc.Repositories) != 0 {
-			t.Fatalf("repository already saved before approval: %+v, %v", doc, err)
-		}
-	})
-	if w := e.must("GET", taskWorkspacePrefix+"/repositories?manager=assistant", ""); out.IsError ||
-		!strings.Contains(w.Body.String(), `"canonical_url":"https://code.example.test/team/project"`) {
-		t.Fatalf("MCP repository missing from the catalog: %+v, %s", out, w.Body)
 	}
 
 	const notes = `{"id":"dir_release","notes":"Review the evidence."}`

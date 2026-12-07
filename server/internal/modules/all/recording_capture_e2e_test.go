@@ -114,7 +114,8 @@ func (h *captureE2EHost) WebBase(context.Context) string            { return "ht
 func (h *captureE2EHost) MainSession(context.Context) (string, string) {
 	return "box", "main"
 }
-func (h *captureE2EHost) MeetingGlossary(context.Context) []string { return nil }
+func (h *captureE2EHost) AttendeeMachine(context.Context, string) (bool, bool) { return false, false }
+func (h *captureE2EHost) MeetingGlossary(context.Context) []string             { return nil }
 func (h *captureE2EHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
 	return 0, 0, false
 }

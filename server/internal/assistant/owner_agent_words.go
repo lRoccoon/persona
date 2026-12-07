@@ -57,7 +57,7 @@ func (h ownerWordsHost) CreateTask(ctx context.Context, id, title, notes, projec
 }
 
 func (h ownerWordsHost) PersonaConversations(ctx context.Context, since time.Time) []proto.Session {
-	list, main := h.s.conversations(ctx, true, "")
+	list, main := h.s.searchConversations(ctx) // the older ones too: the live list keeps a week (#25046)
 	out := list[:0]
 	for _, c := range list {
 		if (c.UpdatedAt.IsZero() || !c.UpdatedAt.Before(since)) && runSpace(c) != SpaceHealth {
