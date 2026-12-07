@@ -43,6 +43,7 @@ extension AppModel {
     /// up fails after `OutboxWait.connectedLimit`.
     @discardableResult
     func settleSend(_ key: SessionKey, _ id: UUID, _ outcome: SendOutcome) -> SendOutcome? {
+        guard !isDeletedConversation(key) else { return nil }
         let store = chat(key)
         // Echo can remove the pending bubble before the HTTP response. Its acknowledgement must not disappear.
         store.settleSendFeedback(id, state: outcome.state)
@@ -275,6 +276,7 @@ extension AppModel {
     /// the items that arrive from now on, and it showed twice until its wait ran out.
     func restoreOutbox() {
         for e in StateCache.load(Self.outboxName, as: [OutboxEntry].self, in: stateFolder) ?? [] {
+            guard !isDeletedConversation(e.key) else { continue }
             var msg = e.message
             switch msg.state {
             case .failed: // a failed one stays failed, the user decides

@@ -1,7 +1,7 @@
 // Settings v2 Shell (#23352, #24125):
 // - Default-OFF full-screen focus mode (optional data-settings-focused on [data-app-shell] via lib/settings/focus-mode.ts)
 // - 4 balanced groups x 18 concise categories, 100% visible without scroll at 1280x800
-// - Left 228px sidebar: contextual Back to Persona (in focus mode) + Cmd+K / / cross-page search + 4x18 nav
+// - Left 228px sidebar: top Settings heading (with inline Back to Persona in focus mode) + Cmd+K / / cross-page search + 4x18 nav
 // - No redundant desktop top bar; clean 20px in-content page header + lazy "Modified only", view-mode, and focus-mode chips
 // - Unified <Group title> SSOT right-rail TOC across all pages (>= 2 groups & >= 780px scroller width)
 // - Optional default-OFF continuous scroll mode wired to lib/settings/scroll-mode.ts
@@ -17,7 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useModuleStates } from "../../core/module-host";
+import { moduleOn, useModuleStates } from "../../core/module-host";
 import { t } from "../../i18n";
 import { takeOverlayEntry } from "../../lib/back-close";
 import { BASE, stripBase } from "../../lib/base";
@@ -46,6 +46,7 @@ import {
   integrationManager,
   integrationScope,
   isIntegrationDetailRoute,
+  SUB,
   type IntegrationsRoute,
 } from "../../lib/settings-href";
 import { useStore } from "../../lib/store";
@@ -106,7 +107,7 @@ function buildV2Href(
   const q = new URLSearchParams();
   q.set("tab", category);
   if (opts?.sub) {
-    const param = category === "models" ? "purpose" : category === "modules" ? "subpage" : category === "hub" ? "page" : "sub";
+    const param = category === "modules" ? "subpage" : SUB[category] ?? "sub";
     q.set(param, opts.sub);
   }
   if (category === "models" && opts?.view) q.set(MODELS_VIEW_PARAM, opts.view);
@@ -129,16 +130,20 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const assistantStore = useStore((s) => s.assistant);
   const hasInboxSources = useInboxSourcesShown() === true;
   const hasWebShells = useWebShells().length > 0;
+  const taskWorkspace = assistantStore?.tasks_kernel === true && moduleOn("task-workspace");
   const scrollMode = useSyncExternalStore(subscribeSettingsScrollMode, readSettingsScrollMode, () => false);
   const focusMode = useSyncExternalStore(subscribeSettingsFocusMode, readSettingsFocusMode, () => false);
 
   const [loc, setLoc] = useState(readLoc);
   const [query, setQuery] = useState("");
   const [modifiedOnly, setModifiedOnly] = useState(false);
-  const [scrollAnchor, setScrollAnchor] = useState<string | null>(null);
   const [extensionPageWide, setExtensionPageWide] = useState(false);
   const [wideIntegrations, setWideIntegrations] = useState(false);
   const [spiedCategory, setSpiedCategory] = useState<V2CategoryId | null>(null);
+  const searchResults = useMemo(
+    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace),
+    [query, hasInboxSources, hasWebShells, taskWorkspace],
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const streamApiRef = useRef<ContinuousScrollApi>(null);
@@ -194,8 +199,8 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const integration = integrationAddress?.route;
 
   const resolvedRoute = useMemo(() => {
-    return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"));
-  }, [loc.path, loc.search, loc.hash]);
+    return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"), { taskWorkspace });
+  }, [loc.path, loc.search, loc.hash, taskWorkspace]);
 
   const explicitTarget = hasExplicitDestination(loc.path, loc.search, loc.hash);
   const listed = phone && !explicitTarget && !integration;
@@ -205,7 +210,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const sub =
     resolvedRoute?.category === "modules" && resolvedRoute.subpage
       ? resolvedRoute.subpage
-      : queryParams.get("purpose") ?? queryParams.get("page") ?? queryParams.get("subpage") ?? queryParams.get("sub");
+      : queryParams.get("purpose") ?? queryParams.get("page") ?? queryParams.get("subpage") ?? queryParams.get("integration") ?? queryParams.get("sub");
 
   const activeModuleSub = routeCategory === "modules" && sub ? findModuleSubpage(sub) : null;
   const isRecoverySubpage = routeCategory === "hub" && (sub === "recovery" || resolvedRoute?.anchor === "hub-recovery");
@@ -251,85 +256,83 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   // Anchor scroll & brief accent highlight (search jumps & #hash deep links).
   useEffect(() => {
-    const target = scrollAnchor ?? resolvedRoute?.anchor ?? (loc.hash.length > 1 ? loc.hash.slice(1) : null);
-    if (!target || listed) return;
+    const target = resolvedRoute?.anchor;
     const box = scroller.current;
-    const find = () =>
-      box?.querySelector<HTMLElement>(
-        `[data-settings-group="${target}"], [data-settings-row="${target}"], [data-settings-chapter="${target}"]`,
-      ) ?? document.getElementById(target);
+    if (!target || !box || listed) return;
+    const find = () => {
+      const page = streamActive ? box.querySelector(`[data-settings-v2-stream-section="${routeCategory}"]`) : box;
+      return page?.querySelector<HTMLElement>(
+        `[data-settings-group="${target}"], [data-settings-row="${target}"], [data-settings-chapter="${target}"], [id="${target}"]`,
+      );
+    };
 
     let card: HTMLElement | null = null;
     let prev = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let observer: MutationObserver | undefined;
+    let resize: ResizeObserver | undefined;
 
     const highlight = (el: HTMLElement) => {
-      el.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
-      card = el.hasAttribute("data-settings-row")
+      const row = el.hasAttribute("data-settings-row");
+      const align = () => el.scrollIntoView?.({ block: row ? "center" : "start", behavior: scrollBehavior() });
+      align();
+      // A row can arrive before the settings above it, which move it after the first scroll.
+      if (typeof ResizeObserver !== "undefined") {
+        resize = new ResizeObserver(align);
+        resize.observe(el);
+        if (box.firstElementChild) resize.observe(box.firstElementChild);
+      }
+      card = row
         ? el
         : el.querySelector<HTMLElement>(":scope > .rounded-card") ?? el.querySelector<HTMLElement>(":scope > div") ?? el;
       prev = card.style.boxShadow;
       card.style.boxShadow = "inset 0 0 0 2px var(--accent)";
       timer = setTimeout(() => {
+        resize?.disconnect();
         if (card) card.style.boxShadow = prev;
-        setScrollAnchor(null);
+        card = null;
       }, 1200);
     };
 
     const found = find();
     if (found) {
       highlight(found);
-    } else if (box && typeof MutationObserver !== "undefined") {
-      const obs = new MutationObserver(() => {
+    } else if (typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
         const el = find();
         if (!el) return;
-        obs.disconnect();
+        observer?.disconnect();
         highlight(el);
       });
-      obs.observe(box, { childList: true, subtree: true });
-      timer = setTimeout(() => {
-        obs.disconnect();
-        setScrollAnchor(null);
-      }, 2200);
-      return () => {
-        obs.disconnect();
-        clearTimeout(timer);
-        if (card) card.style.boxShadow = prev;
-      };
+      observer.observe(box, { childList: true, subtree: true });
     }
 
     return () => {
+      observer?.disconnect();
+      resize?.disconnect();
       clearTimeout(timer);
       if (card) card.style.boxShadow = prev;
     };
-  }, [scrollAnchor, routeCategory, sub, loc.hash, resolvedRoute?.anchor, listed]);
+  }, [loc, routeCategory, resolvedRoute?.anchor, listed, streamActive]);
 
   const navigateCategory = (
     cat: V2CategoryId,
     opts?: { sub?: string | null; view?: ModelsPage; anchor?: string },
   ) => {
-    if (streamActive && !opts?.sub && !opts?.view) {
-      const to = buildV2Href(cat, opts?.anchor ? { anchor: opts.anchor } : undefined);
+    const to = cat === "integrations" && !opts?.sub
+      ? preserveSafeUi(integrationHref({ kind: "list" }, undefined, "all") + (opts?.anchor ? `#${opts.anchor}` : ""), location)
+      : buildV2Href(cat, opts);
+    if (streamActive && !opts?.sub && !opts?.view && opts?.anchor !== "hub-recovery") {
       history.replaceState(categoryState(history.state), "", BASE + to);
       setLoc(readLoc());
       setSpiedCategory(cat);
-      streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setScrollAnchor(opts.anchor!) : undefined);
+      streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setLoc(readLoc()) : undefined);
       return;
     }
 
-    if (cat === "integrations" && !opts?.sub) {
-      const to = preserveSafeUi(integrationHref({ kind: "list" }, undefined, "all"), location);
-      if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
-      else history.replaceState(categoryState(history.state), "", BASE + to);
-      setLoc(readLoc());
-      if (opts?.anchor) setScrollAnchor(opts.anchor);
-      return;
-    }
-    const to = buildV2Href(cat, opts);
     if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
     else history.replaceState(categoryState(history.state), "", BASE + to);
     setLoc(readLoc());
-    if (opts?.anchor) setScrollAnchor(opts.anchor);
   };
 
   const openIntegration = (
@@ -361,6 +364,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     if (target) {
       const parsed = resolveSettingsV2Route(
         new URL(`/settings?tab=${encodeURIComponent(target.tab)}${target.anchor ? `#${encodeURIComponent(target.anchor)}` : ""}`, "https://example.invalid"),
+        { taskWorkspace },
       );
       if (parsed) {
         const nextSub = parsed.category === "modules" ? parsed.subpage ?? target.sub : target.sub;
@@ -405,7 +409,8 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     : `${routeCategory}/${sub ?? ""}`;
   const widePage = routeCategory === "integrations";
   const useTocLayout = !listed && !widePage && !streamActive;
-  const pageAnimation = { animation: `fade-up 240ms ${EASE} both` };
+  // An anchor scroll must measure the page without the entrance transform.
+  const pageAnimation = resolvedRoute?.anchor ? undefined : { animation: `fade-up 240ms ${EASE} both` };
   const agentSection: SettingsSection | null =
     routeCategory === "agents" && (loc.hash.startsWith("#settings-") || resolvedRoute?.anchor?.startsWith("settings-"))
       ? ((resolvedRoute?.anchor ?? loc.hash.slice(1)).slice("settings-".length) as SettingsSection)
@@ -519,7 +524,6 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
       agentSection={isCurrentRoute ? agentSection : null}
       manager={manager}
       linkedManager={isCurrentRoute ? linkedManager : undefined}
-      scrollAnchor={isCurrentRoute ? scrollAnchor : null}
       search={isCurrentRoute ? loc.search : ""}
       phone={phone}
       integration={isCurrentRoute ? integration : undefined}
@@ -544,14 +548,17 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   const handleSearchPick = (item: V2SearchResult) => {
     setQuery("");
-    if (item.category === "integrations" && item.integrationSub) {
-      const to = preserveSafeUi(`/settings?tab=integrations&sub=${encodeURIComponent(item.integrationSub)}${item.anchor ? `#${item.anchor}` : ""}`, location);
-      history.replaceState(categoryState(history.state), "", BASE + to);
-      setLoc(readLoc());
-      if (item.anchor) setScrollAnchor(item.anchor);
-      return;
-    }
-    navigateCategory(item.category, { sub: item.subpage ?? null, anchor: item.anchor });
+    navigateCategory(item.category, { sub: item.integrationSub ?? item.subpage, anchor: item.anchor });
+  };
+  const search: SearchProps = {
+    query,
+    results: searchResults,
+    onQuery: setQuery,
+    onSearchItem: handleSearchPick,
+    onPick: (category) => {
+      setQuery("");
+      navigateCategory(category);
+    },
   };
 
   return (
@@ -579,18 +586,10 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
             <V2Sidebar
               activeId={activeId}
               focusMode={focusMode}
-              query={query}
-              onQuery={setQuery}
               modifiedOnly={modifiedOnly}
               modifiedSet={modifiedSet}
-              hasInboxSources={hasInboxSources}
-              hasWebShells={hasWebShells}
+              search={search}
               searchInputRef={searchInputRef}
-              onPick={(cat) => {
-                setQuery("");
-                navigateCategory(cat);
-              }}
-              onSearchItem={handleSearchPick}
               contentId={contentId}
             />
           )}
@@ -609,7 +608,14 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
           >
             {listed ? (
               <div className="px-4 py-5" style={pageAnimation}>
-                <V2MobileList onPick={(cat) => navigateCategory(cat)} />
+                <div className="mb-4"><SettingsSearchBox {...search} /></div>
+                {query.trim() ? (
+                  <nav aria-label={t("settings.search_settings")}>
+                    <SettingsSearchResults {...search} contentId={contentId} />
+                  </nav>
+                ) : (
+                  <V2MobileList onPick={search.onPick} />
+                )}
               </div>
             ) : streamActive ? (
               <Suspense fallback={<div className="px-4 py-5"><Loading /></div>}>
@@ -629,7 +635,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
               <SettingsTocLayout
                 key={pageKey}
                 scrollerRef={scroller}
-                activeAnchor={scrollAnchor}
+                activeAnchor={resolvedRoute?.anchor}
                 wideMinWidth={780}
                 minChapters={2}
                 autoGroupToc
@@ -662,131 +668,67 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   );
 }
 
-// ── Left Desktop Sidebar (228px: Back to Persona + Cmd+K Search + 4x18 Nav) ──
+// ── Left Desktop Sidebar (228px: Settings heading + inline Back to Persona + Cmd+K Search + 4x18 Nav) ──
+
+interface SearchProps {
+  query: string;
+  results: ReturnType<typeof searchV2Settings>;
+  onQuery: (query: string) => void;
+  onPick: (id: V2CategoryId) => void;
+  onSearchItem: (item: V2SearchResult) => void;
+}
 
 function V2Sidebar({
   activeId,
   focusMode,
-  query,
-  onQuery,
   modifiedOnly,
   modifiedSet,
-  hasInboxSources,
-  hasWebShells,
+  search,
   searchInputRef,
-  onPick,
-  onSearchItem,
   contentId,
 }: {
   activeId: V2CategoryId;
   focusMode: boolean;
-  query: string;
-  onQuery: (q: string) => void;
   modifiedOnly: boolean;
   modifiedSet: Set<V2CategoryId> | null;
-  hasInboxSources: boolean;
-  hasWebShells: boolean;
+  search: SearchProps;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  onPick: (id: V2CategoryId) => void;
-  onSearchItem: (item: V2SearchResult) => void;
   contentId: string;
 }) {
   const navRef = useRef<HTMLElement>(null);
   const labsUnseen = useHasUnseenLabs();
-  const trimmed = query.trim();
+  const { query, onPick } = search;
 
   useEffect(() => {
     navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
   }, [activeId, query]);
 
-  const searchResults = useMemo(
-    () => (trimmed ? searchV2Settings(trimmed, hasInboxSources, hasWebShells) : { categories: [], items: [] }),
-    [trimmed, hasInboxSources, hasWebShells],
-  );
-
   return (
     <aside data-settings-v2-sidebar="" className="sv2-sidebar">
       <div className="sv2-sidebar-top">
-        {focusMode && (
-          <button
-            type="button"
-            data-settings-back-home=""
-            onClick={() => navigate({ name: "persona" })}
-            className="sv2-back-btn"
-          >
-            <Icon name="chevronLeft" size={13} stroke={2.2} />
-            <span>{t("settings-v2.back_to_persona")}</span>
-          </button>
-        )}
-
-        <label className="sv2-search-box">
-          <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />
-          <input
-            ref={searchInputRef}
-            data-settings-search-input=""
-            value={query}
-            onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                e.preventDefault();
-                e.stopPropagation();
-                onQuery("");
-              } else if (e.key === "Enter" && trimmed && !composing(e.nativeEvent)) {
-                e.preventDefault();
-                if (searchResults.categories.length) onPick(searchResults.categories[0].id);
-                else if (searchResults.items.length) onSearchItem(searchResults.items[0]);
-              }
-            }}
-            placeholder={t("settings.search_placeholder_settings")}
-            aria-label={t("settings.search_settings")}
-            className="sv2-search-input"
-          />
-          {query ? (
-            <IconButton icon="x" label={t("settings.clear")} size={20} iconSize={11} onClick={() => onQuery("")} />
-          ) : (
-            <kbd data-settings-search-kbd="" className="sv2-search-kbd">⌘K</kbd>
+        <div className="sv2-sidebar-head">
+          <h2 data-settings-sidebar-title="" className="sv2-sidebar-title">
+            {t("settings.title")}
+          </h2>
+          {focusMode && (
+            <button
+              type="button"
+              data-settings-back-home=""
+              onClick={() => navigate({ name: "persona" })}
+              className="sv2-back-btn"
+            >
+              <Icon name="chevronLeft" size={12} stroke={2.2} className="shrink-0" />
+              <span>{t("settings-v2.back_to_persona")}</span>
+            </button>
           )}
-        </label>
+        </div>
+
+        <SettingsSearchBox {...search} inputRef={searchInputRef} />
       </div>
 
       <nav ref={navRef} aria-label={t("settings.categories")} className="sv2-nav">
-        {trimmed ? (
-          <>
-            {searchResults.categories.map((c) => (
-              <SidebarItemRow
-                key={c.id}
-                id={c.id}
-                icon={c.icon}
-                label={categoryLabel(c)}
-                hint={categoryHint(c)}
-                selected={activeId === c.id}
-                modified={modifiedSet?.has(c.id) ?? false}
-                notice={c.id === "labs" && labsUnseen}
-                contentId={contentId}
-                onPick={onPick}
-              />
-            ))}
-            {searchResults.items.length > 0 && (
-              <div className="sv2-search-section-label">{t("settings.search_in_page")}</div>
-            )}
-            {searchResults.items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => onSearchItem(item)}
-                className="sv2-search-result"
-              >
-                <span className="min-w-0 break-words">
-                  <span className="font-medium text-ink">{categoryLabel(categoryMeta(item.category))}</span>
-                  <span className="mx-1 text-ink-3">›</span>
-                  <span>{item.title}</span>
-                </span>
-              </button>
-            ))}
-            {!searchResults.categories.length && !searchResults.items.length && (
-              <p className="sv2-search-empty">{t("settings.search_no_results")}</p>
-            )}
-          </>
+        {query.trim() ? (
+          <SettingsSearchResults {...search} activeId={activeId} modifiedSet={modifiedSet} contentId={contentId} />
         ) : (
           <div className="sv2-nav-groups">
             {V2_GROUPS.map((group) => {
@@ -825,6 +767,100 @@ function V2Sidebar({
   );
 }
 
+function SettingsSearchBox({
+  query,
+  results,
+  onQuery,
+  onPick,
+  onSearchItem,
+  inputRef,
+}: SearchProps & { inputRef?: React.RefObject<HTMLInputElement | null> }) {
+  return (
+    <label className="sv2-search-box max-sm:min-h-11">
+      <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />
+      <input
+        ref={inputRef}
+        data-settings-search-input=""
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && query) {
+            e.preventDefault();
+            e.stopPropagation();
+            onQuery("");
+          } else if (e.key === "Enter" && query.trim() && !composing(e.nativeEvent)) {
+            e.preventDefault();
+            if (results.categories.length) onPick(results.categories[0].id);
+            else if (results.items.length) onSearchItem(results.items[0]);
+          }
+        }}
+        placeholder={t("settings.search_placeholder_settings")}
+        aria-label={t("settings.search_settings")}
+        enterKeyHint="search"
+        className="sv2-search-input"
+      />
+      {query ? (
+        <IconButton icon="x" label={t("settings.clear")} size={20} iconSize={11} className="max-sm:min-h-11 max-sm:min-w-11" onClick={() => onQuery("")} />
+      ) : inputRef && (
+        <kbd data-settings-search-kbd="" className="sv2-search-kbd">⌘K</kbd>
+      )}
+    </label>
+  );
+}
+
+function SettingsSearchResults({
+  results,
+  onPick,
+  onSearchItem,
+  activeId,
+  modifiedSet,
+  contentId,
+}: Pick<SearchProps, "results" | "onPick" | "onSearchItem"> & {
+  activeId?: V2CategoryId;
+  modifiedSet?: Set<V2CategoryId> | null;
+  contentId: string;
+}) {
+  const labsUnseen = useHasUnseenLabs();
+  return (
+    <>
+      {results.categories.map((c) => (
+        <SidebarItemRow
+          key={c.id}
+          id={c.id}
+          icon={c.icon}
+          label={categoryLabel(c)}
+          hint={categoryHint(c)}
+          selected={activeId === c.id}
+          modified={modifiedSet?.has(c.id) ?? false}
+          notice={c.id === "labs" && labsUnseen}
+          contentId={contentId}
+          onPick={onPick}
+        />
+      ))}
+      {results.items.length > 0 && (
+        <div className="sv2-search-section-label">{t("settings.search_in_page")}</div>
+      )}
+      {results.items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          onClick={() => onSearchItem(item)}
+          className="sv2-search-result max-sm:min-h-11"
+        >
+          <span className="min-w-0 break-words">
+            <span className="font-medium text-ink">{categoryLabel(categoryMeta(item.category))}</span>
+            <span className="mx-1 text-ink-3">›</span>
+            <span>{item.title}</span>
+          </span>
+        </button>
+      ))}
+      {!results.categories.length && !results.items.length && (
+        <p className="sv2-search-empty">{t("settings.search_no_results")}</p>
+      )}
+    </>
+  );
+}
+
 function SidebarItemRow({
   id,
   icon,
@@ -855,7 +891,7 @@ function SidebarItemRow({
       onClick={() => onPick(id)}
       aria-current={selected ? "page" : undefined}
       aria-controls={contentId}
-      className="sv2-nav-item"
+      className="sv2-nav-item max-sm:min-h-11"
     >
       {selected && <span aria-hidden="true" className="sv2-nav-indicator" />}
       <Icon name={icon} size={14} className="shrink-0" />

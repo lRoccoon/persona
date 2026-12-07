@@ -13,7 +13,12 @@ func TestDeploymentText(t *testing.T) {
 			if !strings.HasPrefix(key, "devices-deploy.") && !strings.HasPrefix(key, "hub-machine.deploy_") {
 				continue
 			}
-			args := Args{"os": "example-os", "arch": "example-arch", "version": "example-build", "err": "disk failed\nextra detail", "why": "connection refused", "wait": T(ZhHans, "devices-deploy.minutes", Args{"count": 2}), "count": 2}
+			args := Args{
+				"os": "example-os", "arch": "example-arch", "version": "example-build", "target": "example-target",
+				"capability": "session_host_v1", "before": "2", "reattached": "1", "expected": "2",
+				"err": "disk failed\nextra detail", "why": "connection refused",
+				"wait": T(ZhHans, "devices-deploy.minutes", Args{"count": 2}), "count": 2,
+			}
 			translated := Args{}
 			for k, v := range args {
 				translated[k] = v

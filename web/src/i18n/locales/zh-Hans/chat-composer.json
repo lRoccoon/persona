@@ -30,6 +30,8 @@
   "stopping": "正在中断…",
   "send": "发送",
   "send_hint": "发送（Enter）· 换行（Shift+Enter）",
+  "send_immediately": "立即发送",
+  "send_immediately_hint": "立即发送（Enter）",
   "blocked_hint": "暂未发送：{label}。你输入的内容仍会保留在此处。",
   "expand": "展开输入框",
   "more_actions": "更多操作",
@@ -40,5 +42,7 @@
   "files_uploading": "文件正在上传，请等待上传完成后再发送。",
   "see_files": "请查看附件",
   "collapse_composer": "收起输入框",
-  "expand_composer": "发消息…"
+  "expand_composer": "发消息…",
+  "link_text_added": "链接带来的文字已加在你正在输入的内容下方",
+  "link_text_too_long": "链接里的文字超过 {max} 个字符，未填入输入框"
 }

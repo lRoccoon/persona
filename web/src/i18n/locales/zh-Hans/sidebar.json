@@ -159,6 +159,7 @@
   "inbox_badge_title": "收件箱有 {count} 条未读事项，等待你处理的 Agent 请在「总览」中查看",
   "home_badge_title": "有 {count} 个 Agent 需要你处理",
   "todos_badge_title": "有 {count} 个待办需要你处理",
+  "tasks_badge_title": "有 {count} 个任务需要你处理",
   "list_menu": "Agent 列表选项",
   "not_connected_yet": "尚未连接",
   "more_pages": "更多",

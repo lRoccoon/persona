@@ -133,6 +133,8 @@ DOMAINS = [
     "card_actions_mock",  # a task decision's card as the hub declares it (#24224), MOCK_CARD_ACTIONS
     "withdrawn_turn_mock",  # a message Claude Code took back on Esc before answering it (#24231), MOCK_WITHDRAWN
     "core_tasks_mock",  # Core Task reads, idle tasks saying why they are idle (#24266), MOCK_CORE_TASKS
+    "personal_todos_mock",  # Personal To-dos module routes and items around today (#24892), MOCK_PERSONAL_TODOS
+    "other_conversation_mock",  # the to-dos' conversation as another one, not the main (#25010), MOCK_MAIN_OTHER
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

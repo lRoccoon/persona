@@ -114,6 +114,8 @@ func acceptedNote(l i18n.Lang, a *acceptAsk) string {
 		return i18n.T(l, "assistant-reports.decision_handled_in_agent")
 	case decideAsk(a) && a.ByDefault:
 		return i18n.T(l, "assistant-reports.verdict_taken_default")
+	case decideAsk(a) && a.Answer != nil && (a.Answer.Delivery == decisionAnswerPending || a.Answer.Delivery == decisionAnswerBlocked) && a.Chosen != "":
+		return i18n.T(l, "assistant-reports.decision_chosen_pending_delivery", i18n.Args{"option": a.Chosen})
 	case decideAsk(a) && a.TextDelivery == decisionTextAgent && a.Chosen != "":
 		return i18n.T(l, "assistant-reports.decision_chosen_noted", i18n.Args{"option": a.Chosen})
 	case decideAsk(a) && a.TextDelivery == decisionTextRecorded && a.Chosen != "":
@@ -935,6 +937,9 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 		row.Reason, row.Source = defaultReason(l, s.location(ctx), a.Deadline), db.DecisionAgent
 	}
 	var sendErr error
+	if a.Check == "" && a.OutsideID == "" && !a.ByDefault && !a.AskedAt.IsZero() {
+		return s.takeRecordedRecommendation(ctx, id, t, &a, row, msg)
+	}
 	if a.Check == "" && a.OutsideID == "" {
 		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
 		if _, err := s.relayToTask(sendCtx, t.Origin, id, msg, a.Recommend, func(cur Todo) bool {

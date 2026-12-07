@@ -280,8 +280,8 @@ describe("Settings v2 SkillsPage", () => {
     expect(tocItems).toEqual(["Active CLI Skills", "Persona Shared Skills", "Saved Prompts"]);
 
     // Default launcher (agy) selected and fetched via /assistant/skills?machine_id=mac-studio&launcher=agy
-    const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-skills-cli-tab]")];
-    expect(tabs.map((b) => b.dataset.skillsCliTab)).toEqual(["agy", "claude", "codex"]);
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-testid^=\"skills-cli-tab-\"]")];
+    expect(tabs.map((b) => b.dataset.tab)).toEqual(["agy", "claude", "codex"]);
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     expect(requests).toContainEqual(
       expect.objectContaining({
@@ -311,7 +311,7 @@ describe("Settings v2 SkillsPage", () => {
     expect(detail?.textContent).toContain("@frontend-motion");
 
     // Switching to Codex queries /assistant/skills?machine_id=mac-studio&launcher=codex
-    const codexTab = host.querySelector<HTMLButtonElement>('[data-skills-cli-tab="codex"]')!;
+    const codexTab = host.querySelector<HTMLButtonElement>('[data-testid="skills-cli-tab-codex"]')!;
     await act(async () => codexTab.click());
     await flush();
 
@@ -333,7 +333,7 @@ describe("Settings v2 SkillsPage", () => {
       codexTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     });
     await flush();
-    expect(host.querySelector('[data-skills-cli-tab="claude"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-testid="skills-cli-tab-claude"]')?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector('[data-cli-skill="review-pr"]')).not.toBeNull();
 
     // Card 2 (Persona Shared Skills) & Card 3 (Saved Prompts) render cleanly
@@ -354,7 +354,7 @@ describe("Settings v2 SkillsPage", () => {
     });
     await flush();
 
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-skills-cli-tab="codex"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="skills-cli-tab-codex"]')!.click());
     await flush();
 
     const panel = host.querySelector('[data-skills-cli-panel="codex"]')!;

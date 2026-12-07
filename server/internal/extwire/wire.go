@@ -3,7 +3,9 @@
 // registry with its secrets, the programs, the connectors and their credentials, mail, the Feishu and WeChat bots —
 // and answers their routes; the hub relays the apps' requests to it as they are and keeps the last of what the
 // manager reports for the apps (features, the extensions' parts of the API). Both import this package, neither
-// imports the other.
+// imports the other. The hub's program links everything this package imports, so it imports only contracts the hub
+// may link (depguard.Shared): a type built on a manager-only contract (collabwire, say) belongs in that contract or in
+// extmgr, not here (cmd/persona-hub TestPersonaHubDoesNotLinkTheManager).
 package extwire
 
 import (
@@ -12,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/buswire"
-	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -456,6 +457,15 @@ const (
 	// HubMachinesStatus: {extension, request} → wire.MachinesStatusResult: returns the current connection and
 	// confirmation status of a computer.
 	HubMachinesStatus = "machines.status"
+	// HubDeviceRelayDevices: {extension, request} → wire.DeviceRelayDevicesResult: lists online paired
+	// full-access devices advertising a named relay channel over /api/v1/ws.
+	HubDeviceRelayDevices = "device.relay.devices"
+	// HubDeviceRelayCall: {extension, request} → wire.DeviceRelayCallResult: relays an opaque JSON payload
+	// to one specific paired device on a named channel without cross-device fallback.
+	HubDeviceRelayCall = "device.relay.call"
+	// HubDeviceRelayCancel: {extension, request} → wire.DeviceRelayCancelResult: cancels an in-flight relay
+	// call owned by the calling extension.
+	HubDeviceRelayCancel = "device.relay.cancel"
 	// HubViewLinkMint: {ttl_seconds?} → {token, expires_at}: mints a short-lived read-only view link token
 	// (jv_...) for owner-only private channel links; cannot be exchanged for a permanent credential.
 	HubViewLinkMint = "auth.view_link"
@@ -496,26 +506,7 @@ type MessagingChangedEvent struct {
 	SettingsChanged bool               `json:"settings_changed,omitempty"`
 }
 
-// CollabGroupsResult answers GET /api/v1/collab/groups.
-type CollabGroupsResult struct {
-	Groups []collabwire.Group `json:"groups"`
-}
-
-// CollabMemberResult answers POST /api/v1/collab/groups/{id}/members.
-type CollabMemberResult struct {
-	Member collabwire.GroupMember `json:"member"`
-}
-
-// CollabRunResult answers the owner's pause, takeover and end of a collaboration group's run: the group at its new
-// epoch, and the run it acted on (none when nothing was running).
-type CollabRunResult struct {
-	Group collabwire.Group     `json:"group"`
-	Run   *collabwire.GroupRun `json:"run,omitempty"`
-}
-
-// CollabRelayResult answers POST /api/v1/collab/groups/{id}/messages/{msg}/relay: the owner's words went to the
-// personal Agent (Duplicate: the same send was already made).
-type CollabRelayResult struct {
-	Sent      bool `json:"sent"`
-	Duplicate bool `json:"duplicate,omitempty"`
-}
+// The collaboration routes' results (GET /api/v1/collab/groups and the rest) are collabwire's (GroupsResult,
+// MemberResult, RunResult, RelayResult), not this package's: the hub links everything extwire imports, and collabwire
+// is not a package the hub may link (cmd/persona-hub TestPersonaHubDoesNotLinkTheManager). Put a new collaboration
+// result in collabwire or extmgr.

@@ -1,5 +1,5 @@
 /**
- * Pure TypeScript Mesh Member (`via`) pairing, health verification, and candidate ranking (#22828).
+ * Pure TypeScript Mesh Member (`via`) pairing, health verification, and candidate validation (#22828).
  * Aligned with `docs/server/mesh.md`, `docs/protocol/multi-hub.md`, Apple `Hubs.swift`, and Desktop `hub-route.ts`.
  * Zero ArkUI/ArkTS kit dependencies so Node host tests can import directly.
  */
@@ -8,7 +8,6 @@ import { canonicalPersonaLink } from './WireCompatibility.ts';
 
 export const MAX_ALT_CANDIDATES: number = 8;
 export const MAX_VIA_CANDIDATES: number = 8;
-export const CENTER_GRACE_MS: number = 1500;
 export const CENTER_RECHECK_MS: number = 5 * 60 * 1000;
 export const HEALTH_PROBE_TIMEOUT_MS: number = 3000;
 export const PAIRING_ALLOWED_KEYS: readonly string[] = ['url', 'token', 'hub', 'fp', 'tls', 'alt', 'via'];
@@ -58,11 +57,6 @@ export interface RankReachableResult<T> {
   readonly winner?: MeshRouteCandidate;
   readonly value?: T;
   readonly attempts: RankedProbeAttempt<T>[];
-}
-
-export interface RankReachableOptions {
-  readonly graceMs?: number;
-  readonly admit?: () => boolean;
 }
 
 interface ParsedUrlComponents {
@@ -255,11 +249,12 @@ export function normalizeAltCandidateUrl(raw: string): string {
 
 /**
  * Parse, validate (`https://` or LAN `http://`), deduplicate, bound (`MAX_ALT_CANDIDATES`), and order `alt` candidates
- * with `https://` entries before `http://` LAN fallback entries.
+ * `https://` entries ahead of LAN HTTP by default. Explicit manual order can be preserved.
  */
 export function parseAltCandidates(
   rawAlt: readonly string[],
-  excludeUrls: readonly string[] = []
+  excludeUrls: readonly string[] = [],
+  preserveOrder: boolean = false
 ): string[] {
   if (rawAlt.length > MAX_ALT_CANDIDATES) {
     throw new Error('invalid_pairing');
@@ -277,7 +272,7 @@ export function parseAltCandidates(
     const key = canonicalUrlKey(normalized);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (normalized.startsWith('https://')) httpsAlts.push(normalized);
+    if (preserveOrder || normalized.startsWith('https://')) httpsAlts.push(normalized);
     else lanHttpAlts.push(normalized);
   }
   return httpsAlts.concat(lanHttpAlts);
@@ -671,12 +666,13 @@ export function resolveHelloHubIdentity(
   return { valid: true, hubId: gotHubId, hubName: gotHubName };
 }
 
-/** Build ordered candidate list: primary `url` (rank 0,0), `alt` (rank 0,1+), then `via` members (rank 1,0+ with empty pin). */
+/** List the primary URL and alternates, followed by `via` members with an empty pin. */
 export function buildMeshRouteCandidates(
   primaryUrl: string,
   altUrls: readonly string[],
   viaUrls: readonly string[],
-  primaryPin: string
+  primaryPin: string,
+  preserveAltOrder: boolean = false
 ): MeshRouteCandidate[] {
   const candidates: MeshRouteCandidate[] = [];
   const seen = new Set<string>();
@@ -694,7 +690,7 @@ export function buildMeshRouteCandidates(
 
   const orderedAlts = parseAltCandidates(
     altUrls.filter((raw: string) => typeof raw === 'string' && raw.trim().length > 0),
-    Array.from(seen)
+    Array.from(seen), preserveAltOrder
   );
   let altIndex = 1;
   for (const normalizedAlt of orderedAlts) {
@@ -726,147 +722,4 @@ export function buildMeshRouteCandidates(
   }
 
   return candidates;
-}
-
-/** Compare candidate priority: primary/alt (`!isVia`) strictly outranks `via`; within tier, lower `addressIndex` wins. */
-export function compareMeshCandidateRank(a: MeshRouteCandidate, b: MeshRouteCandidate): number {
-  const tierA = a.isVia ? 1 : 0;
-  const tierB = b.isVia ? 1 : 0;
-  if (tierA !== tierB) return tierA - tierB;
-  return a.addressIndex - b.addressIndex;
-}
-
-/** Return candidates that outrank `activeUrl` (used for primary recovery while on a `via` fallback). */
-export function preferredMeshCandidates(
-  candidates: readonly MeshRouteCandidate[],
-  activeUrl: string
-): MeshRouteCandidate[] {
-  const activeKey = canonicalUrlKey(activeUrl);
-  const current = candidates.find((c: MeshRouteCandidate) => canonicalUrlKey(c.url) === activeKey);
-  if (!current) return [];
-  return candidates.filter((c: MeshRouteCandidate) => compareMeshCandidateRank(c, current) < 0);
-}
-
-/**
- * Concurrently probe primary (`url`/`alt`) and `via` candidates, preferring primary within `graceMs`
- * so primary always wins when both answer while fast `via` failover still succeeds when primary is down.
- */
-export function rankReachableCandidate<T>(
-  candidates: readonly MeshRouteCandidate[],
-  probeFn: (candidate: MeshRouteCandidate) => Promise<T>,
-  options?: RankReachableOptions
-): Promise<RankReachableResult<T>> {
-  const admit = options?.admit;
-  if (admit && !admit()) {
-    return Promise.reject(new Error('request_updated'));
-  }
-  if (candidates.length === 0) {
-    return Promise.resolve({ attempts: [] });
-  }
-  const rawGrace = options?.graceMs;
-  const graceMs = typeof rawGrace === 'number' && Number.isFinite(rawGrace) && rawGrace >= 0
-    ? rawGrace
-    : CENTER_GRACE_MS;
-
-  return new Promise<RankReachableResult<T>>((resolve, reject) => {
-    const pending = new Set<number>();
-    for (let i = 0; i < candidates.length; i++) {
-      pending.add(i);
-    }
-    const results = new Map<number, RankedProbeAttempt<T>>();
-    let best: { candidate: MeshRouteCandidate; value: T } | undefined;
-    let graceTimer: number = -1;
-    let settled = false;
-
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      if (graceTimer !== -1) {
-        clearTimeout(graceTimer);
-        graceTimer = -1;
-      }
-      if (admit && !admit()) {
-        reject(new Error('request_updated'));
-        return;
-      }
-      const attempts: RankedProbeAttempt<T>[] = [];
-      for (let i = 0; i < candidates.length; i++) {
-        const res = results.get(i);
-        attempts.push(res || { candidate: candidates[i], ok: false });
-      }
-      resolve({
-        winner: best?.candidate,
-        value: best?.value,
-        attempts
-      });
-    };
-
-    const hasBetterPending = (currentBest: MeshRouteCandidate): boolean => {
-      for (const idx of pending) {
-        if (compareMeshCandidateRank(candidates[idx], currentBest) < 0) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i];
-      Promise.resolve()
-        .then(() => probeFn(candidate))
-        .then((value: T) => {
-          if (settled) return;
-          if (admit && !admit()) {
-            settled = true;
-            if (graceTimer !== -1) {
-              clearTimeout(graceTimer);
-              graceTimer = -1;
-            }
-            reject(new Error('request_updated'));
-            return;
-          }
-          pending.delete(i);
-          results.set(i, { candidate, ok: true, value });
-          const firstSuccess = best === undefined;
-          if (!best || compareMeshCandidateRank(candidate, best.candidate) < 0) {
-            best = { candidate, value };
-          }
-          if (!hasBetterPending(best.candidate)) {
-            finish();
-            return;
-          }
-          if (firstSuccess && graceTimer === -1) {
-            graceTimer = setTimeout(() => {
-              graceTimer = -1;
-              finish();
-            }, graceMs);
-          }
-        })
-        .catch((error: Error) => {
-          if (settled) return;
-          if (admit && !admit()) {
-            settled = true;
-            if (graceTimer !== -1) {
-              clearTimeout(graceTimer);
-              graceTimer = -1;
-            }
-            reject(new Error('request_updated'));
-            return;
-          }
-          pending.delete(i);
-          results.set(i, {
-            candidate,
-            ok: false,
-            error: error instanceof Error ? error : new Error(String(error))
-          });
-          if (best && !hasBetterPending(best.candidate)) {
-            finish();
-            return;
-          }
-          if (pending.size === 0) {
-            finish();
-          }
-        });
-    }
-  });
 }

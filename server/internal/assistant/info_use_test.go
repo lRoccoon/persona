@@ -93,6 +93,24 @@ func TestExitUse(t *testing.T) {
 	}
 }
 
+func TestQuestionBodyIsCoveredByChannelSensitivity(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := infoUseService(t)
+	f.mu.Lock()
+	f.infoTag = `{"categories":["legal_id"]}`
+	f.mu.Unlock()
+	const body = "A sample identity number is part of the draft."
+	ix := proto.Interaction{Kind: proto.IxQuestion, SessionID: "qa-main",
+		Questions: []proto.Question{{Question: "Approve the draft?", Body: body}}}
+	if !s.ixSensitive(ctx, ix) || len(f.infoTagAsked) != 1 || !strings.Contains(f.infoTagAsked[0].User, body) {
+		t.Fatalf("question body was not included in channel sensitivity tagging: %+v", f.infoTagAsked)
+	}
+	ix.Questions[0].Body = strings.Repeat("x", infoTagTurnText) + body
+	if !s.ixSensitive(ctx, ix) || len(f.infoTagAsked) != 1 {
+		t.Fatal("a question whose body exceeds the tagging budget must not be broadcast")
+	}
+}
+
 // In the main space when info.tag uses a CLI launcher (route=cli), exitUse skips the 3-second
 // synchronous model.run call and returns the same fallback as on timeout, while non-main tracks
 // and direct-API routes keep synchronous exit tagging.

@@ -3,11 +3,11 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// sameToday compares Today rows by id, title and time as an instant: JSON gives a time back in another location (#25119).
+func sameToday(got, want []todayTask) bool {
+	return slices.EqualFunc(got, want, func(a, b todayTask) bool { return a.ID == b.ID && a.Title == b.Title && a.At.Equal(b.At) })
+}
 
 func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 	for _, tc := range []struct {
@@ -33,9 +38,9 @@ func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newTaskService(t)
 			todo := startedTask(t, s, f)
-			ctx := context.Background()
+			ctx, entered := context.Background(), time.Now().Add(-time.Minute).Truncate(time.Second) // when it began to wait for review
 			f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", State: tc.state, TurnError: tc.turnError})
-			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			if _, _, err := s.updateSupervisionAt(ctx, todo.ID, entered, func(v *Supervision) bool {
 				v.State = reviewPending
 				return true
 			}); err != nil {
@@ -52,7 +57,7 @@ func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 			if err := json.Unmarshal(it.Body, &body); err != nil {
 				t.Fatal(err)
 			}
-			if want := []todayTask{{ID: wireids.TodoID(todo.ID), Title: todo.Title}}; !reflect.DeepEqual(body.PendingReview, want) {
+			if want := []todayTask{{ID: wireids.TodoID(todo.ID), Title: todo.Title, At: entered}}; !sameToday(body.PendingReview, want) {
 				t.Fatalf("pending review = %+v, want %+v", body.PendingReview, want)
 			}
 			if len(body.Waiting) != 0 || body.Working != 0 || len(body.Done) != 0 {
@@ -87,12 +92,13 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 		{"Ordinary work", "conv1", "", proto.StateWorking, false, false, false},
 		{"Awaiting a decision", "conv1", reviewNeedsUser, proto.StateNeedsYou, false, false, true},
 	} {
+		at := now.Add(-48*time.Hour + time.Duration(i)*time.Minute).Truncate(time.Second) // created, began waiting for review or for the owner
 		todo, err := s.createTodo(ctx, tc.title, "", tc.origin, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tc.review != "" {
-			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			if _, _, err := s.updateSupervisionAt(ctx, todo.ID, at, func(v *Supervision) bool {
 				v.Supervisor, v.State = tc.origin, tc.review
 				return true
 			}); err != nil {
@@ -101,7 +107,7 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 		}
 		// Review waits are not limited to the overnight window used for completed tasks.
 		s.todos.mu.Lock()
-		s.todos.todos[todo.ID].CreatedAt = now.Add(-48*time.Hour + time.Duration(i)*time.Minute)
+		s.todos.todos[todo.ID].CreatedAt = at
 		if tc.closed {
 			s.todos.todos[todo.ID].DoneAt = &now
 		}
@@ -110,13 +116,13 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 			if err := s.linkTodoAgent(ctx, todo.ID, "box", todo.ID, tc.title, "/code/app", "claude"); err != nil {
 				t.Fatal(err)
 			}
-			sessions = append(sessions, proto.Session{MachineID: "box", SessionID: todo.ID, State: tc.agentState})
+			sessions = append(sessions, proto.Session{MachineID: "box", SessionID: todo.ID, State: tc.agentState, StateSince: at})
 		}
 		if tc.wantReview {
-			wantReview = append(wantReview, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title})
+			wantReview = append(wantReview, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title, At: at})
 		}
 		if tc.wantWaiting {
-			wantWaiting = append(wantWaiting, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title})
+			wantWaiting = append(wantWaiting, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title, At: at})
 		}
 	}
 	f.setSessions("box", sessions...)
@@ -128,10 +134,10 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 	if err := json.Unmarshal(it.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(body.PendingReview, wantReview) {
+	if !sameToday(body.PendingReview, wantReview) {
 		t.Fatalf("pending review = %+v, want open tasks of this conversation, oldest first: %+v", body.PendingReview, wantReview)
 	}
-	if !reflect.DeepEqual(body.Waiting, wantWaiting) || body.Working != 1 {
+	if !sameToday(body.Waiting, wantWaiting) || body.Working != 1 {
 		t.Fatalf("ordinary waiting / working tasks changed: %+v", body)
 	}
 }
@@ -234,8 +240,8 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 	if err := json.Unmarshal(it.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := todayBody{Date: it.Ref, Done: []todayTask{{ID: "todo_night", Title: "Overnight fix"}}}
-	if !reflect.DeepEqual(body, want) {
+	want := todayBody{Date: it.Ref, Done: body.Done} // the row itself, gone from the list, has its receipt's time (#25119)
+	if !reflect.DeepEqual(body, want) || !sameToday(body.Done, []todayTask{{ID: "todo_night", Title: "Overnight fix", At: day.Add(-2 * time.Hour)}}) {
 		t.Fatalf("body = %+v, want %+v", body, want)
 	}
 
@@ -245,7 +251,8 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 	if n := planReads(); n != 0 {
 		t.Fatalf("the second POST read %d plans, want none", n)
 	}
-	if made || again.ID != it.ID || !bytes.Equal(again.Body, it.Body) {
+	var againBody, firstBody any
+	if err := json.Unmarshal(again.Body, &againBody); err != nil || json.Unmarshal(it.Body, &firstBody) != nil || made || again.ID != it.ID || !reflect.DeepEqual(againBody, firstBody) {
 		t.Fatalf("second POST: %+v new=%v, want the first card %+v", again, made, it)
 	}
 }

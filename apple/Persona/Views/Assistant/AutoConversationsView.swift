@@ -31,6 +31,7 @@ struct AutoConversationsView: View {
     @State private var filter: Filter
     /// The chat whose Pin / Unpin confirmation is open (#6214): the menu asks before the hub call.
     @State private var leaderConfirm: Session?
+    @State private var deleting = ConversationDeleteController()
     private let taskChats = AssistantTaskChatsStore.shared
     var open: (SessionKey) -> Void
 
@@ -74,6 +75,7 @@ struct AutoConversationsView: View {
                     ToolbarItem(placement: .primaryAction) { recentMenu(on) }
                 }
             }
+            .confirmPermanentDelete(deleting)
         }
     }
 
@@ -130,7 +132,7 @@ struct AutoConversationsView: View {
         let title = s.title.isEmpty || s.title == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : s.title
         let from = AutoConversations.source(of: s, tasks: taskChats.known(on: model.api))
         let opener = ConversationOpener.of(s) // the extension that opened it, whose own icon its mark draws when it can (#10358)
-        let detail = [filter == .all ? from?.name : nil, [.working, .needsYou, .unread].contains(s.state) ? s.state.label : s.updatedAt.map { Fmt.relative($0) }]
+        let detail = [filter == .all ? from?.name : nil, [.working, .needsYou, .unread].contains(s.state) ? s.state.label : s.updatedAt.map { WhenText.text(of: $0) }]
             .compactMap { $0 }.joined(separator: " · ")
         // The hub's built-in background supervisor (#5083) stays listed: no Archive, no Pin.
         let builtIn = model.isBackgroundSupervisor(s.sessionID)
@@ -187,6 +189,15 @@ struct AutoConversationsView: View {
                     Label("Archive", systemImage: Theme.Icon.archive)
                 }
                 ConversationOrderMenu(id: s.sessionID, shown: among)
+                if model.canDeleteAssistantConversation(s) {
+                    Divider()
+                    Button(role: .destructive) {
+                        deleting.requestConfirmation(for: s, canDelete: true)
+                    } label: {
+                        Label(ConversationDeleteText.menuTitle, systemImage: Theme.Icon.delete)
+                    }
+                    .accessibilityIdentifier("auto-conversation-delete")
+                }
             }
         }
         .accessibleConfirmationDialog(

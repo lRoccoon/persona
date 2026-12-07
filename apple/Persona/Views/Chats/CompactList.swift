@@ -88,7 +88,7 @@ struct CompactQuietSpaceRow: View {
     @Environment(AgentsFeed.self) private var feed: AgentsFeed?
 
     var body: some View {
-        let at = Fmt.relative(group.updatedAt(feed))
+        let at = WhenText.text(of: group.updatedAt(feed))
         HStack(spacing: CompactList.gap) {
             ThemedIcon(repo ? Theme.Icon.folder : Theme.Icon.space)
                 .font(CompactList.meta)
@@ -142,7 +142,7 @@ struct CompactInteractionRow: View {
                     .foregroundStyle(StatusPalette.needsYou.text).lineLimit(1).fixedSize()
             }
             VisibleTimelineView(interval: 30) { now in
-                Text(Fmt.relative(interaction.createdAt, now: now)).font(CompactList.meta.monospacedDigit())
+                Text(WhenText.text(of: interaction.createdAt, now: now)).font(CompactList.meta.monospacedDigit())
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .fixedSize()

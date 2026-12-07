@@ -1,6 +1,7 @@
 package ownerwords
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -184,7 +185,7 @@ func followWindow(ctx context.Context, hub Hub, manager string, rows bool, stdou
 		}
 		if run.Batches != batches {
 			batches = run.Batches
-			fmt.Fprintf(stdout, "batch %d: attached %d, opened %d, not a task %d, not sure %d\n", batches, run.Attached,
+			fmt.Fprintf(stdout, "batch %d: attached %d, suggested %d, not a task %d, not sure %d\n", batches, run.Attached,
 				run.Opened, run.NotTask, run.Unsure)
 		}
 		if run.State != modapi.OwnerUtteranceWindowRunning {
@@ -221,21 +222,21 @@ func latestWindowRun(ctx context.Context, hub Hub, manager string, rows bool) (w
 func printWindow(run windowAnswer, rows bool, out io.Writer) error {
 	fmt.Fprintf(out, "window triage of [%s, %s): %s\n", run.Since.UTC().Format(time.RFC3339), run.Until.UTC().Format(time.RFC3339), run.State)
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "attached\topened\tnot a task\tnot sure\tof those, answer did not hold\tleft pending")
+	fmt.Fprintln(w, "attached\tsuggested new\tnot a task\tnot sure\tof those, answer did not hold\tleft pending")
 	fmt.Fprintf(w, "%d\t%d\t%d\t%d\t%d\t%d\n", run.Attached, run.Opened, run.NotTask, run.Unsure, run.Invalid, run.Left)
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "opened tasks: %d (at most %d)\n", len(run.OpenedTasks), run.MaxNew)
+	fmt.Fprintf(out, "new tasks suggested: %d (at most %d; each waits for the owner on the progress card)\n", len(run.OpenedTasks), run.MaxNew)
 	for _, t := range run.OpenedTasks {
-		fmt.Fprintf(out, "  %s  %s\n", t.Task, t.Title)
+		fmt.Fprintf(out, "  %s  %s\n", cmp.Or(t.Task, "(suggested)"), t.Title)
 	}
 	fmt.Fprintf(out, "model calls: %d, input tokens %d (cache read %d), output tokens %d\n", run.Calls, run.InputTokens,
 		run.CacheReadTokens, run.OutputTokens)
 	var err error
 	switch run.State {
 	case modapi.OwnerUtteranceWindowMaxNew:
-		fmt.Fprintf(out, "stopped before opening task %d: the rest of the window is left pending; look at the tasks above, then run the same command again to go on\n", run.MaxNew+1)
+		fmt.Fprintf(out, "stopped before suggesting task %d: the rest of the window is left pending; look at the suggestions above, then run the same command again to go on\n", run.MaxNew+1)
 	case modapi.OwnerUtteranceWindowFailed:
 		err = fmt.Errorf("the window triage failed (%s): the rest is left pending; run the same command again", run.Detail)
 	case modapi.OwnerUtteranceWindowLeaseLost:

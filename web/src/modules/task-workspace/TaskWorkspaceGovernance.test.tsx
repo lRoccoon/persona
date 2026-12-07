@@ -188,7 +188,7 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/decisions/groups") {
           groupsCalls++;
@@ -337,7 +337,7 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/directions") {
           return json({ directions: [{ id: "dir_release", name: "Release" }] });
         }
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") return json({ conflicts: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/reorganize" && init?.method === "POST") {
           reorgBodies.push(JSON.parse(String(init.body)));
@@ -437,7 +437,7 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
         const url = new URL(input, "http://hub.example.com");
         if (url.pathname === "/api/v1/modules/task-workspace/board") return json(SAMPLE_BOARD);
         if (url.pathname === "/api/v1/modules/task-workspace/directions") return json({ directions: [] });
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/write-conflicts") {
           return json({
             conflicts: [
@@ -512,7 +512,7 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
     await flush();
 
     // Board shows conflict count badge and the conflicts notice, whose button opens the Conflicts tab
-    expect(host.querySelector('[data-testid="tw-tab-conflicts-count"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tw-tab-conflicts"] [data-count-badge]')?.textContent).toBe("1");
     const notice = host.querySelector('[data-testid="tw-board-conflict-banner"]')!;
     expect(notice.hasAttribute("data-error-notice")).toBe(true);
     expect(notice.querySelector(".text-orange")).not.toBeNull();
@@ -623,7 +623,7 @@ describe("TaskWorkspaceDetailContext orchestration, causal trace, and abort-safe
         const url = new URL(input, "http://hub.example.com");
         if (url.pathname === "/api/v1/modules/task-workspace/board") return json(SAMPLE_BOARD);
         if (url.pathname === "/api/v1/modules/task-workspace/directions") return json({ directions: [] });
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/hierarchy/todo_b") {
           const method = init?.method ?? "GET";
           if (method === "GET") {
@@ -825,7 +825,7 @@ describe("TaskWorkspaceDetailContext orchestration, causal trace, and abort-safe
           });
         }
         if (url.pathname === "/api/v1/modules/task-workspace/directions") return json({ directions: [] });
-        if (url.pathname === "/api/v1/modules/task-workspace/repositories") return json({ repositories: [] });
+        if (url.pathname === "/api/v1/assistant/repositories") return json({ repositories: [] });
         if (url.pathname === "/api/v1/modules/task-workspace/hierarchy/todo_b") {
           return json({ task_id: "todo_b", part_of: "todo_remote_parent", children: [] });
         }

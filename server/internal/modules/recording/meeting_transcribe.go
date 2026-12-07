@@ -62,7 +62,7 @@ type hubRun struct {
 	// The phone's socket (nil while down); phoneReady: it sent start and was answered ready (frames go to it only from
 	// then on); started: one sent start; downSince: since when it is down (from the first hub-mode upload while none
 	// ever started; a socket that never sent start counts as down); ended: the phone sent end.
-	phone      *phoneSocket
+	phone      audioPeer
 	phoneReady bool
 	started    bool
 	downSince  time.Time
@@ -88,7 +88,7 @@ type hubRun struct {
 	openFrom    *float64
 	openText    string
 	openAt      time.Time
-	openOn      *phoneSocket
+	openOn      audioPeer
 	openAssumed bool
 	held        []hubSentence
 
@@ -328,7 +328,7 @@ func (r *hubRun) roleNowLocked() string {
 
 // attach makes p the recording's socket; the one before it is replaced (the fatal error replaced, closed). A run
 // ended meanwhile takes none: the code it ended with.
-func (r *hubRun) attach(p *phoneSocket) (refused string) {
+func (r *hubRun) attach(p audioPeer) (refused string) {
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -347,7 +347,7 @@ func (r *hubRun) attach(p *phoneSocket) (refused string) {
 // spans missing before it; next, the live log's length, read under the run's lock so that every line appended later
 // goes out after ready), its timeline joins the union, the socket is up from now (the fallback's "down" ends) and the
 // standing problem goes out.
-func (r *hubRun) begin(p *phoneSocket, t *recordingwire.Timeline, from float64, gaps [][2]float64) {
+func (r *hubRun) begin(p audioPeer, t *recordingwire.Timeline, from float64, gaps [][2]float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.phone != p || r.stopped {
@@ -367,7 +367,7 @@ func (r *hubRun) begin(p *phoneSocket, t *recordingwire.Timeline, from float64, 
 }
 
 // detach: socket p is over; ended says the phone sent end (else it is down from now).
-func (r *hubRun) detach(p *phoneSocket, ended bool) {
+func (r *hubRun) detach(p audioPeer, ended bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.phone != p {
@@ -431,7 +431,7 @@ func (r *hubRun) roleFrame(at float64, attendance string) {
 // makes p the socket that saw it open; one at a later time means the open span ended unseen (its speaking off lost):
 // it is closed there as assumed (expireSpanLocked) and the new one opens. A speaking off closes the open span also
 // after it was assumed open (releaseHoldLocked): the phone said where it ended.
-func (r *hubRun) speaking(p *phoneSocket, on bool, at float64, text string) {
+func (r *hubRun) speaking(p audioPeer, on bool, at float64, text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {

@@ -68,8 +68,8 @@ func TestProjectItemLifecycleMetadataAndDeduplication(t *testing.T) {
 		func(context.Context, []w.ExternalRef) ([]w.ExternalBindingMatch, error) {
 			return []w.ExternalBindingMatch{{BindingID: "bind_live", ExternalRef: ref, TargetKind: w.ExternalTargetTodo, TargetID: "task-entity"}}, nil
 		},
-		func(context.Context, map[string]bool, map[string]bool) (map[string]w.TaskSummary, map[string]w.InboxLinkedPersonalTodo, error) {
-			return summaries, nil, nil
+		func(context.Context, map[string]bool, map[string]bool) (inboxview.TaskBatch, error) {
+			return inboxview.NewTaskBatch(summaries, nil), nil
 		},
 	)
 	if err != nil {
@@ -77,20 +77,20 @@ func TestProjectItemLifecycleMetadataAndDeduplication(t *testing.T) {
 	}
 
 	wantItem1 := []w.InboxLinkedTask{
-		{ID: "task-agent-only", Title: "Agent task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual},
-		{ID: "task-backlink", Title: "Backlink task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan},
-		{ID: "task-entity", Title: "Entity task", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_live", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding},
-		{ID: "task-forward-only", Title: "Forward task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward},
-		{ID: "task-suggested", Title: "Suggested task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_sugg", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceMedium},
-		{ID: "task-url", Title: "URL task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_url", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceURL},
+		{ID: "task-agent-only", Title: "Agent task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual, StatusLine: "Idle"},
+		{ID: "task-backlink", Title: "Backlink task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan, StatusLine: "Idle"},
+		{ID: "task-entity", Title: "Entity task", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_live", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding, StatusLine: "Working"},
+		{ID: "task-forward-only", Title: "Forward task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward, StatusLine: "Idle"},
+		{ID: "task-suggested", Title: "Suggested task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_sugg", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceMedium, StatusLine: "Idle"},
+		{ID: "task-url", Title: "URL task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_url", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceURL, StatusLine: "Idle"},
 	}
 	if !reflect.DeepEqual(got["item-1"].LinkedTasks, wantItem1) {
 		t.Fatalf("item-1 linked_tasks:\ngot  %+v\nwant %+v", got["item-1"].LinkedTasks, wantItem1)
 	}
 
 	wantItem2 := []w.InboxLinkedTask{
-		{ID: "task-dup-sugg", Title: "Dup suggested task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_high", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceHigh},
-		{ID: "task-multisource", Title: "Multi-source task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_ms_conf", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceHandoff},
+		{ID: "task-dup-sugg", Title: "Dup suggested task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_high", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceHigh, StatusLine: "Idle"},
+		{ID: "task-multisource", Title: "Multi-source task", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_ms_conf", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceHandoff, StatusLine: "Idle"},
 	}
 	if !reflect.DeepEqual(got["item-2"].LinkedTasks, wantItem2) {
 		t.Fatalf("item-2 linked_tasks:\ngot  %+v\nwant %+v", got["item-2"].LinkedTasks, wantItem2)
@@ -149,9 +149,9 @@ func TestProjectItemStrictConfirmedPrecedenceAndUnknownStateFilter(t *testing.T)
 				{BindingID: "bind_conf", ExternalRef: ref, TargetKind: w.ExternalTargetTodo, TargetID: "task-entity-conf"},
 			}, nil
 		},
-		func(_ context.Context, ids, _ map[string]bool) (map[string]w.TaskSummary, map[string]w.InboxLinkedPersonalTodo, error) {
+		func(_ context.Context, ids, _ map[string]bool) (inboxview.TaskBatch, error) {
 			requestedIDs = ids
-			return summaries, nil, nil
+			return inboxview.NewTaskBatch(summaries, nil), nil
 		},
 	)
 	if err != nil {
@@ -161,13 +161,13 @@ func TestProjectItemStrictConfirmedPrecedenceAndUnknownStateFilter(t *testing.T)
 		t.Fatalf("unknown-state task links should not trigger summary lookup: %+v", requestedIDs)
 	}
 	want := []w.InboxLinkedTask{
-		{ID: "task-agent-and-sugg", Title: "Agent beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual},
-		{ID: "task-backlink-and-sugg", Title: "Backlink beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan},
-		{ID: "task-entity-conf", Title: "Entity beats confirmed", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_conf", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding},
-		{ID: "task-entity-sugg", Title: "Entity beats suggested", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_sugg", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding},
-		{ID: "task-fwd-and-sugg", Title: "Forward beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward},
-		{ID: "task-legacy-empty", Title: "Legacy empty state", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_legacy_empty", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual},
-		{ID: "task-pure-sugg", Title: "Pure suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_pure", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceLow},
+		{ID: "task-agent-and-sugg", Title: "Agent beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaAgent, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual, StatusLine: "Idle"},
+		{ID: "task-backlink-and-sugg", Title: "Backlink beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourcePlan, StatusLine: "Idle"},
+		{ID: "task-entity-conf", Title: "Entity beats confirmed", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_conf", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding, StatusLine: "Working"},
+		{ID: "task-entity-sugg", Title: "Entity beats suggested", Phase: w.CoreTaskPhaseWorking, Via: w.InboxTaskViaEntity, BindingID: "bind_sugg", Following: true, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceBinding, StatusLine: "Working"},
+		{ID: "task-fwd-and-sugg", Title: "Forward beats suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaForward, LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceForward, StatusLine: "Idle"},
+		{ID: "task-legacy-empty", Title: "Legacy empty state", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_legacy_empty", LinkState: w.TaskLinkStateConfirmed, SourceKind: w.TaskLinkSourceManual, StatusLine: "Idle"},
+		{ID: "task-pure-sugg", Title: "Pure suggested", Phase: w.CoreTaskPhaseIdle, Via: w.InboxTaskViaLink, LinkID: "link_pure", LinkState: w.TaskLinkStateSuggested, SourceKind: w.TaskLinkSourceJudge, Confidence: w.TaskLinkConfidenceLow, StatusLine: "Idle"},
 	}
 	if !reflect.DeepEqual(got["item-prec"].LinkedTasks, want) {
 		t.Fatalf("strict precedence projection mismatch:\ngot  %+v\nwant %+v", got["item-prec"].LinkedTasks, want)

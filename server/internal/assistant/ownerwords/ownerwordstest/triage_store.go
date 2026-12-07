@@ -168,8 +168,9 @@ func (s *Store) OwnerUtteranceCorrections(_ context.Context, limit int) ([]db.Ow
 	return out[:min(len(out), limit)], nil
 }
 
-// OpenTriageTasks are Tasks, the most recently updated first.
-func (s *Store) OpenTriageTasks(_ context.Context, limit int) ([]db.TriageTask, error) {
+// TriageTasks are Tasks, the most recently updated first, whatever the span (the fake keeps no times of its tasks;
+// db.TriageTasks holds to the span).
+func (s *Store) TriageTasks(_ context.Context, _ db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := slices.Clone(s.Tasks)
@@ -239,6 +240,11 @@ func (s *Store) TriageOpenedTaskIDs(context.Context) ([]string, error) {
 func (s *Store) SearchTurnReply(_ context.Context, _, _, item string, before, _ int) ([]db.SearchItemRow, []db.SearchItemRow, error) {
 	t := s.Turns[item]
 	return t[0][max(0, len(t[0])-before):], t[1], nil
+}
+
+// SearchLaterTurns are Later[item].
+func (s *Store) SearchLaterTurns(_ context.Context, _, _, item string, _ int) ([]db.SearchItemRow, error) {
+	return s.Later[item], nil
 }
 
 // PruneTaskWords deletes the links and opened rows of tasks not in Tasks.

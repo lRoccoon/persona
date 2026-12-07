@@ -609,6 +609,8 @@ func TestFastDoneReportGuardsBlockPrematureSettle(t *testing.T) {
 				}
 				fx.startWorking(t, 1)
 				if tc.structuredWait {
+					// The to-do's bound delivery PR is an observed wait; an unobserved one is reviewed at once (#24963).
+					fx.s.setTaskStage(ctx, fx.todo.ID, "develop", "https://github.com/o/r/pull/42")
 					args, _ := json.Marshal(map[string]any{
 						"kind":  "done",
 						"text":  "Waiting for external CI",

@@ -126,7 +126,13 @@ if [ "$lane" = all ] || [ "$lane" = node ] || [ "$lane" = core-node ]; then
 fi
 for shard in node managers other; do
   shard_budget=600
-  if [ "$shard" = managers ]; then shard_budget=900; fi
+  # The managers shard carries the three largest partitioned packages (internal/assistant, internal/hub and
+  # internal/modules/voice) plus roughly 166 other packages. On a loaded 8-core gate runner its warm, listing and
+  # partition phases can pass the old 900s outer budget (the lane was killed by run.py --timeout 900 at about
+  # 903-917s, exit 124). 1800s is the portable/gate outer bound; the inner per-partition Go -timeout stays 10m and
+  # the hosted workflow's job-level 20-minute cap is unchanged. The warm phase itself compiles only the non-partitioned
+  # packages, so the giant packages are not compiled twice (scripts/ci/server-shards.py).
+  if [ "$shard" = managers ]; then shard_budget=1800; fi
   if [ "$lane" = all ] || [ "$lane" = "$shard" ]; then
     ci_run "Server $shard tests with Postgres" "$shard_budget" python3 scripts/ci/server-shards.py "$shard" --database-file "$fixture/database.json"
   fi

@@ -25,10 +25,12 @@ type Envelope struct {
 
 // Event types the hub handles.
 const (
-	EventMessage    = "im.message.receive_v1"
-	EventCardAction = "card.action.trigger"
-	EventP2PEntered = "im.chat.access_event.bot_p2p_chat_entered_v1"
-	EventRecalled   = "im.message.recalled_v1"
+	EventMessage        = "im.message.receive_v1"
+	EventCardAction     = "card.action.trigger"
+	EventP2PEntered     = "im.chat.access_event.bot_p2p_chat_entered_v1"
+	EventRecalled       = "im.message.recalled_v1"
+	EventMeetingInvited = "vc.bot.meeting_invited_v1"
+	EventMeetingEnded   = "vc.bot.meeting_ended_v1"
 )
 
 // Recalled is im.message.recalled_v1: a message in a chat the bot is in was recalled (message_owner: by its sender).

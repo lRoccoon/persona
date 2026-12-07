@@ -203,12 +203,14 @@ struct AssistantView: View {
                                 },
                                 onOverview: places ? { show(.overview) } : nil,
                                 onMachines: places ? { show(.machines) } : nil,
+                                openTerminal: places ? { show(.terminal) } : nil,
                                 onOpenExtension: places ? { show(.extensionPage($0)) } : { r in drawer.close(); openedExtension = r },
                                 openHealth: places ? { show(.health) } : { drawer.close(); enterHealth() },
                                 openSpace: places ? { show(.space($0)) } : { slug in drawer.close(); enterSpace(slug) },
                                 openNewSpace: places ? { show(.newSpace) } : { drawer.close(); backToRoot(); present(.newSpace) },
                                 openRecordingsPage: Self.recordingsPage(places ? { show(.recordings) } : { drawer.close(); showRecordings = true }),
-                                openStarred: sidebarStars)
+                                openStarred: sidebarStars,
+                                openPublishedPages: { show(.publishedPages) })
     }
 
     private var sidebarStars: (() -> Void)? {
@@ -794,11 +796,13 @@ struct AssistantView: View {
             case .inbox: navPath.wrappedValue.append(ShellRoute.inbox)
             case .todos: navPath.wrappedValue.append(ShellRoute.todos)
             case .machines: navPath.wrappedValue.append(ShellRoute.machines)
+            case .terminal: navPath.wrappedValue.append(ShellRoute.terminal)
             case .extensionPage(let r): navPath.wrappedValue.append(ShellRoute.extensionPage(r))
             case .health: enterHealth()
             case .space(let slug): enterSpace(slug)
             case .newSpace: present(.newSpace)
             case .recordings: if placesByValue { navPath.wrappedValue.append(ShellRoute.recordings) } else { showRecordings = true }
+            case .publishedPages: navPath.wrappedValue.append(ShellRoute.publishedPages)
             case .conversation: break // back at the conversation (`backToRoot`), the place's path kept (`ShellPlaces`)
             case .messages: navPath.wrappedValue.append(SidebarRoute.messages)
             }
@@ -2023,6 +2027,7 @@ struct StarterComposer: View {
         }
         #if os(iOS)
         .modifier(attachHost)
+        .starterComposerKeyboard(model, request: uploadDest == nil && space == nil ? model.starterComposerFocus : nil, focused: $focused)
         // The Photos library warmed off the main thread, as a conversation's composer does (#4250).
         .task { if attachOpener != nil { AttachLibrary.prewarm() } }
         .modifier(ComposerCaptureSheets(camera: $showCamera, module: $moduleSheet, scan: $showScan, pages: { addScan($0) }) { add($0) })
@@ -2209,6 +2214,9 @@ struct BeautifulStarterComposer: View {
             // The assistant runs on its machine (the hub's unless set otherwise): files go to that one's temp directory.
             upload(urls)
         }
+        #if os(iOS)
+        .starterComposerKeyboard(model, request: uploadDest == nil && space == nil ? model.starterComposerFocus : nil, focused: $focused)
+        #endif
         .onChange(of: picks) { _, items in
             Task {
                 guard !items.isEmpty else { return }
@@ -2226,6 +2234,23 @@ struct BeautifulStarterComposer: View {
         }
     }
 }
+
+#if os(iOS)
+private extension View {
+    /// A widget may open the app before the field can become first responder. Keep the request through a tree swap.
+    func starterComposerKeyboard(_ model: AppModel, request: UUID?, focused: FocusState<Bool>.Binding) -> some View {
+        tabActiveTask(id: request) {
+            guard let request, model.assistantCurrent == nil, model.starterComposerFocus == request else { return }
+            for _ in 0..<10 {
+                focused.wrappedValue = true
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                if focused.wrappedValue { break }
+            }
+            if model.starterComposerFocus == request { model.starterComposerFocus = nil }
+        }
+    }
+}
+#endif
 
 /// Tool activity in the assistant: one quiet line ("Tools 4 · Run 3 · Read 1"), expandable to the steps.
 struct AssistantToolsRow: View {

@@ -939,6 +939,10 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if command == "lark-cli" {
+		n.serveLarkCLIApproval(w, r, gk, rest)
+		return
+	}
 	cfg := n.assistantLarkForGate(r.Context(), command)
 	if n.assistantLarkInvalid() {
 		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))

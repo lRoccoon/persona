@@ -1,8 +1,15 @@
 package persona.core.hub
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
 import persona.core.contracts.api.RequestManager
+import persona.core.contracts.api.InboxFolded
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import persona.core.contracts.JsonCodec
@@ -12,8 +19,126 @@ import okhttp3.mockwebserver.MockResponse
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class InboxAssistantTransportTest {
+    @Test fun inboxOmitsFoldedByDefaultAndKeepsCursorsWithTheirProjection() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
+            fun answer(body: String) = server.enqueue(MockResponse().setChunkedBody(body, 32))
+            fun checkRequest(since: String?, folded: String?) {
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals("/api/v1/inbox", request.requestUrl?.encodedPath)
+                assertEquals("all", request.requestUrl?.queryParameter("sources"))
+                assertEquals(folded, request.requestUrl?.queryParameter("folded"))
+                assertEquals(since, request.requestUrl?.queryParameter("since"))
+            }
+
+            answer("""{"items":[]}""")
+            transport.inbox()
+            checkRequest(since = null, folded = "omit")
+
+            answer("""{"items":[{"id":"visible"}],"triage":{"waiting":7},"cursor":"omit+/="}""")
+            val initial = transport.inbox("0")
+            checkRequest(since = "0", folded = "omit")
+            assertEquals("7", initial["triage"]?.jsonObject?.get("waiting")?.jsonPrimitive?.content)
+            val omitCursor = initial.getValue("cursor").jsonPrimitive.content
+            answer("""{"items":[],"removed":[{"id":"visible","manager":"work"}],"delta":true,"cursor":"omit-next"}""")
+            val delta = transport.inbox(omitCursor)
+            checkRequest(since = omitCursor, folded = "omit")
+            assertEquals("visible", delta.getValue("removed").jsonArray.single().jsonObject.getValue("id").jsonPrimitive.content)
+
+            answer("""{"items":[{"id":"folded","tier":"noise"}],"cursor":"include"}""")
+            val expanded = transport.inbox("0", InboxFolded.Include)
+            checkRequest(since = "0", folded = null)
+            assertEquals("noise", expanded.getValue("items").jsonArray.single().jsonObject.getValue("tier").jsonPrimitive.content)
+
+            answer("""{"items":[],"removed":[],"delta":true,"cursor":"include-next"}""")
+            val includeCursor = expanded.getValue("cursor").jsonPrimitive.content
+            transport.inbox(includeCursor, InboxFolded.Include)
+            checkRequest(since = includeCursor, folded = null)
+        }
+    }
+
+    @Test fun largeChunkedListYieldsACursorForTheNextIncrementalRead() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
+            val count = 2_100
+            val body = """{"items":[${rows(count, summarySize = 1_900)}],"cursor":"large-cursor"}"""
+            assertTrue(body.length > 4 * 1024 * 1024) // The fixture is ASCII.
+            assertTrue(body.count { it == '{' || it == '[' || it == ',' } > 100_000)
+            server.enqueue(MockResponse().setChunkedBody(body, 8_192))
+            val initial = transport.inbox("0")
+            val items = initial.getValue("items").jsonArray
+            assertEquals(count, items.size)
+            assertEquals("item-${count - 1}", items.last().jsonObject.getValue("id").jsonPrimitive.content)
+            assertEquals("omit", server.takeRequest().requestUrl?.queryParameter("folded"))
+
+            server.enqueue(MockResponse().setBody("""{"items":[],"delta":true,"cursor":"next"}"""))
+            val delta = transport.inbox(initial.getValue("cursor").jsonPrimitive.content)
+            assertEquals("large-cursor", server.takeRequest().requestUrl?.queryParameter("since"))
+            assertEquals("next", delta.getValue("cursor").jsonPrimitive.content)
+        }
+    }
+
+    @Test fun bulkReadsLargeAcknowledgementsForBothCurrentAndLegacyRoutes() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
+            val count = 1_000
+            val body = """{"changed":[${rows(count, summarySize = 3_500)}],"unchanged":[],"skipped":[]}"""
+            assertTrue(body.length > 4 * 1024 * 1024)
+            assertTrue(body.count { it == '{' || it == '[' || it == ',' } > 100_000)
+            val targets = List(count) { persona.core.contracts.api.InboxDoneTarget("item-$it", "version-$it") }
+
+            server.enqueue(MockResponse().setBody(body))
+            assertEquals(count, transport.bulk(targets, persona.core.contracts.api.InboxBulkAction.Dismiss)
+                .getValue("changed").jsonArray.size)
+            assertEquals("/api/v1/inbox/bulk", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setBody(body))
+            assertEquals(count, transport.bulk(targets, persona.core.contracts.api.InboxBulkAction.Dismiss)
+                .getValue("changed").jsonArray.size)
+            assertEquals("/api/v1/inbox/bulk", server.takeRequest().path)
+            assertEquals("/api/v1/inbox/done", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"changed":["item-0"]}"""))
+            assertEquals("item-0", transport.setDone(targets.take(1), true)
+                .getValue("changed").jsonArray.single().jsonPrimitive.content)
+        }
+    }
+
+    @Test fun cancellingAfterHeadersCancelsTheActiveListCall() = runBlocking {
+        MockWebServer().use { server ->
+            val bodyStarted = CountDownLatch(1)
+            val cancelled = CountDownLatch(1)
+            val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+                override fun canceled(call: Call) { cancelled.countDown() }
+            }).build()
+            var checks = 0
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", client) {
+                // Once before requesting and again in the decoder, after headers.
+                if (++checks == 2) bodyStarted.countDown()
+                true
+            }
+            server.enqueue(MockResponse().setBody("""{"items":[]}""").setBodyDelay(2, TimeUnit.SECONDS))
+            val reading = async { transport.inbox("0") }
+            withContext(Dispatchers.IO) { assertTrue(bodyStarted.await(5, TimeUnit.SECONDS)) }
+            reading.cancelAndJoin()
+            assertTrue(cancelled.await(1, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun rows(count: Int, summarySize: Int): String {
+        val summary = "a".repeat(summarySize)
+        val chain = List(27) { """{"text":"message","source":"mail","type":"received"}""" }.joinToString(",")
+        return (0 until count).joinToString(",") {
+            """{"id":"item-$it","source":"mail","summary":"$summary","chain":[$chain]}"""
+        }
+    }
+
     @Test fun itemReadsAnySourceByIdWithoutAListFilter() = runBlocking {
         MockWebServer().use { server ->
             val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
@@ -476,6 +601,28 @@ class InboxAssistantTransportTest {
             assertEquals("u2", mentions[1].jsonObject["ref"]?.jsonPrimitive?.content)
             assertEquals("Charlie", mentions[1].jsonObject["name"]?.jsonPrimitive?.content)
             assertEquals("ALL", mentions[2].jsonObject["ref"]?.jsonPrimitive?.content)
+        }
+    }
+
+    @Test fun createConversationOfEmitsServiceTierOnlyWhenNonBlank() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
+            val pick = persona.core.contracts.ModelPick("codex", "gpt-5.4", "high")
+
+            server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"box","session_id":"c-fast"}}"""))
+            transport.createConversationOf("mgr-1", false, pick, "priority")
+            val fastReq = server.takeRequest()
+            assertEquals("/api/v1/assistant/conversations?manager=mgr-1", fastReq.path)
+            val fastBody = JsonCodec.parseToJsonElement(fastReq.body.readUtf8()).jsonObject
+            assertEquals("codex", fastBody["launcher"]?.jsonPrimitive?.content)
+            assertEquals("gpt-5.4", fastBody["model"]?.jsonPrimitive?.content)
+            assertEquals("high", fastBody["effort"]?.jsonPrimitive?.content)
+            assertEquals("priority", fastBody["service_tier"]?.jsonPrimitive?.content)
+
+            server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"box","session_id":"c-std"}}"""))
+            transport.createConversationOf(null, true, pick, "  ")
+            val stdBody = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertFalse("service_tier" in stdBody)
         }
     }
 }

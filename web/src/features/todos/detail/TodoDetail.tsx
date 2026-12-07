@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TodoDirectionPicker } from "../../../components/TodoDirectionPicker";
 import { TodoParentPicker } from "../../../components/TodoParentPicker";
 import { t } from "../../../i18n";
@@ -74,7 +74,7 @@ import { DecisionsSection } from "./DecisionsSection";
 import { HeldForBriefing } from "./HeldForBriefing";
 import { TodoCategoryEditor } from "../categories/TodoCategoryEditor";
 import type { TodoCategoryCatalog } from "../categories/useTodoCategorySettings";
-import { TodoDetailActions } from "./TodoDetailActions";
+import { TODO_DETAIL_BAR_ROW, TodoDetailActions } from "./TodoDetailActions";
 import { TodoDetailAgentList } from "./TodoDetailAgentList";
 import { TodoDetailNotes } from "./TodoDetailNotes";
 import { DetailAuditDisclosure, ResponsibleSection, ThreadSection } from "./TodoDetailAudit";
@@ -167,7 +167,9 @@ export function TodoDetail({
   mergeTrainBadge?: MergeTrainTodoBadge;
   supersededTarget?: SupersededTarget;
 }) {
-  const detailLayout = useSyncExternalStore(subscribeTodoDetailLayout, todoDetailLayout);
+  // the opt-in is this device's own (localStorage), so a render without one — a server render, a test's static
+  // markup — sees the layout as it is for everyone who has not turned it on
+  const detailLayout = useSyncExternalStore(subscribeTodoDetailLayout, todoDetailLayout, () => false);
   const fieldKey = JSON.stringify([owner, todo.manager, todo.id]);
   const saveField = async (field: "title" | "notes", value: string) => {
     const saved = await updateTodo(todo.id, { [field]: value }, todo.manager);
@@ -1590,6 +1592,7 @@ export function TodoDetail({
     return (
       <div
         className="@container mx-auto flex min-h-full w-full max-w-[880px] flex-col"
+        style={{ "--sticky-top": TODO_DETAIL_BAR_ROW } as CSSProperties}
         data-testid="todo-detail"
         data-detail-template={template}
       >

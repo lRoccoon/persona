@@ -29,6 +29,8 @@
   "sharing_note_body": "登録後にアプリから新しく開始したClaudeまたはCodexのセッションのみがこのデバイスに自動で紐付けられます。それ以前のセッションは個別に所有権を申請する必要があります。",
   "sharing_enrolled_named": "共有可 · {owner}",
   "sharing_enrolled": "共有用に登録済み",
+  "sharing_auto_enrolled": "自動登録",
+  "sharing_auto_enrolled_by": "「{device}」が QR 承認",
   "sharing_not_enrolled": "未登録",
   "sharing_ineligible": "共有不可",
   "sharing_allow": "共有を許可",

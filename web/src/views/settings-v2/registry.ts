@@ -158,7 +158,7 @@ export function findModuleSubpage(id: string | null | undefined): V2ModuleSubpag
 }
 
 /** Extra Settings v2-specific search entries beyond the shared Settings index. */
-const V2_EXTRA_SEARCH: readonly {
+export const V2_EXTRA_SEARCH: readonly {
   category: V2CategoryId;
   anchor: string;
   labelKey: string;
@@ -180,6 +180,7 @@ export function searchV2Settings(
   rawQuery: string,
   hasInboxSources?: boolean,
   hasWebShells?: boolean,
+  taskWorkspace?: boolean,
 ): { categories: V2CategoryMeta[]; items: V2SearchResult[] } {
   const q = rawQuery.trim().toLocaleLowerCase();
   const compact = norm(rawQuery);
@@ -213,8 +214,10 @@ export function searchV2Settings(
 
   const shared = searchSettings(rawQuery, hasInboxSources, hasWebShells);
   for (const g of shared.groups) {
+    // Only the legacy assistant settings currently render the supervision digest editor.
+    if (g.tab === "persona" && g.anchor === "supervision-digest") continue;
     const url = new URL(`/settings?tab=${encodeURIComponent(g.tab)}${g.anchor ? `#${encodeURIComponent(g.anchor)}` : ""}`, "https://example.invalid");
-    const route = resolveSettingsV2Route(url);
+    const route = resolveSettingsV2Route(url, { taskWorkspace });
     const category: V2CategoryId = route?.category ?? "general";
     const subpage = route && route.category === "modules" ? route.subpage : undefined;
     const anchor = route?.anchor ?? g.anchor;
@@ -271,7 +274,7 @@ export function detectModifiedCategories(assistant?: Record<string, unknown> | n
     if (assistant.owner_reply_approval === true) modified.add("safety");
     if (assistant.meeting_attendance_default && assistant.meeting_attendance_default !== "off") modified.add("modules");
     if (typeof assistant.main_compact_window === "number" && assistant.main_compact_window !== 400_000) modified.add("models");
-    if (assistant.todos_v2 === true || assistant.tasks_kernel === true || assistant.settings_v2 === true) modified.add("labs");
+    if (assistant.todos_v2 === true || assistant.tasks_kernel === true || assistant.settings_v2 === false) modified.add("labs");
   }
   return modified;
 }

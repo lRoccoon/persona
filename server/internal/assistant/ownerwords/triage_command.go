@@ -33,7 +33,8 @@ import (
 // read from the file's api_key_file and never printed. --concurrency sorts that many batches at once, for a run that
 // must finish in less time; each batch then sees only what the database holds (triage.DryRun). --without-opened leaves
 // out the tasks the triage opened itself, so a window can be measured again after a real run as if that run had opened
-// none (#24292).
+// none (#24292). --without-corrections shows the model none of the owner's corrections, so lines corrected by hand can
+// be measured against those corrections without their answers among its examples (#25154).
 
 // The settings the binding check reads, as the manager stores them (assistant/models/models.go modelKeyPrefix and
 // models_launchers.go launchersManagedKey): the triage's category's record and the managed launchers.
@@ -76,6 +77,7 @@ func triageCommand(ctx context.Context, args []string, stdout, stderr io.Writer,
 	langRaw := flags.String("lang", string(i18n.ZhHans), "the owner's language, for the reasons and titles (en, zh-Hans, ja)")
 	rows := flags.Bool("rows", false, "also print each line's outcome as a JSON line (holds the owner's words, masked)")
 	leaveOutOpened := flags.Bool("without-opened", false, "leave out the tasks the triage opened itself, to measure a window again after a real run")
+	noCorrections := flags.Bool("without-corrections", false, "show the model none of the owner's corrections, to measure lines corrected by hand")
 	concurrency := flags.Int("concurrency", 1, "how many batches of 20 to sort at once (1 to 8); above 1 a batch does not see the tasks earlier batches would open")
 	maxNew := flags.Int("max-new", modapi.OwnerUtteranceWindowDefaultNew, "without --dry-run: the most tasks the run opens; it stops before opening one more, leaving the rest pending")
 	manager := flags.String("manager", assistantwire.AssistantID, "without --dry-run: the manager whose queue to sort")
@@ -87,7 +89,7 @@ func triageCommand(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	for _, name := range []string{"model-file", "allow-other-model", "lang", "concurrency", "without-opened"} {
+	for _, name := range []string{"model-file", "allow-other-model", "lang", "concurrency", "without-opened", "without-corrections"} {
 		if given[name] && !*dryRun {
 			return fmt.Errorf("--%s is for --dry-run only: the running manager sorts with the triage's own model, in the owner's language, one batch after another", name)
 		}
@@ -165,7 +167,19 @@ func triageCommand(ctx context.Context, args []string, stdout, stderr io.Writer,
 		fmt.Fprintf(stdout, "left out: %d tasks the triage opened itself\n", len(ids))
 		dry = withoutOpened{DryStore: st, opened: ids}
 	}
+	if *noCorrections {
+		fmt.Fprintln(stdout, "left out: the owner's corrections")
+		dry = withoutCorrections{DryStore: dry}
+	}
 	return triage.DryRun(ctx, dry, client, lang, lines, stdout, *rows, *concurrency)
+}
+
+// withoutCorrections is a dry run's store that has none of the owner's corrections (--without-corrections).
+type withoutCorrections struct{ triage.DryStore }
+
+// OwnerUtteranceCorrections are none.
+func (withoutCorrections) OwnerUtteranceCorrections(context.Context, int) ([]db.OwnerUtteranceRow, error) {
+	return nil, nil
 }
 
 // withoutOpened is a dry run's store without the tasks the triage opened itself (--without-opened).
@@ -174,9 +188,9 @@ type withoutOpened struct {
 	opened []string
 }
 
-// OpenTriageTasks are the open tasks but those, still at most limit.
-func (s withoutOpened) OpenTriageTasks(ctx context.Context, limit int) ([]db.TriageTask, error) {
-	tasks, err := s.DryStore.OpenTriageTasks(ctx, limit+len(s.opened))
+// TriageTasks are the span's tasks but those, still at most limit.
+func (s withoutOpened) TriageTasks(ctx context.Context, span db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
+	tasks, err := s.DryStore.TriageTasks(ctx, span, limit+len(s.opened))
 	if err != nil {
 		return nil, err
 	}

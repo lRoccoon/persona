@@ -9,6 +9,7 @@ import { activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForSup
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import { sameManager } from "./manager-choice";
+import { trayTaskRoots } from "./parked-task-roots";
 import type { Interaction, Session } from "./types";
 
 /**
@@ -55,7 +56,9 @@ export interface AssistantEntries {
    *  one-click Pass/Accept in a calm secondary tray, without inflating the urgent red Needs you count. */
   verify: Extract<NeedsYouItem, { kind: "task" }>[];
   running: RunningItem[];
-  /** The In progress capsule excludes the personal to-dos shown under Not started. */
+  /** Each running or shelved task's top-level In progress row. */
+  runningRoots: ReadonlyMap<string, string>;
+  /** Count each group with open work once and each standalone Agent once. Personal to-dos under Not started do not contribute. */
   runningCount: number;
   /** Open tasks with no progress for 48 hours and nothing running (the To-dos page's shelved, #3331): folded under
    *  In progress, not counted. */
@@ -531,13 +534,21 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       heldDelivery(item.todo)?.unblock === "user" || WAITS_ON_YOU.has(item.status);
   });
   const running = [...open.sort(newest).map((row) => row.item), ...agentsRunning];
-  const runningCount = running.filter((item) => item.kind === "agent" || (item.countsOpen && !isNotStartedTask(item, byTodo, plans))).length;
+  const shelvedItems = shelved.sort(newest).map((row) => row.item);
+  const runningRoots = trayTaskRoots([...running, ...shelvedItems], todos);
+  const countedRoots = new Set<string>();
+  for (const item of running) {
+    if (item.kind === "task" && item.countsOpen && !isNotStartedTask(item, byTodo, plans)) {
+      countedRoots.add(runningRoots.get(item.todo.id) ?? item.todo.id);
+    }
+  }
   return {
     needsYou,
     verify: verify.sort(newest).map((row) => row.item),
     running,
-    runningCount,
-    shelved: shelved.sort(newest).map((row) => row.item),
+    runningRoots,
+    runningCount: countedRoots.size + agentsRunning.length,
+    shelved: shelvedItems,
     parked: parked.sort(newest).map((row) => row.item),
     review: review.sort(newest).map((row) => row.item),
     // newest finished first; the same moment by id, so every client lists them in one order

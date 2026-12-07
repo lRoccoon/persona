@@ -168,6 +168,8 @@
   "home_badge_title_other": "{count} agents need you",
   "todos_badge_title_one": "{count} to-do needs you",
   "todos_badge_title_other": "{count} to-dos need you",
+  "tasks_badge_title_one": "{count} task needs you",
+  "tasks_badge_title_other": "{count} tasks need you",
   "list_menu": "Agent list options",
   "not_connected_yet": "Not connected yet",
   "more_pages": "More",

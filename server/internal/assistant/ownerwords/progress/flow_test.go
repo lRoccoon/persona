@@ -518,3 +518,57 @@ func TestTheCardsConfirmPage(t *testing.T) {
 		t.Errorf("a row settled already: %d", code)
 	}
 }
+
+// A task the triage suggested is created only when the owner adds it on the confirm page (#25296): added, it is made
+// with the suggestion's title and every line about it goes onto it; called not a task, those lines are corrected so
+// and nothing is created; left, nothing changes.
+func TestASuggestedTaskIsCreatedOnlyWhenTheOwnerAddsIt(t *testing.T) {
+	w := newWorld(t)
+	w.task("todo_login", "Fix the login page", nil, "fix the redirect")
+	put := func(item, text, triage string) int64 {
+		id := w.st.Put(db.OwnerUtteranceRow{At: time.Now().UTC(), Channel: db.UtteranceChannelPersona, MachineID: "mac-hub",
+			SessionID: "main-1", ItemID: item, Text: text, Source: db.UtteranceSourceOwnerApp})
+		w.st.SetTriage(id, triage)
+		return id
+	}
+	dentist := put("s1", "book a dentist for next week", "suggest:Book a dentist appointment")
+	slot := put("s2", "a morning slot", "joins:"+itoa(dentist))
+	lunch := put("s3", "lunch at noon", "suggest:Lunch")
+	later := put("s4", "look at flights in March", "suggest:Book March flights")
+	w.run(2 * time.Hour)
+	if _, err := w.p.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.started()
+	if len(w.host.Created()) != 0 {
+		t.Fatalf("tasks were created before the owner added any: %v", w.host.Created())
+	}
+	key := w.host.Cards()[0]
+	serve, _ := w.p.Apply("main-1", key, wire.ViewActionInput{Action: "apply", Page: "confirm", ClientMsgID: "c1",
+		Values: map[string]string{"suggest:" + itoa(dentist): "add", "suggest:" + itoa(lunch): "not_task", "suggest:" + itoa(later): "skip"}})
+	rec := httptest.NewRecorder()
+	serve(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+	if rec.Code != 200 {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body)
+	}
+	created := w.host.Created()
+	if len(created) != 1 || created[0].Title != "Book a dentist appointment" {
+		t.Fatalf("created %+v, want only the dentist task", created)
+	}
+	l := w.st.Links()
+	if l[dentist].TaskID != created[0].ID || l[slot].TaskID != created[0].ID || l[dentist].By != db.TaskWordsByOwner {
+		t.Errorf("the suggestion's lines are not on its task: %+v", l)
+	}
+	for _, r := range w.st.Rows() {
+		switch r.ID {
+		case lunch:
+			if r.Corrected != "not_task" {
+				t.Errorf("the lunch line: %q", r.Corrected)
+			}
+		case later:
+			if r.Corrected != "" {
+				t.Errorf("a suggestion left as it is was settled: %q", r.Corrected)
+			}
+		}
+	}
+}

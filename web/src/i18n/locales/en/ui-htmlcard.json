@@ -4,7 +4,6 @@
   "stop": "Stop",
   "retry": "Run again",
   "run": "Run",
-  "loading": "Starting…",
   "queued": "Paused so the app stays fast",
   "stopped_user": "Stopped",
   "limit_time": "This page was using too much time and was stopped",
@@ -27,11 +26,6 @@
   "mode_side_panel": "Side panel",
   "mode_fullscreen": "Fullscreen",
   "close": "Close",
-  "run_native_sandbox": "Run in native sandbox",
-  "lane_tier1": "Desktop Tier 1",
-  "lane_2a": "Isolated QuickJS",
-  "lane_2b": "Native sandbox",
-  "lane_2c": "Cross-origin sandbox",
   "compact_expand": "Show interactive view",
   "compact_collapse": "Hide visual"
 }

@@ -239,8 +239,8 @@ func TestInboxGroupDMJoinRecordsTheRaise(t *testing.T) {
 	if kinds := chainKinds(it); !slices.Contains(kinds, ChainTriaged) {
 		t.Fatalf("the raised tier was not recorded: %v", kinds)
 	}
-	if it.TriagedAt != it.Last {
-		t.Fatalf("triaged_at %q, last %q", it.TriagedAt, it.Last)
+	if it.TriagedAt != "1051" || !it.tiered() {
+		t.Fatalf("rule tier should be usable while the summary is pending: %+v", it)
 	}
 	if string(it.Meta) != `{"messages":["m1051","m1060","m1061"]}` {
 		t.Fatalf("meta %s", it.Meta)

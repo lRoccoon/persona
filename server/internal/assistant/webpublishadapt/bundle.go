@@ -302,9 +302,9 @@ func extractZipArchive(raw []byte, limits bundleLimits) ([]bundleFile, error) {
 	return out, nil
 }
 
-func (p *Port) readSourcePath(ctx context.Context, machine, sourcePath string, limits bundleLimits) ([]bundleFile, string, error) {
+func (p *Port) readSourcePath(ctx context.Context, machine, sourcePath, cwd string, limits bundleLimits) ([]bundleFile, string, error) {
 	var pack proto.FilePack
-	if err := p.host.Call(ctx, machine, proto.MethodFilePack, proto.FilePackRequest{Path: sourcePath}, &pack); err != nil {
+	if err := p.host.Call(ctx, machine, proto.MethodFilePack, proto.FilePackRequest{Path: sourcePath, Cwd: cwd}, &pack); err != nil {
 		return nil, "", fmt.Errorf("read %s on %s: %w", sourcePath, machine, err)
 	}
 	if pack.Temp && pack.Path != "" {

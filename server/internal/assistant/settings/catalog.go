@@ -263,7 +263,8 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"of their model's whole window, when they run on a launcher Persona manages that declares a larger one; fewer " +
 				"tokens re-read every turn and rewritten after a long pause, while early details stay in the task ledger and the " +
 				"old conversation. 0: the launcher's window, as for every other conversation and Agent. Applies from each one's " +
-				"next message while it is idle",
+				"next message while it is idle. On Antigravity every Assistant conversation, not only these, also compacts " +
+				"silently between turns at this size",
 			Value: "0, or a whole number of tokens, 100000–10000000",
 		},
 		"assistant.recent_task_chats": {

@@ -127,7 +127,7 @@ type Folded struct {
 // PluginRunExt keeps the message's reply routing with the run, including across admission retries and restarts.
 func (m Message) PluginRunExt(v View) map[string]string {
 	ext := map[string]string{
-		"chat": m.Chat, "thread": m.Topic,
+		"chat": m.Chat, "thread": m.Topic, "chat_kind": string(m.ChatKind.Known()),
 		"chat_id": strings.TrimSpace(m.ChatID), "topic_id": strings.TrimSpace(m.TopicID),
 	}
 	for key, value := range ext {
@@ -150,6 +150,43 @@ func (m Message) PluginRunExt(v View) map[string]string {
 		}
 	}
 	return ext
+}
+
+// PrivateReply reports whether a run whose routing is ext (PluginRunExt) answers the owner alone: a direct chat, or a
+// message that names no chat kind and no chat, topic or thread either, as a channel of private chats only sends (a
+// personal WeChat bot). A mention in someone else's chat, a group, a topic, and a chat of unknown kind that has a name
+// or an id are not: what the answer carries is seen by others there (#14462). docs/extensions/channels.md ("Writing a
+// channel extension") states this default for extensions: one whose messages can come from a group or a topic names it.
+func PrivateReply(ext map[string]string) bool {
+	if ext["public"] != "" {
+		return false
+	}
+	switch ChatKind(ext["chat_kind"]) {
+	case ChatKindDirect:
+		return true
+	case ChatKindGroup, ChatKindTopic:
+		return false
+	}
+	return ext["chat"] == "" && ext["chat_id"] == "" && ext["thread"] == "" && ext["topic_id"] == "" &&
+		(ext["reply_scope"] == "" || strings.HasPrefix(ext["reply_scope"], "message:"))
+}
+
+// TrimAnswer is an answer's text without the blank space around it, as strings.TrimSpace has it, except that a first
+// line indented as code (four columns, or a tab) keeps its indent: trimmed, indented code would read as text, and a
+// Markdown picture in it as one to send (#14462).
+func TrimAnswer(text string) string {
+	rest := text
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if strings.TrimSpace(line) != "" || !more {
+			break
+		}
+		rest = after
+	}
+	if strings.HasPrefix(rest, "\t") || strings.HasPrefix(rest, "    ") {
+		return strings.TrimRight(rest, " \t\r\n")
+	}
+	return strings.TrimSpace(text)
 }
 
 // SharesReplyDestination reports whether the channel routing metadata allows one reply to cover both runs.

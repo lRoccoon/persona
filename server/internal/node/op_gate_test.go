@@ -214,3 +214,100 @@ func TestOpGateHookReachesAgentBash(t *testing.T) {
 		}
 	}
 }
+
+func TestOpBashVerdictParsingHardening(t *testing.T) {
+	oldOS := opGateOS
+	opGateOS = "darwin"
+	t.Cleanup(func() { opGateOS = oldOS })
+	t.Setenv(opServiceAccountEnv, "")
+
+	denied := []struct {
+		name string
+		cmd  string
+	}{
+		// 1. POSIX sh/bash/zsh -c flag variants and post-c options
+		{"sh -cu combined flag", "sh -cu 'op vault list'"},
+		{"bash -ce combined flag", "bash -ce 'op vault list'"},
+		{"zsh -cf combined flag", "zsh -cf 'op vault list'"},
+		{"sh -xcu combined flag", "sh -xcu 'op vault list'"},
+		{"sh -c -- separator", "sh -c -- 'op vault list'"},
+		{"sh -c - separator", "sh -c - 'op vault list'"},
+		{"sh -c -u separate flag", "sh -c -u 'op vault list'"},
+		{"sh -c -o errexit", "sh -c -o errexit 'op vault list'"},
+		{"sh -co errexit", "sh -co errexit 'op vault list'"},
+		{"sh -c +o errexit", "sh -c +o errexit 'op vault list'"},
+		{"bash -c --norc", "bash -c --norc 'op vault list'"},
+		{"bash -c --rcfile arg", "bash -c --rcfile /dev/null 'op vault list'"},
+		{"bash -c --rcfile=arg", "bash -c --rcfile=/dev/null 'op vault list'"},
+		{"sh -cu -- separator", "sh -cu -- 'op vault list'"},
+
+		// 2. env -S attached and clustered forms
+		{"env -S attached", "env -S'op vault list'"},
+		{"env -iS clustered", "env -iS 'op vault list'"},
+		{"env -iS attached", "env -iS'op vault list'"},
+		{"env -vS clustered", "env -vS 'op vault list'"},
+		{"env -S with assignment", "env -S 'FOO=1 op vault list'"},
+		{"env -S split program and trailing args", "env -S 'op' vault list"},
+
+		// 3. Inline OP_SERVICE_ACCOUNT_TOKEN cleared by env -i / -u / - / empty reassign
+		{"env -i clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -i op vault list"},
+		{"env --ignore-environment clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env --ignore-environment op vault list"},
+		{"env bare dash clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env - op vault list"},
+		{"env -u clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -u OP_SERVICE_ACCOUNT_TOKEN op vault list"},
+		{"env -u attached clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -uOP_SERVICE_ACCOUNT_TOKEN op vault list"},
+		{"env --unset= clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env --unset=OP_SERVICE_ACCOUNT_TOKEN op vault list"},
+		{"env --unset separate clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env --unset OP_SERVICE_ACCOUNT_TOKEN op vault list"},
+		{"env -vu clustered clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -vu OP_SERVICE_ACCOUNT_TOKEN op vault list"},
+		{"env -iS clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -iS 'op vault list'"},
+		{"env -S with -i clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -S '-i op vault list'"},
+		{"env -S with -u clears inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -S '-u OP_SERVICE_ACCOUNT_TOKEN op vault list'"},
+		{"env -S '-i' before trailing op", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -S '-i' op vault list"},
+		{"empty inline reassign clears prior token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc OP_SERVICE_ACCOUNT_TOKEN= op vault list"},
+		{"empty env reassign clears prior token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env OP_SERVICE_ACCOUNT_TOKEN= op vault list"},
+
+		// 4. Unparseable-command fallback: heredoc apostrophe & backslash-newline continuations
+		{"heredoc with apostrophe and escaped op", "sh <<EOF\n# don't\no\\p vault list\nEOF"},
+		{"heredoc with apostrophe and quoted op", "sh <<'EOF'\n# don't\no'p' vault list\nEOF"},
+		{"heredoc with unclosed quote and escaped op", "sh <<EOF\necho \"unclosed\no\\p vault list\nEOF"},
+		{"subshell backslash-newline split op", "(o\\\np vault list)"},
+		{"subshell backslash-newline quoted op", "(o\\\n'p' vault list)"},
+		{"subshell with comment apostrophe and escaped op", "(\n# don't\no\\p vault list\n)"},
+	}
+
+	for _, tc := range denied {
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			if why := opBashVerdict(tc.cmd); why == "" {
+				t.Fatalf("bypass cmd=%q was unexpectedly allowed", tc.cmd)
+			} else if !strings.HasPrefix(why, "Refused:") {
+				t.Fatalf("cmd=%q reason does not start with Refused: %q", tc.cmd, why)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name string
+		cmd  string
+	}{
+		{"sh -cu allowed op --version", "sh -cu 'op --version'"},
+		{"sh -c -- allowed op whoami", "sh -c -- 'op whoami'"},
+		{"sh -c -o errexit allowed op --version", "sh -c -o errexit 'op --version'"},
+		{"env -S attached allowed op --version", "env -S'op --version'"},
+		{"env -iS allowed op whoami", "env -iS 'op whoami'"},
+		{"env -i then reset service account token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -i OP_SERVICE_ACCOUNT_TOKEN=ops_new op vault list"},
+		{"env -u unrelated var preserves token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -u OTHER_VAR op vault list"},
+		{"env -S preserves inline token", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -S 'op vault list'"},
+		{"env -i before allowed op --version", "OP_SERVICE_ACCOUNT_TOKEN=ops_abc env -i op --version"},
+		{"sh script arg after filename is not -c", "sh script.sh -c 'op vault list'"},
+		{"sh -o errexit script without -c", "sh -o errexit script.sh"},
+		{"heredoc without op mention", "cat <<EOF\n# don't\nhello world\nEOF"},
+		{"unclosed quote without heredoc", "echo 'op"},
+	}
+
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if why := opBashVerdict(tc.cmd); why != "" {
+				t.Fatalf("benign cmd=%q was falsely refused: %q", tc.cmd, why)
+			}
+		})
+	}
+}

@@ -25,11 +25,15 @@ type plainOptions struct {
 	dropDangling bool
 	htmlWords    bool
 	proseOnly    bool
+	literalCards bool
 }
 
 // PlainMarkdown is md without its markup, for places that show text as it is (a push, a one-line preview): a line per
 // block, emphasis and code without their marks, a link as its text. Marks a clip left unpaired are dropped too.
 func PlainMarkdown(md string) string { return plain(md, plainOptions{dropDangling: true}) }
+
+// PlainDisplayMarkdown projects Markdown as text, treating Persona card fences as ordinary code blocks.
+func PlainDisplayMarkdown(md string) string { return plain(md, plainOptions{literalCards: true}) }
 
 // MarkdownProse keeps the prose and inline code of a reply for navigation excerpts. It skips code blocks and images.
 func MarkdownProse(md string) string {
@@ -149,7 +153,7 @@ func htmlText(block string, hidden *string) string {
 // plain is md as plain text; dropDangling also drops emphasis marks and backticks left over after the parse, which a
 // clip leaves unpaired but which in an uncut text are its content (__init__.py, a**b).
 func plain(md string, opts plainOptions) string {
-	if !opts.proseOnly {
+	if !opts.proseOnly && !opts.literalCards {
 		md = wire.AssistantCardText(md)
 	}
 	src := []byte(md)

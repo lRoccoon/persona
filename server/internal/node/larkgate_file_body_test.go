@@ -215,8 +215,7 @@ func TestLarkFileBodyAuthlessCannotAuthorizeStaleContent(t *testing.T) {
 	}
 }
 
-// An @file body changes nothing in bypass: like every Lark write, each of these asks the owner (#22539).
-func TestLarkFileBodyBypassWritesAsk(t *testing.T) {
+func TestLarkFileBodyBypassModeUnchanged(t *testing.T) {
 	cwd := t.TempDir()
 	absBody := filepath.Join(cwd, "abs.json")
 	if err := os.WriteFile(filepath.Join(cwd, "p2p.json"), []byte(`{"type":"p2p"}`), 0o600); err != nil {
@@ -236,16 +235,16 @@ func TestLarkFileBodyBypassWritesAsk(t *testing.T) {
 		wantCards    int
 	}{
 		{
-			name:         "non-outbound relative file body asks in bypass",
+			name:         "non-outbound relative file body stays allowed in bypass",
 			command:      `ex POST /conversations @p2p.json`,
-			wantDecision: "deny",
-			wantCards:    1,
+			wantDecision: "allow",
+			wantCards:    0,
 		},
 		{
-			name:         "non-outbound absolute file body after echo asks in bypass",
+			name:         "non-outbound absolute file body after echo stays allowed in bypass",
 			command:      `echo '{"type":"group"}' > ` + absBody + `; ex POST /conversations @` + absBody,
-			wantDecision: "deny",
-			wantCards:    1,
+			wantDecision: "allow",
+			wantCards:    0,
 		},
 		{
 			name:         "outbound file body still confirms in bypass",

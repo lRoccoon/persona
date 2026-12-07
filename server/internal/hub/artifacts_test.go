@@ -3,10 +3,12 @@ package hub
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,7 +24,9 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestArtifactsExactCSPHeadersPerNetworkLevel(t *testing.T) {
@@ -441,7 +445,7 @@ func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 	h.public.id = randomToken()
 	h.public.mu.Unlock()
 
-	// Verify NO bus RPC exists for any of the six human-only actions.
+	// Verify NO bus RPC exists for any of the human-only actions (including permanent delete).
 	for _, forbidden := range []string{
 		"artifacts.publish",
 		"artifacts.draft.publish",
@@ -449,6 +453,8 @@ func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 		"artifacts.republish",
 		"artifacts.update",
 		"artifacts.auto_update.enable",
+		"artifacts.permanent_delete",
+		"artifacts.delete",
 	} {
 		if _, exists := busMethods[forbidden]; exists {
 			t.Fatalf("forbidden bus RPC %q must not exist", forbidden)
@@ -582,17 +588,19 @@ func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 	autoOnBody, _ := json.Marshal(map[string]any{"expected_revision": rev, "auto_update_enabled": true})
 	widenNetBody, _ := json.Marshal(map[string]any{"expected_revision": rev, "network_level": "open"})
 	enableDLBody, _ := json.Marshal(map[string]any{"expected_revision": rev, "allow_downloads": true})
+	permDelBody, _ := json.Marshal(map[string]any{"expected_revision": rev})
 
 	for name, tok := range nonHuman {
 		for action, tc := range map[string]struct {
 			method, path string
 			body         []byte
 		}{
-			"restore":         {http.MethodPost, "/api/v1/artifacts/" + artID + "/restore", restoreBody},
-			"republish":       {http.MethodPost, "/api/v1/artifacts/" + artID + "/republish", repubBody},
-			"auto_update_on":  {http.MethodPatch, "/api/v1/artifacts/" + artID, autoOnBody},
-			"widen_network":   {http.MethodPatch, "/api/v1/artifacts/" + artID, widenNetBody},
-			"enable_download": {http.MethodPatch, "/api/v1/artifacts/" + artID, enableDLBody},
+			"restore":          {http.MethodPost, "/api/v1/artifacts/" + artID + "/restore", restoreBody},
+			"republish":        {http.MethodPost, "/api/v1/artifacts/" + artID + "/republish", repubBody},
+			"auto_update_on":   {http.MethodPatch, "/api/v1/artifacts/" + artID, autoOnBody},
+			"widen_network":    {http.MethodPatch, "/api/v1/artifacts/" + artID, widenNetBody},
+			"enable_download":  {http.MethodPatch, "/api/v1/artifacts/" + artID, enableDLBody},
+			"permanent_delete": {http.MethodPost, "/api/v1/artifacts/" + artID + "/permanent-delete", permDelBody},
 		} {
 			if r := doReq(tc.method, tc.path, tok, "application/json", tc.body); r.Code != http.StatusForbidden {
 				t.Errorf("%s by %s = %d, want 403", action, name, r.Code)
@@ -635,8 +643,7 @@ func TestArtifactsInteractionResolveAutoUpdateBoundariesAndCrossOwner(t *testing
 	}
 	tokA, _ := makeEnrolled(subA.Subject)
 	tokB, _ := makeEnrolled(subB.Subject)
-	watchRaw := "jd_" + randomToken()
-	_ = store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_watch", Name: "watch", Kind: "watch", Role: roleAnswer}, hashToken(watchRaw))
+	watchRaw := artifactTestDevice(t, store, db.DeviceToken{Name: "watch", Kind: "watch", Role: roleAnswer})
 
 	// Bind assistant manager to Owner A.
 	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "assistant"}, hashToken("asst-bus-tok-"+randomHex(4))); err != nil {
@@ -844,8 +851,7 @@ func TestArtifactsAdminTokenlessPauseForceOfflineAndLogMasking(t *testing.T) {
 	}
 
 	// Publish one site as human owner.
-	humanTok := "jd_" + randomToken()
-	_ = store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_adm_test", Name: "web", Kind: "web", Role: roleFull}, hashToken(humanTok))
+	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
 	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=SecretLinkSite", strings.NewReader("<!doctype html><html><body>Live</body></html>"))
 	draftReq.Host = "app.example.com"
 	draftReq.Header.Set("Authorization", "Bearer "+humanTok)
@@ -1019,8 +1025,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 	h.public.id = randomToken()
 	h.public.mu.Unlock()
 
-	humanTok := "jd_" + randomToken()
-	_ = store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_quota", Name: "web", Kind: "web", Role: roleFull}, hashToken(humanTok))
+	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
 	postDraft := func(html string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=Q", strings.NewReader(html))
 		req.Host = "app.example.com"
@@ -1031,8 +1036,10 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 		return w
 	}
 
-	// 60-byte HTML uploaded twice fits within 100-byte hub quota because blobs deduplicate.
-	html60 := "<!doctype html><html><body>" + strings.Repeat("x", 18) + "</body></html>"
+	// 60-byte HTML uploaded twice fits within 100-byte hub quota because blobs deduplicate. Blobs deduplicate across the
+	// whole database, earlier runs included (go test -count=N), so each run's bodies are its own: a body an earlier run
+	// stored would already count in existingBytes and cost nothing here.
+	html60 := "<!doctype html><html><body>" + randomHex(9) + "</body></html>"
 	w1 := postDraft(html60)
 	if w1.Code != http.StatusCreated {
 		t.Fatalf("draft 1 = %d %s", w1.Code, w1.Body.String())
@@ -1042,7 +1049,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 		t.Fatalf("dedup draft 2 = %d %s", w2.Code, w2.Body.String())
 	}
 	// Distinct 60-byte HTML exceeds 100-byte hub quota -> 409 quota_exceeded.
-	html60Other := "<!doctype html><html><body>" + strings.Repeat("y", 18) + "</body></html>"
+	html60Other := "<!doctype html><html><body>" + randomHex(9) + "</body></html>"
 	if w3 := postDraft(html60Other); w3.Code != http.StatusConflict {
 		t.Fatalf("hub storage quota exceeded = %d, want 409 (body=%s)", w3.Code, w3.Body.String())
 	}
@@ -1092,8 +1099,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	center.mesh.group = meshGroup{Center: "center-hub", Term: 1}
 
 	// Publish one site on center Hub.
-	humanTok := "jd_" + randomToken()
-	_ = store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_mesh_1", Name: "web", Kind: "web", Role: roleFull}, hashToken(humanTok))
+	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
 	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=MeshSite", strings.NewReader("<!doctype html><html><body>FromCenter</body></html>"))
 	draftReq.Host = "app.example.com"
 	draftReq.Header.Set("Authorization", "Bearer "+humanTok)
@@ -1199,4 +1205,1011 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	if aw.Code != http.StatusConflict || !strings.Contains(aw.Body.String(), "member_hub") {
 		t.Fatalf("member admin artifacts = %d body=%s, want 409 member_hub", aw.Code, aw.Body.String())
 	}
+	adminDelReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/admin/artifacts/"+pOut.Artifact.ArtifactID+"/permanent-delete",
+		strings.NewReader(`{"expected_revision":2,"reason":"cleanup"}`))
+	adminDelReq.Host = "app.example.com"
+	adw := httptest.NewRecorder()
+	member.adminPermanentDeleteArtifact(adw, adminDelReq)
+	if adw.Code != http.StatusConflict || !strings.Contains(adw.Body.String(), "member_hub") {
+		t.Fatalf("member admin permanent-delete = %d body=%s, want 409 member_hub", adw.Code, adw.Body.String())
+	}
+}
+
+func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.dir = t.TempDir()
+	h.cfg.PublicURL = "https://app.example.com"
+	h.cfg.Artifacts = &ArtifactsConfig{PublicOrigin: "https://pages.example.com"}
+	h.public.mu.Lock()
+	h.public.id = randomToken()
+	h.public.mu.Unlock()
+	setAdmin(h, AdminConfig{Access: accessAny})
+
+	// Admin session for verifying admin endpoints return uniform 404 after deletion.
+	pwHash, err := hashAdminPassword("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("hashAdminPassword: %v", err)
+	}
+	if _, err := store.SetAdminPassword(ctx, pwHash, false); err != nil {
+		t.Fatalf("SetAdminPassword: %v", err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/admin/login",
+		strings.NewReader(`{"password":"correct-horse-battery-staple"}`))
+	loginReq.RemoteAddr = "127.0.0.1:12345"
+	loginReq.TLS = &tls.ConnectionState{HandshakeComplete: true}
+	loginReq.Host = "app.example.com"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", "https://app.example.com")
+	loginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	sw := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(sw, loginReq)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("admin login = %d %s", sw.Code, sw.Body.String())
+	}
+	var adminCookie *http.Cookie
+	for _, c := range sw.Result().Cookies() {
+		if c.Name == "__Host-persona_admin" {
+			adminCookie = c
+		}
+	}
+	var loginOut struct {
+		CSRF string `json:"csrf"`
+	}
+	_ = json.Unmarshal(sw.Body.Bytes(), &loginOut)
+	if adminCookie == nil || loginOut.CSRF == "" {
+		t.Fatalf("missing admin cookie or CSRF")
+	}
+
+	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
+
+	doReq := func(host, method, path, tok, ct string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "https://"+host+path, bytes.NewReader(body))
+		req.Host = host
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		w := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(w, req)
+		return w
+	}
+	adminReq := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "https://app.example.com"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.TLS = &tls.ConnectionState{HandshakeComplete: true}
+		req.Host = "app.example.com"
+		req.AddCookie(adminCookie)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Origin", "https://app.example.com")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("X-Persona-CSRF", loginOut.CSRF)
+		w := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// Unique bodies so blob GC assertions are isolated from any other test.
+	sharedJS := "console.log('shared-" + randomHex(8) + "');"
+	exclusiveHTML := "<!doctype html><html><body>exclusive-" + randomHex(8) + "<script src='./shared.js'></script></body></html>"
+	draftHTML := "<!doctype html><html><body>draft-" + randomHex(8) + "</body></html>"
+	otherHTML := "<!doctype html><html><body>other-" + randomHex(8) + "<script src='./shared.js'></script></body></html>"
+
+	shaOf := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
+	}
+	shaShared := shaOf(sharedJS)
+	shaExcl := shaOf(exclusiveHTML)
+	shaDraft := shaOf(draftHTML)
+
+	createAndPublish := func(title, html, js string) (artID string, rev int64, pubURL string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"title": title,
+			"files": []map[string]string{
+				{"path": "index.html", "content_text": html},
+				{"path": "shared.js", "content_text": js},
+			},
+		})
+		dw := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts", humanTok, "application/json", payload)
+		if dw.Code != http.StatusCreated {
+			t.Fatalf("create draft %q = %d %s", title, dw.Code, dw.Body.String())
+		}
+		var dOut struct {
+			Draft struct {
+				DraftID       string `json:"draft_id"`
+				Revision      int64  `json:"revision"`
+				ContentSHA256 string `json:"content_sha256"`
+			} `json:"draft"`
+		}
+		_ = json.Unmarshal(dw.Body.Bytes(), &dOut)
+		pubBody, _ := json.Marshal(map[string]any{
+			"expected_revision": dOut.Draft.Revision,
+			"content_sha256":    dOut.Draft.ContentSHA256,
+			"confirmed":         true,
+			"expires_in_days":   7,
+		})
+		pw := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts/"+dOut.Draft.DraftID+"/publish", humanTok, "application/json", pubBody)
+		if pw.Code != http.StatusOK {
+			t.Fatalf("publish %q = %d %s", title, pw.Code, pw.Body.String())
+		}
+		var pOut struct {
+			Artifact struct {
+				ArtifactID string `json:"artifact_id"`
+				Revision   int64  `json:"revision"`
+				URL        string `json:"url"`
+			} `json:"artifact"`
+		}
+		_ = json.Unmarshal(pw.Body.Bytes(), &pOut)
+		return pOut.Artifact.ArtifactID, pOut.Artifact.Revision, pOut.Artifact.URL
+	}
+
+	const secretTitle = "Private Financial Model Title"
+	art1ID, art1Rev, art1URL := createAndPublish(secretTitle, exclusiveHTML, sharedJS)
+	art2ID, _, art2URL := createAndPublish("Surviving Site", otherHTML, sharedJS)
+	_ = art2ID
+
+	// Create a pending update draft targeting art1 (captures its preview URL).
+	updDraftPayload, _ := json.Marshal(map[string]any{
+		"title":              "Pending Update",
+		"target_artifact_id": art1ID,
+		"html":               draftHTML,
+	})
+	udw := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts", humanTok, "application/json", updDraftPayload)
+	if udw.Code != http.StatusCreated {
+		t.Fatalf("pending update draft = %d %s", udw.Code, udw.Body.String())
+	}
+	var updOut struct {
+		Draft struct {
+			DraftID string `json:"draft_id"`
+		} `json:"draft"`
+		PreviewURL string `json:"preview_url"`
+	}
+	_ = json.Unmarshal(udw.Body.Bytes(), &updOut)
+	draftPreviewPath := strings.TrimPrefix(updOut.PreviewURL, "https://pages.example.com")
+
+	// Permanent delete on active page MUST fail with 409 not_revoked.
+	if w := doReq("app.example.com", http.MethodPost, "/api/v1/artifacts/"+art1ID+"/permanent-delete", humanTok, "application/json",
+		[]byte(fmt.Sprintf(`{"expected_revision":%d}`, art1Rev))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"not_revoked"`) {
+		t.Fatalf("permanent-delete active = %d %s, want 409 not_revoked", w.Code, w.Body.String())
+	}
+	// Missing expected_revision -> 400 invalid_request.
+	if w := doReq("app.example.com", http.MethodPost, "/api/v1/artifacts/"+art1ID+"/permanent-delete", humanTok, "application/json",
+		[]byte(`{}`)); w.Code != http.StatusBadRequest {
+		t.Fatalf("permanent-delete missing rev = %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	// Revoke via existing DELETE endpoint (unchanged semantics).
+	revW := doReq("app.example.com", http.MethodDelete, "/api/v1/artifacts/"+art1ID, humanTok, "application/json",
+		[]byte(fmt.Sprintf(`{"expected_revision":%d}`, art1Rev)))
+	if revW.Code != http.StatusOK {
+		t.Fatalf("revoke art1 = %d %s", revW.Code, revW.Body.String())
+	}
+	var revOut struct {
+		Artifact struct {
+			Status   string `json:"status"`
+			Revision int64  `json:"revision"`
+		} `json:"artifact"`
+	}
+	_ = json.Unmarshal(revW.Body.Bytes(), &revOut)
+	if revOut.Artifact.Status != "revoked" || revOut.Artifact.Revision != art1Rev+1 {
+		t.Fatalf("revoke response = %+v", revOut)
+	}
+
+	// Mint an artifact preview token while revoked (valid before permanent delete).
+	prevTokW := doReq("app.example.com", http.MethodPost, "/api/v1/artifacts/"+art1ID+"/preview-token", humanTok, "", nil)
+	if prevTokW.Code != http.StatusOK {
+		t.Fatalf("mint preview token = %d %s", prevTokW.Code, prevTokW.Body.String())
+	}
+	var prevTokOut struct {
+		PreviewURL string `json:"preview_url"`
+	}
+	_ = json.Unmarshal(prevTokW.Body.Bytes(), &prevTokOut)
+	artPreviewPath := strings.TrimPrefix(prevTokOut.PreviewURL, "https://pages.example.com")
+	if w := doReq("pages.example.com", http.MethodGet, artPreviewPath, "", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("revoked artifact preview before permanent delete = %d, want 200", w.Code)
+	}
+
+	// Stale revision fails with 409 revision_conflict.
+	if w := doReq("app.example.com", http.MethodPost, "/api/v1/artifacts/"+art1ID+"/permanent-delete", humanTok, "application/json",
+		[]byte(fmt.Sprintf(`{"expected_revision":%d}`, art1Rev))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"revision_conflict"`) {
+		t.Fatalf("permanent-delete stale rev = %d %s, want 409 revision_conflict", w.Code, w.Body.String())
+	}
+
+	// Permanent delete succeeds with current revision.
+	permW := doReq("app.example.com", http.MethodPost, "/api/v1/artifacts/"+art1ID+"/permanent-delete", humanTok, "application/json",
+		[]byte(fmt.Sprintf(`{"expected_revision":%d}`, revOut.Artifact.Revision)))
+	if permW.Code != http.StatusOK {
+		t.Fatalf("permanent-delete = %d %s", permW.Code, permW.Body.String())
+	}
+	var permOut struct {
+		ArtifactID string `json:"artifact_id"`
+		Deleted    bool   `json:"deleted"`
+		AuditID    string `json:"audit_id"`
+	}
+	_ = json.Unmarshal(permW.Body.Bytes(), &permOut)
+	if permOut.ArtifactID != art1ID || !permOut.Deleted || permOut.AuditID == "" {
+		t.Fatalf("unexpected permanent-delete response: %+v", permOut)
+	}
+
+	// Verify byte-identical 404 (status, headers, and body) between deleted artifact and never-existed IDs on EVERY path.
+	assertIdentical404 := func(label string, got, want *httptest.ResponseRecorder) {
+		t.Helper()
+		if got.Code != http.StatusNotFound || want.Code != http.StatusNotFound {
+			t.Fatalf("%s: codes got=%d want=%d (gotBody=%q wantBody=%q)", label, got.Code, want.Code, got.Body.String(), want.Body.String())
+		}
+		if got.Body.String() != want.Body.String() {
+			t.Fatalf("%s: body mismatch got=%q want=%q", label, got.Body.String(), want.Body.String())
+		}
+		gotHdr := got.Header().Clone()
+		wantHdr := want.Header().Clone()
+		gotHdr.Del("X-Request-Id")
+		wantHdr.Del("X-Request-Id")
+		if fmt.Sprintf("%v", gotHdr) != fmt.Sprintf("%v", wantHdr) {
+			t.Fatalf("%s: header mismatch got=%v want=%v", label, gotHdr, wantHdr)
+		}
+	}
+
+	neverID := "art_0000000000000000"
+	neverTok, _, _ := newArtifactToken()
+	art1SitePath := strings.TrimPrefix(art1URL, "https://pages.example.com")
+
+	// Public share URL (root + subresource) & preview URLs (artifact preview + revoked draft preview).
+	assertIdentical404("public_site_root",
+		doReq("pages.example.com", http.MethodGet, art1SitePath, "", "", nil),
+		doReq("pages.example.com", http.MethodGet, "/s/"+neverTok+"/", "", "", nil))
+	assertIdentical404("public_site_asset",
+		doReq("pages.example.com", http.MethodGet, art1SitePath+"shared.js", "", "", nil),
+		doReq("pages.example.com", http.MethodGet, "/s/"+neverTok+"/shared.js", "", "", nil))
+	assertIdentical404("artifact_preview",
+		doReq("pages.example.com", http.MethodGet, artPreviewPath, "", "", nil),
+		doReq("pages.example.com", http.MethodGet, "/p/"+neverTok+"/", "", "", nil))
+	assertIdentical404("draft_preview",
+		doReq("pages.example.com", http.MethodGet, draftPreviewPath, "", "", nil),
+		doReq("pages.example.com", http.MethodGet, "/p/"+neverTok+"/", "", "", nil))
+
+	// Owner API paths.
+	for _, tc := range []struct {
+		name, method, suffix, body string
+	}{
+		{"owner_get", http.MethodGet, "", ""},
+		{"owner_link", http.MethodGet, "/link", ""},
+		{"owner_versions", http.MethodGet, "/versions", ""},
+		{"owner_preview_token", http.MethodPost, "/preview-token", ""},
+		{"owner_patch", http.MethodPatch, "", `{"expected_revision":1,"title":"Nope"}`},
+		{"owner_revoke", http.MethodDelete, "", `{"expected_revision":1}`},
+		{"owner_republish", http.MethodPost, "/republish", `{"expected_revision":1,"expires_in_days":7}`},
+		{"owner_restore", http.MethodPost, "/restore", `{"expected_revision":1,"version":1}`},
+		{"owner_permanent_delete_again", http.MethodPost, "/permanent-delete", `{"expected_revision":1}`},
+	} {
+		ct := ""
+		if tc.body != "" {
+			ct = "application/json"
+		}
+		assertIdentical404(tc.name,
+			doReq("app.example.com", tc.method, "/api/v1/artifacts/"+art1ID+tc.suffix, humanTok, ct, []byte(tc.body)),
+			doReq("app.example.com", tc.method, "/api/v1/artifacts/"+neverID+tc.suffix, humanTok, ct, []byte(tc.body)))
+	}
+	// Creating a new draft targeting the deleted ID returns identical 404 as targeting a never-existed ID.
+	targetDeletedDraft, _ := json.Marshal(map[string]any{"title": "T", "target_artifact_id": art1ID, "html": "<html></html>"})
+	targetNeverDraft, _ := json.Marshal(map[string]any{"title": "T", "target_artifact_id": neverID, "html": "<html></html>"})
+	assertIdentical404("owner_draft_target_deleted",
+		doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts", humanTok, "application/json", targetDeletedDraft),
+		doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts", humanTok, "application/json", targetNeverDraft))
+
+	// Owner lists omit deleted artifact and its withdrawn pending draft.
+	ownerListW := doReq("app.example.com", http.MethodGet, "/api/v1/artifacts", humanTok, "", nil)
+	if ownerListW.Code != http.StatusOK || strings.Contains(ownerListW.Body.String(), art1ID) {
+		t.Fatalf("owner list still contains deleted artifact: %d %s", ownerListW.Code, ownerListW.Body.String())
+	}
+	draftListW := doReq("app.example.com", http.MethodGet, "/api/v1/artifact-drafts", humanTok, "", nil)
+	if draftListW.Code != http.StatusOK || strings.Contains(draftListW.Body.String(), updOut.Draft.DraftID) {
+		t.Fatalf("draft list still contains revoked pending draft: %d %s", draftListW.Code, draftListW.Body.String())
+	}
+
+	// Admin API paths: list omits deleted artifact; revoke & permanent-delete return identical 404.
+	adminListW := adminReq(http.MethodGet, "/api/v1/admin/artifacts", "")
+	if adminListW.Code != http.StatusOK || strings.Contains(adminListW.Body.String(), art1ID) {
+		t.Fatalf("admin list still contains deleted artifact: %d %s", adminListW.Code, adminListW.Body.String())
+	}
+	assertIdentical404("admin_revoke",
+		adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+art1ID+"/revoke", `{"reason":"check"}`),
+		adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+neverID+"/revoke", `{"reason":"check"}`))
+	assertIdentical404("admin_permanent_delete",
+		adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+art1ID+"/permanent-delete", `{"expected_revision":1,"reason":"check"}`),
+		adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+neverID+"/permanent-delete", `{"expected_revision":1,"reason":"check"}`))
+
+	// Audit entry contains ONLY who, when, action, artifact_id — zero title, content, file names, or URLs.
+	audits, err := store.ListArtifactAudit(ctx, h.hubID(), art1ID, 10)
+	if err != nil || len(audits) != 1 {
+		t.Fatalf("ListArtifactAudit = %+v err=%v", audits, err)
+	}
+	audDump := fmt.Sprintf("%+v", audits[0])
+	for _, forbidden := range []string{secretTitle, "index.html", "shared.js", art1URL, exclusiveHTML} {
+		if strings.Contains(audDump, forbidden) {
+			t.Fatalf("audit leaked %q in %s", forbidden, audDump)
+		}
+	}
+	if audits[0].Action != "owner_permanent_delete" || audits[0].Reason != "" || audits[0].ArtifactID != art1ID {
+		t.Fatalf("unexpected audit row: %+v", audits[0])
+	}
+
+	// Sweep reclaims exclusive blobs (from DB and disk) while preserving sharedJS for art2.
+	future := time.Now().UTC().Add(2 * time.Hour)
+	swept, err := store.SweepArtifactGarbage(ctx, future, future.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("SweepArtifactGarbage: %v", err)
+	}
+	for _, sha := range swept {
+		h.removeArtifactBlob(sha)
+	}
+	if h.artifactBlobExistsOnDisk(shaExcl) || h.artifactBlobExistsOnDisk(shaDraft) {
+		t.Fatalf("exclusive blobs were not removed from disk after sweep")
+	}
+	if !h.artifactBlobExistsOnDisk(shaShared) {
+		t.Fatalf("shared blob was removed from disk while art2 still references it")
+	}
+	// Surviving art2 continues serving normally.
+	art2Path := strings.TrimPrefix(art2URL, "https://pages.example.com")
+	if w := doReq("pages.example.com", http.MethodGet, art2Path+"shared.js", "", "", nil); w.Code != http.StatusOK || w.Body.String() != sharedJS {
+		t.Fatalf("surviving art2 shared.js = %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestArtifactsAdminPermanentDeleteAuditAndOwnerNotification(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.dir = t.TempDir()
+	h.cfg.PublicURL = "https://app.example.com"
+	h.cfg.Artifacts = &ArtifactsConfig{PublicOrigin: "https://pages.example.com"}
+	h.public.mu.Lock()
+	h.public.id = randomToken()
+	h.public.mu.Unlock()
+	issuer := h.hubID()
+	setAdmin(h, AdminConfig{Access: accessAny})
+
+	// Set up registered hub with Owner A and Owner B and connected WS clients.
+	subA, err := store.CreateOwnerSubject(ctx, issuer, "Owner A", "admin-seed", "seed A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subB, err := store.CreateOwnerSubject(ctx, issuer, "Owner B", "admin-seed", "seed B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeEnrolled := func(sub string) (rawTok, credID string) {
+		rawTok = "jd_" + randomToken()
+		credID = "dev_" + randomHex(6)
+		if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: credID, Name: "phone", Kind: "phone", Role: roleFull}, hashToken(rawTok)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnrollOwner(ctx, issuer, credID, sub, "admin-seed", "enroll", 0); err != nil {
+			t.Fatal(err)
+		}
+		return rawTok, credID
+	}
+	tokA, credA := makeEnrolled(subA.Subject)
+	_, credB := makeEnrolled(subB.Subject)
+
+	clientA := &client{device: credA, role: roleFull, out: make(chan []byte, 8)}
+	clientB := &client{device: credB, role: roleFull, out: make(chan []byte, 8)}
+	h.mu.Lock()
+	h.clients[clientA] = struct{}{}
+	h.clients[clientB] = struct{}{}
+	h.mu.Unlock()
+	h.onClientMessage(ctx, clientA, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
+	<-clientA.out
+	h.onClientMessage(ctx, clientB, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
+	<-clientB.out
+
+	// Admin login.
+	pwHash, err := hashAdminPassword("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetAdminPassword(ctx, pwHash, false); err != nil {
+		t.Fatal(err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/admin/login",
+		strings.NewReader(`{"password":"correct-horse-battery-staple"}`))
+	loginReq.RemoteAddr = "127.0.0.1:12345"
+	loginReq.TLS = &tls.ConnectionState{HandshakeComplete: true}
+	loginReq.Host = "app.example.com"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", "https://app.example.com")
+	loginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	sw := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(sw, loginReq)
+	var adminCookie *http.Cookie
+	for _, c := range sw.Result().Cookies() {
+		if c.Name == "__Host-persona_admin" {
+			adminCookie = c
+		}
+	}
+	var loginOut struct {
+		CSRF string `json:"csrf"`
+	}
+	_ = json.Unmarshal(sw.Body.Bytes(), &loginOut)
+	if adminCookie == nil || loginOut.CSRF == "" {
+		t.Fatalf("admin login failed: %d %s", sw.Code, sw.Body.String())
+	}
+
+	adminReq := func(method, path, body, csrf string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://app.example.com"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.TLS = &tls.ConnectionState{HandshakeComplete: true}
+		req.Host = "app.example.com"
+		req.AddCookie(adminCookie)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Origin", "https://app.example.com")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if csrf != "" {
+			req.Header.Set("X-Persona-CSRF", csrf)
+		}
+		w := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// Owner A publishes a site.
+	const pageTitle = "Owner A Launch Page"
+	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title="+strings.ReplaceAll(pageTitle, " ", "%20"),
+		strings.NewReader("<!doctype html><html><body>AdminDeleteTest</body></html>"))
+	draftReq.Host = "app.example.com"
+	draftReq.Header.Set("Authorization", "Bearer "+tokA)
+	draftReq.Header.Set("Content-Type", "text/html")
+	dw := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(dw, draftReq)
+	if dw.Code != http.StatusCreated {
+		t.Fatalf("draft = %d %s", dw.Code, dw.Body.String())
+	}
+	var dOut struct {
+		Draft struct {
+			DraftID       string `json:"draft_id"`
+			Revision      int64  `json:"revision"`
+			ContentSHA256 string `json:"content_sha256"`
+		} `json:"draft"`
+	}
+	_ = json.Unmarshal(dw.Body.Bytes(), &dOut)
+	pubBody, _ := json.Marshal(map[string]any{
+		"expected_revision": dOut.Draft.Revision,
+		"content_sha256":    dOut.Draft.ContentSHA256,
+		"confirmed":         true,
+		"expires_in_days":   7,
+	})
+	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+dOut.Draft.DraftID+"/publish", bytes.NewReader(pubBody))
+	pubReq.Host = "app.example.com"
+	pubReq.Header.Set("Authorization", "Bearer "+tokA)
+	pubReq.Header.Set("Content-Type", "application/json")
+	pw := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(pw, pubReq)
+	if pw.Code != http.StatusOK {
+		t.Fatalf("publish = %d %s", pw.Code, pw.Body.String())
+	}
+	var pOut struct {
+		Artifact struct {
+			ArtifactID string `json:"artifact_id"`
+			Revision   int64  `json:"revision"`
+			URL        string `json:"url"`
+		} `json:"artifact"`
+	}
+	_ = json.Unmarshal(pw.Body.Bytes(), &pOut)
+	artID := pOut.Artifact.ArtifactID
+
+	// Missing CSRF -> 403; blank reason -> 400 reason_required; missing revision -> 400; active artifact -> 409 not_revoked.
+	if w := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete", `{"expected_revision":1,"reason":"audit"}`, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("admin delete without CSRF = %d, want 403", w.Code)
+	}
+	if w := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete", `{"expected_revision":1,"reason":"  "}`, loginOut.CSRF); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"reason_required"`) {
+		t.Fatalf("admin delete blank reason = %d %s, want 400 reason_required", w.Code, w.Body.String())
+	}
+	if w := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete", `{"reason":"audit"}`, loginOut.CSRF); w.Code != http.StatusBadRequest {
+		t.Fatalf("admin delete missing rev = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete", fmt.Sprintf(`{"expected_revision":%d,"reason":"audit"}`, pOut.Artifact.Revision), loginOut.CSRF); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"not_revoked"`) {
+		t.Fatalf("admin delete active = %d %s, want 409 not_revoked", w.Code, w.Body.String())
+	}
+
+	// Admin forces offline first and receives the new revision.
+	revW := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/revoke", `{"reason":"Takedown first"}`, loginOut.CSRF)
+	if revW.Code != http.StatusOK {
+		t.Fatalf("admin revoke = %d %s", revW.Code, revW.Body.String())
+	}
+	var revResp struct {
+		Revision int64 `json:"revision"`
+	}
+	_ = json.Unmarshal(revW.Body.Bytes(), &revResp)
+	if revResp.Revision != pOut.Artifact.Revision+1 {
+		t.Fatalf("admin revoke revision = %d, want %d", revResp.Revision, pOut.Artifact.Revision+1)
+	}
+
+	// Stale revision fails with 409 revision_conflict.
+	if w := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete",
+		fmt.Sprintf(`{"expected_revision":%d,"reason":"Retention cleanup"}`, pOut.Artifact.Revision), loginOut.CSRF); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"revision_conflict"`) {
+		t.Fatalf("admin delete stale rev = %d %s, want 409 revision_conflict", w.Code, w.Body.String())
+	}
+
+	// Permanent delete succeeds, writes minimal audit, and notifies ONLY Owner A.
+	const delReason = "Retention cleanup after takedown"
+	delW := adminReq(http.MethodPost, "/api/v1/admin/artifacts/"+artID+"/permanent-delete",
+		fmt.Sprintf(`{"expected_revision":%d,"reason":%q}`, revResp.Revision, delReason), loginOut.CSRF)
+	if delW.Code != http.StatusOK {
+		t.Fatalf("admin permanent delete = %d %s", delW.Code, delW.Body.String())
+	}
+	var delResp struct {
+		ArtifactID          string `json:"artifact_id"`
+		Deleted             bool   `json:"deleted"`
+		Reason              string `json:"reason"`
+		AuditID             string `json:"audit_id"`
+		NotifiedCredentials int    `json:"notified_credentials"`
+	}
+	_ = json.Unmarshal(delW.Body.Bytes(), &delResp)
+	if delResp.ArtifactID != artID || !delResp.Deleted || delResp.Reason != delReason || delResp.AuditID == "" || delResp.NotifiedCredentials != 1 {
+		t.Fatalf("unexpected admin delete response: %+v", delResp)
+	}
+
+	// Owner A receives targeted notification; Owner B receives nothing.
+	select {
+	case raw := <-clientA.out:
+		msg := string(raw)
+		if !strings.Contains(msg, "artifact_deleted_by_admin") || !strings.Contains(msg, artID) || !strings.Contains(msg, delReason) || !strings.Contains(msg, pageTitle) {
+			t.Fatalf("unexpected Owner A notification: %s", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Owner A did not receive admin permanent-delete notification")
+	}
+	select {
+	case leaked := <-clientB.out:
+		t.Fatalf("Owner B must NOT receive Owner A's admin delete notification: %s", leaked)
+	default:
+	}
+
+	// Verify audit row contains only who, when, action, artifact_id, reason — no title/content/files/URL.
+	audits, err := store.ListArtifactAudit(ctx, issuer, artID, 10)
+	if err != nil || len(audits) == 0 {
+		t.Fatalf("ListArtifactAudit = %+v err=%v", audits, err)
+	}
+	latest := audits[0]
+	if latest.Action != "admin_permanent_delete" || latest.ArtifactID != artID || latest.Reason != delReason || latest.Administrator == "" {
+		t.Fatalf("unexpected admin audit entry: %+v", latest)
+	}
+	dump := fmt.Sprintf("%+v", latest)
+	for _, forbidden := range []string{pageTitle, "index.html", "AdminDeleteTest", pOut.Artifact.URL} {
+		if strings.Contains(dump, forbidden) {
+			t.Fatalf("admin audit leaked %q in %s", forbidden, dump)
+		}
+	}
+}
+
+func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.dir = t.TempDir()
+	h.cfg.Token = "fixture-master-token"
+	h.cfg.PublicURL = "https://app.example.com"
+	h.cfg.Artifacts = &ArtifactsConfig{PublicOrigin: "https://pages.example.com"}
+	h.public.mu.Lock()
+	h.public.id = randomToken()
+	h.public.mu.Unlock()
+	issuer := h.hubID()
+
+	// Single owner subject + enrolled device + ONLY built-in assistant manager (NO manual binding).
+	subSolo, err := store.CreateOwnerSubject(ctx, issuer, "Solo Owner", "admin-1", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokSolo := "jd_" + randomToken()
+	devID := "dev_" + randomHex(6)
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: devID, Name: "web", Kind: "web", Role: roleFull}, hashToken(tokSolo)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, issuer, devID, subSolo.Subject, "admin-1", "enroll", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "assistant"}, hashToken("asst-solo-"+randomHex(4))); err != nil {
+		t.Fatal(err)
+	}
+
+	mgrConn := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager}}
+	htmlBytes := []byte("<!doctype html><html><body>Solo AutoBind Page</body></html>")
+	sum := sha256.Sum256(htmlBytes)
+	hHex := hex.EncodeToString(sum[:])
+	if _, err := h.busArtifactsBlobPut(ctx, mgrConn, assistantwire.ArtifactBlobPutParams{
+		SHA256: hHex, TotalBytes: int64(len(htmlBytes)), Offset: 0, Data: htmlBytes, Done: true,
+	}); err != nil {
+		t.Fatalf("blobPut: %v", err)
+	}
+
+	// 1. Draft submit auto-binds the built-in assistant without any manual Hub Admin step.
+	draftRes, err := h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		MachineID:      "mac-solo",
+		ConversationID: "conv-solo",
+		Interactive:    true,
+		Title:          "Solo Page",
+		Files:          []assistantwire.ArtifactFileEntry{{Path: "index.html", SHA256: hHex, SizeBytes: int64(len(htmlBytes)), ContentType: "text/html; charset=utf-8"}},
+	})
+	if err != nil {
+		t.Fatalf("single-owner auto-bind draft submit failed: %v", err)
+	}
+	audits, err := store.ManagerOwnerBindingAudits(ctx, issuer, assistantwire.AssistantID)
+	if err != nil || len(audits) != 1 || audits[0].Administrator != db.ManagerBindingActorAuto {
+		t.Fatalf("expected 1 system:auto audit after web_publish auto-bind, got (%+v, %v)", audits, err)
+	}
+
+	// 2. Owner confirms publish (auto_update=false).
+	pubBody, _ := json.Marshal(map[string]any{
+		"expected_revision": draftRes.Revision,
+		"content_sha256":    draftRes.ContentSHA256,
+		"confirmed":         true,
+		"expires_in_days":   7,
+		"auto_update":       false,
+	})
+	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+string(draftRes.DraftID)+"/publish", bytes.NewReader(pubBody))
+	pubReq.Host = "app.example.com"
+	pubReq.Header.Set("Authorization", "Bearer "+tokSolo)
+	pubReq.Header.Set("Content-Type", "application/json")
+	pw := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(pw, pubReq)
+	if pw.Code != http.StatusOK {
+		t.Fatalf("publish draft = %d %s", pw.Code, pw.Body.String())
+	}
+	var pOut struct {
+		Artifact struct {
+			ArtifactID string `json:"artifact_id"`
+			URL        string `json:"url"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(pw.Body.Bytes(), &pOut); err != nil {
+		t.Fatal(err)
+	}
+	sitePath := strings.TrimPrefix(pOut.Artifact.URL, "https://pages.example.com")
+
+	// Public URL serves 200 before unpublish.
+	getSite := func() int {
+		r := httptest.NewRequest(http.MethodGet, "https://pages.example.com"+sitePath, nil)
+		r.Host = "pages.example.com"
+		r.RemoteAddr = "127.0.0.1:4321"
+		w := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := getSite(); code != http.StatusOK {
+		t.Fatalf("public GET before unpublish = %d, want 200", code)
+	}
+
+	// 3. Conversation list reports same_conversation=true even with auto_update=false.
+	listRes, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		MachineID: "mac-solo", ConversationID: "conv-solo",
+	})
+	if err != nil || len(listRes.Artifacts) != 1 || !listRes.Artifacts[0].SameConversation {
+		t.Fatalf("conversation list = (%+v, %v), want 1 artifact with same_conversation=true", listRes, err)
+	}
+
+	// 4. Non-interactive unpublish is refused; different conversation gets origin_mismatch.
+	if _, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: false,
+	}); err == nil || !strings.Contains(err.Error(), "interactive") {
+		t.Fatalf("non-interactive unpublish err = %v, want forbidden", err)
+	}
+	if _, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-other", Interactive: true,
+	}); err == nil {
+		t.Fatal("different conversation unpublish succeeded, want origin_mismatch")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != "origin_mismatch" {
+			t.Fatalf("different conversation unpublish err = %v, want origin_mismatch", err)
+		}
+	}
+
+	// 5. Interactive unpublish from originating conversation succeeds and immediately disables public URL.
+	unpubRes, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: "Owner asked to remove",
+	})
+	if err != nil || !unpubRes.Unpublished || unpubRes.Status != assistantwire.ArtifactStatusRevoked {
+		t.Fatalf("originating unpublish = (%+v, %v)", unpubRes, err)
+	}
+	if code := getSite(); code != http.StatusNotFound {
+		t.Fatalf("public GET after assistant unpublish = %d, want 404", code)
+	}
+
+	// 6. After explicit admin unbind, bus RPCs return manager_owner_unbound with the Hub Admin path.
+	if _, err := store.UnbindManagerOwner(ctx, issuer, assistantwire.AssistantID, "admin-1", "disable", 1); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Title: "Blocked",
+		Files: []assistantwire.ArtifactFileEntry{{Path: "index.html", SHA256: hHex, SizeBytes: int64(len(htmlBytes)), ContentType: "text/html; charset=utf-8"}},
+	})
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != "manager_owner_unbound" || !strings.Contains(re.Message, "Hub Admin › Sharing › Sharing owners › Assistants") {
+		t.Fatalf("unbound draft submit err = %v, want manager_owner_unbound with Hub Admin path", err)
+	}
+}
+
+func TestArtifactsAgentSessionEndToEndProvenanceAndAutoUpdateIsolation(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.dir = t.TempDir()
+	h.cfg.PublicURL = "https://app.example.com"
+	h.cfg.Artifacts = &ArtifactsConfig{PublicOrigin: "https://pages.example.com"}
+	h.public.mu.Lock()
+	h.public.id = randomToken()
+	h.public.mu.Unlock()
+	setAdmin(h, AdminConfig{Access: accessAny})
+	issuer := h.hubID()
+
+	subA, err := store.CreateOwnerSubject(ctx, issuer, "Owner AG", "admin-1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerTok := "jd_" + randomToken()
+	devID := "dev_" + randomHex(6)
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: devID, Name: "iphone", Kind: "ios", Role: roleFull}, hashToken(ownerTok)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, issuer, devID, subA.Subject, "admin-1", "enroll", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "assistant"}, hashToken("asst-ag-tok-"+randomHex(4))); err != nil {
+		t.Fatalf("SaveBusIdentity: %v", err)
+	}
+	if _, err := store.BindManagerOwner(ctx, issuer, assistantwire.AssistantID, subA.Subject, "admin-1", "bind", 0); err != nil {
+		t.Fatalf("BindManagerOwner: %v", err)
+	}
+	mgrConn := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager}}
+
+	uploadHTML := func(body string) assistantwire.ArtifactFileEntry {
+		raw := []byte(body)
+		sum := sha256.Sum256(raw)
+		digest := hex.EncodeToString(sum[:])
+		if _, err := h.busArtifactsBlobPut(ctx, mgrConn, assistantwire.ArtifactBlobPutParams{
+			SHA256: digest, TotalBytes: int64(len(raw)), Offset: 0, Data: raw, Done: true,
+		}); err != nil {
+			t.Fatalf("blob put: %v", err)
+		}
+		return assistantwire.ArtifactFileEntry{
+			Path: "index.html", SHA256: digest, SizeBytes: int64(len(raw)),
+			ContentType: assistantwire.ArtifactMIME("text/html; charset=utf-8"),
+		}
+	}
+
+	f1 := uploadHTML("<!doctype html><html><body>Agent v1</body></html>")
+	sub, err := h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		SourceKind:           assistantwire.ArtifactSourceAgentSession,
+		MachineID:            "mac-dev",
+		SourceMachineName:    "Dev Mac",
+		ConversationID:       "ag-sess-1",
+		SourceSessionTitle:   "Build Landing Page",
+		SourceTodoID:         "todo_77",
+		SourceTodoTitle:      "Ship launch site",
+		Interactive:          true,
+		AllowAutoUpdateOptIn: true,
+		Title:                "Launch Preview",
+		Summary:              "Drafted by coding agent",
+		Files:                []assistantwire.ArtifactFileEntry{f1},
+	})
+	if err != nil {
+		t.Fatalf("busArtifactsDraftSubmit: %v", err)
+	}
+	if sub.Status != assistantwire.ArtifactSubmitPendingConfirmation || !sub.AllowAutoUpdateOptIn {
+		t.Fatalf("first Agent submit must require owner confirmation: %+v", sub)
+	}
+
+	// GET /api/v1/artifact-drafts exposes stable provenance fields for Web & iOS.
+	reqDrafts := httptest.NewRequest(http.MethodGet, "https://app.example.com/api/v1/artifact-drafts", nil)
+	reqDrafts.Host = "app.example.com"
+	reqDrafts.Header.Set("Authorization", "Bearer "+ownerTok)
+	wd := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(wd, reqDrafts)
+	if wd.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/artifact-drafts = %d %s", wd.Code, wd.Body.String())
+	}
+	var draftsOut struct {
+		Drafts []artifactDraftDTO `json:"drafts"`
+	}
+	if err := json.Unmarshal(wd.Body.Bytes(), &draftsOut); err != nil || len(draftsOut.Drafts) != 1 {
+		t.Fatalf("drafts decode: %+v err=%v", draftsOut, err)
+	}
+	d0 := draftsOut.Drafts[0]
+	if d0.SourceKind != string(assistantwire.ArtifactSourceAgentSession) ||
+		d0.SourceMachineID != "mac-dev" || d0.SourceMachineName != "Dev Mac" ||
+		d0.SourceSessionID != "ag-sess-1" || d0.SourceSessionTitle != "Build Landing Page" ||
+		d0.SourceTodoID != "todo_77" || d0.SourceTodoTitle != "Ship launch site" {
+		t.Fatalf("draft DTO provenance mismatch: %+v", d0)
+	}
+
+	// Owner confirms publish with auto_update=true via human-only HTTP endpoint.
+	pubBody, _ := json.Marshal(map[string]any{
+		"expected_revision": sub.Revision,
+		"content_sha256":    sub.ContentSHA256,
+		"confirmed":         true,
+		"expires_in_days":   7,
+		"auto_update":       true,
+	})
+	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+string(sub.DraftID)+"/publish", bytes.NewReader(pubBody))
+	pubReq.Host = "app.example.com"
+	pubReq.Header.Set("Authorization", "Bearer "+ownerTok)
+	pubReq.Header.Set("Content-Type", "application/json")
+	wp := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(wp, pubReq)
+	if wp.Code != http.StatusOK {
+		t.Fatalf("publish draft = %d %s", wp.Code, wp.Body.String())
+	}
+	var pubOut struct {
+		Artifact artifactDTO `json:"artifact"`
+	}
+	if err := json.Unmarshal(wp.Body.Bytes(), &pubOut); err != nil {
+		t.Fatalf("decode publish: %v", err)
+	}
+	art := pubOut.Artifact
+	if art.SourceKind != assistantwire.ArtifactSourceAgentSession ||
+		art.SourceMachineID != "mac-dev" || art.SourceMachineName != "Dev Mac" ||
+		art.SourceSessionID != "ag-sess-1" || art.SourceSessionTitle != "Build Landing Page" ||
+		art.SourceTodoID != "todo_77" || art.SourceTodoTitle != "Ship launch site" ||
+		!art.AutoUpdateEnabled || art.AutoUpdateSourceKind != assistantwire.ArtifactSourceAgentSession ||
+		art.AutoUpdateMachineID != "mac-dev" || art.AutoUpdateConversation != "ag-sess-1" {
+		t.Fatalf("published artifact DTO provenance/auto-update mismatch: %+v", art)
+	}
+
+	artID := assistantwire.ArtifactID(art.ArtifactID)
+
+	// Same Agent session auto-updates silently when no boundary widened.
+	f2 := uploadHTML("<!doctype html><html><body>Agent v2</body></html>")
+	autoRes, err := h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		SourceKind:       assistantwire.ArtifactSourceAgentSession,
+		MachineID:        "mac-dev",
+		ConversationID:   "ag-sess-1",
+		Interactive:      true,
+		TargetArtifactID: artID,
+		Title:            "Launch Preview",
+		Files:            []assistantwire.ArtifactFileEntry{f2},
+	})
+	if err != nil {
+		t.Fatalf("same agent session auto-update: %v", err)
+	}
+	if autoRes.Status != assistantwire.ArtifactSubmitAutoUpdated || autoRes.Version != 2 {
+		t.Fatalf("expected auto_updated v2, got %+v", autoRes)
+	}
+
+	// Assistant conversation OR different Agent session OR network/download escalation MUST fall back to confirmation.
+	f3 := uploadHTML("<!doctype html><html><body>Agent v3</body></html>")
+	for _, tc := range []struct {
+		name       string
+		params     assistantwire.ArtifactDraftSubmitParams
+		wantReason string
+	}{
+		{
+			name: "assistant_cannot_inherit_agent_auto_update",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAssistantTool, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview", Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "conversation_changed",
+		},
+		{
+			name: "other_agent_session_cannot_auto_update",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-other",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview", Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "conversation_changed",
+		},
+		{
+			name: "agent_cannot_widen_network",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview",
+				NetworkLevel: artifactNetOpen, Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "network_escalated",
+		},
+		{
+			name: "agent_cannot_enable_downloads",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview",
+				DownloadsPolicy: assistantwire.ArtifactDownloadsAllow, Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "downloads_escalated",
+		},
+	} {
+		out, err := h.busArtifactsDraftSubmit(ctx, mgrConn, tc.params)
+		if err != nil {
+			t.Fatalf("%s: unexpected err=%v", tc.name, err)
+		}
+		if out.Status != assistantwire.ArtifactSubmitPendingConfirmation || out.FallbackReason != tc.wantReason {
+			t.Errorf("%s: got status=%q reason=%q, want pending_confirmation/%q", tc.name, out.Status, out.FallbackReason, tc.wantReason)
+		}
+	}
+
+	// Conversation list honors source_kind when computing SameConversation.
+	listSame, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || len(listSame.Artifacts) != 1 || !listSame.Artifacts[0].SameConversation || listSame.Artifacts[0].SourceKind != assistantwire.ArtifactSourceAgentSession {
+		t.Fatalf("listSame = %+v err=%v", listSame, err)
+	}
+	listWrongKind, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAssistantTool,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || len(listWrongKind.Artifacts) != 1 || listWrongKind.Artifacts[0].SameConversation {
+		t.Fatalf("listWrongKind must not match SameConversation: %+v err=%v", listWrongKind, err)
+	}
+
+	if listSame.Artifacts[0].SourceSessionID != wireids.SessionID("ag-sess-1") || listSame.Artifacts[0].SourceTodoID != wireids.TodoID("todo_77") {
+		t.Fatalf("list provenance mismatch: %+v", listSame.Artifacts[0])
+	}
+
+	// Agent list is scoped to the caller's own (agent_session, machine, session): another Agent session
+	// sees neither ag-sess-1's published artifact nor its pending drafts, and cannot withdraw them.
+	listOtherAgent, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-other",
+	})
+	if err != nil {
+		t.Fatalf("listOtherAgent: %v", err)
+	}
+	if len(listOtherAgent.Artifacts) != 0 {
+		t.Fatalf("other Agent session must not enumerate unrelated artifacts: %+v", listOtherAgent.Artifacts)
+	}
+	// Earlier fallback test created one pending draft for ag-sess-other and two for ag-sess-1 (plus one for assistant_tool).
+	for _, dr := range listOtherAgent.Drafts {
+		if dr.SourceKind != assistantwire.ArtifactSourceAgentSession || dr.SourceMachineID != "mac-dev" || dr.SourceSessionID != "ag-sess-other" {
+			t.Fatalf("other Agent session listed foreign draft: %+v", dr)
+		}
+	}
+	if len(listSame.Drafts) == 0 {
+		t.Fatalf("expected ag-sess-1 to see its own pending drafts")
+	}
+	agSess1DraftID := listSame.Drafts[0].DraftID
+	if _, err := h.busArtifactsDraftWithdraw(ctx, mgrConn, assistantwire.ArtifactDraftWithdrawParams{
+		DraftID:        agSess1DraftID,
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-other",
+	}); err == nil {
+		t.Fatalf("other Agent session must not withdraw ag-sess-1's draft")
+	}
+	wdRes, err := h.busArtifactsDraftWithdraw(ctx, mgrConn, assistantwire.ArtifactDraftWithdrawParams{
+		DraftID:        agSess1DraftID,
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || !wdRes.Withdrawn {
+		t.Fatalf("owner Agent session withdraw own draft = %+v err=%v", wdRes, err)
+	}
+}
+
+// artifactTestDevice stores a device token for this test under a fresh id, fails the test if it cannot, and revokes it
+// when the test ends; it returns the bearer token. The tests share one database across runs (go test -count=N), so a
+// fixed id would collide with the token an earlier run left and, with the error dropped, the new bearer would get a 401.
+func artifactTestDevice(t *testing.T, store *db.DB, tok db.DeviceToken) string {
+	t.Helper()
+	tok.ID = "dev_" + randomHex(6)
+	raw := "jd_" + randomToken()
+	if err := store.CreateDeviceToken(t.Context(), tok, hashToken(raw)); err != nil {
+		t.Fatalf("CreateDeviceToken(%s): %v", tok.ID, err)
+	}
+	t.Cleanup(func() {
+		if _, err := store.RevokeDeviceToken(context.Background(), tok.ID); err != nil {
+			t.Errorf("RevokeDeviceToken(%s): %v", tok.ID, err)
+		}
+	})
+	return raw
 }

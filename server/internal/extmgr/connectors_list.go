@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // legacyConnectors had rows of their own in Settings › Connectors before the app drew them from GET /api/v1/connectors
@@ -85,7 +86,11 @@ func (h *Manager) enrichConnectorInfo(info *connector.Info) {
 			extID, extSource = ident.Extension, ident.Source
 		}
 	}
+	extID = strings.TrimSpace(extID)
 	if extID != "" {
+		// The hosting extension, so a client lists this connector once under it (a tools-only extension's connector
+		// often has an id of its own, such as an extension "example-phone" hosting connector "examplephone").
+		info.ExtensionID = wireids.ExtensionID(extID)
 		var ext *extension.Extension
 		if h.extensions != nil && h.extensions.reg != nil {
 			ext = h.extensions.reg.Snapshot(extID)

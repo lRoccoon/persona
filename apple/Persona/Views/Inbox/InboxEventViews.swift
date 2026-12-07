@@ -1,5 +1,6 @@
 import BeautifulUI
 import MarkdownUI
+import PersonaWire
 import SwiftUI
 
 // Inbox phase 1 (docs/assistant/inbox.md): what an event adds to the inbox's screens — the row's mark and the detail's
@@ -130,6 +131,7 @@ struct InboxEventBlocks: View {
                 recap
                 suggestionOrNotice
             }
+            InboxTaskLinksView(item: item, compact: compact)
             InboxChainSection(item: item, sourceShown: sourceShown, openItem: openItem, openSource: openSource)
             InboxRelatedSection(item: item, openItem: openItem)
         }
@@ -941,7 +943,13 @@ struct InboxChainSection: View {
                 label() // not in the inbox any more
             }
         case .todo(let id):
-            Button { todo = TodoDetailRoute(id: id) } label: { label() }.buttonStyle(.plain)
+            Button {
+                // To-dos split (#24893): on its own side of the To-dos place, else its detail over the Inbox
+                #if os(iOS)
+                if TodosSplit.openTodo(id) { return }
+                #endif
+                todo = TodoDetailRoute(id: id)
+            } label: { label() }.buttonStyle(.plain)
                 .accessibilityIdentifier("inbox.chain.todo")
         case .inline:
             Button { toggle(e) } label: { label() }.buttonStyle(.plain)
@@ -1048,7 +1056,7 @@ struct InboxRelatedSection: View {
     static func session(_ key: SessionKey, manager: Bool, owner: String?, model: AppModel, push: ((InboxChatRoute) -> Void)? = nil) {
         if let push {
             push(InboxChatRoute(key: model.inHub(key), manager: owner))
-        } else if manager && model.session(key) == nil {
+        } else if manager {
             model.openAssistantConversation(model.inHub(key), manager: owner)
         } else {
             model.open(key)
@@ -1217,6 +1225,9 @@ struct InboxEventPage: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .accessibilityIdentifier("inbox.detail.meta")
+            if let threadChip = InboxTaskProgressPresentation.threadStateChip(for: item.connector?.parsedThreadState) {
+                Chip(text: threadChip.text, look: threadChip.look, compact: true)
+            }
             Spacer(minLength: 0)
             NavigationLink(value: InboxSourceRoute(item: item, position: nil, uid: nil)) {
                 Label("View original", systemImage: Theme.Icon.openDocument).font(Theme.Font.captionMedium).lineLimit(1).fixedSize()

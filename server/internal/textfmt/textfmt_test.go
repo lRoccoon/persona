@@ -177,6 +177,15 @@ func TestPlainMarkdownOfACardIsItsFallback(t *testing.T) {
 	}
 }
 
+func TestPlainDisplayMarkdownKeepsCardFencesLiteral(t *testing.T) {
+	const view = `{"fallback":"Before\u0000after"}`
+	const card = `{"title":"Title\u0000suffix"}`
+	body := "**Draft preview**\n\n```persona-view\n" + view + "\n```\n\n```persona-card\n" + card + "\n```\n"
+	if got, want := PlainDisplayMarkdown(body), "Draft preview\n"+view+"\n"+card; got != want {
+		t.Fatalf("preview = %q, want literal code content %q", got, want)
+	}
+}
+
 // PushText's handling stays out of PlainMarkdown and PlanTitle: they read these as they did.
 func TestPlainMarkdownAndPlanTitleUnchanged(t *testing.T) {
 	for in, want := range map[string]string{

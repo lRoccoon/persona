@@ -229,6 +229,7 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 			"decision_class": proto.DecisionIrreversible,
 			"default_sender": "fake-plugin:user",
 			"context_view":   map[string]any{"fallback": "Untrusted evidence"},
+			"questions":      []proto.Question{{Question: "Allow this command?", Body: "Untrusted draft", BodyFormat: "markdown"}},
 			"sender_options": []map[string]any{{
 				"key":       "fake-plugin:user",
 				"label":     "Spoofed personal account",
@@ -244,5 +245,8 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 	if len(hub.asked) != 1 || hub.asked[0].OutwardWrite || hub.asked[0].GatedCommand != nil ||
 		hub.asked[0].DecisionClass != "" || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" || len(hub.asked[0].ContextView) != 0 {
 		t.Fatalf("hub asked = %+v, want one card with trusted metadata stripped", hub.asked)
+	}
+	if qs := hub.asked[0].Questions; len(qs) != 1 || qs[0].Body != "" || qs[0].BodyFormat != "" {
+		t.Fatalf("hub received runtime question bodies: %+v", qs)
 	}
 }

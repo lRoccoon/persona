@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // ---- the Agents business: the manager's (docs/assistant/agent-work.md "Responsibilities") ----
@@ -261,6 +262,8 @@ const (
 	MethodAgentTabName = "agents.tab_name"
 	// MethodAgentManualTitle reads the current user-set title of an Agent.
 	MethodAgentManualTitle = "agents.manual_title"
+	// MethodAgentExternalOrigin records that a non-owner credential (extension or scoped token) started an Agent session.
+	MethodAgentExternalOrigin = "agents.external_origin"
 	// EventAgentTabNameStarted: AgentTabNameStart, one way: a start has its session, so its model name can finish off the caller's path.
 	EventAgentTabNameStarted = "agents.tab_name_started"
 	// EventSessionSeen: SessionSeen, one way: the user looked at a session in an app.
@@ -272,6 +275,30 @@ var AgentTabNameMethod = buswire.Method[AgentTabNameParams, AgentTabNameResult]{
 
 // AgentManualTitleMethod asks the owning manager for an Agent's manual title.
 var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{Name: MethodAgentManualTitle}
+
+// AgentExternalOriginRole classifies a non-owner token role that started an Agent session.
+type AgentExternalOriginRole string
+
+const (
+	AgentExternalRoleExtension AgentExternalOriginRole = "extension"
+	AgentExternalRoleScoped    AgentExternalOriginRole = "scoped"
+)
+
+func (r AgentExternalOriginRole) Valid() bool {
+	return r == AgentExternalRoleExtension || r == AgentExternalRoleScoped
+}
+
+// AgentExternalOriginParams records that a non-owner token started a new Agent session so
+// owner-only drafting tools (such as web_publish) fail closed on externally initiated Agents.
+type AgentExternalOriginParams struct {
+	MachineID wireids.MachineID       `json:"machine_id"`
+	SessionID wireids.SessionID       `json:"session_id"`
+	Role      AgentExternalOriginRole `json:"role"`
+	Extension wireids.ExtensionID     `json:"extension,omitempty"`
+}
+
+// AgentExternalOriginMethod records an externally initiated Agent session with its manager.
+var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, buswire.None]{Name: MethodAgentExternalOrigin}
 
 // AgentManualTitleResult carries the user-set title, or an empty string when there is none.
 type AgentManualTitleResult struct {

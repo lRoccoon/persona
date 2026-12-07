@@ -217,7 +217,7 @@ struct ConnectionDetails: View {
         let s = max(0, Int(now.timeIntervalSince(date)))
         if s < 60 { return String(localized: "\(s) seconds ago") }
         if s < 3600 { return String(localized: "\(s / 60) min ago") }
-        return Fmt.relative(date, now: now)
+        return WhenText.text(of: date, now: now)
     }
 }
 

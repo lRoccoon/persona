@@ -161,6 +161,14 @@ The list carries only recent sessions (`rt.recent`). A caller reading an older p
 
 Implementations in the first history wave (#24036 and its follow-up): `pi` / `pi-files` / `pi-web` (`integrations/pi/lib/pi.js`), `dsh-files` (`integrations/dsh/lib/files.js`, which includes the `workspace.json.global.archivedSessionIds` rows with `archived: true` while `listSessions` keeps hiding them), and both Antigravity drivers — `agy` in `integrations/antigravity/lib/runtime.js` and `antigravity-desktop` in `integrations/antigravity/lib/desktop.js`, sharing `integrations/antigravity/lib/history.js`. Each enumerates the full on-disk catalog beyond `rt.recent`'s 7-day / 80-session window, preserves the real disk/step timestamps instead of stamping read time, merges the current in-memory live sessions by id, and answers `complete: false` when the disk enumeration fails so the node/hub can treat the window as incomplete. The assistant-conversation read (`assistant.conversations`) uses the same node history window with `assistant: true` (Claude/Codex assistant scans including Codex `archived_sessions`, plus assistant-classified runtime rows) when `since` is older than the live 7-day window or `include_archived` is set.
 
+The second history wave (the same #24036 follow-up) closes the remaining platform gaps:
+
+- The node's own built-in `traex` (TRAE CLI state/history SQLite threads, including archived ones) and `omp` (stopped omp session files) sources now answer `sessions.history` through `traexHistory` / `ompHistory` (`server/internal/node/sessions_history.go`, `traex_history.go`, `omp_history.go`), with no 7-day / 80-row bound and explicit `SourceState` entries. The omp source uses an uncapped catalog index; sessions older than the live scan still resolve for `session.items`.
+- A stopped omp session now serves its read-only pi-compatible JSONL transcript (`server/internal/node/omp_transcript.go`): entries map to Persona items with line-number seqs, persisted timestamps (stable file-mtime fallback only when a record has none), canonical tool names, and the `after_seq` / `more_after` forward paging contract — instead of the single stopped notice. The notice constant and its hub localization stay for rolling upgrade from older nodes.
+- The remaining external companions implement `listHistory` on the shared `rt.history` contract: `cursor-cli` (`integrations/cursor-cli/companion.mjs`, full transcript catalog), `opencode` (the SQLite-backed companion in `integrations/opencode/lib/companion.js` and the in-process plugin host in `lib/opencode.js`, v1/v2 schemas and archived roots), `grok` (`integrations/grok/lib/runtime.js`, full `~/.grok/sessions` catalog with the same ownership filters as the live scan and no 7-day cutoff), `managed-agents` (`integrations/managed-agents/lib/runtime.js`, paginated REST catalog across profiles), `paseo` (`integrations/paseo/lib/bridge.js`, live plus archived agent catalogs), and the main `dsh` plugin runtime (`integrations/dsh/lib/dsh.js`, the controller's full session catalog including archived ids; `dsh-files` was the wave-1 disk companion).
+- Timestamp fidelity fixes for replay: `hermes` (`integrations/hermes/lib/items.js`) and `grok` (`integrations/grok/lib/map.js`) no longer stamp replayed items with the read moment; they use the event's persisted time and a stable session/file fallback. `cursor-cli` (`integrations/cursor-cli/store.mjs`) always emits a valid stable `ts` (record/envelope time, then the transcript file mtime) instead of omitting it for undated records.
+- The node's `sessions.list` no longer emits an empty `Agent` for warm Claude headless assistant processes (the agent assignment was gated on the Codex app-server context); history rows also fall back to their source/runtime name when an agent is missing. Pure terminal agents without a transcript reader (for example the Gemini CLI and Amp panes matched as `otherAgent`) still show the terminal-only notice; a stable disk reader for them is a separate follow-up, not part of this wave.
+
 ## Content
 
 - **seq**: each session has one monotonically increasing sequence number, starting at 1 (0 means "nothing yet"). An item's seq is the number of the record that produced it; one record can yield several items,
@@ -788,9 +796,15 @@ The companion lists every conversation in the assistant's directory, whatever it
 them as it bounds the assistant's own transcripts (`server/internal/node/agyassistants_bound.go`): an assistant
 conversation that is quiet (not working or blocked, not starting, no unseen result, pending interaction, background
 work, queued or undelivered message) and that the manager does not keep (`node.configure keep_sessions`, which takes
-`agy-<uuid>` ids) is listed only within the last 7 days and only among the 100 newest such conversations. A scheduled
-task that starts a fresh conversation each run left hundreds of them on one computer's list. A conversation left out
-stays readable through `session.info`, as any unlisted session.
+`agy-<uuid>` ids, with logical conversations resolved to their active physical segments by
+`server/internal/assistant/logicalrow/keep.go`) is listed only within the last 7 days and only among the 100 newest
+such conversations. A scheduled task that starts a fresh conversation each run left hundreds of them on one computer's
+list. A conversation left out stays readable through `session.info`, as any unlisted session. The node also forwards
+its bounded `keep_sessions` list to connected local runtimes in the `runtime.hello` reply (`keep_sessions`, advertised
+via feature `keep_sessions`) and via live `runtime.keep` notifications (`{"sessions": [...]}`). `runtime-sdk`'s
+`rt.recent()` always retains candidates matching that set past both the age and 80-row limits without consuming the
+recent quota, while staying fail-closed for deleted, missing, or closed physical sessions (never fabricating rows absent
+from disk).
 
 The web Agent session overview requests `session.info` while open for a terminal pane or a local Antigravity runtime session.
 For a runtime row without a transcript, the node adds the saved `stop_cause` to this answer, alongside the

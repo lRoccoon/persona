@@ -13,6 +13,7 @@ func TestSealedCompactionIsAFailedTurnNotAnAnswer(t *testing.T) {
 }
 
 func TestAgyQuotaReachedIsAFailedTurnNotAnAnswer(t *testing.T) {
+	const thirdParty = "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 5h38m11s."
 	for _, tc := range []struct {
 		text string
 		want bool
@@ -20,9 +21,20 @@ func TestAgyQuotaReachedIsAFailedTurnNotAnAnswer(t *testing.T) {
 		{"⚠ Individual quota reached", true},
 		{"⚠️ Individual quota reached. Try again later.", true},
 		{"Individual quota reached", true},
+		{"⚠ " + thirdParty, true},
+		{"⚠️ " + thirdParty, true},
+		{thirdParty, true},
+		{"RESOURCE_EXHAUSTED (code 429): " + thirdParty, true},
+		{"⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached.", true},
+		{"⚠️ RESOURCE_EXHAUSTED: " + thirdParty, true},
+		{"The CLI printed:\n⚠ " + thirdParty, false},
+		{"⚠ RESOURCE_EXHAUSTED (code 429): Slow down.", false},
 		{"I investigated why the task returned ⚠ Individual quota reached.", false},
 		{"", false},
 	} {
+		if got := UsageLimitText(tc.text); got != tc.want {
+			t.Errorf("UsageLimitText(%q) = %v, want %v", tc.text, got, tc.want)
+		}
 		if got := CutOff(tc.text); got != tc.want {
 			t.Errorf("CutOff(%q) = %v, want %v", tc.text, got, tc.want)
 		}

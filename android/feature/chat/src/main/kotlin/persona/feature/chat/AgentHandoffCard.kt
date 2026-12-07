@@ -57,6 +57,7 @@ internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
     val plans by host.tasks.plans.collectAsStateWithLifecycle()
     val ready by host.tasks.todosReady.collectAsStateWithLifecycle()
+    val history by host.tasks.todoHistory.collectAsStateWithLifecycle()
     val handoffs = hint.tasks.flatMap { task ->
         val todo = task.todoId?.let { id -> todos.firstOrNull { it.id == id } }
         taskHandoffs(
@@ -65,6 +66,7 @@ internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
             feedWake(task.wake),
             plans,
             ready,
+            hasOlderTodos = history.managers.isNotEmpty(),
         )
     }
     AgentHandoffCards(handoffs, host, Modifier.testTag("assistant-dispatch-hint"))

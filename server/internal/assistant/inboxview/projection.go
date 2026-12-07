@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
@@ -24,7 +25,7 @@ type Item struct {
 }
 
 func NewItem(path []assistantwire.ExternalRef, forward, agent string) Item {
-	return Item{path: path, forward: forward, agent: agent}
+	return Item{path: slices.Clone(path), forward: forward, agent: agent}
 }
 
 func (item Item) WithEntityContext(entity EntityContext) Item {
@@ -49,11 +50,85 @@ type TodoLinkStore interface {
 	InboxTodoLinks(context.Context, []string) ([]db.InboxTodoLink, error)
 }
 
+// TodoBindingStore batch-reads live external bindings for Inbox item projection.
+type TodoBindingStore interface {
+	InboxTodoBindings(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error)
+}
+
+// BindingsReader extracts a batched external-binding reader when store implements TodoBindingStore.
+func BindingsReader(store any) func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error) {
+	if s, ok := store.(TodoBindingStore); ok {
+		return s.InboxTodoBindings
+	}
+	return nil
+}
+
+// SortWorkbenchItems orders open workbench Inbox items with items needing the owner first and newest first within.
+func SortWorkbenchItems(items []assistantwire.WorkbenchItem) {
+	needsYou := func(it assistantwire.WorkbenchItem) bool { return it.Tier == "action" || it.Urgent }
+	slices.SortStableFunc(items, func(a, b assistantwire.WorkbenchItem) int {
+		if na, nb := needsYou(a), needsYou(b); na != nb {
+			if na {
+				return -1
+			}
+			return 1
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+}
+
+// WorkbenchProjectLimit returns how many leading sorted workbench items should receive read-time
+// task projection: 0 skips projection, >0 caps at min(total, projectLimit), and <0 projects all.
+func WorkbenchProjectLimit(total, projectLimit int) int {
+	if total <= 0 || projectLimit == 0 {
+		return 0
+	}
+	if projectLimit > 0 && projectLimit < total {
+		return projectLimit
+	}
+	return total
+}
+
+// ProjectWorkbenchStatusLines resolves one batched read-time projection for the eligible workbench item IDs
+// and writes each item's PrimaryConfirmedTaskStatusLine onto items in place. Only IDs explicitly listed in ids
+// are eligible for write-back, even if a reader or hint map returns extra entries.
+func ProjectWorkbenchStatusLines(
+	ctx context.Context,
+	lang i18n.Lang,
+	items []assistantwire.WorkbenchItem,
+	ids []string,
+	hints Hints,
+	links func(context.Context, []string) ([]db.InboxTodoLink, error),
+	bindings func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error),
+	summaries func(context.Context, map[string]bool, map[string]bool) (TaskBatch, error),
+) error {
+	if len(items) == 0 || len(ids) == 0 {
+		return nil
+	}
+	projected, err := Project(ctx, lang, ids, hints, links, bindings, summaries)
+	if err != nil || len(projected) == 0 {
+		return err
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	for i := range items {
+		if !allowed[items[i].ID] {
+			continue
+		}
+		if proj, ok := projected[items[i].ID]; ok {
+			items[i].TaskStatusLine = PrimaryConfirmedTaskStatusLine(proj.LinkedTasks)
+		}
+	}
+	return nil
+}
+
 // Project resolves one batch of item links, one batch of external bindings, and one batch of task summaries.
 func Project(ctx context.Context, lang i18n.Lang, ids []string, hints Hints,
 	links func(context.Context, []string) ([]db.InboxTodoLink, error),
 	bindings func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error),
-	summaries func(context.Context, map[string]bool, map[string]bool) (map[string]assistantwire.TaskSummary, map[string]assistantwire.InboxLinkedPersonalTodo, error),
+	summaries func(context.Context, map[string]bool, map[string]bool) (TaskBatch, error),
 ) (map[string]assistantwire.InboxItemProjection, error) {
 	if len(ids) == 0 || len(hints) == 0 && links == nil {
 		return nil, nil
@@ -104,24 +179,23 @@ func Project(ctx context.Context, lang i18n.Lang, ids []string, hints Hints,
 			byRef[match.ExternalRef] = append(byRef[match.ExternalRef], match)
 		}
 	}
-	var tasks map[string]assistantwire.TaskSummary
-	var personal map[string]assistantwire.InboxLinkedPersonalTodo
-	if len(todoIDs) > 0 {
-		tasks, personal, err = summaries(ctx, todoIDs, backlinks)
+	var batch TaskBatch
+	if len(todoIDs) > 0 && summaries != nil {
+		batch, err = summaries(ctx, todoIDs, backlinks)
 		if err != nil {
 			return nil, err
 		}
 	}
 	result := make(map[string]assistantwire.InboxItemProjection)
 	for id, item := range hints {
-		projection := projectItem(lang, item, byInbox[id], byRef, tasks, personal)
+		projection := projectItem(lang, item, byInbox[id], byRef, batch)
 		if !empty(projection) {
 			result[id] = projection
 		}
 		delete(byInbox, id)
 	}
 	for id, links := range byInbox {
-		projection := projectItem(lang, Item{}, links, byRef, tasks, personal)
+		projection := projectItem(lang, Item{}, links, byRef, batch)
 		if !empty(projection) {
 			result[id] = projection
 		}
@@ -202,7 +276,7 @@ func betterTaskLink(candidate, current db.InboxTodoLink) bool {
 
 func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 	bindings map[assistantwire.ExternalRef][]assistantwire.ExternalBindingMatch,
-	tasks map[string]assistantwire.TaskSummary, personal map[string]assistantwire.InboxLinkedPersonalTodo,
+	batch TaskBatch,
 ) assistantwire.InboxItemProjection {
 	out := assistantwire.InboxItemProjection{ExternalEntities: entities(lang, item.path, item.entity)}
 	var rejected map[string]bool
@@ -235,7 +309,7 @@ func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 		if rejected[id] && meta.via != assistantwire.InboxTaskViaEntity {
 			return
 		}
-		task, ok := tasks[id]
+		task, ok := batch.tasks[id]
 		if !ok || seen[id] || meta.via == assistantwire.InboxTaskViaEntity &&
 			(task.Phase == assistantwire.CoreTaskPhaseDone || task.Phase == assistantwire.CoreTaskPhaseCancelled) {
 			return
@@ -244,18 +318,35 @@ func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 			seen = make(map[string]bool)
 		}
 		seen[id] = true
-		out.LinkedTasks = append(out.LinkedTasks, assistantwire.InboxLinkedTask{
-			ID:         task.ID,
-			Title:      task.Title,
-			Phase:      task.Phase,
-			Via:        meta.via,
-			BindingID:  meta.binding,
-			Following:  meta.binding != "",
-			LinkID:     meta.linkID,
-			LinkState:  meta.state,
-			SourceKind: meta.sourceKind,
-			Confidence: meta.confidence,
-		})
+		ws := batch.progress[id]
+		leaderName, leaderMachineID, leaderSessionID := batch.owners.Resolve(batch.hints[id], ws)
+		linked := assistantwire.InboxLinkedTask{
+			ID:              task.ID,
+			Title:           task.Title,
+			Phase:           task.Phase,
+			Via:             meta.via,
+			BindingID:       meta.binding,
+			Following:       meta.binding != "",
+			LinkID:          meta.linkID,
+			LinkState:       meta.state,
+			SourceKind:      meta.sourceKind,
+			Confidence:      meta.confidence,
+			LeaderName:      leaderName,
+			LeaderMachineID: leaderMachineID,
+			LeaderSessionID: leaderSessionID,
+			StatusLine:      FormatTaskStatusLine(lang, task, ws, leaderName),
+		}
+		if !isTerminalTaskPhase(task.Phase) {
+			if state := assistantwire.TaskProgressState(strings.TrimSpace(ws.ProgressState)); state.Valid() {
+				linked.ProgressState = state
+				linked.ProgressSummary = strings.TrimSpace(ws.ProgressSummary)
+				linked.ProgressOn = strings.TrimSpace(ws.ProgressOn)
+				if !ws.ProgressAt.IsZero() {
+					linked.ProgressAt = ws.ProgressAt.UTC()
+				}
+			}
+		}
+		out.LinkedTasks = append(out.LinkedTasks, linked)
 	}
 	// Emit in strict authority order so confirmed associations are never downgraded to suggested:
 	// 1) live entity bindings, 2) confirmed task_links, 3) forward/agent pointers, 4) unsuppressed
@@ -299,7 +390,7 @@ func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 				state:      assistantwire.TaskLinkStateConfirmed,
 				sourceKind: assistantwire.TaskLinkSourcePlan,
 			})
-			if entry, ok := personal[link.Todo]; ok {
+			if entry, ok := batch.personal[link.Todo]; ok {
 				out.LinkedPersonalTodos = append(out.LinkedPersonalTodos, entry)
 			}
 		}

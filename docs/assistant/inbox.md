@@ -391,9 +391,9 @@ a summary up to 40 characters, and a short reason:
   passes ask the model again until it answers, then take its tier as for any triage. The retries are capped: up to 8 a
   pass (newest activity first), none until 10 minutes after the last failure, the wait doubling with each pass whose
   retries got no answer, up to 2 hours (memory only, so a restart allows one early pass); any model answer, for a new
-  item too, makes the next pass retry at once. Items the AI twin or a follow-up touched (handling, a suggestion, a due
-  check, an agent record) and handled items are not retried. The AI twin and policies treat a provisional rule tier like
-  a triaged one (`tiered()`). With no model set up, or a held connection, the rule tier stays as before.
+  item too, makes the next pass retry at once. Activity owned by a processing conversation or a follow-up keeps
+  its tier. A standalone pending suggestion stays available while later activity is triaged. The AI twin and policies
+  treat a provisional rule tier like a triaged one (`tiered()`). With no model set up, or a held connection, the rule tier stays as before.
   Connector items use their rule-provided fallback (`tier`). Model-triaged items (empty `tier`) from hub-owned connectors (GitHub, Telegram, Messages) still fall back to noise.
   **Plugin-provided connectors have no fallback**: noise would silently hide items the user must see (below).
 - **Scope (requested 2026-11-04)**: "Triage before admission" and "No admission without fallback" below **apply only to plugin-provided connectors** (installed plugins or plugins in the manager's manager.json, not bundled personad connectors;
@@ -471,12 +471,21 @@ protocol in `docs/protocol/connector-protocol.md`, "Event grouping").
   An invalid result or unparseable JSON is handed back to the model once for correction, consuming one call allowance without adding a tool call; if no allowance remains, or the correction is still invalid, the model is treated as unavailable and the fallback is used.
 - **Counts**: hub maintains total message `count`, initialized from assigned messages and incremented by newly assigned messages each batch, ignoring plugin `extra.count`. `started_at` is fixed at creation.
 - **Inbox writes**: for connectors maintaining `meta`, call `group.append` once per touched event; retry only failed events, 3 attempts total. Write Inbox items using returned `id`, model title / summary / tier, `triaged_by: "model"`,
-  treating this version as triaged. Grouping records `title_by: "model"` or `"rules"` when it writes the title; once `title_by` is `"assistant"` or `"user"`, grouping leaves the title and summary unchanged while tier, reason and urgency still advance. If the user handled an event meanwhile, append to and reopen that event rather than replacing it with a new continuation. An unchanged `last` is a retransmission, with no store / push (push once per ID + version). Muted events remain directly done.
+  treating this version as triaged. Grouping records `title_by: "model"` or `"rules"` when it writes the title. It preserves
+  established assistant, user and merge titles. User and merge summaries stay, and an active processing conversation
+  owns its current wording. An inactive assistant's summary can refresh with new activity. If the user handled an event
+  while grouping was in progress, the append reopens that event. An unchanged `last` is a retransmission, with no store / push
+  (push once per ID + version). Muted events remain directly done.
 - **Fallback**: unavailable model (unconfigured, no quota, error, timeout) or invalid result invokes plugin `group.fallback` for structural grouping (reply / quote chains, topics, consecutive messages by one person, time gaps).
   Without `group.fallback`, do not write the batch; wait for the model and resubmit next round, like Inbox items without fallback.
   It receives events under the same rules as `events`. For an event the fallback opens, use plugin `rule_tier`, reason "Rule-based," `triaged_by: "rules"`; do not send this version back to the model.
   A fallback-opened event's title drops a leading `<where>：` when non-whitespace text remains; the conversation name is already stored in `where`.
-  Ordinary fallback assignment to an existing event updates its messages and version but keeps its title and summary. Its tier is monotonic: it takes the higher of its current value and the appended event's rule tier (`fallbackEventTier` when that tier is absent), so it never falls. Existing noise events and events their processing conversation is handling (`handled()`) do not rise. A rise uses the rule reason ("Rule-based"), preserves `triaged_by` and urgency, and records a `triaged` chain entry. `triaged_at` advances so this version is not retriaged (user policy tiers still apply).
+  Ordinary fallback assignment to an existing event updates its messages and version and keeps its title and summary.
+  Its tier is monotonic: it takes the higher of its current value and the appended event's rule tier (`fallbackEventTier`
+  when that tier is absent). Noise and protected handling decisions keep their tiers. A rise uses the rule reason
+  ("Rule-based"), preserves `triaged_by` and urgency, and records a `triaged` chain entry. User policy tiers still apply.
+  An open event without a processing owner records the rule decision in `rule_of` and leaves `triaged_at` behind. A later
+  model pass refreshes its summary and retains the tier already set for that append.
   In a direct chat, fallback-new events join the most recently updated supplied candidate whose latest message activity is within 2 hours, whether that candidate is open or done; a done target reopens. The rewrite keeps the title and summary unchanged and applies the same tier and rise behavior, using the rewritten events' own rule tier.
   Fallback may also assign supplied done events directly, and the hub reopens them by default.
   Validate fallback results by the same rules; invalid batches remain unwritten until the next round.

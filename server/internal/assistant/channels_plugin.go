@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelimages"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -31,6 +32,11 @@ import (
 // channelSend sends text to channel id's owner: in pieces its messages hold, each once by its ref. To a channel that
 // sends pictures, an answer's or a push's pictures on lines of their own go with the last piece (channels_images.go).
 func (s *Service) channelSend(ctx context.Context, id, ref, text, kind, replyTo string) error {
+	return s.channelSendFrom(ctx, id, ref, text, kind, replyTo, "")
+}
+
+// channelSendFrom is channelSend for an answer of a conversation on machine, whose pictures may also be files there.
+func (s *Service) channelSendFrom(ctx context.Context, id, ref, text, kind, replyTo, machine string) error {
 	v, ok, err := s.pluginChannelNow(ctx, id)
 	if err != nil {
 		return err
@@ -38,10 +44,14 @@ func (s *Service) channelSend(ctx context.Context, id, ref, text, kind, replyTo 
 	if !ok {
 		return fmt.Errorf("%w %s", errNoChannel, id)
 	}
-	text = strings.TrimSpace(text)
+	text = channel.TrimAnswer(text)
 	var images []channel.Blob
 	if v.Capabilities.ImagesOut && (kind == channel.OutAnswer || kind == channel.OutPush) {
-		text, images = s.channelImages(ctx, id, text)
+		var local channelimages.Root
+		if kind == channel.OutAnswer && v.Kind != channel.KindMention {
+			local = s.channelLocalRoot(ctx, machine)
+		}
+		text, images = s.channelImages(ctx, id, text, local)
 	}
 	if text == "" && len(images) == 0 {
 		return nil
@@ -89,12 +99,16 @@ func (e extensionSink) answer(ctx context.Context, r *channel.Run, answer, note 
 	if quiet {
 		return nil
 	}
-	text := strings.TrimSpace(strings.TrimSpace(answer) + "\n\n" + note)
+	text := channel.TrimAnswer(channel.TrimAnswer(answer) + "\n\n" + note)
 	ref := r.ID + ":" + fmt.Sprint(r.Base)
 	if r.Held && !r.HeldAt.IsZero() {
 		ref += ":" + fmt.Sprint(r.HeldAt.UnixNano())
 	}
-	err := e.s.channelSend(ctx, e.id, ref, text, channel.OutAnswer, r.ReplyTo)
+	machine := "" // files on its computer only in an answer the owner alone sees
+	if channel.PrivateReply(e.s.runExts(r, "public", "chat_kind", "chat", "chat_id", "thread", "topic_id", "reply_scope")) {
+		machine = r.MachineID
+	}
+	err := e.s.channelSendFrom(ctx, e.id, ref, text, channel.OutAnswer, r.ReplyTo, machine)
 	if errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) {
 		e.s.logf("channels: %s: an answer could not be sent: %v", e.id, err)
 		return nil
@@ -379,8 +393,12 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 	}
 	hello := s.hello(ctx)
 	lang := i18n.Lang(hello.Locale)
+	// Files are offered where an answer's are read: in a private reply, from a conversation in the assistant directory (a
+	// new one starts there).
+	ext, root := m.PluginRunExt(v), s.channelLocalRoot(ctx, rt.machine)
+	local := caps.ImagesOut && channel.PrivateReply(ext) && root.Reads() && (rt.isNew || root.IsDir(rt.session.Cwd))
 	in := prompts.ChannelMessage{Persona: true, Name: v.Name, Owner: strings.TrimSpace(hello.Owner), Plain: caps.Format == channel.FormatPlain,
-		Asks: caps.Asks != channel.AsksNone, ImagesOut: caps.ImagesOut, Public: v.Kind == channel.KindMention, Language: answerLanguage(hello.Locale),
+		Asks: caps.Asks != channel.AsksNone, ImagesOut: caps.ImagesOut, LocalImages: local, Public: v.Kind == channel.KindMention, Language: answerLanguage(hello.Locale),
 		Chat: m.Chat, Topic: m.Topic, Context: m.Context, Text: strings.TrimSpace(m.Text), Quote: m.Quote, Forward: m.Forward,
 		Unsupported: slices.Clone(m.Unsupported)}
 	var images []proto.Image
@@ -420,7 +438,7 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 		return nil, nil
 	}
 	text := prompts.RenderChannelMessage(in)
-	run := channel.Run{ID: id + "_" + m.ID, Channel: id, ReplyTo: m.ID, MachineID: rt.machine, TargetKind: channel.TargetConversation, Label: rt.label, Ext: m.PluginRunExt(v),
+	run := channel.Run{ID: id + "_" + m.ID, Channel: id, ReplyTo: m.ID, MachineID: rt.machine, TargetKind: channel.TargetConversation, Label: rt.label, Ext: ext,
 		Started: time.Now().UTC(), Probe: channel.Probe(in.Text, append(slices.Clone(in.Files), in.Forward, in.Quote)...)}
 	if rt.isNew {
 		return &preparedChannelTurn{Run: run, Start: &channelFirstTurn{Text: text, Images: images, Main: rt.main, Public: v.Kind == channel.KindMention}}, nil

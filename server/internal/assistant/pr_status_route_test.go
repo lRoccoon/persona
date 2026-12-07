@@ -46,7 +46,7 @@ func TestPREventsRouteToAgentSetting(t *testing.T) {
 		r := s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "conv1", Arguments: json.RawMessage(args)})
 		return resultText(r), r.IsError
 	}
-	if listed, isErr := tool(`{"action":"list"}`); isErr || !strings.Contains(listed, "assistant.pr_events_route_to_agent") {
+	if listed, isErr := tool(`{"action":"list","query":"assistant.pr_events_route_to_agent"}`); isErr || !strings.Contains(listed, "assistant.pr_events_route_to_agent") {
 		t.Fatalf("persona_settings list missing assistant.pr_events_route_to_agent: err=%v\n%s", isErr, listed)
 	}
 	if out, isErr := tool(`{"action":"get","key":"assistant.pr_events_route_to_agent"}`); isErr || out != "false" {

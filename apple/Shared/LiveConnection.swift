@@ -27,6 +27,7 @@ nonisolated enum ServerEvent: Sendable {
     /// What changed in a machine's list since the last (a hub that has `sessions_delta`, asked for on connect): the
     /// sessions new or different, whole, and the ids gone (docs/protocol/protocol.md「Session deltas」).
     case sessionsDelta(machineID: String, upsert: [Session], remove: [String])
+    case conversationDeleted(SessionKey)
     /// A lightweight hint, never an authoritative row checkpoint. `changes`: which rows changed since which revision,
     /// when the hub can say (`SessionListChanges`). `spaceOrder`: the Agents list's space order changed while no row
     /// did (a pin, #19150): a list that reads the order reads again even at the revision it holds.
@@ -288,6 +289,12 @@ nonisolated enum ServerEvent: Sendable {
         }
     }
 
+    /// Isolated decode for `wsHello.read_only` so no other event's field can collide with `Envelope`.
+    private struct HelloReadOnly: Decodable {
+        var readOnly: Bool?
+        enum CodingKeys: String, CodingKey { case readOnly = "read_only" }
+    }
+
     static func decode(_ data: Data) -> ServerEvent? {
         // A source subscription was saved, ran or was deleted (#2041): its pages are drawn again, as an invalidate of theirs.
         // Read before the envelope, whose fields may belong to other event shapes; the hub's compact JSON is
@@ -303,7 +310,8 @@ nonisolated enum ServerEvent: Sendable {
                                              channel: e.channel, build: e.build, protocolVersion: e.protocolVersion,
                                              minAppBuild: e.minAppBuild, publicURL: e.publicURL.flatMap { URL(string: $0) },
                                              sendReceipts: SendReceiptTrust.decode(hello: data),
-                                             imageLimits: ImageLimitsTable.decode(hello: data)))
+                                             imageLimits: ImageLimitsTable.decode(hello: data),
+                                             readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true))
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
         case SendReceipt.messageType, SendReceipt.todoType: return SendReceipt.decode(type: e.type, data).map { .sendReceipt($0) }
         case "hub_update": return e.update.map { .hubUpdate($0) }
@@ -320,6 +328,8 @@ nonisolated enum ServerEvent: Sendable {
         case "sessions_delta":
             guard let m = e.machineID else { return nil }
             return .sessionsDelta(machineID: m, upsert: (e.upsert ?? []).map { var s = $0; s.machineID = m; return s }, remove: e.remove ?? [])
+        case "conversation_deleted":
+            return key.map { .conversationDeleted($0) }
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
@@ -461,6 +471,7 @@ nonisolated extension ServerEvent {
             return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
+        case .conversationDeleted(let key): return .conversationDeleted(k(key))
         case .live(let key, let live): return .live(k(key), live)
         case .interaction(let ix): var ix = ix; ix.group = group; return .interaction(ix)
         case .hookEvent(let key, let event, let message, let lastText):

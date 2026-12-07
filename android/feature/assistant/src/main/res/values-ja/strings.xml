@@ -331,4 +331,11 @@
     <string name="assistant_sidebar_more_collapse">その他のページを閉じる</string>
     <string name="assistant_recent_about">最近について</string>
     <string name="assistant_recent_help">最近使った順に表示します。メインチャット、固定したチャット、アーカイブ済みのチャット、スケジュール済みタスクやバックグラウンド作業のチャットは含みません。</string>
+    <!-- Permanent conversation deletion -->
+    <string name="assistant_delete_menu">削除…</string>
+    <string name="assistant_delete_title">「%1$s」を削除しますか？</string>
+    <string name="assistant_delete_body">この会話とメッセージを Persona から完全に削除します。元に戻すことはできません。関連タスク、Agent、保存済みの知識、コンピューター上の会話記録ファイルは保持されます。</string>
+    <string name="assistant_delete_confirm">会話を削除</string>
+    <string name="assistant_deleted">削除しました</string>
+    <string name="assistant_delete_unavailable">この会話は処理中または応答待ちのため、削除できません。</string>
 </resources>

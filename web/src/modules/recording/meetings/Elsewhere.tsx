@@ -14,6 +14,7 @@ import { t } from "../../../i18n";
 import { api, ApiError } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
 import { Button, Dialog, Spinner, toast, useNow } from "../../../ui/atoms";
+import { recordingDeviceLabel } from "../recording-view";
 import { askTabToEnd, liveClock, meetingLockName } from "./meeting-parts";
 
 /** One meeting some device records now, as the hub lists it. */
@@ -105,7 +106,7 @@ export async function endElsewhere(id: string, here = false): Promise<"ended" | 
 
 /** A device's name as a recording's detail says it. */
 export function deviceName(device: string): string {
-  return device === "watch" ? t("recording.device_watch") : device === "computer" ? t("recording.meet_device_computer") : t("recording.device_phone");
+  return recordingDeviceLabel(device);
 }
 
 export function ElsewhereRows({ list }: { list: RecordingNow[] }) {

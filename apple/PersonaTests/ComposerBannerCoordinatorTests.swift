@@ -66,6 +66,7 @@ struct ComposerBannerCoordinatorTests {
             ("failure", { $0.failure = true }),
             ("readinessOrFailure", { $0.readinessOrFailure = true }),
             ("pendingConfirmation", { $0.pendingConfirmation = true }),
+            ("backgroundTasksBlocked", { $0.backgroundTasksBlocked = true }),
         ]
         for (name, enable) in criticalCases {
             var critical = ComposerBannerCoordinator.CriticalPrompts()

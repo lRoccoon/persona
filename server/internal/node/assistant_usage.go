@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -237,9 +237,12 @@ func backupCopy(src *os.File, path string, size int64) error {
 	return err
 }
 
-// promptTooLong: a turn's result is Claude Code refusing the message as over the context window.
+// promptTooLong: a turn's result is Claude Code (or its gateway) refusing the message as over the context window.
+// The shared classifier recognizes the classic "Prompt is too long" line and the gateway numeric
+// "prompt length <N> exceeds max length <M>" forms (#24951), so the impossible-usage repair retry applies to all
+// of them while output-token and command/line-length errors stay excluded.
 func promptTooLong(result string) bool {
-	return strings.Contains(result, "Prompt is too long")
+	return assistantwire.ContextTooLongErrorText(result)
 }
 
 // checkTurnUsage runs after a claude turn ended (readAssistant's result): it repairs an impossible usage in the

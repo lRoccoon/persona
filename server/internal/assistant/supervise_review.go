@@ -224,6 +224,7 @@ func readTaskReviewArgs(args json.RawMessage, modelLed bool, now time.Time) (tas
 	// A parked task says what it waits for, on what kind of thing, and until when, or it is refused (parked.go).
 	var park Parked
 	if a.Verdict == reviewParked {
+		a.Evidence = prepareInternalDateEvidence(a.Reason, a.WaitingOn, a.Evidence)
 		p, err := readPark(a.Reason, a.Until, a.WaitingOn, a.Evidence, now)
 		if err != nil {
 			return taskReviewCall{}, err
@@ -262,6 +263,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", err
 	}
 	a.TodoID = strings.TrimSpace(a.TodoID)
+	parkRequested := a.Verdict == reviewParked
 	if a.Verdict == reviewAccepted || a.Verdict == reviewCancelled {
 		s.tasks.reviews.acquire(a.TodoID)
 		defer s.tasks.reviews.release(a.TodoID)
@@ -331,7 +333,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
-	if t.DoneAt != nil && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser || a.Verdict == reviewParked) {
+	if t.DoneAt != nil && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser || parkRequested) {
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new task for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	deferredScopeAdvisory := ""
@@ -379,6 +381,16 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", err
 	}
 	verdict, note := a.Verdict, clip(a.Note, 2000)
+	checkSource := scheduledCheckOf(ctx)
+	parkDelayConsent := parkRequested && internalParkDelay(park)
+	if parkDelayConsent {
+		// An internal date delay is not admitted silently. Turn this same call into a needs_user consent decision;
+		// the original park is kept on the review and appended only after the owner explicitly agrees.
+		decision = parkDelayDecisionForLang(s.botLang(ctx), park, s.location(ctx))
+		decided = true
+		verdict = reviewNeedsUser
+		checkSource = parkDelayCheck
+	}
 	if a.UserCheck && verdict != reviewAccepted {
 		return "", fmt.Errorf("user_check applies to accepted only")
 	}
@@ -479,15 +491,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if err := deferredScopeLedgerError(ledger, a.DeferredScope); err != nil {
 		return "", err
 	}
-	if t.Supervision == nil && (verdict == reviewRework || verdict == reviewNeedsUser && !decisionPiece || verdict == reviewParked) {
+	if t.Supervision == nil && (verdict == reviewRework || verdict == reviewNeedsUser && !decisionPiece || parkRequested) {
 		return "", fmt.Errorf("task %s is not supervised: send what is missing to its agent with agent_send, or ask the user in your answer", t.ID)
 	}
-	if verdict == reviewParked && s.agentSupervised(t) {
+	if parkRequested && s.agentSupervised(t) {
 		// Its supervisor is a task leader's agent, whose supervision messages do not know parked_due (task_leader.go).
 		return "", fmt.Errorf("task %s is supervised by a task leader agent: parking applies to tasks a conversation supervises", t.ID)
 	}
 	var target parkTarget
-	if verdict == reviewParked {
+	if parkRequested {
 		if e := park.Evidence; e != nil && e.PREvent != "" && githubParkPRURL(e.URL) == "" {
 			if host, _ := s.codeHostFor(ctx, e.URL); host == nil {
 				return "", errors.New("evidence.pr_event: no registered observer reads this external MR; use evidence.kind watch, or omit pr_event and give an explicit until recheck")
@@ -520,7 +532,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
 	_, findingDrop := findingDropID(decision.Reason)
-	if mayRaiseDecision && !findingDrop && scheduledCheckOf(ctx) == "" {
+	if mayRaiseDecision && !findingDrop && checkSource == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
 			strings.TrimSpace(a.QuestionQuote),
 			strings.TrimSpace(a.Reason),
@@ -532,6 +544,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	decisionDeadline := deadline
 	reversible := false
 	switch {
+	case parkDelayConsent:
+		// No answer is not consent: this card has no deadline and its recommendation is never taken by default.
+		decisionDeadline, reversible = time.Time{}, false
 	case !deadline.IsZero():
 		reversible = *a.Reversible
 	case !neverDefault(decision.WhyOwner) && !recommendedHasFollowUp:
@@ -732,6 +747,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
 				r.VisualEvidence = decision.VisualEvidence.Clone()
 				r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held
+				if parkDelayConsent {
+					r.ParkDelay = &parkDelayState{Reason: park.Reason, Until: park.Until, WaitingOn: park.WaitingOn, Evidence: park.Evidence.clone(), Supervisor: self}
+				}
 				if !deadline.IsZero() {
 					at := deadline.UTC()
 					r.Deadline = &at
@@ -998,7 +1016,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		conclusion.Outcome, conclusion.Headline, conclusion.Reason, conclusion.EvidenceDetail, conclusion.Recommend, conclusion.Decision = outcomeDecide, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend, decision
 		conclusion.VisualEvidence = decision.VisualEvidence.Clone()
 		conclusion.AskedAt, conclusion.Reviewer = reviewedAt, self
-		conclusion.Check = scheduledCheckOf(ctx) // raised by a recurring check (escalateScheduledTodo), never by a model's call
+		conclusion.Check = checkSource // recurring check, or the internal-delay consent answer path
 		deadline = decisionDeadline
 		conclusion.Deadline, conclusion.Reversible = deadline, reversible
 		if over { // the note is the rework asked for, written to the agent: not the owner's question
@@ -1011,6 +1029,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			conclusion.RaisedBy = self // told when it is pushed, whoever the task's ledger names by then
 		}
 		carded := s.askConclusion(ctx, t, conclusion)
+		if parkDelayConsent {
+			return fmt.Sprintf("Task %s: the requested internal postponement until %s was NOT parked. The owner was asked whether to "+
+				"postpone it, with options to agree or do it now. Only explicit agreement parks it; no answer and no deadline never "+
+				"count as consent. Any other answer returns the task to you immediately. Do not park it again while this card is open.",
+				t.ID, park.Until.In(s.location(ctx)).Format(toolTimeLayout)), nil
+		}
 		if held && !s.waitsForBriefing(t.ID) { // the ask was not kept as held: nothing would push it later
 			held, notHeld = false, waitNotKept
 		}

@@ -89,7 +89,7 @@ func TestTheTriageCommandSortsAWindowThroughTheManager(t *testing.T) {
 	if hub.calls[1].method != http.MethodGet || strings.Contains(hub.calls[2].path, "rows") || !strings.HasSuffix(hub.calls[3].path, "&rows=1") {
 		t.Errorf("the follow-up calls: %+v", hub.calls[1:])
 	}
-	for _, want := range []string{"window triage started on manager assistant", "batch 1: attached 20", "batch 2: attached 30, opened 2",
+	for _, want := range []string{"window triage started on manager assistant", "batch 1: attached 20", "batch 2: attached 30, suggested 2",
 		": done", "todo_a  Plan the trip", "todo_b  Fix the login",
 		"model calls: 2, input tokens 9000 (cache read 1000), output tokens 800", `"text":"Plan a <trip>."`, `"line":"7"`} {
 		if !strings.Contains(out, want) {
@@ -111,7 +111,7 @@ func TestTheTriageCommandSortsAWindowThroughTheManager(t *testing.T) {
 // the manager stopped are; a run of the same window that runs already is followed, one of another window refused; a
 // round holding the lease is waited for; what the hub refuses is said with its status.
 func TestHowTheTriageCommandEnds(t *testing.T) {
-	for state, want := range map[string]string{"max_new": "stopped before opening task 31", "failed": "failed (the model is down)",
+	for state, want := range map[string]string{"max_new": "stopped before suggesting task 31", "failed": "failed (the model is down)",
 		"lease_lost": "lost the triage's lease", "stopped": "the manager stopped"} {
 		hub := &fakeHub{answers: []hubAnswer{{http.StatusAccepted, runJSON("running", 0, "")},
 			{http.StatusOK, runJSON(state, 1, `,"detail":"the model is down","left":12`)}}}

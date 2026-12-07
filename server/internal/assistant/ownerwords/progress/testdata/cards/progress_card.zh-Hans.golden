@@ -101,10 +101,23 @@
         },
         {
           "type": "row",
+          "title": "Book a dentist appointment",
+          "subtitle": "来自你的 2 句话；你点了才会建成任务",
+          "badge": {
+            "text": "建议新建",
+            "color": "purple"
+          },
+          "action": {
+            "id": "a6",
+            "open": "persona://session/mac-hub/main-1"
+          }
+        },
+        {
+          "type": "row",
           "title": "“the logout too?”",
           "subtitle": "不确定这句属于哪件任务",
           "action": {
-            "id": "a6",
+            "id": "a7",
             "open": "persona://session/mac-hub/main-1"
           }
         },
@@ -112,7 +125,7 @@
           "type": "button",
           "title": "查看并确认",
           "action": {
-            "id": "a7",
+            "id": "a8",
             "push": {
               "page": "confirm",
               "title": "确认"
@@ -124,7 +137,7 @@
       "icon_color": "purple"
     }
   ],
-  "fallback": "各件事的进展\n正在读 2 件任务…\n等你拍板: 1\n你的话还没人回: 1\n做完了，等你看: 1\n进行中: 1\n新任务和不确定的归类: 2",
+  "fallback": "各件事的进展\n正在读 2 件任务…\n等你拍板: 1\n你的话还没人回: 1\n做完了，等你看: 1\n进行中: 1\n新任务和不确定的归类: 3",
   "pages": {
     "confirm": {
       "title": "确认",
@@ -133,7 +146,7 @@
           "items": [
             {
               "type": "text",
-              "text": "保留新任务，或者指出哪些不是任务；把每句不确定的话放到它该去的地方。",
+              "text": "把想要的建议建成任务，保留新任务或者指出哪些不是任务；把每句不确定的话放到它该去的地方。",
               "style": "caption"
             },
             {
@@ -146,6 +159,27 @@
                 {
                   "value": "keep",
                   "title": "保留"
+                },
+                {
+                  "value": "not_task",
+                  "title": "不是任务"
+                }
+              ]
+            },
+            {
+              "type": "field",
+              "label": "Book a dentist appointment",
+              "value": "skip",
+              "name": "suggest:5",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "skip",
+                  "title": "先不管"
+                },
+                {
+                  "value": "add",
+                  "title": "建成任务"
                 },
                 {
                   "value": "not_task",
@@ -226,7 +260,7 @@
     },
     {
       "label": "待归类",
-      "count": 2,
+      "count": 3,
       "color": "purple"
     }
   ],

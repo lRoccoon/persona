@@ -66,16 +66,18 @@ struct AssistantActionBarTests {
 
     private func ids(_ rows: [AssistantEntries.Row]) -> [String] { rows.map(\.id) }
 
-    /// Needs You is always visible on the bar; Finished is not persistent on the collapsed bar (#16165) and appears on
-    /// the bar only while its tray is open, reachable from any open tray's header when 24-hour finished rows exist.
+    /// Needs You and In Progress are always visible on the bar; To Verify appears while `user_check` rows exist (or its
+    /// tray is open); Finished appears on the bar only while its tray is open, reachable from any open tray's header.
     @Test func finishedIsNotPersistentOnCollapsedBar() {
-        #expect(ActionTray.allCases == [.needsYou, .running, .finished])
+        #expect(ActionTray.allCases == [.needsYou, .running, .verify, .finished])
         let empty = ActionTrayContent(split([]))
         #expect(empty.entries(open: nil) == [.needsYou, .running])
         #expect(empty.entries(open: .running) == [.needsYou, .running])
+        #expect(empty.entries(open: .verify) == [.needsYou, .running, .verify])
         #expect(empty.entries(open: .finished) == [.needsYou, .running, .finished])
         #expect(!empty.offersFinishedLink(for: .needsYou))
         #expect(!empty.offersFinishedLink(for: .running))
+        #expect(!empty.offersFinishedLink(for: .verify))
         let finished = ActionTrayContent(split([todo("done", done: true)]))
         #expect(finished.entries(open: nil) == [.needsYou, .running])
         #expect(finished.entries(open: .needsYou) == [.needsYou, .running])
@@ -83,7 +85,12 @@ struct AssistantActionBarTests {
         #expect(finished.entries(open: .finished) == [.needsYou, .running, .finished])
         #expect(finished.offersFinishedLink(for: .needsYou))
         #expect(finished.offersFinishedLink(for: .running))
+        #expect(finished.offersFinishedLink(for: .verify))
         #expect(!finished.offersFinishedLink(for: .finished))
+        let verifying = ActionTrayContent(split([todo("check", supervision: "user_check")]))
+        #expect(verifying.entries(open: nil) == [.needsYou, .running, .verify])
+        #expect(verifying.count(.verify) == 1)
+        #expect(verifying.count(.needsYou) == 0)
     }
 
     /// A task waiting for a decision or review is only in Needs You; once answered it is back in In Progress.
@@ -444,15 +451,20 @@ struct AssistantActionBarTests {
         let decision = todo("decision", ask: ["verdict": "Choose a rollout", "asked_at": iso(2), "outcome": "decide"])
         let needsUser = todo("needs-user", supervision: "needs_user")
         let userCheck = todo("user-check", supervision: "user_check")
+        let userCheckDecision = todo("user-check-decide", supervision: "user_check",
+                                     ask: ["verdict": "Choose target env", "asked_at": iso(2), "outcome": "decide"])
         var delivery = todo("delivery")
         delivery.delivery = TodoDelivery(state: "off", unblock: "user")
-        let result = split([acceptance, decision, needsUser, userCheck, delivery], direct: true)
-        #expect(Set(ids(result.needsYou)) == ["task:acceptance", "task:decision", "task:needs-user", "task:user-check", "task:delivery"])
+        let result = split([acceptance, decision, needsUser, userCheck, userCheckDecision, delivery], direct: true)
+        #expect(Set(ids(result.needsYou)) == ["task:acceptance", "task:decision", "task:needs-user", "task:user-check-decide", "task:delivery"])
+        #expect(ids(result.verify) == ["task:user-check"])
         let tray = ActionTrayContent(result)
         #expect(tray.count(.needsYou) == tray.rows(.needsYou).count)
         #expect(tray.count(.needsYou) == 5)
-        let dismissed = split([decision, delivery], direct: true, hidden: { _ in true })
+        #expect(tray.count(.verify) == 1)
+        let dismissed = split([decision, userCheck, delivery], direct: true, hidden: { _ in true })
         #expect(ids(dismissed.needsYou) == ["task:delivery"])
+        #expect(dismissed.verify.isEmpty)
         #expect(dismissed.running.isEmpty)
     }
 

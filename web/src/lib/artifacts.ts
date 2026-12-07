@@ -6,6 +6,7 @@ export type ArtifactNetworkLevel = "offline" | "standard" | "open";
 export type ArtifactExpiryDays = 0 | 1 | 7 | 30;
 export type ArtifactStatus = "active" | "revoked";
 export type ArtifactDraftStatus = "pending" | "published" | "declined" | "withdrawn" | "expired";
+export type ArtifactSourceKind = "owner_upload" | "assistant_tool" | "agent_session";
 
 export interface ArtifactWarning {
   kind: "secret_suspected" | "absolute_asset_path" | string;
@@ -59,8 +60,17 @@ export interface ArtifactDTO {
   total_bytes: number;
   file_count: number;
   auto_update_enabled: boolean;
+  auto_update_source_kind?: ArtifactSourceKind | string;
+  auto_update_machine_id?: string;
   auto_update_conversation?: string;
   can_toggle_auto_update: boolean;
+  source_kind?: ArtifactSourceKind | string;
+  source_machine_id?: string;
+  source_machine_name?: string;
+  source_session_id?: string;
+  source_session_title?: string;
+  source_todo_id?: string;
+  source_todo_title?: string;
   expires_at?: string;
   expiry_reminder_muted?: boolean;
   view_count: number;
@@ -77,8 +87,14 @@ export interface ArtifactDTO {
 
 export interface ArtifactDraftDTO {
   draft_id: string;
-  source_kind: string;
+  source_kind: ArtifactSourceKind | string;
   source_conversation?: string;
+  source_machine_id?: string;
+  source_machine_name?: string;
+  source_session_id?: string;
+  source_session_title?: string;
+  source_todo_id?: string;
+  source_todo_title?: string;
   allow_auto_update_opt_in: boolean;
   target_artifact_id?: string;
   status: ArtifactDraftStatus;
@@ -133,6 +149,13 @@ export interface ArtifactConfirmCardPayload {
   total_bytes: number;
   fallback_reason?: string;
   warnings?: ArtifactWarning[];
+  source_kind?: ArtifactSourceKind | string;
+  source_machine_id?: string;
+  source_machine_name?: string;
+  source_session_id?: string;
+  source_session_title?: string;
+  source_todo_id?: string;
+  source_todo_title?: string;
 }
 
 export const EXPIRY_CHOICES: readonly ArtifactExpiryDays[] = [1, 7, 30, 0];
@@ -176,6 +199,13 @@ export function parseArtifactConfirmPayload(raw: unknown): ArtifactConfirmCardPa
     total_bytes: typeof o.total_bytes === "number" && Number.isFinite(o.total_bytes) ? o.total_bytes : 0,
     fallback_reason: typeof o.fallback_reason === "string" ? o.fallback_reason : undefined,
     warnings,
+    source_kind: typeof o.source_kind === "string" && o.source_kind ? o.source_kind : undefined,
+    source_machine_id: typeof o.source_machine_id === "string" && o.source_machine_id ? o.source_machine_id : undefined,
+    source_machine_name: typeof o.source_machine_name === "string" && o.source_machine_name ? o.source_machine_name : undefined,
+    source_session_id: typeof o.source_session_id === "string" && o.source_session_id ? o.source_session_id : undefined,
+    source_session_title: typeof o.source_session_title === "string" && o.source_session_title ? o.source_session_title : undefined,
+    source_todo_id: typeof o.source_todo_id === "string" && o.source_todo_id ? o.source_todo_id : undefined,
+    source_todo_title: typeof o.source_todo_title === "string" && o.source_todo_title ? o.source_todo_title : undefined,
   };
 }
 
@@ -263,6 +293,22 @@ export function revokeArtifact(id: string, expectedRevision: number): Promise<{ 
   return api<{ artifact: ArtifactDTO }>(`/artifacts/${enc(id)}`, {
     method: "DELETE",
     query: { expected_revision: String(expectedRevision) },
+    json: { expected_revision: expectedRevision },
+  });
+}
+
+export interface ArtifactPermanentDeleteResponse {
+  artifact_id: string;
+  deleted: boolean;
+  audit_id: string;
+}
+
+export function permanentDeleteArtifact(
+  id: string,
+  expectedRevision: number,
+): Promise<ArtifactPermanentDeleteResponse> {
+  return api<ArtifactPermanentDeleteResponse>(`/artifacts/${enc(id)}/permanent-delete`, {
+    method: "POST",
     json: { expected_revision: expectedRevision },
   });
 }

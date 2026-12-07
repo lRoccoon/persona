@@ -41,15 +41,15 @@ func SeenFinishedTurn(updated, seen time.Time) bool {
 	return !seen.IsZero() && !seen.Before(updated.Add(-2*time.Second))
 }
 
-// BackgroundState is an agent's state once its background work counts (#2228): a Claude whose turn ended while its
-// background commands, subagents, Monitors or workflows still run is working, not "Unread" or "Seen" — they wake it with their results, and it
-// goes on. Needs-you stays first; a stopped one (offline) has nothing running. Not the assistant's conversations:
-// their Monitors and background tasks stay on, and a conversation always "Working" would skip every scheduled run.
-// What waits for a turn to end (the finished push, scheduled runs, the hub's own update) reads the host's status.
+// BackgroundState is a session's state once its background work counts (#2228): a Claude whose turn ended while its
+// background commands, subagents, Monitors or workflows still run is working (with BackgroundWorking set), not plainly
+// "Unread" or "Idle" — they wake it with their results and can block process recycling until they end. Needs-you stays
+// first; a stopped one (offline) has nothing running. Callers that gate on foreground turns (scheduled runs, turn
+// watchers, finished pushes) check Status or !BackgroundWorking so background tasks do not suppress them.
 // Background commands the node found stalled, with nothing else running, do not make it working (#16418): they keep
 // their rows and background_stalled_since for a look, and the finished turn settles.
 func BackgroundState(state string, sess proto.Session) string {
-	if sess.Assistant || !todoruntime.BackgroundRunning(sess) {
+	if !todoruntime.BackgroundRunning(sess) {
 		return state
 	}
 	switch state {
@@ -67,7 +67,7 @@ func BackgroundState(state string, sess proto.Session) string {
 func StalledAfterTurn(sess proto.Session) bool {
 	switch sess.State {
 	case proto.StateUnread, proto.StateIdle, proto.StateUnknown:
-		return !sess.Assistant && sess.Status != proto.StatusWorking && BackgroundStalledShellOnly(sess)
+		return sess.Status != proto.StatusWorking && BackgroundStalledShellOnly(sess)
 	}
 	return false
 }

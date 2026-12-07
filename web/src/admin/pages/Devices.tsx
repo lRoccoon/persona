@@ -248,11 +248,14 @@ function DeviceRow({
           <span className="truncate text-[13.5px] font-medium text-ink">{d.name}</span>
           <Tag tone={d.role === "full" ? "accent" : "gray"}>{roleLabel(d.role)}</Tag>
           {sharing?.kind === "enrolled" && (
-            <Tag tone="green">
-              {sharing.ownerLabel
-                ? t("admin-pages-devices.sharing_enrolled_named", { owner: sharing.ownerLabel })
-                : t("admin-pages-devices.sharing_enrolled")}
-            </Tag>
+            <>
+              <Tag tone="green">
+                {sharing.ownerLabel
+                  ? t("admin-pages-devices.sharing_enrolled_named", { owner: sharing.ownerLabel })
+                  : t("admin-pages-devices.sharing_enrolled")}
+              </Tag>
+              {sharing.autoEnrolled && <Tag tone="gray">{t("admin-pages-devices.sharing_auto_enrolled")}</Tag>}
+            </>
           )}
           {sharing?.kind === "enrollable" && <Tag tone="gray">{t("admin-pages-devices.sharing_not_enrolled")}</Tag>}
           {sharing?.kind === "ineligible" && <Tag tone="gray">{t("admin-pages-devices.sharing_ineligible")}</Tag>}
@@ -271,6 +274,14 @@ function DeviceRow({
             <>
               <span className="hidden sm:inline">·</span>
               <span className="hidden whitespace-nowrap sm:inline">{t("admin-pages-devices.paired_at", { time: dateTime(d.created_at) })}</span>
+            </>
+          )}
+          {sharing?.kind === "enrolled" && sharing.autoEnrolled && sharing.approvedByDeviceName && (
+            <>
+              <span>·</span>
+              <span className="whitespace-nowrap">
+                {t("admin-pages-devices.sharing_auto_enrolled_by", { device: sharing.approvedByDeviceName })}
+              </span>
             </>
           )}
         </div>

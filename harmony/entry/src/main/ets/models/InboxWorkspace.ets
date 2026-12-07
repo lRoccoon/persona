@@ -121,6 +121,26 @@ import {
   shouldInvalidateInboxSenders,
   shouldInvalidateMessagingSenders
 } from '../core/OutboundSenders';
+import type {
+  TasksKernelCapabilityInput,
+  TasksKernelConnectorThreadState,
+  TasksKernelInboxFollow,
+  TasksKernelInboxFollowTarget,
+  TasksKernelInboxNowState,
+  TasksKernelLinkedTask,
+  TasksKernelManagerEntry,
+  TasksKernelSessionTarget
+} from '../core/TasksKernel';
+import {
+  canGovernInboxTaskLinks,
+  isSuggestedLinkedTask,
+  normalizeConnectorThreadState,
+  normalizeInboxNowState,
+  parseInboxFollow,
+  parseInboxLinkedTasks,
+  primaryConfirmedLinkedTask,
+  resolveInboxFollowTarget
+} from '../core/TasksKernel';
 
 interface ActiveSenderTarget {
   readonly kind: 'inbox' | 'messaging';
@@ -294,7 +314,20 @@ function safeMessagingMedia(value: string): string {
   return parts.map((part: string) => encodeURIComponent(decodeURIComponent(part))).join('/') + tail;
 }
 
-function done(row: ResourceRow): boolean { return !!Wire.text(row.data(), 'done_at'); }
+function isDataDone(data: Record<string, Object>): boolean {
+  if (Wire.text(data, 'done_at')) return true;
+  return Wire.text(data, 'now').trim().startsWith('done_');
+}
+function isDataWaiting(data: Record<string, Object>): boolean {
+  if (isDataDone(data)) return false;
+  const rawNow = Wire.text(data, 'now').trim();
+  if (rawNow) return rawNow === 'waiting';
+  const suggestion = Wire.object(data, 'suggestion');
+  if (Object.keys(suggestion).length > 0) return false;
+  const handling = Wire.object(data, 'handling');
+  return Wire.text(handling, 'state').trim() === 'waiting';
+}
+function done(row: ResourceRow): boolean { return isDataDone(row.data()); }
 function mailTarget(row: ResourceRow): Record<string, Object> { return Wire.object(Wire.parse(row.raw), 'reply_target'); }
 function isTodoReference(row: ResourceRow): boolean { return row.kind === 'todo_source' || row.kind === 'todo_thread'; }
 function messagingSource(channel: string): string {
@@ -556,6 +589,15 @@ export class InboxWorkspace {
   @Trace connectorThreadWriteState: string = '';
   @Trace connectorThreadReplyTo: string = '';
   @Trace connectorThreadOpen: boolean = false;
+  @Trace detailLinkedTasks: TasksKernelLinkedTask[] = [];
+  @Trace detailFollow: TasksKernelInboxFollow | undefined = undefined;
+  @Trace detailNowState: TasksKernelInboxNowState = '';
+  @Trace detailConnectorThreadState: TasksKernelConnectorThreadState = '';
+  @Trace taskLinkActionBusy: boolean = false;
+  @Trace taskLinkActionTaskId: string = '';
+  @Trace taskLinkActionKind: string = '';
+  @Trace taskLinkError: string = '';
+  @Trace taskLinkBusyRevision: number = 0;
   @Trace private uncertainRevision: number = 0;
 
   private client: ClientModel | undefined;
@@ -593,6 +635,7 @@ export class InboxWorkspace {
   private sendersSeq: number = 0;
   private sendersCacheScope: string = '';
   private uncertainClientIds: Map<string, string> = new Map();
+  private taskLinkInFlight: Set<string> = new Set();
 
   constructor(now: () => number = (): number => Date.now()) {
     this.sendersCache = new OutboundSendersCache(now);
@@ -806,7 +849,12 @@ export class InboxWorkspace {
     const row = this.items.find((item: ResourceRow) => Wire.text(item.data(), 'account') === value);
     return row ? Wire.text(row.data(), 'account_name', value) : value;
   }
-  isHandled(row: ResourceRow = this.selected): boolean { return done(row); }
+  isHandled(row: ResourceRow = this.selected): boolean {
+    if (row.key() === this.selectedKey && Object.keys(this.detail).length > 0) {
+      return isDataDone(this.detail) || done(row);
+    }
+    return done(row);
+  }
   isMail(row: ResourceRow = this.selected): boolean { return itemSource(row, row.key() === this.selectedKey ? this.detail : row.data()) === 'mail'; }
   isLark(row: ResourceRow = this.selected): boolean { return itemSource(row, row.key() === this.selectedKey ? this.detail : row.data()) === 'lark'; }
   isReference(): boolean { return this.referenceMode; }
@@ -1187,6 +1235,8 @@ export class InboxWorkspace {
     this.historyRevision++; this.historyBusy=false; this.historyEnded=false; this.historyBefore=''; this.historyBeforeID=''; this.doneItems=[]; this.waitingAgents=[]; this.haveDoneDays=false;
     this.triageStatus = null; this.listAsOf = ''; this.selecting = false; this.selectedIds = []; this.actionBusy = false;
     this.lastBulkUndoIds = []; this.lastMergeUndoId = ''; this.lastTodoUndoItems = [];
+    this.taskLinkInFlight.clear();
+    this.taskLinkBusyRevision++;
     this.clearDetailState();
     try { this.boundRepo = client.repo(); } catch (_) { this.error = client.demo ? 'demo_unavailable' : 'offline'; return; }
     if (row) await this.openRow(row); else await this.refresh();
@@ -1202,6 +1252,8 @@ export class InboxWorkspace {
     this.client = undefined; this.boundRepo = undefined; this.pendingRow = undefined; this.selected = new ResourceRow(); this.selectedKey = '';
     this.detail = {}; this.feedMessages = []; this.mailMessages = []; this.attachment = undefined;
     this.sendersCache.clear(); this.sendersCacheScope = ''; this.clearAllUncertainClientIds();
+    this.taskLinkInFlight.clear();
+    this.taskLinkBusyRevision++;
     this.clearDetailState();
   }
 
@@ -1227,6 +1279,7 @@ export class InboxWorkspace {
     this.revision++; this.boundRepo = undefined; this.error = 'offline'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
     this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
     this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
+    this.taskLinkActionBusy = false; this.taskLinkActionTaskId = ''; this.taskLinkActionKind = ''; this.taskLinkInFlight.clear(); this.taskLinkBusyRevision++;
     if (this.readTimer !== -1) clearTimeout(this.readTimer); this.readTimer = -1;
     this.visibleReadTarget = ''; this.visibleReadOwner = undefined; this.visibleReadIds = []; this.visibleReadPositions = {}; this.visibleReadBadges = {};
   }
@@ -1245,6 +1298,7 @@ export class InboxWorkspace {
     this.loading = false; this.detailLoading = false; this.feedLoading = false; this.attachmentBusy = false; this.handoffBusy = false;
     this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
     this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
+    this.taskLinkActionBusy = false; this.taskLinkActionTaskId = ''; this.taskLinkActionKind = ''; this.taskLinkError = ''; this.taskLinkInFlight.clear(); this.taskLinkBusyRevision++;
     this.error = '';
     if (!this.selectedKey && this.pendingRow) {
       const next = this.pendingRow; this.pendingRow = undefined;
@@ -1326,6 +1380,22 @@ export class InboxWorkspace {
     this.connectorThreadWriteState = '';
     this.connectorThreadReplyTo = '';
     this.connectorThreadOpen = false;
+    this.detailLinkedTasks = [];
+    this.detailFollow = undefined;
+    this.detailNowState = '';
+    this.detailConnectorThreadState = '';
+    this.taskLinkActionBusy = false;
+    this.taskLinkActionTaskId = '';
+    this.taskLinkActionKind = '';
+    this.taskLinkError = '';
+  }
+
+  private syncDetailProjection(data: Record<string, Object>): void {
+    this.detailLinkedTasks = parseInboxLinkedTasks(data);
+    this.detailFollow = parseInboxFollow(data);
+    this.detailNowState = normalizeInboxNowState(Wire.text(data, 'now'));
+    this.detailConnectorThreadState = normalizeConnectorThreadState(Wire.text(Wire.object(data, 'connector'), 'thread_state'));
+    this.syncSelectedTaskLinkBusy();
   }
 
   private capture(row: ResourceRow | undefined = this.selected): OwnerSnapshot {
@@ -1405,6 +1475,8 @@ export class InboxWorkspace {
       this.referenceThreadId = next.kind === 'todo_thread' ? Wire.text(next.data(), 'thread_id', next.session) : '';
       this.referenceThreadTitle = next.kind === 'todo_thread' ? Wire.text(next.data(), 'title', next.title) : '';
       this.detail = this.referenceDetail(next);
+    } else {
+      this.syncDetailProjection(this.detail);
     }
     this.error = '';
     let owner: OwnerSnapshot;
@@ -1627,6 +1699,7 @@ export class InboxWorkspace {
       const updated = this.detailRow(data, row);
       if (updated.id && updated.id !== row.id) { this.error = 'identity_changed'; return; }
       updated.id = row.id; this.selected = updated; this.selectedKey = updated.key(); this.detail = data;
+      this.syncDetailProjection(data);
       const topKbChat = Wire.object(result, 'kb_chat');
       this.kbChat = Object.keys(topKbChat).length ? topKbChat : Wire.object(data, 'kb_chat');
       const nextTargetRevision = targetRevision(updated, data);
@@ -2159,6 +2232,7 @@ export class InboxWorkspace {
       this.clearUncertainClientId(opKey);
       const data = this.receiptEntry(result);
       const updated = this.detailRow(data, row); this.selected = updated; this.selectedKey = updated.key(); this.detail = data;
+      this.syncDetailProjection(data);
       this.items = updateResourceList(this.items, updated);
       this.replyDraft = ''; this.replyMentions = []; this.pendingReplyChanges = []; this.writeState = 'sent'; acknowledged = true;
       if (this.draftReady) await this.persistDraft(owner, row, '');
@@ -2207,7 +2281,7 @@ export class InboxWorkspace {
       const result = await owner.repo.call(path, 'POST', Wire.payload(['done'], [nextDone]), '', () => this.owns(owner, false), false, this.acknowledgeEntry(row));
       if (!this.owns(owner, false)) return false;
       const data = this.receiptEntry(result), updated = this.detailRow(data, row);
-      if (this.selected.key() === row.key()) { this.selected = updated; this.selectedKey = updated.key(); this.detail = data; }
+      if (this.selected.key() === row.key()) { this.selected = updated; this.selectedKey = updated.key(); this.detail = data; this.syncDetailProjection(data); }
       this.items = updateResourceList(this.items, updated);
       this.doneItems = done(updated) ? updateResourceList(this.doneItems, updated) : this.doneItems.filter((item: ResourceRow) => item.key() !== updated.key());
       this.writeState = '';
@@ -2226,7 +2300,7 @@ export class InboxWorkspace {
       const result = await owner.repo.call(path, 'POST', Wire.payload(['done'], [nextDone]), '', () => this.admitWrite(owner), false, this.acknowledgeEntry(row));
       if (!this.owns(owner)) return false;
       const data = this.receiptEntry(result), updated = this.detailRow(data, row);
-      this.selected = updated; this.selectedKey = updated.key(); this.detail = data; this.items = updateResourceList(this.items, updated);
+      this.selected = updated; this.selectedKey = updated.key(); this.detail = data; this.syncDetailProjection(data); this.items = updateResourceList(this.items, updated);
       this.doneItems = done(updated) ? updateResourceList(this.doneItems,updated) : this.doneItems.filter((row:ResourceRow) => row.key() !== updated.key());
       this.writeState = '';
       await this.syncOutboundSenders();
@@ -2250,6 +2324,7 @@ export class InboxWorkspace {
       if (acknowledgedId === row.id) {
         const updated = this.detailRow(acknowledgedItem, row);
         updated.id = row.id; this.selected = updated; this.selectedKey = updated.key(); this.detail = acknowledgedItem;
+        this.syncDetailProjection(acknowledgedItem);
         this.items = updateResourceList(this.items, updated);
       }
 
@@ -2266,6 +2341,7 @@ export class InboxWorkspace {
         if (Wire.text(detail, 'id') === row.id) {
           const updated = this.detailRow(detail, row);
           updated.id = row.id; this.selected = updated; this.selectedKey = updated.key(); this.detail = detail;
+          this.syncDetailProjection(detail);
           this.items = updateResourceList(this.items, updated);
           const handoffs = Wire.rows(detail, 'handoffs');
           target = handoffConversation(handoffs.length ? handoffs[handoffs.length - 1] : {}, row.manager);
@@ -2300,6 +2376,7 @@ export class InboxWorkspace {
       this.selected = updated;
       this.selectedKey = updated.key();
       this.detail = data;
+      this.syncDetailProjection(data);
       this.items = updateResourceList(this.items, updated);
       return true;
     } catch (error) {
@@ -2321,6 +2398,7 @@ export class InboxWorkspace {
           this.selected = updated;
           this.selectedKey = updated.key();
           this.detail = data;
+          this.syncDetailProjection(data);
           this.items = updateResourceList(this.items, updated);
           return true;
         } catch (fallbackError) {
@@ -2823,6 +2901,7 @@ export class InboxWorkspace {
         this.selected = detail;
         this.selectedKey = detail.key();
         this.detail = raw;
+        this.syncDetailProjection(raw);
       }
     }
     this.items = nextItems;
@@ -3359,6 +3438,556 @@ export class InboxWorkspace {
       return false;
     } finally {
       if (this.ownsScope(owner)) this.foldersBusy = false;
+    }
+  }
+
+  // ── Inbox linked-task progress projection, follow targets & TaskInboxRoutes governance ──
+
+  rowLinkedTasks(row: ResourceRow): TasksKernelLinkedTask[] {
+    if (row.kind !== 'inbox') return [];
+    return parseInboxLinkedTasks(row.data());
+  }
+
+  rowPrimaryConfirmedTask(row: ResourceRow): TasksKernelLinkedTask | undefined {
+    if (row.kind !== 'inbox') return undefined;
+    return primaryConfirmedLinkedTask(parseInboxLinkedTasks(row.data()));
+  }
+
+  rowFollow(row: ResourceRow): TasksKernelInboxFollow | undefined {
+    if (row.kind !== 'inbox') return undefined;
+    return parseInboxFollow(row.data());
+  }
+
+  rowFollowTarget(row: ResourceRow): TasksKernelInboxFollowTarget | undefined {
+    if (row.kind !== 'inbox') return undefined;
+    const data = row.data();
+    return resolveInboxFollowTarget(parseInboxFollow(data), parseInboxLinkedTasks(data));
+  }
+
+  rowNowState(row: ResourceRow): TasksKernelInboxNowState {
+    if (row.kind !== 'inbox') return '';
+    return normalizeInboxNowState(Wire.text(row.data(), 'now'));
+  }
+
+  rowConnectorThreadState(row: ResourceRow): TasksKernelConnectorThreadState {
+    if (row.kind !== 'inbox') return '';
+    return normalizeConnectorThreadState(Wire.text(Wire.object(row.data(), 'connector'), 'thread_state'));
+  }
+
+  detailFollowTarget(): TasksKernelInboxFollowTarget | undefined {
+    return resolveInboxFollowTarget(this.detailFollow, this.detailLinkedTasks);
+  }
+
+  isRowWaiting(row: ResourceRow): boolean {
+    if (row.kind !== 'inbox') return false;
+    return isDataWaiting(row.data());
+  }
+
+  isDetailWaiting(): boolean {
+    if (this.selected.kind !== 'inbox') return false;
+    const data = Object.keys(this.detail).length > 0 ? this.detail : this.selected.data();
+    return isDataWaiting(data);
+  }
+
+  private matchesNormalizedScope(
+    candidate: ResourceRow,
+    ownerGroup: string,
+    ownerManager: string,
+    defaultManager: string,
+    targetGroup: string,
+    targetManager: string
+  ): boolean {
+    const candGroup = (candidate.group || ownerGroup || '').trim();
+    if (targetGroup && candGroup !== targetGroup) return false;
+    const candManager = (candidate.manager || ownerManager || defaultManager || '').trim();
+    return candManager === targetManager;
+  }
+
+  resolveLinkedTask(taskId: string, title: string, row: ResourceRow = this.selected): ResourceRow | undefined {
+    const cleanId = (taskId || '').trim();
+    const client = this.client;
+    if (!cleanId || !client) return undefined;
+    const defaultManager = (client.rosterDefaultId || '').trim();
+    const targetGroup = (row.group || client.profile.id || '').trim();
+    const rawTargetManager = (row.manager || client.profile.manager || '').trim();
+    const targetManager = (rawTargetManager || defaultManager).trim();
+    const todos = Array.isArray(client.todos) ? client.todos : [];
+    const existing = todos.find((candidate: ResourceRow) =>
+      candidate.id === cleanId &&
+      this.matchesNormalizedScope(candidate, client.profile.id, client.profile.manager, defaultManager, targetGroup, targetManager)
+    );
+    if (existing) return existing;
+    const todoRow = new ResourceRow(cleanId, title || cleanId, 'todo');
+    todoRow.manager = rawTargetManager;
+    todoRow.group = targetGroup;
+    todoRow.raw = JSON.stringify(Wire.payload(['id', 'title', 'manager'], [cleanId, title || cleanId, rawTargetManager]));
+    return todoRow;
+  }
+
+  async resolveLinkedLeaderSession(
+    task: TasksKernelLinkedTask,
+    target: TasksKernelSessionTarget,
+    row: ResourceRow = this.selected
+  ): Promise<ResourceRow | undefined> {
+    const client = this.client;
+    const machineId = (target.machineId || '').trim();
+    const sessionId = (target.sessionId || '').trim();
+    if (!client || !machineId || !sessionId) return undefined;
+
+    const defaultManager = (client.rosterDefaultId || '').trim();
+    const targetGroup = (row.group || client.profile.id || '').trim();
+    const rawTargetManager = (row.manager || client.profile.manager || '').trim();
+    const targetManager = (rawTargetManager || defaultManager).trim();
+
+    const findInPool = (pool: ResourceRow[], ownerGroup: string, ownerManager: string): ResourceRow | undefined => {
+      return pool.find((candidate: ResourceRow) =>
+        candidate.machine === machineId &&
+        (candidate.session || candidate.id) === sessionId &&
+        this.matchesNormalizedScope(candidate, ownerGroup, ownerManager, defaultManager, targetGroup, targetManager)
+      );
+    };
+
+    const localConversations = Array.isArray(client.conversations) ? client.conversations : [];
+    const localDirectory = Array.isArray(client.directorySessions) ? client.directorySessions : [];
+    const localSessions = Array.isArray(client.sessions) ? client.sessions : [];
+    const localMatch =
+      findInPool(localConversations, client.profile.id, client.profile.manager) ||
+      findInPool(localDirectory, client.profile.id, '') ||
+      findInPool(localSessions, client.profile.id, client.profile.manager);
+    if (localMatch) return localMatch;
+
+    let owner: OwnerSnapshot | undefined = undefined;
+    try { owner = this.capture(row); } catch (_) { owner = undefined; }
+
+    const sessionTitle = target.leaderName || task.title || sessionId;
+    const probe = new ResourceRow(sessionId, sessionTitle, 'conversation');
+    probe.machine = machineId;
+    probe.session = sessionId;
+    probe.manager = rawTargetManager;
+    probe.group = targetGroup;
+
+    let view: ClientModel | undefined = undefined;
+    const clientNormManager = (client.profile.manager || defaultManager).trim();
+    if (targetGroup === (client.profile.id || '').trim() && targetManager === clientNormManager) {
+      view = client;
+    } else if (typeof client.directoryOwnerFor === 'function') {
+      view = client.directoryOwnerFor(probe);
+    }
+    if (!view && typeof client.viewFor === 'function') {
+      try {
+        view = await client.viewFor(probe, false);
+      } catch (error) {
+        if (owner && this.owns(owner)) {
+          this.taskLinkError = this.taskLinkErrorMessage(error as Error);
+        }
+        return undefined;
+      }
+      if (owner && !this.owns(owner)) return undefined;
+    }
+
+    if (view) {
+      const viewConversations = Array.isArray(view.conversations) ? view.conversations : [];
+      const viewSessions = Array.isArray(view.sessions) ? view.sessions : [];
+      const viewMatch = findInPool(
+        viewConversations.concat(viewSessions),
+        view.profile.id,
+        view.profile.manager
+      );
+      if (viewMatch) return viewMatch;
+
+      if (view.connected && typeof view.resolveSessionByIds === 'function') {
+        try {
+          const resolved = await view.resolveSessionByIds(machineId, sessionId, true);
+          if (owner && !this.owns(owner)) return undefined;
+          if (resolved) {
+            if (!resolved.group) resolved.group = targetGroup;
+            if (!resolved.manager && view.profile.manager) resolved.manager = view.profile.manager;
+            return resolved;
+          }
+        } catch (_) {
+          if (owner && !this.owns(owner)) return undefined;
+        }
+      }
+    }
+
+    const fallbackRow = new ResourceRow(sessionId, sessionTitle, 'conversation');
+    fallbackRow.machine = machineId;
+    fallbackRow.session = sessionId;
+    fallbackRow.manager = view ? view.profile.manager : rawTargetManager;
+    fallbackRow.group = targetGroup;
+    fallbackRow.raw = JSON.stringify(Wire.payload(
+      ['id', 'session_id', 'machine_id', 'manager', 'title', 'assistant'],
+      [sessionId, sessionId, machineId, fallbackRow.manager, sessionTitle, true]
+    ));
+    return fallbackRow;
+  }
+
+  private rosterEntriesOf(client: ClientModel): TasksKernelManagerEntry[] {
+    const rawManagers = client.managers;
+    if (!Array.isArray(rawManagers)) return [];
+    const out: TasksKernelManagerEntry[] = [];
+    for (let i = 0; i < rawManagers.length; i++) {
+      const m = rawManagers[i];
+      const data = m.data();
+      const entry: TasksKernelManagerEntry = {
+        id: m.id,
+        online: Wire.has(data, 'online') ? Wire.bool(data, 'online', false) : m.state === 'online',
+        tasks_contracts_v1: Wire.has(data, 'tasks_contracts_v1') ? Wire.bool(data, 'tasks_contracts_v1') : undefined,
+        tasks_write_routes_v1: Wire.has(data, 'tasks_write_routes_v1') ? Wire.bool(data, 'tasks_write_routes_v1') : undefined,
+        tasks_inbox_v1: Wire.has(data, 'tasks_inbox_v1') ? Wire.bool(data, 'tasks_inbox_v1') : undefined
+      };
+      out.push(entry);
+    }
+    return out;
+  }
+
+  private viewerRoleOf(client: ClientModel | undefined = this.client): string {
+    if (!client) return '';
+    return (client.viewerRole || '').trim();
+  }
+
+  canGovernLinkedTasks(row: ResourceRow = this.selected): boolean {
+    if (!this.active || this.referenceMode || !this.client || !this.client.connected) return false;
+    if (row.kind !== 'inbox' || !row.id) return false;
+    const defaultManager = (this.client.rosterDefaultId || '').trim();
+    const targetManager = (row.manager || this.client.profile.manager || defaultManager).trim();
+    const capInput: TasksKernelCapabilityInput = {
+      features: Array.isArray(this.client.features) ? this.client.features : [],
+      roster: this.rosterEntriesOf(this.client),
+      defaultManager,
+      targetManager
+    };
+    return canGovernInboxTaskLinks(capInput, this.viewerRoleOf(this.client));
+  }
+
+  private taskLinkTargetManager(owner: OwnerSnapshot, row: ResourceRow): string {
+    return (row.manager || owner.managerId || '').trim();
+  }
+
+  private taskLinkDefaultOwner(owner: OwnerSnapshot): string {
+    return (owner.client.rosterDefaultId || '').trim();
+  }
+
+  private taskLinkActionKey(scope: string, targetManager: string, inboxId: string, taskId: string): string {
+    return scope + '\u0000' + targetManager + '\u0000' + inboxId + '\u0000' + taskId;
+  }
+
+  private taskLinkRowPrefix(scope: string, targetManager: string, inboxId: string): string {
+    return scope + '\u0000' + targetManager + '\u0000' + inboxId + '\u0000';
+  }
+
+  private syncSelectedTaskLinkBusy(): void {
+    const row = this.selected;
+    if (!this.client || !row.id || row.kind !== 'inbox') {
+      this.taskLinkActionBusy = false;
+      this.taskLinkActionTaskId = '';
+      this.taskLinkActionKind = '';
+      return;
+    }
+    const scope = this.client.scope();
+    const targetManager = (row.manager || this.client.profile.manager || '').trim();
+    const prefix = this.taskLinkRowPrefix(scope, targetManager, row.id);
+    let activeTaskId = '';
+    this.taskLinkInFlight.forEach((key: string) => {
+      if (!activeTaskId && key.startsWith(prefix)) {
+        activeTaskId = key.slice(prefix.length);
+      }
+    });
+    this.taskLinkActionBusy = activeTaskId.length > 0;
+    if (!this.taskLinkActionBusy) {
+      this.taskLinkActionTaskId = '';
+      this.taskLinkActionKind = '';
+    } else if (!this.taskLinkActionTaskId) {
+      this.taskLinkActionTaskId = activeTaskId;
+    }
+  }
+
+  isTaskLinkBusy(taskId: string, row: ResourceRow = this.selected): boolean {
+    const _rev = this.taskLinkBusyRevision;
+    if (_rev < 0) return false;
+    const cleanTaskId = (taskId || '').trim();
+    if (!cleanTaskId || !row.id || !this.client) return false;
+    const scope = this.client.scope();
+    const targetManager = (row.manager || this.client.profile.manager || '').trim();
+    return this.taskLinkInFlight.has(this.taskLinkActionKey(scope, targetManager, row.id, cleanTaskId));
+  }
+
+  private taskLinkErrorMessage(error: Error): string {
+    if (error instanceof HttpFailure) {
+      if (error.resultPending) return 'pending';
+      if (error.resultUnknown || isDeliveredUnknown(error.rawBody, false)) return 'result_unknown';
+
+      const isMachineCode = (value: string): boolean => /^[a-z][a-z0-9]*([_-][a-z0-9]+)*$/.test(value);
+      let bodyCode = '';
+      const raw = (error.rawBody || '').trim();
+      if (raw) {
+        let parsed: Record<string, Object> = {};
+        if (raw.startsWith('{')) {
+          try { parsed = Wire.parse(raw); } catch (_) { parsed = {}; }
+        }
+        const parsedKeys = Object.keys(parsed);
+        if (parsedKeys.length > 0) {
+          const bodyUserMsg = Wire.text(parsed, 'user_message').trim();
+          if (bodyUserMsg) return bodyUserMsg;
+          const bodyMsg = Wire.text(parsed, 'message').trim();
+          if (bodyMsg) return bodyMsg;
+          const bodyErr = Wire.text(parsed, 'error').trim();
+          if (bodyErr) {
+            if (!isMachineCode(bodyErr)) return bodyErr;
+            bodyCode = bodyErr;
+          }
+        } else if (!raw.startsWith('<') && !raw.startsWith('{') && raw.length <= 240) {
+          return raw;
+        }
+      }
+
+      const userMsg = (error.userMessage || '').trim();
+      if (userMsg && !isMachineCode(userMsg)) return userMsg;
+
+      const code = (bodyCode || error.code || userMsg).trim().toLowerCase();
+      if (code === 'task_not_found' || code === 'inbox_item_not_found' || code === 'link_not_found' || code === 'not_found') {
+        return 'inbox_linked_task_error_not_found';
+      }
+      if (code === 'tasks_inbox_unavailable' || code === 'tasks_contracts_unavailable' || code === 'assistant_offline') {
+        return 'inbox_linked_task_error_unavailable';
+      }
+      if (code === 'permission_denied' || code === 'forbidden' || code === 'read_only' || code === 'unauthorized') {
+        return 'permission_denied';
+      }
+      if (code === 'conflict' || code === 'stale' || code === 'already_confirmed' || code === 'already_linked') {
+        return 'inbox_linked_task_error_conflict';
+      }
+      if (code === 'invalid_argument' || code === 'invalid_request' || code === 'bad_request' || code === 'invalid_path') {
+        return 'inbox_linked_task_error_invalid';
+      }
+
+      if (error.status === 401 || error.status === 403) return 'permission_denied';
+      if (error.status === 404) return 'inbox_linked_task_error_not_found';
+      if (error.status === 405 || error.status === 501) return 'unsupported';
+      if (error.status === 409) return 'inbox_linked_task_error_conflict';
+      if (error.status === 400 || error.status === 422) return 'inbox_linked_task_error_invalid';
+      if (error.status === 503) return 'inbox_linked_task_error_unavailable';
+      return 'failed';
+    }
+    const msg = (error.message || '').trim();
+    return msg || 'failed';
+  }
+
+  private reportTaskLinkAuthFailure(owner: OwnerSnapshot, error: Error): void {
+    if (error instanceof HttpFailure && error.status === 401 && typeof owner.client.reportError === 'function') {
+      owner.client.reportError(error);
+    }
+  }
+
+  private async refreshSelectedProjection(owner: OwnerSnapshot, row: ResourceRow): Promise<void> {
+    try {
+      const result = await owner.repo.call(this.targetPath(row));
+      if (!this.owns(owner)) return;
+      const item = Wire.object(result, 'item');
+      const data = Object.keys(item).length ? item : result;
+      const updated = this.detailRow(data, row);
+      if (updated.id && updated.id !== row.id) return;
+      updated.id = row.id;
+      this.selected = updated;
+      this.selectedKey = updated.key();
+      this.detail = data;
+      this.syncDetailProjection(data);
+      this.items = updateResourceList(this.items, updated);
+      this.doneItems = updateResourceList(this.doneItems, updated);
+    } catch (error) {
+      if (this.owns(owner)) this.reportTaskLinkAuthFailure(owner, error as Error);
+      // Preserve the acknowledged link mutation even if the follow-up item refresh fails.
+    }
+  }
+
+  async confirmLinkedTask(taskId: string): Promise<boolean> {
+    const cleanTaskId = (taskId || '').trim();
+    const row = this.selected;
+    if (!cleanTaskId || !this.canGovernLinkedTasks(row)) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(row); } catch (error) {
+      this.taskLinkError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const targetManager = this.taskLinkTargetManager(owner, row);
+    const defaultOwner = this.taskLinkDefaultOwner(owner);
+    const actionKey = this.taskLinkActionKey(owner.scope, targetManager, row.id, cleanTaskId);
+    if (this.taskLinkInFlight.has(actionKey)) return false;
+    this.taskLinkInFlight.add(actionKey);
+    this.taskLinkBusyRevision++;
+    this.taskLinkActionBusy = true;
+    this.taskLinkActionTaskId = cleanTaskId;
+    this.taskLinkActionKind = 'confirm';
+    this.taskLinkError = '';
+    let succeeded = false;
+    let isAuthFailure = false;
+    let shouldRefresh = false;
+    try {
+      try {
+        await owner.repo.confirmInboxTaskLink(cleanTaskId, row.id, targetManager, (): boolean => this.owns(owner), defaultOwner);
+        succeeded = true;
+        shouldRefresh = true;
+      } catch (error) {
+        const err = error as Error;
+        isAuthFailure = err instanceof HttpFailure && err.status === 401;
+        shouldRefresh = !isAuthFailure;
+        if (this.owns(owner)) {
+          this.reportTaskLinkAuthFailure(owner, err);
+          this.taskLinkError = this.taskLinkErrorMessage(err);
+        }
+      }
+      if (shouldRefresh && !isAuthFailure && this.owns(owner)) {
+        await this.refreshSelectedProjection(owner, row);
+      }
+      return succeeded && this.owns(owner);
+    } finally {
+      this.taskLinkInFlight.delete(actionKey);
+      this.taskLinkBusyRevision++;
+      this.syncSelectedTaskLinkBusy();
+    }
+  }
+
+  async dismissLinkedTask(taskId: string): Promise<boolean> {
+    const cleanTaskId = (taskId || '').trim();
+    if (!cleanTaskId) return false;
+    const match = this.detailLinkedTasks.find((t: TasksKernelLinkedTask) => t.id === cleanTaskId);
+    if (match) return this.unlinkLinkedTask(match);
+    const fallback: TasksKernelLinkedTask = {
+      id: cleanTaskId,
+      title: '',
+      phase: 'unknown',
+      rawPhase: '',
+      via: 'link',
+      rawVia: 'link',
+      binding_id: '',
+      following: false,
+      link_id: '',
+      link_state: 'suggested',
+      rawLinkState: 'suggested',
+      source_kind: '',
+      rawSourceKind: '',
+      confidence: '',
+      rawConfidence: '',
+      rawProgressState: '',
+      progress_summary: '',
+      progress_on: '',
+      progress_at: '',
+      leader_name: '',
+      leader_machine_id: '',
+      leader_session_id: '',
+      status_line: ''
+    };
+    return this.unlinkLinkedTask(fallback);
+  }
+
+  async unlinkLinkedTask(task: TasksKernelLinkedTask): Promise<boolean> {
+    const cleanTaskId = (task.id || '').trim();
+    const row = this.selected;
+    if (!cleanTaskId || !this.canGovernLinkedTasks(row)) return false;
+    if (task.via === 'entity' && !task.binding_id.trim()) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(row); } catch (error) {
+      this.taskLinkError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const targetManager = this.taskLinkTargetManager(owner, row);
+    const defaultOwner = this.taskLinkDefaultOwner(owner);
+    const actionKey = this.taskLinkActionKey(owner.scope, targetManager, row.id, cleanTaskId);
+    if (this.taskLinkInFlight.has(actionKey)) return false;
+    const isEntityStop = task.via === 'entity' && task.binding_id.trim().length > 0;
+    const kind = isEntityStop ? 'stop_following' : isSuggestedLinkedTask(task) ? 'dismiss' : 'unlink';
+    this.taskLinkInFlight.add(actionKey);
+    this.taskLinkBusyRevision++;
+    this.taskLinkActionBusy = true;
+    this.taskLinkActionTaskId = cleanTaskId;
+    this.taskLinkActionKind = kind;
+    this.taskLinkError = '';
+    let succeeded = false;
+    let isAuthFailure = false;
+    let shouldRefresh = false;
+    try {
+      try {
+        if (isEntityStop) {
+          try {
+            await owner.repo.deleteExternalBinding(task.binding_id.trim(), targetManager, (): boolean => this.owns(owner), defaultOwner);
+          } catch (bindError) {
+            if (!(bindError instanceof HttpFailure && bindError.status === 404)) {
+              throw bindError;
+            }
+          }
+          shouldRefresh = true;
+          if (!this.owns(owner)) return false;
+        }
+        await owner.repo.unlinkInboxTaskLink(cleanTaskId, row.id, targetManager, (): boolean => this.owns(owner), defaultOwner);
+        succeeded = true;
+        shouldRefresh = true;
+      } catch (error) {
+        const err = error as Error;
+        isAuthFailure = err instanceof HttpFailure && err.status === 401;
+        shouldRefresh = !isAuthFailure;
+        if (this.owns(owner)) {
+          this.reportTaskLinkAuthFailure(owner, err);
+          this.taskLinkError = this.taskLinkErrorMessage(err);
+        }
+      }
+      if (shouldRefresh && !isAuthFailure && this.owns(owner)) {
+        await this.refreshSelectedProjection(owner, row);
+      }
+      return succeeded && this.owns(owner);
+    } finally {
+      this.taskLinkInFlight.delete(actionKey);
+      this.taskLinkBusyRevision++;
+      this.syncSelectedTaskLinkBusy();
+    }
+  }
+
+  async rebindLinkedTask(taskId: string, toTaskId: string): Promise<boolean> {
+    const cleanTaskId = (taskId || '').trim();
+    const cleanTarget = (toTaskId || '').trim();
+    const row = this.selected;
+    if (!cleanTaskId || !cleanTarget || cleanTaskId === cleanTarget || !this.canGovernLinkedTasks(row)) {
+      return false;
+    }
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(row); } catch (error) {
+      this.taskLinkError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const targetManager = this.taskLinkTargetManager(owner, row);
+    const defaultOwner = this.taskLinkDefaultOwner(owner);
+    const actionKey = this.taskLinkActionKey(owner.scope, targetManager, row.id, cleanTaskId);
+    if (this.taskLinkInFlight.has(actionKey)) return false;
+    this.taskLinkInFlight.add(actionKey);
+    this.taskLinkBusyRevision++;
+    this.taskLinkActionBusy = true;
+    this.taskLinkActionTaskId = cleanTaskId;
+    this.taskLinkActionKind = 'rebind';
+    this.taskLinkError = '';
+    let succeeded = false;
+    let isAuthFailure = false;
+    let shouldRefresh = false;
+    try {
+      try {
+        await owner.repo.rebindInboxTaskLink(cleanTaskId, row.id, cleanTarget, targetManager, (): boolean => this.owns(owner), defaultOwner);
+        succeeded = true;
+        shouldRefresh = true;
+      } catch (error) {
+        const err = error as Error;
+        isAuthFailure = err instanceof HttpFailure && err.status === 401;
+        shouldRefresh = !isAuthFailure;
+        if (this.owns(owner)) {
+          this.reportTaskLinkAuthFailure(owner, err);
+          this.taskLinkError = this.taskLinkErrorMessage(err);
+        }
+      }
+      if (shouldRefresh && !isAuthFailure && this.owns(owner)) {
+        await this.refreshSelectedProjection(owner, row);
+      }
+      return succeeded && this.owns(owner);
+    } finally {
+      this.taskLinkInFlight.delete(actionKey);
+      this.taskLinkBusyRevision++;
+      this.syncSelectedTaskLinkBusy();
     }
   }
 }

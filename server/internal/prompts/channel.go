@@ -23,6 +23,9 @@ type ChannelMessage struct {
 	Files     []string
 	// Unsupported are what came that cannot be passed on (a file "contract.pdf", "a video").
 	Unsupported []string
+	// LocalImages: with ImagesOut, a picture may also be a file in the conversation's working directory, named by its
+	// absolute path (#14462): the conversation runs on the manager's own computer.
+	LocalImages bool
 }
 
 func RenderChannelMessage(m ChannelMessage) string {

@@ -28,6 +28,8 @@ type WorkbenchItem struct {
 	// They contain display data only; authorization snapshots stay inside the assistant.
 	ReplySuggestionVersion int
 	ReplySuggestionText    string
+	// TaskStatusLine is the localized read-time progress line of the primary confirmed linked task.
+	TaskStatusLine string `json:"task_status_line,omitempty"`
 	// Mutes are what it can be muted by.
 	Mutes []WorkbenchMute
 }

@@ -51,6 +51,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const retrying = useRetrying(todoId);
   const { task: failedTask, instead } = useFailedStart(todo);
   const [showDetails, setShowDetails] = useState(false);
+  const [lastAgent, setLastAgent] = useState<TaskPanelAgent>();
   const compactReport = useSyncExternalStore(subscribeReviewReportLab, reviewReportLab, () => false);
   const detailsId = useId();
   const agents = todo ? taskChatAgents(todo) : [];
@@ -89,7 +90,13 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const owner = todo.manager ?? manager;
   const linked = agent && todo.agents?.find((a) => a.machine_id === agent.mid && a.session_id === agent.sid);
   const awaitingLink = agent?.awaitingLink && !linked;
-  const chosen = awaitingLink ? undefined : (linked && agents.includes(linked) ? linked : defaultAgent);
+  // Rank workers when opening the task or replacing a departed worker. Live status updates can reorder them
+  // while the reader is typing in the current conversation.
+  const previous = lastAgent && agents.find((a) => a.machine_id === lastAgent.mid && a.session_id === lastAgent.sid);
+  const chosen = awaitingLink ? undefined : (linked && agents.includes(linked) ? linked : previous ?? defaultAgent);
+  if (chosen && (chosen.machine_id !== lastAgent?.mid || chosen.session_id !== lastAgent.sid)) {
+    setLastAgent({ mid: chosen.machine_id, sid: chosen.session_id });
+  }
   const target = awaitingLink ? agent : chosen && { mid: chosen.machine_id, sid: chosen.session_id };
   const starting = st.status === "not_started" && (todo.view?.reason === "starting" || !todo.view && startInFlight(todo, plans));
   // the header also stands for the agent shown: after ⌄ picks another, its machine and project, not the lead's

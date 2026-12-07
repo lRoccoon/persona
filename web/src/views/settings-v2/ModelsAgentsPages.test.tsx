@@ -347,8 +347,8 @@ describe("AgentsPage", () => {
     expect(host.querySelector('[data-settings-group="herdr-sessions"]')).not.toBeNull();
 
     // All 5 CLI engine tabs are present with legacy #settings-* anchor IDs
-    const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-agent-engine-tab]")];
-    expect(tabs.map((b) => b.dataset.agentEngineTab)).toEqual(["claude", "codex", "agy", "omp", "grok"]);
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-testid^=\"agent-engine-tab-\"]")];
+    expect(tabs.map((b) => b.dataset.tab)).toEqual(["claude", "codex", "agy", "omp", "grok"]);
     expect(host.querySelector("#settings-claude")?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector("#settings-codex")).not.toBeNull();
 

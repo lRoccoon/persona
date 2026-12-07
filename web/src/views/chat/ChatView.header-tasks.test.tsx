@@ -187,7 +187,7 @@ describe("conversation tasks in the header", () => {
     expect(getPanel()).toMatchObject({ kind: "conversation-tasks", mid: "mac", sid: "s1" });
   });
 
-  it("from 640 px, the button opens it and ⋯ omits duplicate desktop panel items and aligns right", async () => {
+  it("from 640 px, the button opens it and ⋯ omits duplicate desktop panel items", async () => {
     media.phone = false;
     applyCompleteSessions([{ ...agent, branch: "feat/header-cleanup" }], [], { features: [REVIEW_FEATURE] });
     act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
@@ -202,8 +202,8 @@ describe("conversation tasks in the header", () => {
     expect(labels.some((l) => l === "Git")).toBe(false);
     expect(labels.some((l) => l.includes(t("chat-chatview.terminal")))).toBe(false);
     expect(labels).toContain(REVIEW);
-    const menuEl = document.querySelector<HTMLElement>('[role="menu"]')!;
-    expect(menuEl.style.transformOrigin).toBe("top right");
+    // the side the menu grows from is measured from its button (growFrom, #23833), and every rect is 0 here:
+    // ui/menu-grow.test.tsx proves it with real geometry, including the right-aligned case
     act(() => tasksButton()!.click());
     await flush();
     expect(getPanel()).toMatchObject({ kind: "conversation-tasks", mid: "mac", sid: "s1" });

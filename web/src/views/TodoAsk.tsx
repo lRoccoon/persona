@@ -22,7 +22,7 @@ const LazyDecisionRow = lazy(() =>
 );
 
 /** Where answering one round stands: not yet, sent, the hub took it, or that round was already answered (409). */
-export type AskTaking = "idle" | "busy" | "taken" | "recorded" | "handled";
+export type AskTaking = "idle" | "busy" | "taken" | "recorded" | "pending" | "handled";
 
 /** Optional integrations for a panel that owns the ask's actions and feedback instead of using the default singletons. */
 export interface TodoAskControls {
@@ -70,6 +70,7 @@ function takeTitle(what: AskTake, title: string): string {
 function takenText(what: AskTake, taking: AskTaking): string {
   if (taking === "handled") return t("assistant-brief.handled");
   if (taking === "recorded") return t("assistant-brief.recorded_not_delivered");
+  if (taking === "pending") return t("assistant-brief.recorded_pending_delivery");
   return what === "take" ? t("assistant-brief.taken") : what === "ack" ? t("assistant-brief.noted") : t("assistant-brief.accepted");
 }
 
@@ -165,7 +166,7 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
         )}
       </span>
       {what &&
-        (taking === "taken" || taking === "recorded" || taking === "handled" ? (
+        (taking === "taken" || taking === "recorded" || taking === "pending" || taking === "handled" ? (
           <span data-ask-done={taking} className="shrink-0 whitespace-nowrap text-ink-2">
             {takenText(what, taking)}
           </span>
@@ -243,7 +244,7 @@ function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelPr
   const decide = ask.outcome === "decide";
   const target = decide ? decisionReplyTarget(todo, ask, todoAsks) : undefined;
   const controlledConversation = decide && todo.origin && onOpenConversation;
-  const settled = taking === "taken" || taking === "recorded" || taking === "handled";
+  const settled = taking === "taken" || taking === "recorded" || taking === "pending" || taking === "handled";
   return (
     <section
       aria-label={stateName("needs_you")}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -160,10 +161,7 @@ func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Sess
 			}
 			return base, true
 		case reviewPending:
-			base.Kind, base.WaitingOn, base.Since = "review", "supervisor", v.UpdatedAt
-			if v.PendingSince != nil {
-				base.Since = *v.PendingSince
-			}
+			base.Kind, base.WaitingOn, base.Since = "review", "supervisor", taskapp.ReviewSince(v.PendingSince, v.UpdatedAt)
 			return base, true
 		case reviewParked:
 			if p := v.parking(); p != nil {

@@ -4,14 +4,16 @@
 import { useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { Button, Dialog, cx, toast } from "../../ui/atoms";
+import { SearchField } from "../../ui/SearchField";
+import { onSegmentKey } from "../../ui/Segmented";
 import {
   AdminError,
   errorText,
   getAdminArtifacts,
+  permanentDeleteAdminArtifact,
   revokeAdminArtifact,
   setAdminArtifactsPause,
 } from "../api";
-import { AdminIcon } from "../icons";
 import { centerName, dateTime } from "../logic";
 import { Card, Dot, EmptyState, ErrorBox, Field, Line, Loader, Notice, PageHeader, Tag, useLoad } from "../parts";
 import { useShared } from "../store";
@@ -58,6 +60,11 @@ export function PublishedPages() {
   const [revokeReason, setRevokeReason] = useState("");
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [revokeError, setRevokeError] = useState("");
+
+  const [deleting, setDeleting] = useState<AdminArtifactItem | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   const refused = load.error instanceof AdminError && load.error.code === "member_hub";
   const member = refused || mesh?.role === "member";
@@ -130,7 +137,15 @@ export function PublishedPages() {
           ...cur,
           artifacts: cur.artifacts.map((a) =>
             a.artifact_id === revoking.artifact_id
-              ? { ...a, status: "revoked", auto_update_enabled: false, revoked_by_kind: "admin", revoked_reason: res.reason, revoked_at: now }
+              ? {
+                ...a,
+                status: "revoked",
+                revision: res.revision ?? a.revision + 1,
+                auto_update_enabled: false,
+                revoked_by_kind: "admin",
+                revoked_reason: res.reason,
+                revoked_at: now,
+              }
               : a,
           ),
         };
@@ -142,6 +157,37 @@ export function PublishedPages() {
       setRevokeError(errorText(e));
     } finally {
       setRevokeBusy(false);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    const trimmed = deleteReason.trim();
+    if (!deleting || !trimmed || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      await permanentDeleteAdminArtifact(deleting.artifact_id, deleting.revision, trimmed);
+      const deletedId = deleting.artifact_id;
+      load.set((cur) => {
+        if (!cur) return cur;
+        return {
+          ...cur,
+          artifacts: cur.artifacts.filter((a) => a.artifact_id !== deletedId),
+        };
+      });
+      setDeleting(null);
+      setDeleteReason("");
+      toast(t("admin-pages-published.permanent_deleted_toast"), "ok");
+    } catch (e) {
+      const msg = e instanceof AdminError && e.code === "revision_conflict" ? e.message : errorText(e);
+      setDeleteError(msg);
+      toast(msg, "error");
+      if (e instanceof AdminError && (e.status === 409 || e.status === 404)) {
+        setDeleting(null);
+        void load.reload();
+      }
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -259,8 +305,8 @@ export function PublishedPages() {
           <Card
             title={t("admin-pages-published.inventory_title")}
             right={
-              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={t("admin-pages-published.filter_label")}>
-                {(["all", "active", "expired", "revoked"] as const).map((st) => {
+              <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={t("admin-pages-published.filter_label")}>
+                {(["all", "active", "expired", "revoked"] as const).map((st, i, all) => {
                   const selected = statusFilter === st;
                   const label = st === "all"
                     ? t("admin-pages-published.filter_all")
@@ -273,9 +319,11 @@ export function PublishedPages() {
                     <button
                       key={st}
                       type="button"
-                      role="tab"
-                      aria-selected={selected}
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
                       onClick={() => setStatusFilter(st)}
+                      onKeyDown={(e) => onSegmentKey(e, i, all.length, (j) => setStatusFilter(all[j]!))}
                       className={cx(
                         "rounded-control px-2 py-1 text-xs font-medium transition-colors",
                         selected ? "bg-ink text-surface" : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
@@ -289,16 +337,7 @@ export function PublishedPages() {
             }
           >
             <div className="px-4 py-2.5">
-              <div className="relative">
-                <AdminIcon name="search" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t("admin-pages-published.search_placeholder")}
-                  className="h-8 w-full rounded-control bg-inset pr-3 pl-8 text-xs text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
-                />
-              </div>
+              <SearchField tone="inset" value={query} onChange={setQuery} placeholder={t("admin-pages-published.search_placeholder")} />
             </div>
 
             {!filtered.length ? (
@@ -315,7 +354,9 @@ export function PublishedPages() {
                     ? t("admin-pages-published.status_expired")
                     : item.revoked_by_kind === "admin"
                       ? t("admin-pages-published.status_forced_offline")
-                      : t("admin-pages-published.status_revoked");
+                      : item.revoked_by_kind === "assistant"
+                        ? t("admin-pages-published.status_revoked_assistant")
+                        : t("admin-pages-published.status_revoked");
                 const ownerDisplay = item.owner_label?.trim() || item.owner_subject;
                 return (
                   <div key={item.artifact_id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
@@ -342,12 +383,17 @@ export function PublishedPages() {
                       </div>
                       {item.status === "revoked" && item.revoked_reason && (
                         <p className="mt-1 text-xs text-red">
-                          {t("admin-pages-published.revoked_reason_line", { reason: item.revoked_reason })}
+                          {t(
+                            item.revoked_by_kind === "assistant"
+                              ? "admin-pages-published.assistant_revoked_reason_line"
+                              : "admin-pages-published.revoked_reason_line",
+                            { reason: item.revoked_reason },
+                          )}
                         </p>
                       )}
                     </div>
 
-                    {item.status !== "revoked" && (
+                    {item.status !== "revoked" ? (
                       <Button
                         size="sm"
                         tone="danger"
@@ -360,6 +406,20 @@ export function PublishedPages() {
                         }}
                       >
                         {t("admin-pages-published.force_offline_action")}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        tone="danger"
+                        data-action="permanent-delete"
+                        data-artifact-id={item.artifact_id}
+                        onClick={() => {
+                          setDeleting(item);
+                          setDeleteReason("");
+                          setDeleteError("");
+                        }}
+                      >
+                        {t("admin-pages-published.permanent_delete_action")}
                       </Button>
                     )}
                   </div>
@@ -447,6 +507,58 @@ export function PublishedPages() {
             error={revokeError || undefined}
           />
         </div>
+      </Dialog>
+
+      <Dialog
+        open={deleting !== null}
+        title={t("admin-pages-published.permanent_delete_dialog_title")}
+        width={480}
+        onClose={() => !deleteBusy && setDeleting(null)}
+        footer={
+          <>
+            <Button tone="quiet" disabled={deleteBusy} onClick={() => setDeleting(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              tone="danger"
+              data-action="confirm-permanent-delete"
+              busy={deleteBusy}
+              disabled={deleteBusy || !deleteReason.trim()}
+              onClick={() => void handleConfirmPermanentDelete()}
+            >
+              {t("admin-pages-published.permanent_delete_confirm")}
+            </Button>
+          </>
+        }
+      >
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleConfirmPermanentDelete();
+          }}
+        >
+          {deleting && (
+            <p className="text-xs leading-relaxed text-ink-2">
+              {t("admin-pages-published.permanent_delete_dialog_body", {
+                title: deleting.title,
+                owner: deleting.owner_label?.trim() || deleting.owner_subject,
+              })}
+            </p>
+          )}
+          <Field
+            label={t("admin-pages-published.permanent_delete_reason_label")}
+            hint={t("admin-pages-published.permanent_delete_reason_hint")}
+            value={deleteReason}
+            onChange={setDeleteReason}
+            placeholder={t("admin-pages-published.permanent_delete_reason_placeholder")}
+            multiline
+            maxLength={500}
+            disabled={deleteBusy}
+            autoFocus
+            error={deleteError || undefined}
+          />
+        </form>
       </Dialog>
     </>
   );

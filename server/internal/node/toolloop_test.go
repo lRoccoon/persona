@@ -145,7 +145,7 @@ func TestToolLoopHeadlessSession(t *testing.T) {
 		return proto.Session{}
 	}
 	s := row()
-	if s.Agent != "" || s.Status != proto.StatusWorking || s.ToolLoop == nil || s.ToolLoop.Count != 4 {
+	if s.Agent != "claude" || s.Status != proto.StatusWorking || s.ToolLoop == nil || s.ToolLoop.Count != 4 {
 		t.Fatalf("working headless session: agent=%q status=%q loop=%+v", s.Agent, s.Status, s.ToolLoop)
 	}
 	p.mu.Lock()

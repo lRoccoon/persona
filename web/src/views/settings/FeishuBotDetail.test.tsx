@@ -11,6 +11,7 @@ import { legacyDetailModel } from "./integrations/compat/legacy-catalog-adapter"
 
 type Call = { resolve: (s: FeishuBotStatus) => void; reject?: (error: Error) => void };
 const calls = vi.hoisted(() => ({ status: [] as Call[], update: [] as (Call & { body: unknown })[] }));
+const configureBotMeeting = vi.hoisted(() => vi.fn());
 const connectorList = vi.hoisted(() => ({ value: [] as HubConnector[], calls: 0, pending: null as Promise<HubConnector[]> | null }));
 const connectorLogin = vi.hoisted(() => vi.fn());
 const setConnector = vi.hoisted(() => vi.fn());
@@ -29,6 +30,7 @@ vi.mock("../../lib/feishu-bot", async (original) => ({
   botStatus: () => new Promise<FeishuBotStatus>((resolve, reject) => calls.status.push({ resolve, reject })),
   updateBot: (body: unknown) => new Promise<FeishuBotStatus>((resolve, reject) => calls.update.push({ resolve, reject, body })),
   pairBot: () => new Promise<FeishuBotStatus>(() => {}),
+  configureBotMeeting: (...args: unknown[]) => configureBotMeeting(...args),
 }));
 vi.mock("../../lib/connectors", async (original) => ({
   ...(await original<typeof import("../../lib/connectors")>()),
@@ -873,5 +875,26 @@ describe("topic group policies", () => {
     expect(modeSelect(group.name).value).toBe("main_decides");
     expect(modeSelect(other.name).value).toBe("always_todo");
     expect(homeSelect().value).toBe(group.chat_id);
+  });
+
+  it("shows meeting permissions action for paired bots and renders reason and apply link on failure", async () => {
+    configureBotMeeting.mockReset();
+    configureBotMeeting.mockResolvedValueOnce({
+      ok: false,
+      configured: false,
+      published: false,
+      issue: "patch_scope",
+      reason: "Permission application:application:patch is required.",
+      apply_url: "https://open.feishu.cn/app/cli_saved/auth?q=vc:meeting.bot.join:write",
+    });
+    await open(saved({ owner, features: { ...saved().features, meetings: false } }));
+    await tuning();
+    const toggle = namedSwitch("settings-feishubot.feature_meetings_title");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await clickText(t("settings-feishubot.meetings_configure_button"));
+    expect(configureBotMeeting).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Permission application:application:patch is required.");
+    const link = host.querySelector<HTMLAnchorElement>('a[href="https://open.feishu.cn/app/cli_saved/auth?q=vc:meeting.bot.join:write"]');
+    expect(link).not.toBeNull();
   });
 });

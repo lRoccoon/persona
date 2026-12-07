@@ -159,10 +159,15 @@ describe("the sidebar's built-in entries (#16282)", () => {
   it.each([
     { where: "History after the Agents list", features: ["tasks_contracts_v1"] },
     { where: "History under Pending, in the Agents list's place", features: ["sessions_dimensions", "lark", "tasks_contracts_v1"] },
+    { where: "To-dos, before it splits into Personal To-dos and Tasks", features: [] },
   ])("draw pairwise distinct icons: $where", async ({ features }) => {
     await render(features, <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />);
-    // the optional pages are on, so the whole table is checked
-    expect(pages.map((p) => p.k)).toEqual(expect.arrayContaining(["home", "inbox", "messages", "starred", "workspace-board", "todos", "tasks", "routines", "kb", "machines", "published", "settings", ...MODULE_PAGES]));
+    // the optional pages are on, so the whole table is checked; with the Task Kernel and Personal To-dos, Tasks and
+    // Personal To-dos stand in To-dos' place (#24893)
+    const split = features.includes("tasks_contracts_v1") && MODULE_PAGES.includes("personal-todos");
+    const todos = split ? ["tasks"] : features.includes("tasks_contracts_v1") ? ["todos", "tasks"] : ["todos"];
+    expect(pages.map((p) => p.k)).toEqual(expect.arrayContaining(["home", "inbox", "messages", "starred", "workspace-board", ...todos, "routines", "kb", "machines", "published", "settings", ...MODULE_PAGES]));
+    expect(pages.some((p) => p.k === "todos")).toBe(!split);
     const entries: Record<string, string | undefined> = {
       [t("sidebar.main_chat")]: glyph(host.querySelector(`a[aria-description="${t("sidebar.persona_main")}"]`)),
       [t("work-entry.title")]: glyph(linkTo(href({ name: "terminal" }), t(features.includes("sessions_dimensions") ? "work-entry.all" : "work-entry.title"))),

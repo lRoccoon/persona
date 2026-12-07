@@ -181,6 +181,7 @@ type Component struct {
 	modelPicks         ModelPickBook
 	models             modelsState
 	purposeHealth      PurposeHealthBook
+	refPrices          referencePrices
 	tierRank           tierRanker
 }
 

@@ -341,7 +341,9 @@ type Host interface {
 	Location(ctx context.Context) *time.Location
 	ClipFallback(text string) string
 	WorkbenchAgents(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent)
-	WorkbenchInbox() []assistantwire.WorkbenchItem
+	// WorkbenchInbox returns the open non-noise Inbox in workbench order; projectLimit controls read-time
+	// task status projection (0 skips projection, >0 projects the first projectLimit items, <0 projects all).
+	WorkbenchInbox(ctx context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem
 	WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool)
 	WorkbenchBoard(ctx context.Context, l i18n.Lang, web string, now time.Time) []assistantwire.WorkbenchBoardRow
 	NextMeeting(ctx context.Context, now time.Time) *assistantwire.WorkbenchMeeting

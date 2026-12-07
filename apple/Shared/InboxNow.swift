@@ -10,11 +10,27 @@ nonisolated enum InboxNow {
         case time, spinner, needsYou, failed
     }
 
+    /// State keys recognized by `InboxNow.text(_:lang:time:)`, matching `spec/fixtures/inbox/now.json` plus Stage 2/3 keys.
+    private static let stateKeys: Set<String> = [
+        "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide",
+        "queued", "looking", "agent_working", "waiting", "follow_up_ask", "check_due", "failed",
+        "needs_you", "fyi", "folded",
+        "done_replied", "done_manager", "done_user", "done_read", "done_dismissed",
+        "done_muted", "done_superseded", "done_aged_out",
+    ]
+
+    /// True when `key` is a known `now` state key that `InboxNow.text` can render.
+    static func recognizes(_ key: String?) -> Bool {
+        guard let key else { return false }
+        return stateKeys.contains(key)
+    }
+
     static func symbol(for item: InboxItem) -> Symbol? {
-        switch item.now {
+        switch item.effectiveNow {
         case "waiting": .time
         case "queued", "looking", "agent_working": .spinner
-        case "confirm_reply", "confirm_agent", "decide", "follow_up_ask", "check_due", "needs_you": .needsYou
+        case "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo",
+             "decide", "follow_up_ask", "check_due", "needs_you": .needsYou
         case "failed": .failed
         default: nil
         }
@@ -27,7 +43,7 @@ nonisolated enum InboxNow {
     static func text(for item: InboxItem, now: Date = AppClock.now, calendar: Calendar = .current) -> String? {
         let lang = interfaceTextLocale.identifier
         let formattedTime: String?
-        if item.now == "waiting", let checkAt = item.follow?.checkAt {
+        if item.effectiveNow == "waiting", let checkAt = item.follow?.checkAt {
             formattedTime = time(checkAt, lang: lang, now: now, calendar: calendar)
         } else {
             formattedTime = nil
@@ -38,9 +54,34 @@ nonisolated enum InboxNow {
     /// The complete state sentence. `time` is the already formatted `follow.check_at`, supplied by the caller so tests
     /// and rows do not depend on an implicit clock. An absent or unknown key returns nil for the app's existing state words.
     static func text(_ item: InboxItem, lang: String, time: String? = nil) -> String? {
-        guard let key = item.now else { return nil }
+        guard let key = item.effectiveNow else { return nil }
         switch key {
         case "waiting":
+            if let target = InboxProjectionLogic.resolveFollowTarget(
+                follow: item.follow,
+                linkedTasks: item.linkedTasks ?? [],
+                isWaiting: true
+            ) {
+                let templateKey: String
+                switch target.kind {
+                case .task: templateKey = "waiting_task"
+                case .externalEntity: templateKey = "waiting_external"
+                }
+                guard var result = word(templateKey, lang: lang) else { return nil }
+                result = result.replacingOccurrences(of: "{target}", with: target.label)
+                let hasCheckTime = target.checkAt != nil && !(time ?? "").isEmpty
+                if hasCheckTime, let time, let fallback = word("waiting_fallback_check", lang: lang) {
+                    result += fallback.replacingOccurrences(of: "{time}", with: time)
+                }
+                if let next = target.next {
+                    if hasCheckTime, let suffix = word("next", lang: lang) {
+                        result += suffix.replacingOccurrences(of: "{next}", with: next)
+                    } else {
+                        result += " · " + next
+                    }
+                }
+                return result
+            }
             let who = nonEmpty(item.follow?.who)
             guard var result = word(who == nil ? "waiting_anyone" : "waiting", lang: lang) else { return nil }
             if let who {
@@ -64,9 +105,9 @@ nonisolated enum InboxNow {
                 return template.replacingOccurrences(of: "{reason}", with: reason)
             }
             return word("failed_plain", lang: lang)
-        case "confirm_reply", "confirm_agent", "decide", "queued", "looking", "agent_working",
+        case "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide", "queued", "looking", "agent_working",
              "follow_up_ask", "needs_you", "fyi", "folded", "done_replied", "done_manager", "done_user",
-             "done_read", "done_dismissed", "done_muted", "done_superseded":
+             "done_read", "done_dismissed", "done_muted", "done_superseded", "done_aged_out":
             return word(key, lang: lang)
         default:
             return nil
@@ -123,9 +164,11 @@ nonisolated enum InboxNow {
     }
 
     private static let knownWords: Set<String> = [
-        "confirm_reply", "confirm_agent", "decide", "queued", "looking", "agent_working", "waiting", "waiting_anyone",
+        "confirm_reply", "confirm_agent", "confirm_handoff", "confirm_todo", "decide",
+        "queued", "looking", "agent_working", "waiting", "waiting_anyone",
+        "waiting_task", "waiting_external", "waiting_fallback_check",
         "look_again", "next", "tomorrow", "follow_up_ask", "check_due", "failed", "failed_plain", "needs_you", "fyi", "folded",
-        "done_replied", "done_manager", "done_user", "done_read", "done_dismissed", "done_muted", "done_superseded",
+        "done_replied", "done_manager", "done_user", "done_read", "done_dismissed", "done_muted", "done_superseded", "done_aged_out",
         "labelValueSeparator",
     ]
 
@@ -138,12 +181,17 @@ nonisolated enum InboxNow {
         switch key {
         case "confirm_reply": resolve("Waiting for you to confirm a reply [Inbox Now]", lang: lang)
         case "confirm_agent": resolve("Waiting for you to start an Agent [Inbox Now]", lang: lang)
+        case "confirm_handoff": resolve("Waiting for you to confirm a handoff [Inbox Now]", lang: lang)
+        case "confirm_todo": resolve("Waiting for you to confirm a to-do [Inbox Now]", lang: lang)
         case "decide": resolve("Waiting for your decision [Inbox Now]", lang: lang)
         case "queued": resolve("Queued for the AI [Inbox Now]", lang: lang)
         case "looking": resolve("AI is looking", lang: lang)
         case "agent_working": resolve("Agent working", lang: lang)
         case "waiting": resolve("Waiting for {who} [Inbox Now]", lang: lang)
         case "waiting_anyone": resolve("Waiting for a reply", lang: lang)
+        case "waiting_task": resolve("Waiting on task: {target} [Inbox Now]", lang: lang)
+        case "waiting_external": resolve("Waiting on external update: {target} [Inbox Now]", lang: lang)
+        case "waiting_fallback_check": resolve(" · fallback check {time} [Inbox Now]", lang: lang)
         case "look_again": resolve(" · look again {time} [Inbox Now]", lang: lang)
         case "next": resolve(": {next} [Inbox Now]", lang: lang)
         case "tomorrow": resolve("tomorrow [Inbox Now]", lang: lang)
@@ -161,6 +209,7 @@ nonisolated enum InboxNow {
         case "done_dismissed": resolve("You dismissed it [Inbox Now]", lang: lang)
         case "done_muted": resolve("Muted [Inbox Now]", lang: lang)
         case "done_superseded": resolve("Replaced by a newer item [Inbox Now]", lang: lang)
+        case "done_aged_out": resolve("Archived after inactivity [Inbox Now]", lang: lang)
         case "labelValueSeparator": resolve(": ", lang: lang)
         default: ""
         }
@@ -173,6 +222,7 @@ nonisolated enum InboxNow {
     }
 
     private static func nonEmpty(_ value: String?) -> String? {
-        value.flatMap { $0.isEmpty ? nil : $0 }
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
     }
 }

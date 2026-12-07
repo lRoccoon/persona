@@ -5,39 +5,37 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ---- the snapshot's parts the lists show ----
-
-// fleetTakeSnapshot keeps what the session lists are decorated with from the snapshot the assistant just made and tells
-// the hub the lists of the machines whose sessions look different now; the assistant's own questions and cards go on
-// the phone as interactions (askOnPhone).
-func (s *Service) fleetTakeSnapshot(snap Snapshot) {
+// fleetKeepSnapshot updates Fleet's cache during publication and returns its follow-up work.
+func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 	if !s.fleetOn() {
-		return
+		return nil
 	}
 	r := &s.fleet.rep
 	r.mu.Lock()
-	// Sequenced snapshots come from publish(), which releases pubMu before entering here.
-	// Ignore any snapshot superseded by a newer sequence number so an older publisher cannot
-	// revert rep state, falsely drop linked tasks, or trigger stale sessionsChanged/screen syncs.
-	// Unsequenced direct applications (Seq == 0) remain authoritative.
+	defer r.mu.Unlock()
 	if snap.Seq > 0 {
 		if snap.Seq <= r.seq {
-			r.mu.Unlock()
-			return
+			return nil
 		}
 		r.seq = snap.Seq
 	}
-	oldSessions, oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.sessions, r.work, r.workOn, r.links, r.quiet, r.marks
+	oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.work, r.workOn, r.links, r.quiet, r.marks
 	oldCompleted := r.completed
 	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
-	views := make(map[string]SessionView, len(snap.Sessions))
-	for _, v := range snap.Sessions {
-		views[v.SessionID] = v
+	var changed []string
+	// An empty cache can use provisional views until the first complete report.
+	if !snap.Partial || !r.got && len(r.sessions) == 0 {
+		views := make(map[string]SessionView, len(snap.Sessions))
+		for _, v := range snap.Sessions {
+			views[v.SessionID] = v
+		}
+		changed = fleetinventory.ChangedMachines(r.sessions, views)
+		r.sessions, r.got = views, !snap.Partial
 	}
-	r.sessions, r.got = views, true
 	if w := snap.Work; w != nil {
 		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
 		for _, sw := range w.Sessions {
@@ -81,7 +79,6 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			r.inbox[a.SessionID] = true
 		}
 	}
-	changed := changedMachines(oldSessions, r.sessions)
 	add := func(mid string) {
 		if !slices.Contains(changed, mid) {
 			changed = append(changed, mid)
@@ -145,52 +142,19 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			add(k[0])
 		}
 	}
-	r.mu.Unlock()
-	s.quietTasksLeft(left) // before the lists are told: the rows go without it
-	// Apply interactions in the same order as their snapshot sequence numbers.
-	// A publisher superseded while applying the rest of its snapshot must not
-	// withdraw or restart a card from the current snapshot. Unsequenced direct
-	// applications are authoritative.
-	s.pubMu.Lock()
-	if snap.Seq == 0 || snap.Seq == s.seq {
-		s.askOnPhone(snap.Interactions)
-	}
-	s.pubMu.Unlock()
-	for _, mid := range changed {
-		s.sessionsChanged(mid)
-	}
-	go s.deliverAnswers() // answers its Action could not take yet
-}
-
-// changedMachines are the machines of the conversations whose views differ between two snapshots.
-func changedMachines(old, now map[string]SessionView) []string {
-	var out []string
-	add := func(mid string) {
-		if !slices.Contains(out, mid) {
-			out = append(out, mid)
+	return func() {
+		s.quietTasksLeft(left) // before publishing the affected lists
+		s.pubMu.Lock()
+		// A newer publication may have superseded these phone cards.
+		if snap.Seq == 0 || snap.Seq == s.seq {
+			s.askOnPhone(snap.Interactions)
 		}
-	}
-	for id, v := range now {
-		o, ok := old[id]
-		if !ok || o.Title != v.Title || o.Archived != v.Archived || !slices.Equal(o.Tags, v.Tags) || o.Origin != v.Origin || o.OriginRef != v.OriginRef || !slices.Equal(o.Queued, v.Queued) || o.MachineID != v.MachineID ||
-			!sameModelPick(o.ModelPick, v.ModelPick) {
-			add(v.MachineID)
-			if ok {
-				add(o.MachineID)
-			}
+		s.pubMu.Unlock()
+		for _, mid := range changed {
+			s.sessionsChanged(mid)
 		}
+		go s.deliverAnswers() // answers its Action could not take yet
 	}
-	for id, o := range old {
-		if _, ok := now[id]; !ok {
-			add(o.MachineID)
-		}
-	}
-	return out
-}
-
-// sameModelPick: a and b are the same pick, or both none.
-func sameModelPick(a, b *proto.ModelPick) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 func sameJSON(a, b any) bool {

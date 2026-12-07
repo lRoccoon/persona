@@ -17,6 +17,7 @@ internal/extwire
 internal/githubwire
 internal/imessagewire
 internal/kbwire
+internal/larkmeetingwire
 internal/larksyncwire
 internal/linkwire
 internal/mailwire

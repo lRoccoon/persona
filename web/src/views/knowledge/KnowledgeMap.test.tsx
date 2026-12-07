@@ -154,7 +154,7 @@ describe("the knowledge map", () => {
     await answer("/api/v1/kb/topics", empty);
     await answer("/api/v1/assistant", {});
     for (const name of ["Projects", "Project tree"]) {
-      act(() => [...host.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent === name)!.click());
+      act(() => [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent === name)!.click());
       centred();
     }
   });
@@ -163,12 +163,12 @@ describe("the knowledge map", () => {
     act(() => root.render(<KnowledgeMap onToggleSidebar={() => {}} />));
     await answer("/api/v1/kb/topics", empty);
     await answer("/api/v1/assistant", {});
-    const tab = [...host.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent === "Projects")!;
+    const tab = [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent === "Projects")!;
     act(() => tab.click());
     await answer("/api/v1/kb/projects", { items: [{ kind: "projects", id: "alpha", name: "Project Alpha", relevance: 0, importance: "P1", extra: "short · active" }] });
     await answer("/api/v1/kb/projects/alpha", { detail: { kind: "projects", id: "alpha", path: "", meta: { name: "Project Alpha", goal: "Ship it" } } });
     expect(host.querySelector("svg[data-map]")?.getAttribute("aria-label")).toBe("Mind map: Projects");
-    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(tab.getAttribute("aria-checked")).toBe("true");
   });
 });
 

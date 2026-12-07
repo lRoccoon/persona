@@ -994,6 +994,19 @@ func TestNodeSendErrorMapping(t *testing.T) {
 		}
 	})
 
+	t.Run("background_tasks busy refusal preserves truthful node message and task list", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		msg := "1 background task is still running (sleep 4200). Your message will be sent once it ends."
+		status, body := NodeSendError(langWriter{rec, i18n.En}, &rpc.Error{
+			Code:    "conversation_busy",
+			Message: msg,
+			Data:    json.RawMessage(`{"delivered":"none","reason":"background_tasks","background_tasks_count":1,"background_tasks":[{"description":"sleep 4200"}]}`),
+		})
+		if status != http.StatusConflict || body["error"] != msg || body["reason"] != "background_tasks" || body["delivered"] != "none" || body["retryable"] != true {
+			t.Fatalf("status=%d body=%v, want 409 preserving background_tasks message", status, body)
+		}
+	})
+
 	t.Run("transport and lifecycle errors", func(t *testing.T) {
 		for _, tc := range []struct {
 			name          string

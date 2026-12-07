@@ -962,46 +962,51 @@ struct TerminalLinkStatus: View {
 
 // MARK: - Background tasks
 
-/// Commands and subagents Claude left running in the background ("2 shells still running" in the TUI), shown above
-/// the composer even after the turn ended. Tap one to read its output file.
+/// The quiet duration is refreshed by the minute, independently of the live elapsed clocks in the task rows.
+struct BackgroundStallLine: View {
+    let since: Date
+    var warning = true
+
+    var body: some View {
+        if warning {
+            line
+        } else {
+            line.help(Text("Its background commands have used no CPU and written no output for a while, so they may be stuck. It still counts as Working: a running tool is work, and whether to stop it is up to you."))
+        }
+    }
+
+    private var line: some View {
+        VisibleTimelineView(interval: 60) { now in
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+                ThemedIcon(warning ? Theme.Icon.error : Theme.Icon.time)
+                    .accessibilityHidden(true)
+                Text(BackgroundCommandTiming.quiet(since: since, now: now))
+                    // One line unless it warns: the interface stops growing at xxxLarge (DESIGN_SYSTEM "Dynamic Type"),
+                    // so no accessibility-size layout here.
+                    .lineLimit(warning ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(Theme.Font.caption)
+            .foregroundStyle(warning ? Theme.cautionText : Color.secondary)
+        }
+    }
+}
+
+/// Commands and subagents Claude left running in the background. Tap one to read its output file.
 struct BackgroundTasksStrip: View {
     var tasks: [BackgroundTask]
+    var stalledSince: Date? = nil
     var openOutput: (BackgroundTask) -> Void
     @State var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Button {
-                Haptics.tap()
-                withAnimation(Theme.Motion.standard) { expanded.toggle() }
-            } label: {
-                if AppStyle.current.usesBeautifulUI {
-                    // Its tool run header over its task rows.
-                    ToolRunTitle(isOpen: expanded) {
-                        Text(!expanded && tasks.first != nil ? String(localized: "\(tasks.count) background tasks · \(tasks[0].title)") : String(localized: "\(tasks.count) background tasks"))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-                } else {
-                    HStack(spacing: Theme.Space.s) {
-                        ThemedIcon(Theme.Icon.backgroundTask)
-                            .font(Theme.Font.captionStrong)
-                            .foregroundStyle(Theme.busy)
-                        Text("\(tasks.count) background tasks").font(Theme.Font.captionStrong).lineLimit(1)
-                        if !expanded, let first = tasks.first {
-                            Text(first.title).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        ThemedIcon(Theme.Icon.collapse)
-                            .font(Theme.Font.labelHeavy)
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(expanded ? 0 : 180))
-                    }
-                    .contentShape(.rect)
-                }
+            if !tasks.isEmpty {
+                toggle
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(tasks.count) background tasks, \(expanded ? String(localized: "Collapse") : String(localized: "Expand"))")
+            if let stalledSince {
+                BackgroundStallLine(since: stalledSince)
+            }
             if expanded {
                 if AppStyle.current.usesBeautifulUI {
                     VStack(spacing: 0) {
@@ -1015,6 +1020,39 @@ struct BackgroundTasksStrip: View {
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.m)
         .surface(in: .rect(cornerRadius: Theme.Radius.panel, style: .continuous))
+    }
+
+    private var toggle: some View {
+        Button {
+            Haptics.tap()
+            withAnimation(Theme.Motion.standard) { expanded.toggle() }
+        } label: {
+            if AppStyle.current.usesBeautifulUI {
+                ToolRunTitle(isOpen: expanded) {
+                    Text(!expanded && tasks.first != nil ? String(localized: "\(tasks.count) background tasks · \(tasks[0].title)") : String(localized: "\(tasks.count) background tasks"))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            } else {
+                HStack(spacing: Theme.Space.s) {
+                    ThemedIcon(Theme.Icon.backgroundTask)
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(Theme.busy)
+                    Text("\(tasks.count) background tasks").font(Theme.Font.captionStrong).lineLimit(1)
+                    if !expanded, let first = tasks.first {
+                        Text(first.title).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    ThemedIcon(Theme.Icon.collapse)
+                        .font(Theme.Font.labelHeavy)
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 0 : 180))
+                }
+                .contentShape(.rect)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tasks.count) background tasks, \(expanded ? String(localized: "Collapse") : String(localized: "Expand"))")
     }
 
     private func row(_ t: BackgroundTask) -> some View {
@@ -1032,13 +1070,7 @@ struct BackgroundTasksStrip: View {
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: Theme.Space.xs) {
-                    if let start = t.startedAt {
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                            Text(Self.elapsed(from: start, to: ctx.date))
-                                .font(Theme.Font.label.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    elapsedTime(for: t)
                     if t.outputFile != nil {
                         Text("View Output [Session Panes c63585]").font(Theme.Font.labelStrong).foregroundStyle(Theme.accent).lineLimit(1)
                     }
@@ -1062,16 +1094,9 @@ struct BackgroundTasksStrip: View {
                        shape: .list(first: n == 0, last: n == tasks.count - 1),
                        accessory: t.outputFile != nil ? .disclosure : .none, subtitleLines: 2,
                        action: t.outputFile != nil ? { openOutput(t) } : nil) {
-            TaskBadge(.running(step: n + 1))
+            TaskBadge(t.isStalled(since: stalledSince) ? .pending(step: n + 1) : .running(step: n + 1))
         } trailing: {
-            if let start = t.startedAt {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(Self.elapsed(from: start, to: ctx.date))
-                        .font(Theme.Font.label.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+            elapsedTime(for: t)
         } detail: {
             EmptyView()
         }
@@ -1081,11 +1106,15 @@ struct BackgroundTasksStrip: View {
         }
     }
 
-    static func elapsed(from start: Date, to now: Date) -> String {
-        let s = max(0, Int(now.timeIntervalSince(start)))
-        if s < 60 { return String(localized: "\(s) s") }
-        if s < 3600 { return String(localized: "\(s / 60)m \(s % 60)s") }
-        return String(localized: "\(s / 3600)h \(s % 3600 / 60)m [Session Panes c667a6]")
+    @ViewBuilder private func elapsedTime(for task: BackgroundTask) -> some View {
+        if !task.isStalled(since: stalledSince), let start = task.startedAt {
+            VisibleTimelineView(interval: 1) { now in
+                Text(BackgroundCommandTiming.elapsed(from: start, to: now))
+                    .font(Theme.Font.label.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -1528,7 +1557,7 @@ struct SubagentTreeSheet: View {
                 Spacer(minLength: Theme.Space.xs)
                 if let start = a.startedAt ?? a.updatedAt {
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        Text(Fmt.relative(start, now: ctx.date))
+                        Text(WhenText.text(of: start, now: ctx.date))
                             .font(Theme.Font.label.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

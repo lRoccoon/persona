@@ -12,6 +12,7 @@ import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.Status
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.inbox.isInboxItemDone
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.RouteSource
 import java.time.Instant
@@ -79,7 +80,7 @@ internal fun inboxProcessingSession(record: InboxRecord): SessionKey? {
 
 internal fun eventMark(record: InboxRecord): EventMark? {
     val item = record.item
-    if (item.isDone) return null
+    if (item.isDone || isInboxItemDone(item.doneAt, record.event.now)) return null
     val event = record.event
     event.suggestion?.let { return EventMark.Suggests(suggestionKindLabel(it), firstLine(it.text)) }
     if (item.isWorking) return EventMark.Working(handlingWord(event.handling) ?: R.string.inbox_handling_looking)

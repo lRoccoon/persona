@@ -461,7 +461,7 @@ func failedWritableCodexContinuation(t *testing.T, e *threadEnv) (string, string
 		t.Fatal(err)
 	}
 	e.f.failStart = errors.New("replacement failed")
-	plan, err := e.s.startPlan(ctx, planIDRe.FindString(res), nil, false)
+	plan, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

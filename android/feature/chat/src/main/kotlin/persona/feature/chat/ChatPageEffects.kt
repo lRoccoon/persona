@@ -138,6 +138,7 @@ internal fun ChatPageListEffects(
     headerBusy: Boolean, list: LazyListState, seenBlocked: Boolean, currentLinesByKey: State<Map<String, ChatLine>>,
     reportedSeen: MutableState<Item?>,
     canonicalItemIds: Map<String, String> = emptyMap(),
+    navigationKey: suspend (String) -> String = { it },
 ) {
     val busy by rememberUpdatedState(headerBusy)
     LaunchedEffect(headerFold, foldsHeader, reduceMotion) {
@@ -147,7 +148,13 @@ internal fun ChatPageListEffects(
             headerFold.tick(HeaderFoldRules.TICK_MILLIS, busy, reduceMotion)
         }
     }
-    val rowAliases = androidx.compose.runtime.remember(lines) { lines.associate { it.id to it.contentKey } }
+    val savedRow = savedReplyBlock(chatList)
+    val rowAliases = androidx.compose.runtime.remember(lines, savedRow, listKeys) {
+        buildMap {
+            lines.forEach { put(it.id, it.contentKey) }
+            if (savedRow != null && savedRow !in listKeys) put(savedRow, transcriptLineKey(savedRow) as String)
+        }
+    }
     ChatListEffects(chatList, listKeys,
         ready = ready, entry = entry,
         rowAliases = rowAliases,
@@ -158,17 +165,17 @@ internal fun ChatPageListEffects(
             try { repository.loadOlder(key) } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (feedback?.failure(e) != true) notice.value = persona.core.designsystem.operationFeedback(e).text.resolve(res) }
         })
-    ChatSearchNavigation(search, chatList, lines, foldErrors)
+    ChatSearchNavigation(search, chatList, lines, foldErrors, navigationKey)
     JumpToDecisionSource(key, decisionSource, repository, offline = offline)
     ChatMessageJump(key, repository, chatList, lines, hasOlder, loading || loadingOlder, search,
-        onItem = { jumpItem.value = it }, onNotice = { notice.value = it }, canonicalItemIds = canonicalItemIds)
+        onItem = { jumpItem.value = it }, onNotice = { notice.value = it }, canonicalItemIds = canonicalItemIds, navigationKey = navigationKey)
     val linesByKey by currentLinesByKey
     var seen by reportedSeen
     LaunchedEffect(list, seenBlocked) {
         if (seenBlocked) return@LaunchedEffect
         snapshotFlow {
             if (list.isScrollInProgress) null else list.layoutInfo.visibleItemsInfo.mapNotNull { visible ->
-                linesByKey[visible.key]?.seenItem()
+                linesByKey[transcriptLineKey(visible.key)]?.seenItem()
             }.maxWithOrNull(chatItemOrder)
         }.debounce(450).distinctUntilChanged().collect { item ->
             if (item != null && (seen == null || chatItemOrder.compare(item, seen!!) > 0)) try {
@@ -213,6 +220,9 @@ internal fun ChatPageContentEffects(
     val currentMarkdownPaths by rememberUpdatedState(markdownPaths)
     LaunchedEffect(liveItems) {
         liveItems.revisions.collect { revision ->
+            // Live rows already coalesce their own deltas. A text-only revision needs no second background parse
+            // once the reader has its initial Markdown. Structural changes still warm history and the final reply.
+            if (!revision.structural && markdownReadyFor.value === revision.base) return@collect
             // Replies render each text part under "<item id>/<part index>" (MessageContent), so prewarm those keys, each with
             // the source its row parses there (MarkdownText.source): the same key and source, so the row finds the parse.
             val paths = currentMarkdownPaths
@@ -222,10 +232,29 @@ internal fun ChatPageContentEffects(
                 }
             }
             markdownCache.keep(latest.map { it.first } + earlier.map { it.first })
-            latest.forEach { (id, source) -> markdownCache.parse(id, source) }
+            // Short rows can format on their first layout. Starting their parse here can make the same cell
+            // lay out raw text first while it waits for the prewarm, then rebuild once the Markdown arrives.
+            val newestFirst = latest.asReversed().filter { (_, text) -> text.length > ChatMarkdownCache.FIRST_PARSE_INLINE_MAX }
+            suspend fun warm(text: Pair<String, String>, preserveRecent: Boolean): Boolean {
+                val (id, source) = text
+                return markdownCache.prewarm(id, source, streaming = id.substringBeforeLast('/') in revision.streamingItemIds,
+                    preserveRecent = preserveRecent)
+            }
+            newestFirst.firstOrNull()?.let { warm(it, preserveRecent = false) }
+            var roomForHistory = true
+            for (text in newestFirst.drop(1)) {
+                if (!warm(text, preserveRecent = true)) {
+                    roomForHistory = false
+                    break
+                }
+            }
             // Readiness still describes the structural snapshot, never the lazy live overlay's list identity.
             markdownReadyFor.value = revision.base
-            earlier.forEach { (id, source) -> markdownCache.parse(id, source) }
+            if (roomForHistory) {
+                for (text in earlier) {
+                    if (text.second.length > ChatMarkdownCache.FIRST_PARSE_INLINE_MAX && !warm(text, preserveRecent = true)) break
+                }
+            }
         }
     }
 }

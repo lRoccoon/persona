@@ -25,19 +25,19 @@ const (
 	// ModelLedBundleKey is the read-only persona_settings key that previews the recommended model_led bundle.
 	ModelLedBundleKey = "assistant.model_led_bundle"
 
-	ModelLedTargetPolicy                 = "model_led"
-	ModelLedRecommendedAgentCards        = "supervised"
-	ModelLedRecommendedTaskLessons       = true
-	ModelLedRecommendedSupervisionMode   = "all"
-	ModelLedRecommendedAutopullIdle      = true
-	ModelLedRecommendedBatchMinutes      = 15
-	modelLedTrustAccess                  = "edit"
-	modelLedOrchestrationPolicyToolKey   = "assistant.orchestration_policy"
-	modelLedAgentCardSupervisionToolKey  = "assistant.agent_card_supervision"
-	modelLedTaskLessonsToolKey           = "assistant.task_lessons"
-	modelLedAutoSupervisionModeToolKey   = "assistant.auto_supervision_mode"
-	modelLedAutopullIdleToolKey          = "assistant.autopull_idle_directions"
-	modelLedSupervisionBatchMinToolKey   = "assistant.supervision_batch_minutes"
+	ModelLedTargetPolicy                = "model_led"
+	ModelLedRecommendedAgentCards       = "supervised"
+	ModelLedRecommendedTaskLessons      = true
+	ModelLedRecommendedSupervisionMode  = "all"
+	ModelLedRecommendedAutopullIdle     = true
+	ModelLedRecommendedBatchMinutes     = 15
+	modelLedTrustAccess                 = "edit"
+	modelLedOrchestrationPolicyToolKey  = "assistant.orchestration_policy"
+	modelLedAgentCardSupervisionToolKey = "assistant.agent_card_supervision"
+	modelLedTaskLessonsToolKey          = "assistant.task_lessons"
+	modelLedAutoSupervisionModeToolKey  = "assistant.auto_supervision_mode"
+	modelLedAutopullIdleToolKey         = "assistant.autopull_idle_directions"
+	modelLedSupervisionBatchMinToolKey  = "assistant.supervision_batch_minutes"
 )
 
 var modelLedBundleSettingOrder = [...]assistantwire.ModelLedBundleSettingKey{
@@ -423,18 +423,18 @@ type modelLedTrustValueWire struct {
 }
 
 type modelLedToolPreviewWire struct {
-	CurrentPolicy         string                                      `json:"current_policy"`
-	TargetPolicy          string                                      `json:"target_policy"`
-	PolicyAlreadyMet      bool                                        `json:"policy_already_met"`
-	PendingSettings       []assistantwire.ModelLedBundleSettingItem   `json:"pending_settings"`
-	AlreadyMetSettings    []string                                    `json:"already_met_settings"`
-	PinnedSettings        []string                                    `json:"pinned_settings,omitempty"`
-	TrustDirectories      []assistantwire.ModelLedBundleDirectoryItem `json:"trust_directories"`
-	AlreadyTrustedCount   int                                         `json:"already_trusted_count"`
-	SkippedOfflineCount   int                                         `json:"skipped_offline_count"`
-	RecommendedChanges    []modelLedBatchChangeWire                   `json:"recommended_changes"`
-	ApprovalCardRequired  bool                                        `json:"approval_card_required"`
-	NextStep              string                                      `json:"next_step"`
+	CurrentPolicy        string                                      `json:"current_policy"`
+	TargetPolicy         string                                      `json:"target_policy"`
+	PolicyAlreadyMet     bool                                        `json:"policy_already_met"`
+	PendingSettings      []assistantwire.ModelLedBundleSettingItem   `json:"pending_settings"`
+	AlreadyMetSettings   []string                                    `json:"already_met_settings"`
+	PinnedSettings       []string                                    `json:"pinned_settings,omitempty"`
+	TrustDirectories     []assistantwire.ModelLedBundleDirectoryItem `json:"trust_directories"`
+	AlreadyTrustedCount  int                                         `json:"already_trusted_count"`
+	SkippedOfflineCount  int                                         `json:"skipped_offline_count"`
+	RecommendedChanges   []modelLedBatchChangeWire                   `json:"recommended_changes"`
+	ApprovalCardRequired bool                                        `json:"approval_card_required"`
+	NextStep             string                                      `json:"next_step"`
 }
 
 func recommendedValueForSetting(key assistantwire.ModelLedBundleSettingKey) (any, bool) {

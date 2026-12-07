@@ -43,6 +43,7 @@ struct AgentsListMenu: View {
         /// Not `openMonitor` / `openMachines`: a stored property's name is in the Release binary, and those are DEBUG
         /// launch arguments the release check looks for (TestFlight 50 stopped on one).
         @ObservationIgnored private var onMachines: () -> Void = {}
+        @ObservationIgnored private var onHomeTerminal: () -> Void = {}
         @ObservationIgnored private var onTerminals: () -> Void = {}
         @ObservationIgnored private var onArchived: () -> Void = {}
         private(set) var showingHidden = false
@@ -50,12 +51,13 @@ struct AgentsListMenu: View {
 
         /// `sections`: the fold ids of what the list shows now.
         func update(sections: [String], foldAll: @escaping ([String]) -> Void, unfoldAll: @escaping () -> Void,
-                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {}, onArchived: @escaping () -> Void = {},
+                    onMachines: @escaping () -> Void, onHomeTerminal: @escaping () -> Void = {}, onTerminals: @escaping () -> Void = {}, onArchived: @escaping () -> Void = {},
                     showingHidden: Bool = false, toggleHidden: @escaping () -> Void = {}) {
             self.sections = sections
             self.foldAll = foldAll
             self.unfoldAll = unfoldAll
             self.onMachines = onMachines
+            self.onHomeTerminal = onHomeTerminal
             self.onTerminals = onTerminals
             self.onArchived = onArchived
             if self.showingHidden != showingHidden { self.showingHidden = showingHidden }
@@ -65,6 +67,7 @@ struct AgentsListMenu: View {
         func collapse() { foldAll(sections) }
         func expand() { unfoldAll() }
         func machinesPage() { onMachines() }
+        func homeTerminalPage() { onHomeTerminal() }
         func terminalsPage() { onTerminals() }
         func archivedPage() { onArchived() }
         func toggleHiddenSessions() { toggleHidden() }
@@ -203,6 +206,12 @@ struct AgentsListMenu: View {
             Section {
                 Button { actions.machinesPage() } label: {
                     Label(String(localized: "Resources"), systemImage: Theme.Icon.machines)
+                }
+                if model.supportsHomeTerminal {
+                    Button { actions.homeTerminalPage() } label: {
+                        Label("Terminal", systemImage: Theme.Icon.terminal)
+                    }
+                    .accessibilityIdentifier("agents.terminal")
                 }
                 // Every terminal on the computers, plain ones too (#4754): watch, type, close.
                 Button { actions.terminalsPage() } label: {

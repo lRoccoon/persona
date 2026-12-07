@@ -24,6 +24,7 @@
   "bad_agy_idle_auto_compact_tokens": "agy_idle_auto_compact_tokens 必须为 10000 至 10000000 的整数。",
   "bad_idle_release_minutes": "idle_release_minutes 必须为 5 至 55 的整数分钟。",
   "bad_supervision_batch_minutes": "supervision_batch_minutes 必须为 0 至 1440 的整数分钟。",
+  "bad_supervision_digest_minutes": "同一待办的唤醒间隔和相似提醒去重窗口必须为 0 至 1440 的整数分钟。",
   "bad_question_timeout_minutes": "question_timeout_minutes 必须是 0 到 1440 之间的整数。",
   "bad_cache_keepalive": "缓存保温间隔须为 1 至 55 分钟的整数，连续次数须为 1 至 144 的整数。",
   "bad_orchestration_policy": "任务编排方式必须是 guided 或 model_led。",

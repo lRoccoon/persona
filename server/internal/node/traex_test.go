@@ -126,7 +126,7 @@ func TestTraexIdleMarkdownReplyDoesNotReportBlockedInHerdr(t *testing.T) {
 		"3. Cleanup plan\n" +
 		"   > Remove temporary flag after validation.\n\n" +
 		"  Worked for 18s • 3:37 PM\n" + rule + "\n" +
-		"❯ Summarize recent commits\n" +
+		"❯ \x1b[2mSummarize recent commits\x1b[0m\n" +
 		"  model · ~/demo · Context 12% left\n"
 
 	claimed := map[string]any{

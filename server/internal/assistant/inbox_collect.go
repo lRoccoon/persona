@@ -51,6 +51,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		b.epoch, b.seq = r.Epoch, r.Seq
 	}
 	cfg := s.inboxConfig(ctx)
+	recon := s.entityReconContext(ctx)
 	b.knowExtensions(cfg.Extensions)
 	b.srcMu.Lock()
 	for id, name := range r.Names {
@@ -75,6 +76,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	b.externalCapture = captureExternal
 	b.larkAccount = cfg.LarkAccount
 	b.batch = newInboxBatch()
+	b.batch.recon = recon
 	if r.Replay {
 		b.batch.only = map[string]bool{}
 	} else {
@@ -153,6 +155,19 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	s.prepareExternalInbox(ctx, changed)
 	b.mu.Lock()
 	changed, todo := b.sortBatch(batch, changed, now)
+	if !r.Replay && len(batch.items) > 0 {
+		var admitted []*InboxItem
+		for _, it := range changed {
+			if batch.items[it.ID] != nil {
+				admitted = append(admitted, it)
+			}
+		}
+		for _, x := range b.reconcileExternalEntityStateItemsLocked(admitted, nil, now, true, batch.recon) {
+			if !containsItem(changed, x) {
+				changed = append(changed, x)
+			}
+		}
+	}
 	b.applyRuledPolicies(changed)
 	b.settleRound()
 	ws := b.roundSaved(changed)
@@ -193,6 +208,12 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	s.settleInbox(ctx) // "Needs you" events the owner answered in the source, or that were closed there (inbox_settle.go)
 	s.translateInbox(ctx)
 	s.admitInbox(ctx, batch, todo)
+	if slices.ContainsFunc(changed, func(it *InboxItem) bool {
+		return it.open() && it.Follow != nil && it.Follow.TargetKind == assistantwire.FollowTargetExternalEntity &&
+			(it.Follow.Due || it.Follow.CheckAt != nil && !it.Follow.CheckAt.After(now))
+	}) {
+		s.handInbox(ctx)
+	}
 	return nil
 }
 
@@ -274,7 +295,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 		for _, move := range moves {
 			b.mu.Lock()
 			it := b.items[move.id]
-			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handled() &&
+			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handlesNewMessages() &&
 				it.TriagedAt != it.Last && it.Context != ""
 			b.mu.Unlock()
 			if needsTriage {
@@ -285,7 +306,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 			b.mu.Lock()
 			it = b.items[move.id]
 			// Legacy queued records also need a saved model or rule tier before the start pass can take them.
-			if it != nil && it.Last == move.last && it.open() && (it.handled() || it.tiered()) {
+			if it != nil && it.Last == move.last && it.open() && (it.handlesNewMessages() || it.tiered()) {
 				ready = append(ready, move)
 			}
 			b.mu.Unlock()

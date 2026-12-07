@@ -756,14 +756,36 @@ button:disabled { cursor: default; }
 .prose-j ul, .prose-j ol { margin: .5em 0; padding-left: 1.35em; }
 .prose-j ul { list-style: disc; } .prose-j ol { list-style: decimal; }
 .prose-j li { margin: .2em 0; } .prose-j li::marker { color: var(--ink-3); }
-/* Detected paths in user bubbles share the reply link style. Both stay inline so text can wrap. */
+/* File links follow the text flow in prose, tables and user bubbles. */
 .prose-j a, .path-link { color: var(--accent-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
-.prose-j a:hover, .path-link:hover { text-decoration-color: currentColor; }
+a.path-link { text-decoration-color: transparent; }
+.prose-j a:hover, a.path-link:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+.bg-user-bubble a.path-link { color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink)); }
+.path-link-start { white-space: nowrap; }
+.path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }
 .prose-j strong { font-weight: 600; }
-/* A quote as Telegram draws it (#2984, ui/ReplyBlocks.tsx ReplyQuote): the accent bar on a faint accent card, room on the right for its mark. */
+/* A quote as Telegram draws it (#2984, ui/ReplyBlocks.tsx ReplyQuote): the accent bar on a faint accent card, with its
+   right gutter clear of the copy button's focus ring and touch target. */
 .prose-j blockquote { margin: .7em 0; padding: .45em 2em .45em .85em; border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--ink-2); }
+.prose-j [data-reply-quote] { padding-right: max(2em, --spacing(8)); }
 .prose-j blockquote > div > :first-child { margin-top: 0; }
 .prose-j blockquote > div > :last-child { margin-bottom: 0; }
+[data-quote-copy], .quote-mark { transition: opacity 150ms; }
+[data-quote-copy] { position: absolute; opacity: 0; pointer-events: none; }
+[data-reply-quote]:hover > [data-quote-copy],
+[data-quote-copy]:is(:focus-visible, [data-copied]) { opacity: 1; pointer-events: auto; }
+[data-reply-quote]:hover > .quote-mark,
+[data-quote-copy]:is(:focus-visible, [data-copied]) + .quote-mark { opacity: 0; }
+@media (hover: none) {
+  [data-quote-copy] { opacity: 1; pointer-events: auto; }
+  .quote-mark { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .prose-j [data-reply-quote] { padding-right: max(2em, --spacing(11)); }
+}
+[data-export-sheet] .prose-j [data-reply-quote] { padding-right: 2em; }
+[data-export-sheet] [data-quote-copy] { display: none; }
+[data-export-sheet] [data-reply-quote] > .quote-mark { opacity: 1; }
 .prose-j hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 /* Inline code's face (#9477): the system's monospaced one, then the body's CJK faces before the generic one, which would
    draw Chinese in a serif (NSimSun on Windows; Linux falls back to Noto CJK on its own). The monospaced faces come first:
@@ -773,8 +795,17 @@ button:disabled { cursor: default; }
 .prose-j pre { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
 .prose-j pre code { font-family: var(--font-mono); font-size: inherit; }
 /* A code block with its title bar (#2984, CodeBar): the box is the wrap's, the pre sits in it. */
-.prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: hidden; }
+.prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
 .prose-j .code-block > pre { margin: 0; background: none; border-radius: 0; box-shadow: none; }
+/* Its head (the bar, and Put in terminal's notice under it) stays at the top of the area that scrolls while a long block
+   passes under it, and leaves with the block's bottom edge (#25133). The block clips rather than hides its overflow: a box
+   that hides it is a scroll box, the one a sticky child would stick to. The head is filled with the block's own color, so
+   no code shows through it and the bar's tint reads as before. A scroll area with a sticky header of its own sets
+   --sticky-top to that header's height, so the head stops under the header instead of going behind it. */
+.prose-j .code-block > [data-code-head] { position: sticky; top: var(--sticky-top, 0px); z-index: 1; background: inherit; }
+/* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
+   box: a block running on from the page before would draw its head again over the code at the top of the next page. */
+[data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
 /* Inline code (#2984, #9477): no background, border or padding; 0.94 em, where the monospaced letters sit as large as the
    words beside them. In a link (a path that opens, a written link) it is the link's color. A little room where it meets a
    CJK letter, none beside a space or CJK punctuation (ReplyBlocks.tsx rehypeLinkedCode marks the sides). A click copies it:
@@ -820,6 +851,22 @@ button:disabled { cursor: default; }
 .prose-compact :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: inherit; letter-spacing: 0; color: inherit; }
 .prose-compact li { margin: 0; }
 .prose-compact hr { margin: .4em 0; }
+
+[data-question-body] { --question-body-limit: 220px; }
+/* The dock shares its height with the composer, card controls and choices. Leave room for them first. */
+[data-chat-dock] [data-question-body] {
+  --question-body-limit: clamp(3lh, calc(var(--dock-max) - 22rem), 220px);
+}
+.question-body-preview { max-height: var(--question-body-limit); }
+.question-body-limit { position: absolute; bottom: 0; visibility: hidden; height: var(--question-body-limit); }
+.question-body-preview[data-folded] { mask-image: linear-gradient(to bottom, black 85%, transparent); }
+.question-body-preview .prose-j > :first-child { margin-top: 0; }
+.question-body-preview .prose-j > :last-child { margin-bottom: 0; }
+.question-body-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: clip; }
+@media (prefers-reduced-motion: no-preference) {
+  .question-body-preview { transition: max-height var(--sidebar-fold-close) var(--sidebar-fold-close-ease); }
+  .question-body-preview:not([data-folded]) { transition-duration: var(--sidebar-fold-open); transition-timing-function: var(--sidebar-fold-open-ease); }
+}
 /* An assistant's card in a reply (ui/AssistantCard.tsx) is drawn like an extension's page: the reply's prose rules stop at it and
    its components keep their own classes (revert-layer: back to the utilities), except inside a markdown item, prose again. */
 .prose-j .card-ui :is(p, h1, h2, h3, h4, h5, ul, ol, li, a, code, pre, table, thead, tbody, tr, th, td, img):not(.card-ui .prose-j *) { all: revert-layer; }

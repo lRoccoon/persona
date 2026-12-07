@@ -26,5 +26,8 @@
   "chat_unknown": "暂时判断不出这张卡片在哪个聊天里，请稍后再试。",
   "guest_busy": "还在回答这个话题里的上一个问题，稍等片刻再试。",
   "guest_rate_limited": "这里现在的问题太多了，过一会儿再试。",
-  "guest_too_long": "这条消息太长了，我在这里答不了。"
+  "guest_too_long": "这条消息太长了，我在这里答不了。",
+  "meeting_someone": "有人",
+  "meeting_invite_declined": "{who}尝试邀请 Persona 加入会议，但因仅接受你本人的邀请而被拒绝。",
+  "meeting_invite_declined_topic": "{who}尝试邀请 Persona 加入会议「{topic}」，但因仅接受你本人的邀请而被拒绝。"
 }

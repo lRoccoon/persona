@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toast, Toasts } from "./atoms";
+import { toast, Toasts, UNDO_TOAST_MS } from "./atoms";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -77,7 +77,8 @@ describe("toasts", () => {
     expect(rows()).toHaveLength(1);
   });
 
-  it("keeps the timings: info 2.8s, error 5.2s, with an action 8s (#18014)", () => {
+  it("keeps the timings: info 2.8s, error 5.2s, with an action 5s", () => {
+    expect(UNDO_TOAST_MS).toBe(5000);
     show("info", "info");
     show("err", "error");
     show("act", "info", { label: "撤销", run() {} });
@@ -85,17 +86,18 @@ describe("toasts", () => {
     expect(rows()).toHaveLength(3);
     advance(1);
     expect(rows().map((r) => r.textContent)).toEqual(["err", "act撤销"]);
-    advance(2400);
-    expect(rows().map((r) => r.textContent)).toEqual(["act撤销"]);
-    advance(2799);
-    expect(rows().map((r) => r.textContent)).toEqual(["act撤销"]);
+    advance(2199);
+    expect(rows().map((r) => r.textContent)).toEqual(["err", "act撤销"]);
+    // the Undo toast leaves at 5s, before the error's 5.2s: it no longer lingers past it
     advance(1);
+    expect(rows().map((r) => r.textContent)).toEqual(["err"]);
+    advance(200);
     expect(rows()).toHaveLength(0);
   });
 
-  it("a shorter durationMs never cuts an Undo toast below 8s; a longer one is kept", () => {
+  it("a shorter durationMs never cuts an Undo toast below 5s; a longer one is kept", () => {
     show("short", "info", { label: "撤销", run() {}, durationMs: 3000 });
-    advance(7999);
+    advance(4999);
     expect(rows()).toHaveLength(1);
     advance(1);
     expect(rows()).toHaveLength(0);
@@ -106,6 +108,32 @@ describe("toasts", () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it("a run of removals does not leave a stack of Undo toasts behind", () => {
+    show("removed 1", "info", { label: "撤销", run() {} });
+    advance(1000);
+    show("removed 2", "info", { label: "撤销", run() {} });
+    advance(1000);
+    show("removed 3", "info", { label: "撤销", run() {} });
+    expect(rows()).toHaveLength(3);
+    advance(3000);
+    expect(rows().map((r) => r.textContent)).toEqual(["removed 2撤销", "removed 3撤销"]);
+    advance(2000);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("a mouse over an Undo toast holds it past 5s, and it runs on once the mouse leaves", () => {
+    show("held", "info", { label: "撤销", run() {} });
+    const row = rows()[0];
+    act(() => void row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+    advance(20_000);
+    expect(rows()).toHaveLength(1);
+    act(() => void row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })));
+    advance(4999);
+    expect(rows()).toHaveLength(1);
+    advance(1);
+    expect(rows()).toHaveLength(0);
+  });
+
   it("holds an Undo toast while its button has the focus (a screen reader or Tab on it), and runs on after", () => {
     show("held", "info", { label: "撤销", run() {} });
     const undo = rows()[0].querySelector("button")!;
@@ -113,7 +141,7 @@ describe("toasts", () => {
     advance(20_000);
     expect(rows()).toHaveLength(1);
     act(() => undo.blur());
-    advance(7999);
+    advance(4999);
     expect(rows()).toHaveLength(1);
     advance(1);
     expect(rows()).toHaveLength(0);

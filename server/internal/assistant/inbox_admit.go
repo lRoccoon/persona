@@ -37,7 +37,8 @@ type inboxBatch struct {
 	writes     map[string]*inboxWrite
 	// only is non-nil for an exact-message recovery, even when it matched no
 	// items. Global maintenance must not change anything outside this set.
-	only map[string]bool
+	only  map[string]bool
+	recon entityReconCtx
 }
 
 func newInboxBatch() *inboxBatch {
@@ -128,6 +129,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 	var in []*inboxWrite
 	held := map[string]inboxHeld{}
 	behind := false
+	rc := s.entityReconContext(ctx)
 	b.mu.Lock()
 	for i, it := range todo {
 		v := verdicts[i]
@@ -171,6 +173,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 		b.settle(w)
 		in = append(in, w)
 	}
+	in = b.reconcileAdmittedExternalEntityStateLocked(in, rc, time.Now())
 	changed := s.recordHeld(batch, held)
 	b.mu.Unlock()
 	failed := s.saveWrites(ctx, in, "its admission")

@@ -54,7 +54,8 @@ func classifyAgyTurnErrorKind(text string) string {
 	switch {
 	case modelretry.Temporary(text):
 		return proto.TurnErrorTransient
-	case assistantwire.AuthErrorText(text), assistantwire.ImageLimitErrorText(text):
+	case assistantwire.AuthErrorText(text), assistantwire.ImageLimitErrorText(text),
+		assistantwire.ContextTooLongErrorText(text):
 		return proto.TurnErrorUser
 	case modelretry.Permanent(text):
 		lower := strings.ToLower(text)

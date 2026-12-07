@@ -5,35 +5,23 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // What the Lark workbench (the lark module's workbench.go) reads of the assistant: the agents at work and the
-// computers, counted for the home and Today cards, and the open Inbox in its order.
-
-// wbCounts is what the home card sums up of the agents and the computers (the module counts the Inbox).
-type wbCounts struct {
-	working, unread, idle int // agents by state
-	pending               int // questions and approvals waiting
-	online, machines      int
-}
-
-// wbAgent is an agent at work, as the home card lists it.
-type wbAgent struct {
-	d    Device
-	sess proto.Session
-}
+// computers, counted for the home and Today cards.
 
 // wbIdleFor is how recently an idle agent must have moved to count as one of the owner's.
 const wbIdleFor = 48 * time.Hour
 
-func (s *Service) workbenchCount(ctx context.Context, now time.Time) (wbCounts, []wbAgent) {
-	var c wbCounts
-	var busy []wbAgent
+func (s *Service) workbenchCount(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent) {
+	var c assistantwire.WorkbenchCounts
+	var busy []assistantwire.WorkbenchAgent
 	for _, d := range s.devices(ctx) {
-		c.machines++
+		c.Machines++
 		if d.Online {
-			c.online++
+			c.Online++
 		}
 		list, _ := s.sessions(ctx, d.ID)
 		for _, sess := range list {
@@ -42,42 +30,20 @@ func (s *Service) workbenchCount(ctx context.Context, now time.Time) (wbCounts, 
 			}
 			switch sess.State {
 			case proto.StateNeedsYou, proto.StateWorking:
-				c.working++
-				busy = append(busy, wbAgent{d, sess})
+				c.Working++
+				busy = append(busy, assistantwire.WorkbenchAgent{Machine: d.ID, MachineName: d.Name, Session: sess})
 			case proto.StateUnread:
-				c.unread++
-				busy = append(busy, wbAgent{d, sess})
+				c.Unread++
+				busy = append(busy, assistantwire.WorkbenchAgent{Machine: d.ID, MachineName: d.Name, Session: sess})
 			case proto.StateIdle:
 				if now.Sub(sess.UpdatedAt) < wbIdleFor {
-					c.idle++
+					c.Idle++
 				}
 			}
 		}
 	}
 	order := map[string]int{proto.StateNeedsYou: 0, proto.StateWorking: 1, proto.StateUnread: 2}
-	slices.SortStableFunc(busy, func(a, b wbAgent) int { return order[a.sess.State] - order[b.sess.State] })
-	c.pending = len(s.visiblePendingInteractions())
+	slices.SortStableFunc(busy, func(a, b assistantwire.WorkbenchAgent) int { return order[a.Session.State] - order[b.Session.State] })
+	c.Pending = len(s.visiblePendingInteractions())
 	return c, busy
-}
-
-func wbNeedsYou(it InboxItem) bool { return it.Tier == TierAction || it.Urgent }
-
-// workbenchInbox is the open Inbox without its noise, what needs the owner first, newest first within.
-func (s *Service) workbenchInbox() []InboxItem {
-	var open []InboxItem
-	for _, it := range s.inboxList(true) {
-		if it.DoneAt == nil && it.Tier != TierNoise {
-			open = append(open, it)
-		}
-	}
-	slices.SortStableFunc(open, func(a, b InboxItem) int {
-		if na, nb := wbNeedsYou(a), wbNeedsYou(b); na != nb {
-			if na {
-				return -1
-			}
-			return 1
-		}
-		return b.UpdatedAt.Compare(a.UpdatedAt)
-	})
-	return open
 }

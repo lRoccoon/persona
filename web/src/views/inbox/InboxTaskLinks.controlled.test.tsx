@@ -117,6 +117,42 @@ describe("InboxTaskLinks with controlled data and navigation", () => {
     expect(mocks.onLinkClick).not.toHaveBeenCalled();
   });
 
+  it("routes Leader session deep-links through controlled resolveHref and onRouteClick without store singletons", async () => {
+    await mount({
+      item: {
+        ...item,
+        agent: undefined,
+        linked_tasks: [{
+          id: taskID("task-ctrl-leader"),
+          title: "Controlled Stage 3 task",
+          phase: "working",
+          via: "link",
+          link_state: "confirmed",
+          progress_state: "working",
+          status_line: "Running controlled checks",
+          leader_name: "Core Lead",
+          leader_machine_id: "mac-studio",
+          leader_session_id: "leader-42",
+        }],
+      },
+      todos: [],
+      defaultManager: "assistant",
+      resolveHref,
+      onRouteClick,
+      scope: { manager: "assistant", tasksKernel: true, tasksInbox: true, personalTodos: false },
+    });
+
+    const leaderLink = host.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-ctrl-leader"]')!;
+    expect(leaderLink).not.toBeNull();
+    expect(leaderLink.getAttribute("href")).toBe("/panel/sessions/mac-studio/leader-42");
+    act(() => leaderLink.click());
+    expect(onRouteClick).toHaveBeenCalledWith(expect.any(Object), { name: "session", mid: "mac-studio", sid: "leader-42" });
+    expect(mocks.useStore).not.toHaveBeenCalled();
+    expect(mocks.useKnownDefault).not.toHaveBeenCalled();
+    expect(mocks.href).not.toHaveBeenCalled();
+    expect(mocks.onLinkClick).not.toHaveBeenCalled();
+  });
+
   it("supports controlled refresh and rebind callbacks for projected links without calling store singletons", async () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined);
     const onRebind = vi.fn();

@@ -2,6 +2,7 @@ package persona.core.hub
 
 import persona.core.contracts.Endpoint
 import persona.core.contracts.Health
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -21,10 +22,16 @@ class HubRouteSelectorTest {
     private class Probes(private val scheduler: TestCoroutineScheduler, private val plan: Map<Endpoint, Pair<Long, HubError?>>) {
         /** When each probe started, in the order they started. */
         val started = linkedMapOf<Endpoint, Long>()
+        val cancelled = mutableListOf<Endpoint>()
         suspend fun probe(endpoint: Endpoint): Health {
             started[endpoint] = scheduler.currentTime
             val (millis, error) = plan.getValue(endpoint)
-            delay(millis)
+            try {
+                delay(millis)
+            } catch (e: CancellationException) {
+                cancelled += endpoint
+                throw e
+            }
             if (error != null) throw HubFailure(error)
             return Health(ok = true, hubId = "test-hub")
         }
@@ -50,7 +57,7 @@ class HubRouteSelectorTest {
         assertEquals(90L + step, testScheduler.currentTime)
     }
 
-    @Test fun aSlowButAliveEarlierCandidateBeatsAFastLaterOneWithinItsStep() = runTest {
+    @Test fun aVerifiedAnswerWithinItsHeadStartDoesNotStartAnyMoreProbes() = runTest {
         val probes = Probes(testScheduler, mapOf(ipv4 to answers(step - 100), ipv6 to answers(10)))
         val route = testScheduler.selector(probes).select(listOf(ipv4, ipv6))
         assertEquals(ipv4, route.endpoint)
@@ -58,17 +65,45 @@ class HubRouteSelectorTest {
         assertEquals(step - 100, testScheduler.currentTime)
     }
 
-    @Test fun aLaterCandidateCanWinOnceTheEarlierOneHadItsStepAlone() = runTest {
+    @Test fun aFastAlternativeBeatsAnEarlierHangingProbeAfterOnly200MillisOfStagger() = runTest {
         val probes = Probes(testScheduler, mapOf(ipv4 to answers(5000), ipv6 to answers(10)))
         val route = testScheduler.selector(probes).select(listOf(ipv4, ipv6))
         assertEquals(ipv6, route.endpoint)
+        assertEquals(listOf(ipv4 to 0L, ipv6 to 200L), probes.started.toList())
+        assertEquals(210L, testScheduler.currentTime)
+        assertEquals(listOf(ipv4), probes.cancelled)
+    }
+
+    @Test fun aLaterCompletionCanWinOnLowerRttWithoutStartingAdditionalProbes() = runTest {
+        val probes = Probes(testScheduler, mapOf(ipv4 to answers(step + 20), ipv6 to answers(40)))
+        val winner = testScheduler.selector(probes).select(listOf(ipv4, ipv6, name))
+        assertEquals(ipv6, winner.endpoint)
         assertEquals(listOf(ipv4 to 0L, ipv6 to step), probes.started.toList())
-        assertEquals(step + 10, testScheduler.currentTime)
-        // The first answer wins, whoever started first: here the earlier one, a little after its step.
-        val begun = testScheduler.currentTime
-        val later = Probes(testScheduler, mapOf(ipv4 to answers(step + 200), ipv6 to answers(500)))
-        assertEquals(ipv4, testScheduler.selector(later).select(listOf(ipv4, ipv6)).endpoint)
-        assertEquals(listOf(ipv4 to begun, ipv6 to begun + step), later.started.toList())
+        assertEquals(step + 40, testScheduler.currentTime)
+    }
+
+    @Test fun comparisonAfterAVerifiedAnswerWaitsAtMostOneStepAndCancelsTheRest() = runTest {
+        val firstAnswerAt = 2 * step + 20
+        val probes = Probes(testScheduler, mapOf(
+            ipv4 to answers(firstAnswerAt), ipv6 to answers(10_000), name to answers(10_000),
+        ))
+        val winner = testScheduler.selector(probes).select(listOf(ipv4, ipv6, name, lan))
+        assertEquals(ipv4, winner.endpoint)
+        assertEquals(listOf(ipv4 to 0L, ipv6 to step, name to 2 * step), probes.started.toList())
+        assertEquals(firstAnswerAt + step, testScheduler.currentTime)
+        assertEquals(setOf(ipv6, name), probes.cancelled.toSet())
+    }
+
+    @Test fun manualOrderKeepsItsHeadStartAndTakesTheFirstVerifiedAnswer() = runTest {
+        val firstAnswerAt = 1010L
+        val probes = Probes(testScheduler, mapOf(ipv4 to answers(firstAnswerAt), ipv6 to answers(20)))
+        val route = testScheduler.selector(probes).select(
+            listOf(ipv4, ipv6), staggerMillis = HubRouteSelector.MANUAL_STEP_MILLIS, compareOverlappingRtt = false,
+        )
+        assertEquals(ipv4, route.endpoint)
+        assertEquals(listOf(ipv4 to 0L, ipv6 to 1000L), probes.started.toList())
+        assertEquals(firstAnswerAt, testScheduler.currentTime)
+        assertEquals(listOf(ipv6), probes.cancelled)
     }
 
     @Test fun failuresMoveOnAtOnceAndHangingCandidatesStartOneStepApart() = runTest {
@@ -82,7 +117,7 @@ class HubRouteSelectorTest {
     }
 
     @Test fun aProbeTimeoutGivesUpOnAnswersThatComeLater() = runTest {
-        val probes = Probes(testScheduler, mapOf(ipv6 to answers(step + 500), ipv4 to answers(300)))
+        val probes = Probes(testScheduler, mapOf(ipv6 to answers(step + 500), ipv4 to answers(step - 1)))
         assertEquals(ipv4, testScheduler.selector(probes).select(listOf(ipv6, ipv4), probeTimeoutMillis = step).endpoint)
         assertEquals(listOf(ipv6 to 0L, ipv4 to step), probes.started.toList())
         // Given up on, a probe is a timeout, measured at the limit.
@@ -130,11 +165,23 @@ class HubRouteSelectorTest {
         assertEquals(name, testScheduler.selector(probes).select(listOf(home, name)).endpoint)
     }
 
-    @Test fun thePrivateRuleAlsoHoldsWhenACenterIsPreferred() = runTest {
-        val home = Endpoint("https://hub.local:18662", "lan")
-        val probes = Probes(testScheduler, mapOf(home to fails(10, HubError.CertificateMismatch), name to fails(20, HubError.Timeout)))
-        val error = failure { testScheduler.selector(probes).select(listOf(home, name), centerEndpoints = setOf(endpointKey(name.url))) }
-        assertEquals(HubError.Unreachable, error.kind)
+    @Test fun allFailedProbesReportTheMostUsefulErrorInProbeOrder() = runTest {
+        val probes = Probes(testScheduler, mapOf(name to fails(step + 100, HubError.Timeout), ipv4 to fails(10)))
+        val error = failure { testScheduler.selector(probes).select(listOf(name, ipv4)) }
+        assertEquals(HubError.Timeout, error.kind)
+    }
+
+    @Test fun measurementsStartTogetherAndIncludeVerifiedFailuresAndTimeouts() = runTest {
+        val probes = Probes(testScheduler, mapOf(
+            ipv4 to answers(60), ipv6 to fails(40, HubError.CertificateMismatch), name to answers(5000),
+        ))
+        val measurements = testScheduler.selector(probes).measure(listOf(ipv4, ipv6, name), step)
+        assertEquals(listOf(ipv4 to 0L, ipv6 to 0L, name to 0L), probes.started.toList())
+        assertEquals(listOf(60L, 40L, step), measurements.map { it.elapsedMillis })
+        assertEquals(ipv4, measurements[0].result.getOrThrow().endpoint)
+        assertEquals(listOf(HubError.CertificateMismatch, HubError.Timeout),
+            measurements.drop(1).map { (it.result.exceptionOrNull() as HubFailure).kind })
+        assertEquals(step, testScheduler.currentTime)
     }
 
     @Test fun eachKeyIsProbedOnceAndNoCandidateIsUnreachable() = runTest {

@@ -6,7 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Item, Session } from "../../lib/types";
+import type { AssistantInfo, Item, Session } from "../../lib/types";
 import { initI18n, t } from "../../i18n";
 
 await initI18n("zh-Hans");
@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 const captured = vi.hoisted(() => ({
   session: { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle" } as Session,
+  assistant: undefined as AssistantInfo | undefined,
   conn: "online" as "online" | "connecting" | "offline",
 }));
 const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, error: "", hasMore: false, streaming: "", streamEnded: false, streamEndedThrough: undefined as number | undefined }));
@@ -30,7 +31,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
     ...store,
     getSession: () => captured.session,
     useStore: <T,>(select: (s: ReturnType<typeof store.getState>) => T) =>
-      select({ ...store.getState(), conn: captured.conn, sessions: { hub: [captured.session] } }),
+      select({ ...store.getState(), conn: captured.conn, sessions: { hub: [captured.session] }, ...(captured.assistant && { assistant: captured.assistant }) }),
   };
 });
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
@@ -69,8 +70,97 @@ beforeEach(async () => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  captured.assistant = undefined;
   host.remove();
   vi.unstubAllGlobals();
+});
+
+describe("follow-up delivery while a reply is running", () => {
+  const working: Session = {
+    machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code",
+    agent: "agy", assistant: true, source_kind: "runtime", launcher: "agy", model: "model-a", effort: "medium",
+    status: "working", state: "working", capabilities: { send: true, queue_send_now: true },
+  };
+  const draw = async () => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant={captured.session.assistant} />));
+    await flush();
+  };
+  const expectDelivery = (placeholder: string, label: string, title: string) => {
+    expect(host.querySelector("textarea")?.placeholder).toBe(placeholder);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]');
+    expect(button?.getAttribute("aria-label")).toBe(label);
+    expect(button?.title).toBe(title);
+  };
+  const expectQueue = (placeholder = t("chat-chatview.queue_placeholder")) =>
+    expectDelivery(placeholder, t("chat-composer.queue"), t("chat-composer.queue_hint"));
+  const expectImmediate = () => expectDelivery("补充消息，立即发送", "立即发送", "立即发送（Enter）");
+  const setPreference = (on: boolean) => {
+    captured.assistant = { machine_id: "hub", conversations: [], interject_background: on };
+  };
+
+  it("switches the Assistant composer between queue and immediate delivery in the open chat", async () => {
+    captured.session = working;
+    setPreference(false);
+    await draw();
+    expectQueue();
+    setPreference(true);
+    await draw();
+    expectImmediate();
+    setPreference(false);
+    await draw();
+    expectQueue();
+  });
+
+  it.each<[string, Partial<Session>]>([
+    ["compaction", { compaction: { state: "running", started_at: "2026-11-13T01:00:01Z" } }],
+    ["an approval wait", { status: "blocked", state: "needs_you" }],
+    ["an approval before the phase changes", { pending_interactions: 1 }],
+    ["a native queued follow-up", { queued: ["Earlier follow-up", "Assistant update"], queued_relayed: 1 }],
+    ["a new model", { model_pick: { launcher: "agy", model: "model-b" } }],
+    ["a new effort", { model_pick: { launcher: "agy", model: "model-a", effort: "high" } }],
+    ["a launcher switch", { pending_switch: { launcher: "other" } }],
+    ["a pending permission change", { bypass_pending: true }],
+    ["a runtime without interjection support", { agent: "other", source_kind: "runtime" }],
+  ])("keeps queue delivery during %s with immediate delivery enabled", async (_reason, patch) => {
+    captured.session = { ...working, ...patch };
+    setPreference(true);
+    await draw();
+    expectQueue();
+  });
+
+  it("keeps the background wait prompt when Antigravity holds its queue", async () => {
+    captured.session = { ...working, background_waiting: true };
+    setPreference(true);
+    await draw();
+    expectQueue(t("chat-chatview.queue_placeholder_background"));
+  });
+
+  it("sends immediately on native Claude and queues when it is on the Agent SDK", async () => {
+    captured.session = { ...working, agent: "claude", source_kind: undefined, launcher: "claude" };
+    setPreference(true);
+    await draw();
+    expectImmediate();
+    captured.session = { ...captured.session, runtime: "agentsdk" };
+    await draw();
+    expectQueue();
+  });
+
+  it("keeps a different Assistant manager's preference out of this conversation", async () => {
+    captured.session = { ...working, manager: "work" };
+    captured.assistant = { manager: "assistant", machine_id: "hub", conversations: [], interject_background: true };
+    await draw();
+    expectQueue();
+  });
+
+  it("sends immediately on direct Codex peers and queues on Codex peers with a queue", async () => {
+    setPreference(false);
+    captured.session = { ...working, assistant: false, agent: "codex", source_kind: "codex_app_server", capabilities: { send: true } };
+    await draw();
+    expectImmediate();
+    captured.session = { ...captured.session, capabilities: { send: true, queue_send_now: true } };
+    await draw();
+    expectQueue();
+  });
 });
 
 describe("the Persona conversation says its foreground turn exactly once (#6230)", () => {

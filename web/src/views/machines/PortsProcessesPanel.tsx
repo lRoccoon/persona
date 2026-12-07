@@ -6,6 +6,7 @@ import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, Dialog, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { Tabs } from "../../ui/Tabs";
 import { formatDate, t } from "../../i18n";
 
 export interface ListeningPort {
@@ -291,43 +292,24 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
         </div>
       </div>
 
-      {/* Sub-tabs & summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-control bg-inset p-0.5 shadow-hairline" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "ports"}
-            onClick={() => setTab("ports")}
-            className={cx(
-              "h-7 rounded-[6px] px-3 text-xs transition-colors",
-              tab === "ports" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
+      {/* Ports | Processes (the shared tab bar, #24539), the shown one's summary at the row's end */}
+      <Tabs
+        label={t("machines-procs.tabs_label")}
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: "ports", label: t("machines-procs.tab_ports"), count: portsData?.supported ? portsData.ports.length : undefined },
+          { id: "processes", label: t("machines-procs.tab_processes"), count: procsData?.supported ? procsData.total_count : undefined },
+        ]}
+        end={
+          <div className="flex items-center gap-3 text-xs text-ink-3">
+            {tab === "processes" && procsData?.supported && (
+              <span>{t("machines-procs.summary_processes", { total: procsData.total_count, orphans: procsData.orphan_count })}</span>
             )}
-          >
-            {t("machines-procs.tab_ports")}
-            {portsData?.supported ? ` (${portsData.ports.length})` : ""}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "processes"}
-            onClick={() => setTab("processes")}
-            className={cx(
-              "h-7 rounded-[6px] px-3 text-xs transition-colors",
-              tab === "processes" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
-            )}
-          >
-            {t("machines-procs.tab_processes")}
-            {procsData?.supported ? ` (${procsData.total_count})` : ""}
-          </button>
-        </div>
-        <div className="flex items-center gap-3 text-xs text-ink-3">
-          {tab === "processes" && procsData?.supported && (
-            <span>{t("machines-procs.summary_processes", { total: procsData.total_count, orphans: procsData.orphan_count })}</span>
-          )}
-          {updatedAt ? <span className="tabular-nums">{t("machines-procs.updated_at", { time: formatTime(updatedAt) })}</span> : null}
-        </div>
-      </div>
+            {updatedAt ? <span className="tabular-nums">{t("machines-procs.updated_at", { time: formatTime(updatedAt) })}</span> : null}
+          </div>
+        }
+      />
 
       {/* Filter toolbar */}
       {tab === "ports" ? (

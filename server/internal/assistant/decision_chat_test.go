@@ -107,15 +107,16 @@ func TestDecisionChatFailedDeliveryKeepsTheCard(t *testing.T) {
 	f.mu.Lock()
 	f.failSend = errors.New("test delivery refused")
 	f.mu.Unlock()
-	_, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, askOf(s, todo.ID).AskedAt.Format(timeKeyLayout), "Use the alternative.")
-	if err == nil {
-		t.Fatal("failed delivery was reported as answered")
+	item, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, askOf(s, todo.ID).AskedAt.Format(timeKeyLayout), "Use the alternative.")
+	if err != nil || item.ID != "" {
+		t.Fatalf("recorded pending answer returned item=%+v err=%v", item, err)
 	}
 	rows, err := database.ListTodoDecisions(context.Background(), todo.ID, false)
-	if err != nil || len(rows) != 0 || listedAsk(t, s, todo.ID) == nil ||
-		todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
-		t.Fatalf("failed delivery settled the decision: %+v, %v", rows, err)
+	if err != nil || len(rows) != 1 || listedAsk(t, s, todo.ID) != nil ||
+		todoNow(s, todo.ID).Supervision.State == reviewNeedsUser {
+		t.Fatalf("recorded answer did not settle the round: %+v, %v", rows, err)
 	}
+	before.Undone = true // the completed answer clears the temporary dismissal, persisted with the round
 	assertAnswerDismissal(t, s, database, todo.ID, before)
 }
 

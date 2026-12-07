@@ -48,10 +48,10 @@ func TestOfflineCodexAssistantNegativeCache(t *testing.T) {
 				t.Fatalf("unexpected offline rows: %+v", got)
 			}
 			cache := rolloutCacheFor(home)
-			cache.mu.Lock()
+			cache.lock("test-expire-offline-cache")
 			pass := newCodexListPass()
 			rows := n.codexAssistantsAtRestIn(nil, pass)
-			cache.mu.Unlock()
+			cache.unlock()
 			if pass.homeUnavailable(home) || len(rows) != 0 {
 				t.Fatalf("second poll reached the filesystem cache or returned rows: %+v", rows)
 			}

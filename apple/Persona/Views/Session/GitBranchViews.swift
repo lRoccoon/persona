@@ -120,7 +120,7 @@ struct GitBranchesSheet: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text(b.name).font(Theme.Font.secondaryMedium).foregroundStyle(current ? Theme.accent : Color.primary)
                         .lineLimit(1).truncationMode(.middle)
-                    Text(b.date.map { "\(b.subject) · \(Fmt.relative($0))" } ?? b.subject)
+                    Text(b.date.map { "\(b.subject) · \(WhenText.text(of: $0))" } ?? b.subject)
                         .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: Theme.Space.s)
@@ -265,7 +265,7 @@ struct GitStashesSheet: View {
             HStack(spacing: Theme.Space.m) {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text(e.message).font(Theme.Font.secondaryMedium).foregroundStyle(Color.primary).lineLimit(2)
-                    if let d = e.date { Text(Fmt.relative(d)).font(Theme.Font.label).foregroundStyle(Color.secondary).lineLimit(1) }
+                    if let d = e.date { Text(WhenText.text(of: d)).font(Theme.Font.label).foregroundStyle(Color.secondary).lineLimit(1) }
                 }
                 Spacer(minLength: Theme.Space.s)
                 if busy { ProgressView() } else { ThemedIcon(Theme.Icon.more).foregroundStyle(Theme.accent) }

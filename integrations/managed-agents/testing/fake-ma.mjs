@@ -10,6 +10,7 @@ import { createServer } from 'node:http'
  * @param {'bearer'|'x-api-key'} [o.auth]
  * @param {string} [o.prefix] the path prefix (/api/v3)
  * @param {boolean} [o.list] whether GET <prefix>/sessions exists
+ * @param {number} [o.listPageSize] when set, GET <prefix>/sessions pages by `page` and returns next_page (history tests)
  * @param {(session, text, api) => void|Promise<void>} [o.agent] how the agent answers a user message
  */
 export async function startFakeMA(o = {}) {
@@ -58,7 +59,8 @@ export async function startFakeMA(o = {}) {
     api.emit(s.id, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } })
   })
 
-  const pub = (s) => ({ id: s.id, title: s.title, status: s.status, agent: s.agent, created_at: s.created_at, updated_at: s.updated_at })
+  const pub = (s) => ({ id: s.id, title: s.title, status: s.status, agent: s.agent, created_at: s.created_at, updated_at: s.updated_at,
+    ...(s.archived_at ? { archived_at: s.archived_at } : {}) })
   const send = (res, code, body) => {
     res.writeHead(code, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(body))
@@ -77,7 +79,15 @@ export async function startFakeMA(o = {}) {
     if (parts.length === 1 && req.method === 'GET') {
       if (o.list === false) return send(res, 404, { error: { code: 'NotFound', message: 'no route' } })
       const all = [...sessions.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      return send(res, 200, { data: all.slice(0, Number(url.searchParams.get('limit') ?? 20)).map(pub) })
+      const requested = Number(url.searchParams.get('limit') ?? 20)
+      const size = Math.min(requested, o.listPageSize ?? Number.POSITIVE_INFINITY)
+      const pageNo = Number(url.searchParams.get('page') ?? 0)
+      const start = pageNo * size
+      const pageItems = all.slice(start, start + size)
+      return send(res, 200, {
+        data: pageItems.map(pub),
+        ...(o.listPageSize && start + size < all.length ? { next_page: String(pageNo + 1) } : {}),
+      })
     }
     if (parts.length === 1 && req.method === 'POST') return send(res, 200, pub(api.create(JSON.parse(body || '{}'))))
     const s = sessions.get(parts[1])

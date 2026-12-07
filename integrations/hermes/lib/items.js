@@ -5,13 +5,51 @@ const tools = { execute: 'Bash', terminal: 'Bash', read: 'Read', edit: 'Edit', w
 
 export const toolName = (update) => appToolName(update.kind ?? update.title ?? 'Tool', tools)
 
+// eventTs parses a persisted event time in the shapes runtimes write: epoch seconds (a bare
+// number or numeric string under 1e11), epoch milliseconds, or an RFC 3339 string. It returns
+// an ISO string or undefined when the value is absent or cannot name a real instant.
+export function eventTs(value) {
+  if (value === null || value === undefined || value === '') return undefined
+  let ms
+  if (typeof value === 'number') {
+    ms = Number.isFinite(value) ? (Math.abs(value) < 1e11 ? value * 1000 : value) : NaN
+  } else if (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim())) {
+    const num = Number(value.trim())
+    ms = Math.abs(num) < 1e11 ? num * 1000 : num
+  } else {
+    ms = Date.parse(value)
+  }
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return undefined
+  return new Date(ms).toISOString()
+}
+
+// updateTs reads the time a replayed ACP update was persisted at. ACP session/update payloads
+// do not standardize a timestamp, but Hermes and compatible agents may carry one on the update
+// or on the JSON-RPC notification envelope; every common field is accepted. When none exists the
+// caller's replay state falls back to the session catalog time (state.fallbackTs), never to the
+// moment the history is being replayed.
+function updateTs(update, envelope) {
+  return eventTs(update?.timestamp) ?? eventTs(update?.createdAt) ?? eventTs(update?.created_at)
+    ?? eventTs(update?.time) ?? eventTs(update?.ts) ?? eventTs(update?._meta?.timestamp)
+    ?? eventTs(envelope?.timestamp) ?? eventTs(envelope?.time) ?? eventTs(envelope?.createdAt)
+}
+
 export function transcript() {
-  return { items: [], segment: null, activeTools: new Map(), lastText: '' }
+  return { items: [], segment: null, activeTools: new Map(), lastText: '', fallbackTs: undefined }
 }
 
 export function addItem(state, item) {
   const seq = state.items.length + 1
-  const value = { id: `${seq}#0`, seq, ts: new Date().toISOString(), ...item }
+  // An explicit item.ts (a real event time or a copied item) wins. A replay state carries
+  // fallbackTs, the session's persisted catalog time, so historical items keep a stable real
+  // timestamp instead of being stamped with the replay's read time. A live state has no
+  // fallback and the observation moment is the honest default. The spread below may carry a
+  // raw RFC 3339 string without fractional seconds, so canonicalize the final stamp.
+  const fallback = Number.isFinite(state?.fallbackTs)
+    ? new Date(state.fallbackTs).toISOString()
+    : new Date().toISOString()
+  const value = { ...item, id: `${seq}#0`, seq }
+  value.ts = eventTs(value.ts) ?? fallback
   state.items.push(value)
   if (item.role === 'user' && item.kind === 'text') state.lastText = snippet(item.text)
   if (item.role === 'assistant' && item.kind === 'text') state.lastText = snippet(item.text)
@@ -20,9 +58,9 @@ export function addItem(state, item) {
 
 export function flush(state) {
   if (!state.segment) return
-  const { role, kind, text } = state.segment
+  const { role, kind, text, ts } = state.segment
   state.segment = null
-  addItem(state, { role, kind, text })
+  addItem(state, { role, kind, text, ...(ts ? { ts } : {}) })
 }
 
 export function restoreFailures(state, failures) {
@@ -72,12 +110,13 @@ export function reconcileReplay(previous, next) {
   return JSON.stringify(comparable(previous.items)) === JSON.stringify(comparable(next.items)) ? previous : next
 }
 
-function chunk(state, update, role, kind) {
+function chunk(state, update, role, kind, envelope) {
   if (update.content?.type !== 'text' || !update.content.text) return
   const message = update.messageId
   if (state.segment?.kind !== kind || state.segment?.role !== role || state.segment?.message !== message) {
     flush(state)
-    state.segment = { role, kind, message, text: '' }
+    // A streamed message's stamp is its first chunk's persisted time; later chunks append text.
+    state.segment = { role, kind, message, text: '', ts: updateTs(update, envelope) }
   }
   state.segment.text += update.content.text
 }
@@ -104,21 +143,22 @@ export function toolInput(update) {
   return path ? { file_path: path } : {}
 }
 
-export function applyUpdate(state, update, replay) {
+export function applyUpdate(state, update, replay, envelope) {
   switch (update.sessionUpdate) {
     case 'user_message_chunk':
-      if (replay) chunk(state, update, 'user', 'text')
+      if (replay) chunk(state, update, 'user', 'text', envelope)
       break
     case 'agent_message_chunk':
-      chunk(state, update, 'assistant', 'text')
+      chunk(state, update, 'assistant', 'text', envelope)
       break
     case 'agent_thought_chunk':
-      chunk(state, update, 'assistant', 'thinking')
+      chunk(state, update, 'assistant', 'thinking', envelope)
       break
     case 'tool_call': {
       flush(state)
+      const ts = updateTs(update, envelope)
       const item = addItem(state, { role: 'assistant', kind: 'tool_use', tool_use_id: update.toolCallId,
-        tool_name: toolName(update), tool_input: toolInput(update) })
+        tool_name: toolName(update), tool_input: toolInput(update), ...(ts ? { ts } : {}) })
       state.activeTools.set(update.toolCallId, {
         item, kind: update.kind, title: update.title, content: undefined, rawOutput: undefined,
       })
@@ -127,6 +167,7 @@ export function applyUpdate(state, update, replay) {
     case 'tool_call_update': {
       const tracked = state.activeTools.get(update.toolCallId)
       if (!tracked) break
+      const eventTsValue = updateTs(update, envelope)
       if (update.kind !== undefined) tracked.kind = update.kind
       if (update.title !== undefined) {
         tracked.title = update.title
@@ -153,7 +194,7 @@ export function applyUpdate(state, update, replay) {
             ? raw.output
             : JSON.stringify(raw)
       addItem(state, { role: 'user', kind: 'tool_result', tool_use_id: update.toolCallId,
-        text: text || fallback, is_error: update.status === 'failed' })
+        text: text || fallback, is_error: update.status === 'failed', ...(eventTsValue ? { ts: eventTsValue } : {}) })
       break
     }
   }

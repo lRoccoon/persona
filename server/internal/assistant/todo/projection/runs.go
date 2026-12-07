@@ -264,7 +264,7 @@ func runReading(r run, now time.Time) runKind {
 		return runAsks
 	case s.Starting:
 		return runStarting
-	case st == proto.StateWorking && s.Assistant:
+	case st == proto.StateWorking && s.Assistant && !s.BackgroundWorking:
 		return runPersona
 	case st == proto.StateWorking && !s.BackgroundWorking:
 		return runRunning

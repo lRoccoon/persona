@@ -27,6 +27,8 @@ const (
 	maxFormQuestions            = 6     // more questions than this are answered in the app (keeps the form under ~200 components)
 	maxFormOptions              = 20    // options shown per question
 	maxQuestionRunes            = 600   // runes of one question's text
+	maxQuestionBodyJSONBytes    = 1200  // serialized text budget per question preview
+	maxQuestionBodiesJSONBytes  = 3600  // serialized text budget across the form
 	maxContextFallbackRunes     = 800   // reserve room in the card for the question and its options
 	maxOptionDescRunes          = 150   // runes of one option's description
 	maxOptionDescBudget         = 800   // runes of all option descriptions of one question
@@ -92,7 +94,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		}
 		if len(ix.Questions) == 1 && !ix.Questions[0].MultiSelect && len(ix.Questions[0].Options) <= 4 {
 			q := ix.Questions[0]
-			c.Markdown(questionText(l, q))
+			c.Body.Elements = append(c.Body.Elements, questionBlocks(l, q, maxQuestionBodyJSONBytes)...)
 			var bs []botcard.Button
 			submit := botcard.Primary // the card's one primary: the recommended option, else the written answer
 			for _, o := range q.Options {
@@ -121,7 +123,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		} else {
 			var fields []any
 			for i, q := range ix.Questions {
-				fields = append(fields, botcard.MarkdownBlock(questionText(l, q)))
+				fields = append(fields, questionBlocks(l, q, min(maxQuestionBodyJSONBytes, maxQuestionBodiesJSONBytes/len(ix.Questions)))...)
 				var opts []botcard.Option
 				for j, o := range q.Options {
 					if j >= maxFormOptions {
@@ -719,12 +721,20 @@ func firstQuestion(ix proto.Interaction) string {
 	return ""
 }
 
-func questionText(l i18n.Lang, q proto.Question) string {
+func questionBlocks(l i18n.Lang, q proto.Question, bodyBudget int) []any {
 	s := ""
 	if q.Header != "" {
 		s = "**" + botcard.EscapeMarkdown(clip(q.Header, 60)) + "**\n"
 	}
 	s += botcard.EscapeMarkdown(clip(q.Question, maxQuestionRunes))
+	var blocks []any
+	if body := questionBodyText(q, bodyBudget); body != "" {
+		blocks = append(blocks, botcard.MarkdownBlock(s), map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "plain_text", "content": body},
+		})
+		s = ""
+	}
 	descBudget := maxOptionDescBudget
 	clippedOptions := 0
 	for i, o := range q.Options {
@@ -744,7 +754,26 @@ func questionText(l i18n.Lang, q proto.Question) string {
 	if clippedOptions > 0 {
 		s += i18n.T(l, "assistant-feishu_cards.clipped")
 	}
-	return s
+	if len(blocks) > 0 {
+		s = strings.TrimPrefix(s, "\n")
+	}
+	if s != "" {
+		blocks = append(blocks, botcard.MarkdownBlock(s))
+	}
+	return blocks
+}
+
+// Feishu receives a plain-text excerpt so the preview cannot create mentions, links or media in a decision card.
+func questionBodyText(q proto.Question, budget int) string {
+	body := strings.TrimSpace(q.Body)
+	if q.BodyFormat == "markdown" {
+		body = textfmt.PlainDisplayMarkdown(body)
+	}
+	if body = textfmt.ClipBytes(body, budget); jsonCost(body) > budget {
+		// A byte may need at most six bytes of JSON escaping.
+		body = textfmt.ClipBytes(body, budget/6)
+	}
+	return body
 }
 
 // ixKindTags are the tags that say what an interaction's card is.

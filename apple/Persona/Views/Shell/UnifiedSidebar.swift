@@ -166,7 +166,7 @@ nonisolated extension ShellPage {
     /// A place the sidebar lists, its row shaded while it is beside the sidebar.
     var isSidebarPlace: Bool {
         switch self {
-        case .overview, .inbox, .todos, .routines, .knowledge, .machines, .health, .recordings, .extensionPage, .messages, .space, .newSpace: true
+        case .overview, .inbox, .todos, .routines, .knowledge, .machines, .terminal, .health, .recordings, .publishedPages, .extensionPage, .messages, .space, .newSpace: true
         #if os(iOS)
         case .starred: true
         #endif
@@ -260,6 +260,7 @@ struct UnifiedSidebarColumn<Agents: View>: View {
                          openTodos: { show(.todos) },
                          onOverview: { show(.overview) },
                          onMachines: { show(.machines) },
+                         openTerminal: { show(.terminal) },
                          onOpenExtension: { show(.extensionPage($0)) },
                          openHealth: { show(.health) },
                          openSpace: { show(.space($0)) },
@@ -267,6 +268,7 @@ struct UnifiedSidebarColumn<Agents: View>: View {
                          openRecordingsPage: { show(.recordings) },
                          openMessages: MessagesPreference.shared.shows ? { show(.messages) } : nil,
                          openStarred: { show(.starred) },
+                         openPublishedPages: { show(.publishedPages) },
                          part: part, shared: state.ui, shownPlace: state.shownPlace,
                          foldColumn: inDrawer ? nil : showList?.hide)
     }

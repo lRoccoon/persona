@@ -19,26 +19,30 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type fakeHubClient struct {
-	mu          sync.Mutex
-	cfg         assistantwire.ArtifactBusConfig
-	cfgErr      error
-	blobs       map[string][]byte
-	uploads     map[string][]byte
-	putChunks   int
-	lastSubmit  assistantwire.ArtifactDraftSubmitParams
-	submitRes   assistantwire.ArtifactDraftSubmitResult
-	submitErr   error
-	bindCalls   []assistantwire.ArtifactDraftBindCardParams
-	bindErr     error
-	withdrawRes assistantwire.ArtifactDraftWithdrawResult
-	withdrawErr error
-	listRes     assistantwire.ArtifactConversationListResult
-	listErr     error
-	order       []string
+	mu           sync.Mutex
+	cfg          assistantwire.ArtifactBusConfig
+	cfgErr       error
+	blobs        map[string][]byte
+	uploads      map[string][]byte
+	putChunks    int
+	lastSubmit   assistantwire.ArtifactDraftSubmitParams
+	submitRes    assistantwire.ArtifactDraftSubmitResult
+	submitErr    error
+	bindCalls    []assistantwire.ArtifactDraftBindCardParams
+	bindErr      error
+	withdrawRes  assistantwire.ArtifactDraftWithdrawResult
+	withdrawErr  error
+	unpublishRes assistantwire.ArtifactUnpublishResult
+	unpublishErr error
+	lastUnpub    assistantwire.ArtifactUnpublishParams
+	listRes      assistantwire.ArtifactConversationListResult
+	listErr      error
+	order        []string
 }
 
 func newFakeHubClient() *fakeHubClient {
@@ -132,6 +136,19 @@ func (f *fakeHubClient) ArtifactsDraftWithdraw(_ context.Context, p assistantwir
 	return f.withdrawRes, nil
 }
 
+func (f *fakeHubClient) ArtifactsUnpublish(_ context.Context, p assistantwire.ArtifactUnpublishParams) (assistantwire.ArtifactUnpublishResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastUnpub = p
+	if f.unpublishErr != nil {
+		return assistantwire.ArtifactUnpublishResult{}, f.unpublishErr
+	}
+	if f.unpublishRes.ArtifactID == "" {
+		return assistantwire.ArtifactUnpublishResult{ArtifactID: p.ArtifactID, Status: assistantwire.ArtifactStatusRevoked, Unpublished: true}, nil
+	}
+	return f.unpublishRes, nil
+}
+
 func (f *fakeHubClient) ArtifactsConversationList(_ context.Context, _ assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -141,34 +158,72 @@ func (f *fakeHubClient) ArtifactsConversationList(_ context.Context, _ assistant
 	return f.listRes, nil
 }
 
+type fakeOriginRecord struct {
+	machineID string
+	origin    string
+	ref       string
+	ext       string
+	found     bool
+}
+
+type fakeParentRef struct {
+	machineID string
+	sessionID string
+	origin    string
+	found     bool
+}
+
 type fakeHost struct {
-	mu               sync.Mutex
-	builtin          bool
-	assistantSession bool
-	guest            bool
-	guestErr         error
-	outward          bool
-	pageRoutine      bool
-	pageRoutineErr   error
-	routine          bool
-	routineErr       error
-	background       bool
-	privacyErr       error
-	privacyCalls     int
-	lang             i18n.Lang
-	hub              *fakeHubClient
-	viewHTML         string
-	viewTitle        string
-	viewErr          error
-	pack             proto.FilePack
-	packBytes        []byte
-	packErr          error
-	packDoneCalled   int
-	askFn            func(ctx context.Context, ix proto.Interaction) (proto.Resolution, error)
-	asked            []proto.Interaction
-	dismissed        []string
-	dismissedCh      chan string
-	order            []string
+	mu                sync.Mutex
+	builtin           bool
+	assistantSession  bool
+	sessionMissing    bool
+	sessions          map[string]proto.Session // key: machine+"/"+id or id
+	devices           []assistantwire.Device
+	machineTrustErr   error
+	guest             bool
+	guestBySession    map[string]bool
+	guestErr          error
+	outward           bool
+	outwardBySession  map[string]bool
+	origins           map[string]fakeOriginRecord
+	originErr         error
+	reporters         map[string]bool
+	reporterErr       error
+	externalAgents    map[string]bool
+	externalAgentErr  error
+	inboxLinked       map[string]bool
+	inboxErr          error
+	todoLinks         map[string][]webpublishadapt.TodoOriginInfo
+	todoErr           error
+	parents           map[string]fakeParentRef
+	parentErr         error
+	pageRoutine       bool
+	pageRoutineBySess map[string]bool
+	pageRoutineErr    error
+	routine           bool
+	routineBySession  map[string]bool
+	routineErr        error
+	background        bool
+	backgroundBySess  map[string]bool
+	privacyErr        error
+	privacyCalls      int
+	lang              i18n.Lang
+	hub               *fakeHubClient
+	viewHTML          string
+	viewTitle         string
+	viewErr           error
+	pack              proto.FilePack
+	packBytes         []byte
+	packErr           error
+	packDoneCalled    int
+	lastPackDevice    string
+	lastPackReq       proto.FilePackRequest
+	askFn             func(ctx context.Context, ix proto.Interaction) (proto.Resolution, error)
+	asked             []proto.Interaction
+	dismissed         []string
+	dismissedCh       chan string
+	order             []string
 }
 
 func newFakeHost(hub *fakeHubClient) *fakeHost {
@@ -187,25 +242,107 @@ func (h *fakeHost) AssistantID() string {
 	}
 	return "custom-manager"
 }
-func (h *fakeHost) CanonicalMachine(m string) string                       { return m }
-func (h *fakeHost) ExecutionMachine(_ context.Context, m, _ string) string { return m }
-func (h *fakeHost) Session(_ context.Context, _, id string) (proto.Session, bool) {
-	return proto.Session{SessionID: id, Assistant: h.assistantSession}, true
-}
-func (h *fakeHost) GuestOf(_ context.Context, _, _ string) ([]string, bool, error) {
-	return nil, h.guest, h.guestErr
-}
-func (h *fakeHost) OutwardReader(_ context.Context, _, _ string) bool { return h.outward }
-func (h *fakeHost) PageRoutineOf(_ context.Context, _, _ string) (string, string, bool, error) {
-	if h.pageRoutine {
-		return "rt", "pg", true, h.pageRoutineErr
+func (h *fakeHost) CanonicalMachine(m string) string                               { return m }
+func (h *fakeHost) ExecutionMachine(_ context.Context, m, _ string, _ bool) string { return m }
+func (h *fakeHost) Session(_ context.Context, m, id string) (proto.Session, bool) {
+	if h.sessions != nil {
+		if s, ok := h.sessions[m+"/"+id]; ok {
+			return s, true
+		}
+		if s, ok := h.sessions[id]; ok {
+			return s, true
+		}
+		return proto.Session{}, false
 	}
-	return "", "", false, h.pageRoutineErr
+	if h.sessionMissing {
+		return proto.Session{}, false
+	}
+	return proto.Session{MachineID: m, SessionID: id, Assistant: h.assistantSession}, true
 }
-func (h *fakeHost) RoutineConversation(_ context.Context, _, _ string) (bool, error) {
-	return h.routine, h.routineErr
+func (h *fakeHost) GuestOf(_ context.Context, _, s string) ([]string, bool, error) {
+	if h.guestErr != nil {
+		return nil, false, h.guestErr
+	}
+	if h.guestBySession[s] {
+		return nil, true, nil
+	}
+	return nil, h.guest, nil
 }
-func (h *fakeHost) IsBackground(_ context.Context, _ string) bool         { return h.background }
+func (h *fakeHost) OutwardReader(_ context.Context, _, s string) bool {
+	if h.outwardBySession[s] {
+		return true
+	}
+	return h.outward
+}
+func (h *fakeHost) ConversationOrigin(_ context.Context, _, s string) (string, string, string, string, bool, error) {
+	if h.originErr != nil {
+		return "", "", "", "", false, h.originErr
+	}
+	if rec, ok := h.origins[s]; ok {
+		return rec.machineID, rec.origin, rec.ref, rec.ext, rec.found, nil
+	}
+	return "", "", "", "", false, nil
+}
+func (h *fakeHost) IsReporter(_ context.Context, s string) (bool, error) {
+	if h.reporterErr != nil {
+		return false, h.reporterErr
+	}
+	return h.reporters[s], nil
+}
+func (h *fakeHost) ExternalAgentOrigin(_ context.Context, m, s string) (string, string, bool, error) {
+	if h.externalAgentErr != nil {
+		return "", "", false, h.externalAgentErr
+	}
+	if h.externalAgents[m+"/"+s] || h.externalAgents[s] {
+		return "extension", "ext_demo", true, nil
+	}
+	return "", "", false, nil
+}
+func (h *fakeHost) InboxSessionLinked(_ context.Context, m, s string, _ bool) (bool, error) {
+	if h.inboxErr != nil {
+		return false, h.inboxErr
+	}
+	return h.inboxLinked[m+"/"+s] || h.inboxLinked[s], nil
+}
+func (h *fakeHost) AgentTodoLinks(_ context.Context, m, s, _ string) ([]webpublishadapt.TodoOriginInfo, error) {
+	if h.todoErr != nil {
+		return nil, h.todoErr
+	}
+	if list, ok := h.todoLinks[m+"/"+s]; ok {
+		return list, nil
+	}
+	return h.todoLinks[s], nil
+}
+func (h *fakeHost) AgentParentSession(_ context.Context, m, s string) (string, string, string, bool, error) {
+	if h.parentErr != nil {
+		return "", "", "", false, h.parentErr
+	}
+	if ref, ok := h.parents[m+"/"+s]; ok {
+		return ref.machineID, ref.sessionID, ref.origin, ref.found, nil
+	}
+	if ref, ok := h.parents[s]; ok {
+		return ref.machineID, ref.sessionID, ref.origin, ref.found, nil
+	}
+	return "", "", "", false, nil
+}
+func (h *fakeHost) PageRoutineOf(_ context.Context, _, s string) (string, string, bool, error) {
+	if h.pageRoutineErr != nil {
+		return "", "", false, h.pageRoutineErr
+	}
+	if h.pageRoutine || h.pageRoutineBySess[s] {
+		return "rt", "pg", true, nil
+	}
+	return "", "", false, nil
+}
+func (h *fakeHost) RoutineConversation(_ context.Context, _, s string) (bool, error) {
+	if h.routineErr != nil {
+		return false, h.routineErr
+	}
+	return h.routine || h.routineBySession[s], nil
+}
+func (h *fakeHost) IsBackground(_ context.Context, s string) bool {
+	return h.background || h.backgroundBySess[s]
+}
 func (h *fakeHost) SupervisionHoldKey(_ context.Context, s string) string { return s }
 func (h *fakeHost) ConfirmOutboundOrErr(_ context.Context, _, _, _, _, _, _, _ string, _ json.RawMessage, _ string) error {
 	h.mu.Lock()
@@ -216,14 +353,18 @@ func (h *fakeHost) ConfirmOutboundOrErr(_ context.Context, _, _, _, _, _, _, _ s
 func (h *fakeHost) ReadViewHTML(_ context.Context, _, _, _ string, _ int64) (string, string, error) {
 	return h.viewHTML, h.viewTitle, h.viewErr
 }
-func (h *fakeHost) Devices(context.Context) []assistantwire.Device { return nil }
+func (h *fakeHost) Devices(context.Context) []assistantwire.Device { return h.devices }
 func (h *fakeHost) PhysicalDevices() filetransfer.Physical         { return nil }
-func (h *fakeHost) MachineTrust(context.Context, string) error     { return nil }
-func (h *fakeHost) Call(_ context.Context, _, method string, params, out any) error {
+func (h *fakeHost) MachineTrust(context.Context, string) error     { return h.machineTrustErr }
+func (h *fakeHost) Call(_ context.Context, device, method string, params, out any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch method {
 	case proto.MethodFilePack:
+		h.lastPackDevice = device
+		if req, ok := params.(proto.FilePackRequest); ok {
+			h.lastPackReq = req
+		}
 		if h.packErr != nil {
 			return h.packErr
 		}
@@ -350,8 +491,8 @@ func TestPortRefusesExcludedConversations(t *testing.T) {
 			caller: modapi.WebPublishCaller{MachineID: "m1", SessionID: ""},
 		},
 		{
-			name:   "non-assistant coding agent session",
-			mutate: func(h *fakeHost) { h.assistantSession = false },
+			name:   "unrecognized session fails closed",
+			mutate: func(h *fakeHost) { h.sessionMissing = true },
 			caller: modapi.WebPublishCaller{MachineID: "m1", SessionID: "s1"},
 		},
 		{
@@ -802,5 +943,500 @@ func TestPortFromViewListAndWithdraw(t *testing.T) {
 	})
 	if err != nil || wdRes.Status != modapi.WebPublishOutcomeWithdrawn {
 		t.Fatalf("withdraw: res=%+v err=%v", wdRes, err)
+	}
+}
+
+func TestWebPublishUnboundManagerLocalizedErrors(t *testing.T) {
+	unboundErr := &rpc.Error{Code: "manager_owner_unbound", Message: "raw unbound"}
+	cases := []struct {
+		lang      i18n.Lang
+		wantPath  string
+		wantAdmin string
+	}{
+		{i18n.En, "Hub Admin › Sharing › Sharing owners › Assistants", "administrator"},
+		{i18n.ZhHans, "管理后台「会话分享 › 分享所有者 › 助手归属」", "管理员"},
+		{i18n.Ja, "管理画面「会話共有 › 共有所有者 › アシスタントの帰属」", "管理者"},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			hub := newFakeHubClient()
+			hub.submitErr = unboundErr
+			hub.listErr = unboundErr
+			hub.withdrawErr = unboundErr
+			hub.unpublishErr = unboundErr
+			host := newFakeHost(hub)
+			host.lang = tc.lang
+			p := webpublishadapt.NewPort(host)
+			caller := modapi.WebPublishCaller{MachineID: "m1", SessionID: "c1"}
+
+			reqs := []modapi.WebPublishRequest{
+				{Title: "Demo", HTML: "<h1>Hi</h1>"},
+				{Action: modapi.WebPublishActionList},
+				{Action: modapi.WebPublishActionWithdraw, DraftID: "drf_1"},
+				{Action: modapi.WebPublishActionUnpublish, TargetArtifactID: "art_1"},
+			}
+			for _, req := range reqs {
+				_, err := p.Execute(context.Background(), caller, req)
+				if err == nil {
+					t.Fatalf("action=%q: expected error, got nil", req.Action)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, tc.wantPath) || !strings.Contains(msg, tc.wantAdmin) {
+					t.Fatalf("action=%q lang=%s error=%q missing path %q or admin %q", req.Action, tc.lang, msg, tc.wantPath, tc.wantAdmin)
+				}
+			}
+		})
+	}
+}
+
+func TestPortUnpublishActionInteractiveOnlyAndScoping(t *testing.T) {
+	caller := modapi.WebPublishCaller{MachineID: "m1", SessionID: "c1"}
+
+	// Interactive unpublish succeeds and forwards conversation + reason.
+	hub := newFakeHubClient()
+	host := newFakeHost(hub)
+	p := webpublishadapt.NewPort(host)
+	res, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Action:           modapi.WebPublishActionUnpublish,
+		TargetArtifactID: "art_live_1",
+		Note:             "No longer needed",
+	})
+	if err != nil || res.Status != modapi.WebPublishOutcomeUnpublished || res.ArtifactID != "art_live_1" {
+		t.Fatalf("interactive unpublish = (%+v, %v)", res, err)
+	}
+	if hub.lastUnpub.ArtifactID != "art_live_1" || hub.lastUnpub.ConversationID != "c1" || !hub.lastUnpub.Interactive || hub.lastUnpub.Reason != "No longer needed" {
+		t.Fatalf("unexpected unpublish params: %+v", hub.lastUnpub)
+	}
+
+	// Missing target_artifact_id fails cleanly.
+	if _, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Action: modapi.WebPublishActionUnpublish,
+	}); err == nil {
+		t.Fatal("expected error for missing target_artifact_id")
+	}
+
+	// Scheduled routine and background supervisor cannot unpublish live pages.
+	for _, tc := range []struct {
+		name                string
+		routine, background bool
+	}{
+		{"routine", true, false},
+		{"background", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h2 := newFakeHost(newFakeHubClient())
+			h2.routine = tc.routine
+			h2.background = tc.background
+			p2 := webpublishadapt.NewPort(h2)
+			if _, err := p2.Execute(context.Background(), caller, modapi.WebPublishRequest{
+				Action:           modapi.WebPublishActionUnpublish,
+				TargetArtifactID: "art_live_1",
+			}); err == nil || !strings.Contains(err.Error(), "interactive") {
+				t.Fatalf("%s unpublish err = %v, want interactive refusal", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestPortAgentSessionFirstPublishRecordsProvenanceAndRequiresOwnerConfirm(t *testing.T) {
+	hub := newFakeHubClient()
+	hub.submitRes = assistantwire.ArtifactDraftSubmitResult{
+		Status:               assistantwire.ArtifactSubmitPendingConfirmation,
+		DraftID:              "drf_ag1",
+		Revision:             1,
+		ContentSHA256:        "deadbeef",
+		PreviewURL:           "https://pages.example.com/p/tok/",
+		NetworkLevel:         assistantwire.ArtifactNetworkStandard,
+		SuggestedExpiryDays:  7,
+		AllowAutoUpdateOptIn: true,
+		FileCount:            1,
+		TotalBytes:           64,
+	}
+	host := newFakeHost(hub)
+	host.devices = []assistantwire.Device{{ID: "laptop-1", Name: "Work Laptop"}}
+	host.sessions = map[string]proto.Session{
+		"laptop-1/ag-1": {
+			MachineID: "laptop-1",
+			SessionID: "ag-1",
+			Assistant: false,
+			Title:     "Landing page polish",
+			Cwd:       "/work/site",
+		},
+	}
+	host.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+		"laptop-1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_42", "Launch demo", true, true, time.Time{}, "", "", "", "", "")},
+	}
+	zipRaw := makeZipBytes(t, map[string]string{
+		"dist/index.html": "<!doctype html><html><body>agent build</body></html>",
+	})
+	sum := sha256.Sum256(zipRaw)
+	host.pack = proto.FilePack{
+		Kind:   proto.FilePackDir,
+		Name:   "dist",
+		Path:   "/tmp/p-1/dist.zip",
+		Size:   int64(len(zipRaw)),
+		SHA256: hex.EncodeToString(sum[:]),
+		Temp:   true,
+	}
+	host.packBytes = zipRaw
+
+	p := webpublishadapt.NewPort(host)
+	caller := modapi.WebPublishCaller{MachineID: "laptop-1", SessionID: "ag-1"}
+	if !p.CanDraft(context.Background(), caller) {
+		t.Fatal("expected owner Agent session to be eligible for drafting")
+	}
+
+	// from_view is assistant-only.
+	if _, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		FromView: &modapi.WebPublishFromView{ID: "view_1", Version: 1},
+	}); err == nil || !strings.Contains(err.Error(), "assistant conversations") {
+		t.Fatalf("expected from_view rejection for Agent session, got err=%v", err)
+	}
+
+	host.askFn = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+		p.OnDraftSettled(assistantwire.ArtifactDraftSettledEvent{
+			DraftID:       "drf_ag1",
+			InteractionID: wireids.InteractionID(ix.ID),
+			Status:        assistantwire.ArtifactDraftPublished,
+			ArtifactID:    "art_ag1",
+			Version:       1,
+			URL:           "https://pages.example.com/s/ag1/",
+		})
+		return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Publish"}}, nil
+	}
+
+	res, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Title:      "Product Preview",
+		Summary:    "Drafted from local build",
+		SourcePath: "./dist",
+	})
+	if err != nil {
+		t.Fatalf("Execute agent source_path: %v", err)
+	}
+	if res.Status != modapi.WebPublishOutcomePublished || res.URL != "https://pages.example.com/s/ag1/" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if host.lastPackDevice != "laptop-1" || host.lastPackReq.Path != "./dist" || host.lastPackReq.Cwd != "/work/site" {
+		t.Fatalf("file.pack target = (%q, %+v), want laptop-1 ./dist cwd=/work/site", host.lastPackDevice, host.lastPackReq)
+	}
+	if hub.lastSubmit.SourceKind != assistantwire.ArtifactSourceAgentSession ||
+		hub.lastSubmit.MachineID != "laptop-1" ||
+		hub.lastSubmit.SourceMachineName != "Work Laptop" ||
+		hub.lastSubmit.ConversationID != "ag-1" ||
+		hub.lastSubmit.SourceSessionTitle != "Landing page polish" ||
+		hub.lastSubmit.SourceTodoID != "todo_42" ||
+		hub.lastSubmit.SourceTodoTitle != "Launch demo" ||
+		!hub.lastSubmit.Interactive || !hub.lastSubmit.AllowAutoUpdateOptIn {
+		t.Fatalf("unexpected submit params: %+v", hub.lastSubmit)
+	}
+	if len(host.asked) != 1 {
+		t.Fatalf("asked = %d, want 1", len(host.asked))
+	}
+	ix := host.asked[0]
+	if !ix.OutwardWrite || !ix.NoHandBack || ix.ToolName != assistantwire.ArtifactToolName {
+		t.Fatalf("unexpected interaction flags: outward=%v noHandBack=%v tool=%q", ix.OutwardWrite, ix.NoHandBack, ix.ToolName)
+	}
+	q := ix.Questions[0]
+	if !strings.Contains(q.Question, "Landing page polish") || !strings.Contains(q.Question, "Work Laptop") || !strings.Contains(q.Question, "Launch demo") {
+		t.Fatalf("confirmation card markdown missing Agent provenance:\n%s", q.Question)
+	}
+	if len(q.Options) < 2 || !strings.Contains(q.Options[1].Label, "Agent session") {
+		t.Fatalf("expected Agent-session auto-update option copy, got options=%+v", q.Options)
+	}
+	var payload assistantwire.ArtifactConfirmCardPayload
+	if err := json.Unmarshal(ix.ToolInput, &payload); err != nil {
+		t.Fatalf("unmarshal ToolInput: %v", err)
+	}
+	if payload.SourceKind != assistantwire.ArtifactSourceAgentSession ||
+		payload.SourceMachineID != "laptop-1" ||
+		payload.SourceMachineName != "Work Laptop" ||
+		payload.SourceSessionID != "ag-1" ||
+		payload.SourceSessionTitle != "Landing page polish" ||
+		payload.SourceTodoID != "todo_42" ||
+		payload.SourceTodoTitle != "Launch demo" {
+		t.Fatalf("unexpected card payload provenance: %+v", payload)
+	}
+}
+
+func TestPortAgentSessionRoutineOriginIsDraftOnly(t *testing.T) {
+	hub := newFakeHubClient()
+	hub.submitRes = assistantwire.ArtifactDraftSubmitResult{
+		Status:     assistantwire.ArtifactSubmitPendingConfirmation,
+		DraftID:    "drf_rt",
+		Revision:   1,
+		PreviewURL: "https://pages.example.com/p/rt/",
+	}
+	host := newFakeHost(hub)
+	host.sessions = map[string]proto.Session{
+		"m1/ag-rt": {MachineID: "m1", SessionID: "ag-rt", Assistant: false, Title: "Nightly docs"},
+	}
+	host.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+		"m1/ag-rt": {webpublishadapt.NewTodoOriginInfo("todo_rt", "Nightly", true, false, time.Time{}, "", "conv-routine", "", "", "")},
+	}
+	host.origins = map[string]fakeOriginRecord{
+		"conv-routine": {machineID: "m1", origin: "task", found: true},
+	}
+	host.routineBySession = map[string]bool{"conv-routine": true}
+
+	p := webpublishadapt.NewPort(host)
+	_, err := p.Execute(context.Background(), modapi.WebPublishCaller{MachineID: "m1", SessionID: "ag-rt"}, modapi.WebPublishRequest{
+		Title: "Nightly Report",
+		HTML:  "<!doctype html><html><body>ok</body></html>",
+	})
+	if err != nil {
+		t.Fatalf("routine-origin Agent draft should be allowed as draft-only: %v", err)
+	}
+	if hub.lastSubmit.Interactive || hub.lastSubmit.AllowAutoUpdateOptIn {
+		t.Fatalf("routine-origin Agent must be draft-only (no auto-update): %+v", hub.lastSubmit)
+	}
+}
+
+func TestPortAgentSessionRefusesExternalOriginsFailClosed(t *testing.T) {
+	makeAgentHost := func() *fakeHost {
+		h := newFakeHost(newFakeHubClient())
+		h.sessions = map[string]proto.Session{
+			"m1/ag-1": {MachineID: "m1", SessionID: "ag-1", Assistant: false, Title: "Worker"},
+		}
+		return h
+	}
+
+	cases := []struct {
+		name   string
+		ctx    func() context.Context
+		mutate func(*fakeHost)
+		caller modapi.WebPublishCaller
+	}{
+		{
+			name:   "archived agent session",
+			mutate: func(h *fakeHost) { s := h.sessions["m1/ag-1"]; s.Archived = true; h.sessions["m1/ag-1"] = s },
+		},
+		{
+			name: "deleted agent session",
+			mutate: func(h *fakeHost) {
+				s := h.sessions["m1/ag-1"]
+				s.SetDeleted(true)
+				h.sessions["m1/ag-1"] = s
+			},
+		},
+		{
+			name: "hidden-by-directory agent session",
+			mutate: func(h *fakeHost) {
+				s := h.sessions["m1/ag-1"]
+				s.SetHiddenByDirectory(true)
+				h.sessions["m1/ag-1"] = s
+			},
+		},
+		{
+			name:   "untrusted computer",
+			mutate: func(h *fakeHost) { h.machineTrustErr = errors.New("untrusted") },
+		},
+		{
+			name:   "guest agent session",
+			mutate: func(h *fakeHost) { h.guestBySession = map[string]bool{"ag-1": true} },
+		},
+		{
+			name:   "extension opened_by session",
+			mutate: func(h *fakeHost) { s := h.sessions["m1/ag-1"]; s.OpenedBy = "ext_1"; h.sessions["m1/ag-1"] = s },
+		},
+		{
+			name:   "session origin inbox",
+			mutate: func(h *fakeHost) { s := h.sessions["m1/ag-1"]; s.Origin = "inbox"; h.sessions["m1/ag-1"] = s },
+		},
+		{
+			name:   "session origin lark_agent",
+			mutate: func(h *fakeHost) { s := h.sessions["m1/ag-1"]; s.Origin = "lark_agent"; h.sessions["m1/ag-1"] = s },
+		},
+		{
+			name: "session origin unknown fails closed",
+			mutate: func(h *fakeHost) {
+				s := h.sessions["m1/ag-1"]
+				s.Origin = "third_party_webhook"
+				h.sessions["m1/ag-1"] = s
+			},
+		},
+		{
+			name:   "node attested origin inbox",
+			ctx:    func() context.Context { return webpublishadapt.WithNodeOrigin(context.Background(), "inbox") },
+			mutate: func(*fakeHost) {},
+		},
+		{
+			name:   "hub recorded extension-started agent",
+			mutate: func(h *fakeHost) { h.externalAgents = map[string]bool{"m1/ag-1": true} },
+		},
+		{
+			name:   "external agent store unreadable fails closed",
+			mutate: func(h *fakeHost) { h.externalAgentErr = errors.New("db down") },
+		},
+		{
+			name:   "inbox-linked agent session",
+			mutate: func(h *fakeHost) { h.inboxLinked = map[string]bool{"m1/ag-1": true} },
+		},
+		{
+			name:   "inbox store unreadable fails closed",
+			mutate: func(h *fakeHost) { h.inboxErr = errors.New("inbox db down") },
+		},
+		{
+			name:   "origin store unreadable fails closed",
+			mutate: func(h *fakeHost) { h.originErr = errors.New("origins db down") },
+		},
+		{
+			name:   "reporter store unreadable fails closed",
+			mutate: func(h *fakeHost) { h.reporterErr = errors.New("reporters db down") },
+		},
+		{
+			name: "todo created from inbox item",
+			mutate: func(h *fakeHost) {
+				h.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+					"m1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_inb", "Reply customer", true, false, time.Time{}, "lark:chat1:1", "", "", "", "")},
+				}
+			},
+		},
+		{
+			name: "todo originated from lark_agent conversation",
+			mutate: func(h *fakeHost) {
+				h.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+					"m1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_lk", "Lark req", true, false, time.Time{}, "", "conv-lark", "", "", "")},
+				}
+				h.origins = map[string]fakeOriginRecord{
+					"conv-lark": {machineID: "m1", origin: "lark_agent", found: true},
+				}
+			},
+		},
+		{
+			name: "todo originated from reporter conversation",
+			mutate: func(h *fakeHost) {
+				h.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+					"m1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_rep", "Reporter req", true, false, time.Time{}, "", "conv-rep", "", "", "")},
+				}
+				h.reporters = map[string]bool{"conv-rep": true}
+			},
+		},
+		{
+			name: "todo plan originated from extension conversation",
+			mutate: func(h *fakeHost) {
+				h.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+					"m1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_ext", "Ext plan", true, false, time.Time{}, "", "", "", "", "conv-ext")},
+				}
+				h.origins = map[string]fakeOriginRecord{
+					"conv-ext": {machineID: "m1", origin: "user", ext: "ext_bot", found: true},
+				}
+			},
+		},
+		{
+			name: "todo supervised by guest conversation",
+			mutate: func(h *fakeHost) {
+				h.todoLinks = map[string][]webpublishadapt.TodoOriginInfo{
+					"m1/ag-1": {webpublishadapt.NewTodoOriginInfo("todo_gst", "Guest task", true, false, time.Time{}, "", "", "", "conv-guest", "")},
+				}
+				h.guestBySession = map[string]bool{"conv-guest": true}
+			},
+		},
+		{
+			name:   "todo store unreadable fails closed",
+			mutate: func(h *fakeHost) { h.todoErr = errors.New("todos db down") },
+		},
+		{
+			name: "subagent of inbox AI twin via closed intermediate agent",
+			mutate: func(h *fakeHost) {
+				s := h.sessions["m1/ag-1"]
+				s.IsSubagent = true
+				s.ParentSessionID = "ag-parent-closed"
+				h.sessions["m1/ag-1"] = s
+				h.parents = map[string]fakeParentRef{
+					"m1/ag-parent-closed": {machineID: "m1", sessionID: "conv-inbox", found: true},
+				}
+				h.origins = map[string]fakeOriginRecord{
+					"conv-inbox": {machineID: "m1", origin: "inbox", found: true},
+				}
+			},
+		},
+		{
+			name: "subagent of extension-started agent",
+			mutate: func(h *fakeHost) {
+				h.parents = map[string]fakeParentRef{
+					"m1/ag-1": {machineID: "m1", sessionID: "ag-ext-parent", found: true},
+				}
+				h.externalAgents = map[string]bool{"m1/ag-ext-parent": true}
+			},
+		},
+		{
+			name: "orphan subagent without parent fails closed",
+			mutate: func(h *fakeHost) {
+				s := h.sessions["m1/ag-1"]
+				s.IsSubagent = true
+				h.sessions["m1/ag-1"] = s
+			},
+		},
+		{
+			name:   "parent lookup error fails closed",
+			mutate: func(h *fakeHost) { h.parentErr = errors.New("custody db down") },
+		},
+		{
+			name: "lineage depth overflow fails closed",
+			mutate: func(h *fakeHost) {
+				h.parents = map[string]fakeParentRef{}
+				prev := "ag-1"
+				for i := 0; i < 20; i++ {
+					next := "ag-anc-" + string(rune('a'+i))
+					h.parents["m1/"+prev] = fakeParentRef{machineID: "m1", sessionID: next, found: true}
+					prev = next
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := makeAgentHost()
+			tc.mutate(host)
+			ctx := context.Background()
+			if tc.ctx != nil {
+				ctx = tc.ctx()
+			}
+			caller := tc.caller
+			if caller.MachineID == "" {
+				caller = modapi.WebPublishCaller{MachineID: "m1", SessionID: "ag-1"}
+			}
+			p := webpublishadapt.NewPort(host)
+			if p.CanDraft(ctx, caller) {
+				t.Fatalf("CanDraft = true for %s, want false", tc.name)
+			}
+			if _, err := p.Execute(ctx, caller, modapi.WebPublishRequest{
+				Title: "Blocked",
+				HTML:  "<!doctype html><html><body>no</body></html>",
+			}); err == nil {
+				t.Fatalf("Execute succeeded for %s, want refusal", tc.name)
+			}
+		})
+	}
+}
+
+func TestPortAgentSessionAllowsOwnerSubagent(t *testing.T) {
+	hub := newFakeHubClient()
+	hub.submitRes = assistantwire.ArtifactDraftSubmitResult{
+		Status:     assistantwire.ArtifactSubmitPendingConfirmation,
+		DraftID:    "drf_sub",
+		Revision:   1,
+		PreviewURL: "https://pages.example.com/p/sub/",
+	}
+	host := newFakeHost(hub)
+	host.sessions = map[string]proto.Session{
+		"m1/ag-parent": {MachineID: "m1", SessionID: "ag-parent", Assistant: false, Title: "Main Dev"},
+		"m1/ag-child":  {MachineID: "m1", SessionID: "ag-child", Assistant: false, IsSubagent: true, ParentSessionID: "ag-parent", Title: "Docs Helper"},
+	}
+	p := webpublishadapt.NewPort(host)
+	caller := modapi.WebPublishCaller{MachineID: "m1", SessionID: "ag-child"}
+	if !p.CanDraft(context.Background(), caller) {
+		t.Fatal("expected subagent of owner Agent session to be eligible")
+	}
+	if _, err := p.Execute(context.Background(), caller, modapi.WebPublishRequest{
+		Title: "Subagent Page",
+		HTML:  "<!doctype html><html><body>hello</body></html>",
+	}); err != nil {
+		t.Fatalf("Execute subagent: %v", err)
+	}
+	if hub.lastSubmit.SourceKind != assistantwire.ArtifactSourceAgentSession || hub.lastSubmit.SourceSessionTitle != "Docs Helper" {
+		t.Fatalf("unexpected submit params: %+v", hub.lastSubmit)
 	}
 }

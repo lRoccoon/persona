@@ -14,6 +14,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -70,8 +72,9 @@ type originBook struct {
 	m      map[string]*convOrigin // by session id
 	// checked: the sessions the backfill has seen since the hub started (an origin it could not save is tried again
 	// after a restart, not on every list).
-	checked map[string]bool
-	running bool // a backfill from a list is on (originsChanged): the next list waits for it
+	checked   map[string]bool
+	running   bool // a backfill from a list is on (originsChanged): the next list waits for it
+	extAgents webpublishadapt.ExternalAgentOriginStore
 }
 
 // originsLocked reads the book once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
@@ -238,6 +241,30 @@ func (s *Service) conversationOrigins() (map[string]shownOrigin, bool) {
 		out[id] = shownOrigin{o.Origin, o.Ref, o.MachineID, o.Ext}
 	}
 	return out, true
+}
+
+func (s *Service) conversationOriginOf(ctx context.Context, machine, id string) (origin, ref, ext, originMachine string, found bool, err error) {
+	if id == "" {
+		return "", "", "", "", false, nil
+	}
+	b := &s.origins
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.originsLocked(ctx) {
+		return "", "", "", "", false, errors.New("conversation origins unavailable")
+	}
+	if o := b.m[id]; o != nil && (machine == "" || o.MachineID == "" || s.sameMachine(machine, o.MachineID)) {
+		return o.Origin, o.Ref, o.Ext, o.MachineID, true, nil
+	}
+	return "", "", "", "", false, nil
+}
+
+func (s *Service) recordExternalAgentOrigin(ctx context.Context, p assistantwire.AgentExternalOriginParams) error {
+	return s.origins.extAgents.Record(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(string(p.MachineID))), p)
+}
+
+func (s *Service) externalAgentOriginOf(ctx context.Context, machine, session string) (role, ext string, external bool, err error) {
+	return s.origins.extAgents.Lookup(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(machine)), session, s.sameMachine)
 }
 
 // ---- the backfill ----

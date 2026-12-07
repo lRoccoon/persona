@@ -10,9 +10,9 @@ import type { HubAddress } from "./urls.js";
 
 /** Timeout for each concurrent `GET /api/v1/health` probe (docs/protocol/multi-hub.md). */
 export const PROBE_TIMEOUT_MS = 3_000;
-/** Grace window to prefer the primary hub (or an earlier address) when a member responds first. */
-export const CENTER_GRACE_MS = 1_500;
-/** Interval for checking whether the primary hub has recovered while connected through a member. */
+/** Head start for each automatic candidate and maximum wait to compare overlapping probes. */
+export const ROUTE_STAGGER_MS = 200;
+/** Interval for comparing verified routes while the desktop is active. */
 export const CENTER_RECHECK_MS = 5 * 60 * 1_000;
 /** Minimum interval between automatic active-failure failover probes. */
 export const FAILOVER_COOLDOWN_MS = 10_000;
@@ -29,7 +29,7 @@ export interface SavedHubRoute {
 export interface RouteCandidate {
   readonly hub: HubAddress;
   readonly center: boolean;
-  /** Address rank within center candidates: 0 for primary `url`, 1..N for `alt`; 0 for `via` members. */
+  /** Original address position: 0 for primary `url`, 1..N for `alt`; 0 for `via` members. */
   readonly address: number;
   readonly hubId?: string;
   /** Accept a member whose `/api/v1/health` reports `center.hub_id == hubId` (#19592). */
@@ -52,11 +52,9 @@ export interface ProbeResult {
   readonly error?: unknown;
 }
 
-export interface TriedCandidate {
+export interface TriedCandidate extends ProbeResult {
   readonly candidate: RouteCandidate;
-  readonly outcome: ProbeOutcome;
-  readonly identity?: HealthIdentity;
-  readonly error?: unknown;
+  readonly rttMs?: number;
 }
 
 export interface RaceResult {
@@ -71,13 +69,6 @@ function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed || undefined;
-}
-
-function compareRank(a: RouteCandidate, b: RouteCandidate): number {
-  const ac = a.center ? 0 : 1;
-  const bc = b.center ? 0 : 1;
-  if (ac !== bc) return ac - bc;
-  return a.address - b.address;
 }
 
 function derToPem(raw: Buffer): string {
@@ -442,145 +433,175 @@ export function routeCandidates(
   return out;
 }
 
-/** Higher-ranked candidates preferred over `active` (e.g. primary/alt while currently connected through a member). */
-export function preferredCandidates(
-  candidates: readonly RouteCandidate[],
-  active: HubAddress,
-): readonly RouteCandidate[] {
-  const current = candidates.find(c => c.hub.url.href === active.url.href);
-  if (!current) return [];
-  return candidates.filter(c => compareRank(c, current) < 0);
+const MAX_NETWORK_HISTORIES = 8;
+
+interface RouteHistory {
+  readonly samples: Map<string, number>;
+  preferred?: string;
 }
 
-export function isOnFallbackRoute(
-  candidates: readonly RouteCandidate[],
-  active: HubAddress,
-): boolean {
-  return preferredCandidates(candidates, active).length > 0;
-}
+/** In-memory hints for one hub group. The next dial still verifies the selected candidate. */
+export class HubRoutePreferences {
+  private readonly histories = new Map<string, RouteHistory>();
 
-/** Concurrent candidate race with center grace window (matching iOS `HubRoute.race` & docs/protocol/multi-hub.md). */
-export function raceCandidates(
-  candidates: readonly RouteCandidate[],
-  options?: {
-    readonly graceMs?: number;
-    readonly inspect?: CandidateInspector;
-    readonly signal?: AbortSignal;
-  },
-): Promise<RaceResult> {
-  if (candidates.length === 0) return Promise.resolve({ tried: [] });
-  const graceMs = options?.graceMs ?? CENTER_GRACE_MS;
-  const inspect = options?.inspect ?? ((c: RouteCandidate, signal: AbortSignal) => inspectCandidate(c, signal));
+  order(network: string, candidates: readonly RouteCandidate[]): readonly RouteCandidate[] {
+    const history = this.histories.get(network);
+    if (!history) return candidates;
+    return [...candidates].sort((a, b) => {
+      const aURL = a.hub.url.href;
+      const bURL = b.hub.url.href;
+      const aPreferred = aURL === history.preferred;
+      const bPreferred = bURL === history.preferred;
+      if (aPreferred !== bPreferred) return aPreferred ? -1 : 1;
+      const aRtt = history.samples.get(aURL) ?? Infinity;
+      const bRtt = history.samples.get(bURL) ?? Infinity;
+      return aRtt === bRtt ? 0 : aRtt - bRtt;
+    });
+  }
 
-  return new Promise<RaceResult>(resolve => {
-    const controller = new AbortController();
-    const onParentAbort = () => {
-      controller.abort();
-      finish();
-    };
-    if (options?.signal?.aborted) {
-      controller.abort();
-      resolve({ tried: candidates.map(candidate => ({ candidate, outcome: "unreachable" })) });
-      return;
+  record(network: string, tried: readonly TriedCandidate[]): void {
+    const history = this.histories.get(network) ?? { samples: new Map<string, number>() };
+    for (const { candidate, rttMs } of tried) {
+      if (rttMs === undefined) continue;
+      const url = candidate.hub.url.href;
+      const previous = history.samples.get(url);
+      history.samples.set(url, previous === undefined ? rttMs : (previous + rttMs) / 2);
     }
-    options?.signal?.addEventListener("abort", onParentAbort, { once: true });
+    this.histories.delete(network);
+    this.histories.set(network, history);
+    if (this.histories.size > MAX_NETWORK_HISTORIES) {
+      const oldest = this.histories.keys().next().value!;
+      this.histories.delete(oldest);
+    }
+  }
 
-    const pending = new Set<number>(candidates.map((_, i) => i));
-    const results = new Map<number, ProbeResult>();
-    let best: { readonly candidate: RouteCandidate; readonly identity?: HealthIdentity } | undefined;
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  prefer(network: string, candidate: RouteCandidate): void {
+    const history = this.histories.get(network);
+    if (history) history.preferred = candidate.hub.url.href;
+  }
+
+  smoothedRtt(network: string, candidate: RouteCandidate): number {
+    return this.histories.get(network)?.samples.get(candidate.hub.url.href) ?? Infinity;
+  }
+}
+
+interface ProbeClock {
+  readonly now?: () => number;
+  readonly setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  readonly clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+}
+
+interface RaceOptions extends ProbeClock {
+  readonly inspect?: CandidateInspector;
+  readonly signal?: AbortSignal;
+  readonly preferences?: HubRoutePreferences;
+  readonly network?: string | (() => string);
+}
+
+async function measureCandidate(
+  candidate: RouteCandidate,
+  inspect: CandidateInspector,
+  signal: AbortSignal,
+  now: () => number,
+  started = now(),
+): Promise<TriedCandidate> {
+  try {
+    const result = await inspect(candidate, signal);
+    return { candidate, ...result, ...(result.outcome === "answers" ? { rttMs: now() - started } : {}) };
+  } catch (error) {
+    return { candidate, outcome: isTLSError(error) ? "tls_error" : "unreachable", error };
+  }
+}
+
+/** Start the next probe on failure or after a head start. Compare only overlapping probes once one verifies. */
+export function raceCandidates(candidates: readonly RouteCandidate[], options?: RaceOptions): Promise<RaceResult> {
+  const networkOption = options?.network ?? "default";
+  const readNetwork = typeof networkOption === "function" ? networkOption : undefined;
+  const network = typeof networkOption === "function" ? networkOption() : networkOption;
+  const ordered = options?.preferences?.order(network, candidates) ?? candidates;
+  const inspect = options?.inspect ?? inspectCandidate;
+  const now = options?.now ?? (() => performance.now());
+  const setTimer = options?.setTimer ?? setTimeout;
+  const clearTimer = options?.clearTimer ?? clearTimeout;
+  const parent = options?.signal;
+
+  return new Promise(resolve => {
+    const ac = new AbortController();
+    const pending = new Map<RouteCandidate, number>();
+    const results = new Map<RouteCandidate, TriedCandidate>();
+    let next = 0;
+    let best: (TriedCandidate & { readonly rttMs: number }) | undefined;
+    let compareUntil = Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
 
     const finish = () => {
       if (settled) return;
       settled = true;
-      if (graceTimer) clearTimeout(graceTimer);
-      options?.signal?.removeEventListener("abort", onParentAbort);
-      controller.abort();
-      const tried: TriedCandidate[] = candidates.map((candidate, i) => {
-        const res = results.get(i);
-        return {
-          candidate,
-          outcome: res?.outcome ?? "unreachable",
-          ...(res?.identity ? { identity: res.identity } : {}),
-          ...(res?.error !== undefined ? { error: res.error } : {}),
-        };
-      });
-      resolve({
-        ...(best ? { winner: best.candidate, ...(best.identity ? { identity: best.identity } : {}) } : {}),
-        tried,
-      });
-    };
-
-    const hasBetterPending = (currentBest: RouteCandidate): boolean => {
-      for (const idx of pending) {
-        if (compareRank(candidates[idx]!, currentBest) < 0) return true;
+      if (timer !== undefined) clearTimer(timer);
+      parent?.removeEventListener("abort", finish);
+      ac.abort();
+      const tried = candidates.map(candidate => results.get(candidate) ?? { candidate, outcome: "unreachable" as const });
+      if (parent?.aborted || (readNetwork && readNetwork() !== network)) {
+        resolve({ tried });
+        return;
       }
-      return false;
+      options?.preferences?.record(network, tried);
+      if (best) options?.preferences?.prefer(network, best.candidate);
+      resolve({ ...(best ? { winner: best.candidate } : {}), ...(best?.identity ? { identity: best.identity } : {}), tried });
     };
 
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i]!;
-      void Promise.resolve()
-        .then(() => inspect(candidate, controller.signal))
-        .catch((error): ProbeResult => ({ outcome: isTLSError(error) ? "tls_error" : "unreachable", error }))
-        .then(result => {
-          if (settled) return;
-          pending.delete(i);
-          results.set(i, result);
-          if (result.outcome === "answers") {
-            const firstAnswer = best === undefined;
-            if (!best || compareRank(candidate, best.candidate) < 0) {
-              best = {
-                candidate,
-                ...(result.identity ? { identity: result.identity } : {}),
-              };
-            }
-            if (!hasBetterPending(best.candidate)) {
-              finish();
-              return;
-            }
-            if (firstAnswer && !graceTimer) {
-              graceTimer = setTimeout(() => finish(), graceMs);
-            }
-          }
-          if (best && !hasBetterPending(best.candidate)) {
-            finish();
-            return;
-          }
-          if (pending.size === 0) {
-            finish();
-          }
-        });
+    const compare = (rttMs: number) => {
+      if (timer !== undefined) clearTimer(timer);
+      // A pending probe cannot improve on the winner once its own elapsed time reaches the best RTT.
+      const deadline = Math.min(compareUntil, Math.max(...pending.values()) + rttMs);
+      const remaining = deadline - now();
+      if (remaining <= 0) finish();
+      else timer = setTimer(finish, Math.ceil(remaining));
+    };
+
+    const startNext = () => {
+      if (timer !== undefined) clearTimer(timer);
+      const candidate = ordered[next++]!;
+      const started = now();
+      pending.set(candidate, started);
+      timer = next < ordered.length ? setTimer(startNext, ROUTE_STAGGER_MS) : undefined;
+      void measureCandidate(candidate, inspect, ac.signal, now, started).then(result => {
+        if (settled) return;
+        pending.delete(candidate);
+        results.set(candidate, result);
+        if (result.rttMs !== undefined) {
+          if (!best) compareUntil = now() + ROUTE_STAGGER_MS;
+          if (!best || result.rttMs < best.rttMs) best = { ...result, rttMs: result.rttMs };
+        }
+        if (best) compare(best.rttMs);
+        else if (next < ordered.length && ordered[next - 1] === candidate) startNext();
+        else if (pending.size === 0) finish();
+      });
+    };
+
+    if (parent?.aborted || ordered.length === 0) finish();
+    else {
+      parent?.addEventListener("abort", finish, { once: true });
+      startNext();
     }
   });
 }
 
-/** Concurrent pairing probe across `url`, `alt`, and `via` (matching iOS `HubRoute.probePairing`). */
-export function probePairing(
-  candidates: readonly RouteCandidate[],
-  options?: {
-    readonly graceMs?: number;
-    readonly inspect?: CandidateInspector;
-    readonly signal?: AbortSignal;
-  },
-): Promise<RaceResult> {
+/** Pair only through a verified candidate before handing off credentials. */
+export function probePairing(candidates: readonly RouteCandidate[], options?: RaceOptions): Promise<RaceResult> {
   return raceCandidates(candidates, options);
 }
 
-/** Choose which route to connect to: single candidate skips probing; multiple candidates race and fall back to primary. */
+/** Single configured addresses dial directly. Keep the primary as the retry path if no probe answers. */
 export async function pickRoute(
   candidates: readonly RouteCandidate[],
-  options?: {
-    readonly graceMs?: number;
-    readonly inspect?: CandidateInspector;
-    readonly signal?: AbortSignal;
-  },
+  options?: RaceOptions,
 ): Promise<RouteCandidate | undefined> {
-  if (candidates.length === 0) return undefined;
-  if (candidates.length === 1) return candidates[0];
+  if (options?.signal?.aborted) return undefined;
+  if (candidates.length <= 1) return candidates[0];
   const result = await raceCandidates(candidates, options);
-  return result.winner ?? candidates[0];
+  return options?.signal?.aborted ? undefined : result.winner ?? candidates[0];
 }
 
 const CONNECTIVITY_ERRORS = new Set([
@@ -604,44 +625,46 @@ export function isConnectivityFailureError(errorCode: string): boolean {
   return match !== null && CONNECTIVITY_ERRORS.has(match[0]);
 }
 
-export interface HubRouteControllerOptions {
+export interface HubRouteControllerOptions extends ProbeClock {
   readonly route: SavedHubRoute;
   readonly active: HubAddress;
   readonly pins?: Readonly<Record<string, string>>;
   readonly allowLoopbackHTTP?: boolean;
   readonly inspect?: CandidateInspector;
-  readonly graceMs?: number;
   readonly recheckMs?: number;
   readonly failoverCooldownMs?: number;
   readonly canRecheck?: () => boolean;
-  readonly onReroute: (target: RouteCandidate) => Promise<boolean>;
-  readonly setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  readonly clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
-  readonly now?: () => number;
+  readonly onReroute: (target: RouteCandidate, signal: AbortSignal, reason: "latency" | "failure") => Promise<boolean>;
+  readonly preferences?: HubRoutePreferences;
+  readonly network?: () => string;
 }
 
-/**
- * Manages member fallback and primary-hub recovery for a multi-candidate route:
- * - While on a fallback candidate (member or later `alt`), probes higher-ranked candidates every 5 minutes
- *   (`CENTER_RECHECK_MS`) and on demand (`recheckPreferred`), switching back once when a preferred hub answers.
- * - On connectivity failure of the active hub (`handleActiveFailure`), probes all candidates and falls back to
- *   a reachable member (or recovers to center) if the active hub no longer answers.
- */
+function materiallyFaster(alternative: number, active: number): boolean {
+  const gain = active - alternative;
+  return gain >= 50 && gain >= active * 0.25;
+}
+
+/** Rechecks a live route for sustained improvement. A reported connection failure has its own cooldown. */
 export class HubRouteController {
   private current: HubAddress;
   private readonly candidates: readonly RouteCandidate[];
   private readonly inspect: CandidateInspector;
-  private readonly graceMs: number;
+  private readonly preferences: HubRoutePreferences;
   private readonly recheckMs: number;
   private readonly failoverCooldownMs: number;
   private readonly canRecheck: () => boolean;
-  private readonly onReroute: (target: RouteCandidate) => Promise<boolean>;
-  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
+  private readonly onReroute: HubRouteControllerOptions["onReroute"];
+  private readonly setTimer: NonNullable<ProbeClock["setTimer"]>;
+  private readonly clearTimer: NonNullable<ProbeClock["clearTimer"]>;
   private readonly now: () => number;
+  private readonly readNetwork: () => string;
 
+  private network: string;
+  private networkRecheckPending = false;
+  private previousChallenge: { candidate: RouteCandidate; activeFailed: boolean } | undefined;
   private recheckTimer: ReturnType<typeof setTimeout> | undefined;
   private inFlight: AbortController | undefined;
+  private activeFailurePending = false;
   private lastFailoverAt = -Infinity;
   private stopped = false;
 
@@ -650,22 +673,22 @@ export class HubRouteController {
     this.candidates = routeCandidates(options.route, options.pins, {
       allowLoopbackHTTP: options.allowLoopbackHTTP ?? false,
     });
-    this.inspect = options.inspect ?? ((c, signal) => inspectCandidate(c, signal));
-    this.graceMs = options.graceMs ?? CENTER_GRACE_MS;
+    this.inspect = options.inspect ?? inspectCandidate;
+    this.preferences = options.preferences ?? new HubRoutePreferences();
     this.recheckMs = options.recheckMs ?? CENTER_RECHECK_MS;
     this.failoverCooldownMs = options.failoverCooldownMs ?? FAILOVER_COOLDOWN_MS;
     this.canRecheck = options.canRecheck ?? (() => true);
     this.onReroute = options.onReroute;
-    this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
-    this.clearTimer = options.clearTimer ?? (handle => clearTimeout(handle));
-    this.now = options.now ?? (() => Date.now());
+    this.setTimer = options.setTimer ?? setTimeout;
+    this.clearTimer = options.clearTimer ?? clearTimeout;
+    this.now = options.now ?? (() => performance.now());
+    this.readNetwork = options.network ?? (() => "default");
+    this.network = this.readNetwork();
   }
 
   get active(): HubAddress { return this.current; }
-  get onFallback(): boolean { return isOnFallbackRoute(this.candidates, this.current); }
 
   start(): void {
-    if (this.stopped) return;
     this.syncTimer();
   }
 
@@ -673,12 +696,14 @@ export class HubRouteController {
     this.stopped = true;
     this.cancelTimer();
     this.inFlight?.abort();
-    this.inFlight = undefined;
   }
 
   setActive(next: HubAddress): void {
+    if (this.current.url.href === next.url.href) return;
     this.current = next;
-    if (!this.stopped) this.syncTimer();
+    this.previousChallenge = undefined;
+    this.inFlight?.abort();
+    this.syncTimer();
   }
 
   private cancelTimer(): void {
@@ -690,76 +715,140 @@ export class HubRouteController {
 
   private syncTimer(): void {
     this.cancelTimer();
-    if (this.stopped || !this.onFallback) return;
+    if (this.stopped || this.candidates.length <= 1) return;
     this.recheckTimer = this.setTimer(() => {
       this.recheckTimer = undefined;
       void this.recheckPreferred().finally(() => {
-        if (!this.stopped && this.onFallback && this.recheckTimer === undefined) {
-          this.syncTimer();
-        }
+        if (this.recheckTimer === undefined) this.syncTimer();
       });
     }, this.recheckMs);
   }
 
-  /** Probe higher-ranked candidates (e.g. primary hub) and switch back if one answers. */
-  async recheckPreferred(): Promise<RouteCandidate | undefined> {
-    if (this.stopped || this.inFlight) return undefined;
-    if (!this.canRecheck()) return undefined;
-    const preferred = preferredCandidates(this.candidates, this.current);
-    if (preferred.length === 0) return undefined;
+  private updateNetwork(): void {
+    const network = this.readNetwork();
+    if (network === this.network) return;
+    this.network = network;
+    this.networkRecheckPending = true;
+    this.previousChallenge = undefined;
+    this.inFlight?.abort();
+  }
 
+  /** Start a new comparison when the active network changes. Keep old hints for returning to that network. */
+  async refreshNetwork(): Promise<RouteCandidate | undefined> {
+    if (this.stopped || this.candidates.length <= 1) return undefined;
+    this.updateNetwork();
+    if (!this.networkRecheckPending || this.inFlight || !this.canRecheck()) return undefined;
+    this.syncTimer();
+    return this.recheckPreferred();
+  }
+
+  /** Compare fresh health samples concurrently, including the active route, on the same network. */
+  async recheckPreferred(): Promise<RouteCandidate | undefined> {
+    if (this.stopped || this.candidates.length <= 1) return undefined;
+    this.updateNetwork();
+    if (!this.canRecheck()) {
+      this.previousChallenge = undefined;
+      return undefined;
+    }
+    if (this.inFlight) return undefined;
+    this.networkRecheckPending = false;
+    const network = this.network;
     const ac = new AbortController();
     this.inFlight = ac;
     try {
-      const result = await raceCandidates(preferred, {
-        graceMs: this.graceMs,
-        inspect: this.inspect,
-        signal: ac.signal,
-      });
-      if (this.stopped || !result.winner || !this.canRecheck()) return undefined;
-      const switched = await this.onReroute(result.winner);
-      if (switched && !this.stopped) {
-        this.current = result.winner.hub;
-        this.syncTimer();
-        return result.winner;
+      const ordered = this.preferences.order(network, this.candidates);
+      const tried = await Promise.all(ordered.map(candidate => measureCandidate(candidate, this.inspect, ac.signal, this.now)));
+      this.updateNetwork();
+      if (ac.signal.aborted || !this.canRecheck()) {
+        this.previousChallenge = undefined;
+        return undefined;
       }
-      return undefined;
+      if (this.activeFailurePending) return undefined;
+      const active = tried.find(sample => sample.candidate.hub.url.href === this.current.url.href);
+      if (!active) return undefined;
+      this.preferences.record(network, tried);
+      const currentRtt = active.rttMs;
+      const currentAverage = this.preferences.smoothedRtt(network, active.candidate);
+      let challenger: RouteCandidate | undefined;
+      let fastest = Infinity;
+      for (const { candidate, rttMs } of tried) {
+        if (candidate === active.candidate || rttMs === undefined) continue;
+        const average = this.preferences.smoothedRtt(network, candidate);
+        if (currentRtt !== undefined && !(materiallyFaster(rttMs, currentRtt) && materiallyFaster(average, currentAverage))) {
+          continue;
+        }
+        if (average < fastest) {
+          challenger = candidate;
+          fastest = average;
+        }
+      }
+      const activeFailed = currentRtt === undefined;
+      const previous = this.previousChallenge;
+      this.previousChallenge = challenger ? { candidate: challenger, activeFailed } : undefined;
+      if (!challenger || previous?.candidate !== challenger || previous.activeFailed !== activeFailed) return undefined;
+      this.previousChallenge = undefined;
+      return await this.switchTo(challenger, ac, activeFailed ? "failure" : "latency");
     } finally {
-      if (this.inFlight === ac) this.inFlight = undefined;
+      this.finishProbes();
     }
   }
 
-  /** Probe all candidates after an active-hub connectivity failure; switch only if the active hub no longer answers. */
+  /** Verify the active route before failing over after a Chromium connectivity error. */
   async handleActiveFailure(): Promise<RouteCandidate | undefined> {
-    if (this.stopped || this.inFlight || this.candidates.length <= 1) return undefined;
+    if (this.stopped || this.candidates.length <= 1) return undefined;
+    this.updateNetwork();
+    const current = this.candidates.find(c => c.hub.url.href === this.current.url.href);
     const now = this.now();
-    if (now - this.lastFailoverAt < this.failoverCooldownMs) return undefined;
+    if (!current || now - this.lastFailoverAt < this.failoverCooldownMs) return undefined;
+    if (this.inFlight) {
+      this.activeFailurePending = true;
+      return undefined;
+    }
     this.lastFailoverAt = now;
+    this.previousChallenge = undefined;
 
+    const network = this.network;
     const ac = new AbortController();
     this.inFlight = ac;
     try {
-      const currentCandidate = this.candidates.find(c => c.hub.url.href === this.current.url.href);
-      // Among equal-rank via members, prefer the currently active one so a transient error never flip-flops two healthy members.
-      const failoverCandidates = currentCandidate && !currentCandidate.center
-        ? this.candidates.map(c => (!c.center && c.hub.url.href !== currentCandidate.hub.url.href ? { ...c, address: 1 } : c))
-        : this.candidates;
-      const result = await raceCandidates(failoverCandidates, {
-        graceMs: this.graceMs,
-        inspect: this.inspect,
-        signal: ac.signal,
+      const currentProbe = measureCandidate(current, this.inspect, ac.signal, this.now);
+      const alternatives = this.preferences.order(network, this.candidates.filter(c => c !== current));
+      const race = raceCandidates(alternatives, {
+        inspect: this.inspect, signal: ac.signal, now: this.now, setTimer: this.setTimer, clearTimer: this.clearTimer,
       });
-      if (this.stopped || !result.winner) return undefined;
-      if (result.winner.hub.url.href === this.current.url.href) return undefined;
-      const switched = await this.onReroute(result.winner);
-      if (switched && !this.stopped) {
-        this.current = result.winner.hub;
-        this.syncTimer();
-        return result.winner;
+      const active = await currentProbe;
+      this.updateNetwork();
+      if (ac.signal.aborted) return undefined;
+      if (active.rttMs !== undefined) {
+        this.preferences.record(network, [active]);
+        return undefined;
       }
-      return undefined;
+      const result = await race;
+      this.updateNetwork();
+      if (ac.signal.aborted || !result.winner) return undefined;
+      this.preferences.record(network, result.tried);
+      return await this.switchTo(result.winner, ac, "failure");
     } finally {
-      if (this.inFlight === ac) this.inFlight = undefined;
+      ac.abort();
+      this.finishProbes();
     }
+  }
+
+  private finishProbes(): void {
+    this.inFlight = undefined;
+    if (!this.activeFailurePending) return;
+    this.activeFailurePending = false;
+    void this.handleActiveFailure();
+  }
+
+  private async switchTo(
+    target: RouteCandidate, ac: AbortController, reason: "latency" | "failure",
+  ): Promise<RouteCandidate | undefined> {
+    if (!await this.onReroute(target, ac.signal, reason) || ac.signal.aborted) return undefined;
+    this.current = target.hub;
+    this.updateNetwork();
+    if (!ac.signal.aborted) this.preferences.prefer(this.network, target);
+    this.syncTimer();
+    return target;
   }
 }

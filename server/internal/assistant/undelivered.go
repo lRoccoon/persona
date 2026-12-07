@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -107,14 +107,24 @@ type keptMessage struct {
 	// (assistantwire.CodeConversationBusy). A session list that shows it still working does not wake it; one that shows
 	// it settled does, so it goes in right after the work ends, on the new role.
 	WaitIdle bool `json:"wait_idle,omitempty"`
+	// WaitBackground: the latest try was refused only because the conversation's process still has running background
+	// tasks or monitors after its turn ended. A session list that still shows background tasks running does not wake
+	// it; one whose background tasks end wakes it immediately.
+	WaitBackground bool `json:"wait_background,omitempty"`
 	// WaitCompaction: the latest try was refused because the conversation was compacting its context
 	// (assistantwire.CodeConversationCompacting). A session list that shows it still compacting does not wake it;
 	// one that shows compaction ended (done, failed, or cleared) wakes it at once.
 	WaitCompaction bool `json:"wait_compaction,omitempty"`
 	// WaitBehind: never tried yet because earlier messages were already queued ahead of it (CodeUndeliveredAhead).
-	WaitBehind bool   `json:"wait_behind,omitempty"`
-	Error      string `json:"error,omitempty"`
-	SignedOut  bool   `json:"signed_out,omitempty"`
+	WaitBehind           bool                           `json:"wait_behind,omitempty"`
+	Blocker              proto.UndeliveredBlocker       `json:"blocker,omitempty"`
+	BackgroundTasks      []proto.BlockingBackgroundTask `json:"background_tasks,omitempty"`
+	BackgroundTasksCount int                            `json:"background_tasks_count,omitempty"`
+	// StoppedTasks holds the descriptions of background tasks explicitly stopped by the owner for this message,
+	// forwarded to the node on delivery so the agent is informed what was stopped.
+	StoppedTasks []string `json:"stopped_tasks,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	SignedOut    bool     `json:"signed_out,omitempty"`
 }
 
 // inDoubt: the latest try may have gone in and nobody said to send it again, so it is only looked for (undeliveredLook).
@@ -197,14 +207,9 @@ func (s *Service) KeepUndelivered(ctx context.Context, p assistantwire.KeepUndel
 	if err := s.conversationAvailable(ctx, p.MachineID, p.SessionID); err != nil {
 		return proto.UndeliveredMessage{}, err
 	}
-	params := map[string]any{}
-	for _, k := range []string{"text", "images", "launcher", "model", "effort", "client_msg_id", "public"} {
-		if v, ok := p.Params[k]; ok {
-			params[k] = v
-		}
-	}
-	if raw, err := json.Marshal(params); err != nil || len(raw) > undeliveredMaxBytes {
-		return proto.UndeliveredMessage{}, &rpc.Error{Code: CodeBadRequest, Message: "the message is too big to keep"}
+	params, err := undeliveredbg.FilterParams(p.Params, undeliveredMaxBytes, CodeBadRequest)
+	if err != nil {
+		return proto.UndeliveredMessage{}, err
 	}
 	lang := s.appLang(ctx, p.Lang)
 	now := time.Now().UTC()
@@ -223,15 +228,21 @@ func (s *Service) KeepUndelivered(ctx context.Context, p assistantwire.KeepUndel
 		}
 	}
 	waitCompaction := p.Code == assistantwire.CodeConversationCompacting
+	waitBackground := p.Code == assistantwire.CodeConversationBusy && p.Blocker == proto.UndeliveredBlockerBackgroundTasks
 	nextAt := now.Add(undeliveredBackoff[0])
 	if waitCompaction {
 		nextAt = now.Add(undeliveredCompactionFallback)
 	}
 	k := keptMessage{ID: id, Machine: p.MachineID, Session: p.SessionID, Params: params, Human: p.Human, Lang: string(lang), CredentialID: p.CredentialID, OriginDeviceID: p.OriginDeviceID,
 		At: now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt,
-		Error: undeliveredReason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy, WaitCompaction: waitCompaction}
+		Error: undeliveredbg.Reason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy, WaitBackground: waitBackground, WaitCompaction: waitCompaction}
+	if waitBackground {
+		k.Blocker, k.BackgroundTasks, k.BackgroundTasksCount = proto.UndeliveredBlockerBackgroundTasks, slices.Clone(p.BackgroundTasks), max(p.BackgroundTasksCount, len(p.BackgroundTasks))
+		k.Error = undeliveredbg.BackgroundTasksReason(lang, k.BackgroundTasks, k.BackgroundTasksCount, now)
+	}
 	if switching {
 		// refused because its conversation is moving to another launcher (logicalSwitchingRefusal): the bubble says so
+		k.WaitBackground, k.Blocker, k.BackgroundTasks, k.BackgroundTasksCount = false, "", nil, 0
 		k.Error = i18n.T(lang, "assistant-undelivered.switch_pending")
 	}
 	if p.Code == assistantwire.CodeUndeliveredAhead {
@@ -250,7 +261,7 @@ func (s *Service) KeepUndelivered(ctx context.Context, p assistantwire.KeepUndel
 		k.failSignedOut()
 	}
 	b.st[p.SessionID] = append(b.st[p.SessionID], k)
-	err := s.saveUndeliveredLocked()
+	err = s.saveUndeliveredLocked()
 	b.mu.Unlock()
 	if err != nil {
 		s.undeliveredDrop(p.SessionID, id) // not kept for sure: the app is told it failed, as before
@@ -264,26 +275,17 @@ func (s *Service) KeepUndelivered(ctx context.Context, p assistantwire.KeepUndel
 	return k.wire(), nil
 }
 
-// undeliveredReason is the line a kept message shows: why it did not go in.
-func undeliveredReason(lang i18n.Lang, code string) string {
-	if code == "machine_offline" || code == "node_closed" {
-		return i18n.T(lang, "assistant-undelivered.computer_away")
-	}
-	if code == assistantwire.CodeConversationBusy {
-		return i18n.T(lang, "assistant-undelivered.busy")
-	}
-	if code == assistantwire.CodeConversationCompacting {
-		return i18n.T(lang, "assistant-undelivered.compacting")
-	}
-	return i18n.T(lang, "assistant-undelivered.not_started")
-}
-
 func (k keptMessage) queued() bool {
-	return k.State == proto.UndeliveredWaiting && !k.inDoubt() && (k.WaitIdle || k.WaitCompaction || k.WaitBehind)
+	return k.State == proto.UndeliveredWaiting && !k.inDoubt() && (k.WaitIdle || k.WaitBackground || k.WaitCompaction || k.WaitBehind)
 }
 
 func (k keptMessage) wire() proto.UndeliveredMessage {
-	m := proto.UndeliveredMessage{ID: k.ID, Text: k.text(), Images: k.images(), At: k.At, State: k.State, Attempts: k.Attempts, Error: k.Error, DeleteOnly: k.SignedOut, Queued: k.queued()}
+	errText := k.Error
+	if k.State == proto.UndeliveredWaiting && k.Blocker == proto.UndeliveredBlockerBackgroundTasks {
+		errText = undeliveredbg.BackgroundTasksReason(i18n.Lang(k.Lang), k.BackgroundTasks, k.BackgroundTasksCount, time.Now().UTC())
+	}
+	m := proto.UndeliveredMessage{ID: k.ID, Text: k.text(), Images: k.images(), At: k.At, State: k.State, Attempts: k.Attempts, Error: errText, DeleteOnly: k.SignedOut, Queued: k.queued(),
+		Blocker: k.Blocker, BackgroundTasks: slices.Clone(k.BackgroundTasks), BackgroundTasksCount: k.BackgroundTasksCount}
 	if k.State == proto.UndeliveredWaiting && !k.NextAt.IsZero() {
 		next := k.NextAt
 		m.NextAt = &next
@@ -505,10 +507,8 @@ func (s *Service) undeliveredSeen(d DeviceSessions) {
 		}
 		key := d.MachineID + "\x00" + row.SessionID
 		compacting := row.Compaction != nil && row.Compaction.State == proto.CompactionRunning
-		state := row.Status
-		if compacting {
-			state += "\x00compacting"
-		}
+		bgRunning := backgroundRunning(row)
+		state := undeliveredbg.SeenState(row.Status, compacting, bgRunning)
 		was, known := b.seen[key]
 		b.seen[key] = state
 		if known && was == state {
@@ -518,26 +518,11 @@ func (s *Service) undeliveredSeen(d DeviceSessions) {
 			continue
 		}
 		for i := range q {
-			// A try in doubt is only looked for, on its own steps (undeliveredLook).
-			// One refused while the conversation was at work waits until the list shows it settled.
-			if q[i].WaitIdle && row.Status == proto.StatusWorking {
-				continue
-			}
-			// One refused while compacting waits until compaction leaves CompactionRunning (done, failed, or cleared).
-			if q[i].WaitCompaction && compacting {
-				continue
-			}
-			if q[i].State == proto.UndeliveredWaiting && !q[i].inDoubt() && q[i].Machine == d.MachineID {
-				if q[i].WaitCompaction {
-					q[i].WaitCompaction = false
-					if q[i].NextAt.After(now) {
-						q[i].NextAt = now
-					}
-					woke = true
-				} else if q[i].NextAt.After(now) {
-					q[i].NextAt, woke = now, true
-				}
-			}
+			var didWake bool
+			q[i].WaitCompaction, q[i].WaitBackground, q[i].NextAt, didWake = undeliveredbg.WakeWait(
+				q[i].WaitIdle, q[i].WaitBackground, q[i].WaitCompaction, q[i].inDoubt(),
+				q[i].State, q[i].Machine, row.Status, d.MachineID, compacting, bgRunning, q[i].NextAt, now)
+			woke = woke || didWake
 		}
 	}
 	b.mu.Unlock()
@@ -566,6 +551,7 @@ func (s *Service) wakeUndeliveredFor(machine, sid string) {
 		if q[i].State == proto.UndeliveredWaiting && !q[i].inDoubt() && (machine == "" || q[i].Machine == machine) {
 			q[i].NextAt = now
 			q[i].WaitIdle = false
+			q[i].WaitBackground = false
 			q[i].WaitCompaction = false
 			woke = true
 		}
@@ -718,27 +704,34 @@ func (s *Service) undeliveredSend(ctx context.Context, id string) string {
 			saveErr = s.updateKeptLocked(id, k.ID, func(m *keptMessage) {
 				m.Attempts++
 				m.LookUntil, m.Looks, m.NextAt = now.Add(undeliveredLookFor), 0, now.Add(undeliveredWait(1))
-				m.Error = undeliveredReason(i18n.Lang(m.Lang), keptErrCode(err))
+				m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), undeliveredbg.ErrCode(err))
 			})
 			s.logf("undelivered: a kept message to %s may have gone in (try %d): %v; looking for it", short(id), k.Attempts+1, err)
-		case undeliveredGone(err):
+		case undeliveredbg.Gone(err, codeSessionNotFound, CodeBadRequest):
 			saveErr = s.updateKeptLocked(id, k.ID, func(m *keptMessage) {
-				m.State, m.TriedAt, m.Error = proto.UndeliveredFailed, time.Time{}, undeliveredGoneMessage(i18n.Lang(m.Lang), err)
+				m.State, m.TriedAt, m.Error = proto.UndeliveredFailed, time.Time{}, undeliveredbg.GoneMessage(i18n.Lang(m.Lang), err)
 			})
 		default: // refused before anything was typed: tried again with backoff
-			code := keptErrCode(err)
+			code := undeliveredbg.ErrCode(err)
 			compacting := code == assistantwire.CodeConversationCompacting
+			blocker, bgTasks, bgCount := undeliveredbg.ErrBackgroundTasks(err)
+			waitBackground := code == assistantwire.CodeConversationBusy && blocker == proto.UndeliveredBlockerBackgroundTasks
+			now := time.Now().UTC()
 			saveErr = s.updateKeptLocked(id, k.ID, func(m *keptMessage) {
 				if compacting {
-					m.NextAt = time.Now().UTC().Add(undeliveredCompactionFallback)
+					m.NextAt = now.Add(undeliveredCompactionFallback)
 				} else {
 					m.Attempts++
-					m.NextAt = time.Now().UTC().Add(undeliveredWait(m.Attempts))
+					m.NextAt = now.Add(undeliveredWait(m.Attempts))
 				}
-				m.Error = undeliveredReason(i18n.Lang(m.Lang), code)
-				m.WaitIdle = code == assistantwire.CodeConversationBusy
-				m.WaitCompaction = compacting
-				m.WaitBehind = false
+				if waitBackground {
+					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = proto.UndeliveredBlockerBackgroundTasks, bgTasks, bgCount
+					m.Error = undeliveredbg.BackgroundTasksReason(i18n.Lang(m.Lang), bgTasks, bgCount, now)
+				} else {
+					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = "", nil, 0
+					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), code)
+				}
+				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy, waitBackground, compacting, false
 				// Nothing typed: the mark is as before the try. A first try's is cleared (the next need not look
 				// first); an owner's Retry after a try in doubt still has that try to look for, and stays a Retry.
 				m.TriedAt, m.OwnerRetry = k.TriedAt, k.OwnerRetry
@@ -829,41 +822,6 @@ func (s *Service) undeliveredLook(ctx context.Context, id string, k keptMessage)
 	return failed || retried
 }
 
-func keptErrCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
-
-func keptErrReason(err error) string {
-	var re *rpc.Error
-	if !errors.As(err, &re) || len(re.Data) == 0 {
-		return ""
-	}
-	var data struct {
-		Reason string `json:"reason"`
-	}
-	if json.Unmarshal(re.Data, &data) != nil {
-		return ""
-	}
-	return data.Reason
-}
-
-// undeliveredGone: the conversation will never take it (deleted, gone, or unreadable by its runtime): nothing to try again (#17176).
-func undeliveredGone(err error) bool {
-	code := keptErrCode(err)
-	return code == "conversation_deleted" || code == codeSessionNotFound || code == CodeBadRequest || strings.Contains(err.Error(), "is gone")
-}
-
-func undeliveredGoneMessage(lang i18n.Lang, err error) string {
-	if keptErrReason(err) == proto.NotFoundSessionUnreadable {
-		return i18n.T(lang, "assistant-undelivered.unreadable")
-	}
-	return i18n.T(lang, "assistant-undelivered.gone")
-}
-
 // keptLocked is kept message mid of conversation sid, to change in memory only (nil: there is none); b.mu is held.
 func (s *Service) keptLocked(sid, mid string) *keptMessage {
 	q := s.undelivered.st[sid]
@@ -929,6 +887,9 @@ func (s *Service) deliverKept(ctx context.Context, k keptMessage) (doubt bool, e
 	}
 	params["session_id"] = k.Session
 	params["client_msg_id"] = k.ID
+	if len(k.StoppedTasks) > 0 {
+		params["stopped_background_tasks"] = slices.Clone(k.StoppedTasks)
+	}
 	laterDone, err := s.withOwnerRelayLater(sctx, k.Machine, k.Session, k.ID, params, k.TriedAt.IsZero())
 	if err != nil {
 		return false, err // nothing was sent
@@ -997,19 +958,7 @@ func (s *Service) undeliveredLandedSince(k keptMessage, tried time.Time) bool {
 	if err := s.call(ctx, k.Machine, DeviceSessionItems, map[string]any{"session_id": k.Session, "turns": 3, "lazy_images": true}, &res); err != nil {
 		return false
 	}
-	want := relayWords(k.text())
-	for _, it := range res.Items {
-		if it.Role != "user" {
-			continue
-		}
-		if it.ClientMsgID == k.ID {
-			return true
-		}
-		if want != "" && it.ClientMsgID == "" && !it.TS.IsZero() && !it.TS.Before(tried.Add(-relayClockSlack)) && strings.Contains(relayWords(it.Text), want) {
-			return true
-		}
-	}
-	return false
+	return undeliveredbg.MessageLanded(res.Items, k.ID, k.text(), tried, relayClockSlack, relayWords)
 }
 
 // undeliveredRoutes serve the owner's Retry and Delete on a kept message.
@@ -1026,97 +975,124 @@ func (s *Service) undeliveredRoutes() {
 		if !ok {
 			return
 		}
-		b := &s.undelivered
-		b.mu.Lock()
-		found, signedOut := false, false
-		var err error
-		if s.undeliveredLocked(r.Context()) {
-			if m := s.keptLocked(sid, mid); m != nil {
-				found, signedOut = true, m.SignedOut
+		undeliveredbg.HandleRetry(w, r, s.lang(r.Context()), sid, mid, func(ctx context.Context, sid, mid string) (found, signedOut bool, err error) {
+			b := &s.undelivered
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if s.undeliveredLocked(ctx) {
+				if m := s.keptLocked(sid, mid); m != nil {
+					found, signedOut = true, m.SignedOut
+				}
+				if found && !signedOut {
+					now := time.Now().UTC()
+					err = s.updateKeptLocked(sid, mid, func(m *keptMessage) {
+						m.State, m.At, m.NextAt, m.Attempts, m.OwnerRetry = proto.UndeliveredWaiting, now, now, 0, true
+						m.LookUntil, m.Looks, m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = time.Time{}, 0, false, false, false, false
+					})
+				}
 			}
-			if found && !signedOut {
-				now := time.Now().UTC()
-				err = s.updateKeptLocked(sid, mid, func(m *keptMessage) {
-					// A new day of tries from now, sent even after a try in doubt: the owner looked and said so.
-					// The line it may have written is still looked for first.
-					m.State, m.At, m.NextAt, m.Attempts, m.OwnerRetry = proto.UndeliveredWaiting, now, now, 0, true
-					m.LookUntil, m.Looks, m.WaitIdle, m.WaitCompaction, m.WaitBehind = time.Time{}, 0, false, false, false
-				})
-			}
-		}
-		b.mu.Unlock()
-		if signedOut {
-			apierr.Write(w, http.StatusConflict, i18n.Err("undelivered.signed_out"))
-			return
-		}
-		if !found {
-			if s.logicalOwnerAction(w, r, sid, mid, true) || s.heldAction(w, r, sid, mid, true) {
-				return
-			}
-			apierr.Write(w, http.StatusNotFound, errors.New("no such message"))
-			return
-		}
-		if err != nil {
-			s.logf("undelivered: Retry of a kept message to %s is not saved: %v", short(sid), err)
-			apierr.Write(w, http.StatusInternalServerError, errors.New(i18n.T(s.lang(r.Context()), "assistant-undelivered.not_saved")))
-			return
-		}
-		s.publish(context.WithoutCancel(r.Context()))
-		s.wakeUndelivered()
-		apierr.WriteJSON(w, map[string]any{"ok": true})
+			return found, signedOut, err
+		}, func() bool {
+			return s.logicalOwnerAction(w, r, sid, mid, true) || s.heldAction(w, r, sid, mid, true)
+		}, func(ctx context.Context) {
+			s.publish(ctx)
+			s.wakeUndelivered()
+		}, s.logf)
 	})
 	s.handle("DELETE /api/v1/assistant/conversations/{id}/undelivered/{msg}", func(w http.ResponseWriter, r *http.Request) {
 		sid, mid, ok := find(w, r)
 		if !ok {
 			return
 		}
-		b := &s.undelivered
-		b.mu.Lock()
-		busy := b.sending[sid]
-		b.mu.Unlock()
-		if busy {
-			// It may be going in this moment: deleting it now could not take it back.
-			apierr.Write(w, http.StatusConflict, errors.New(i18n.T(s.lang(r.Context()), "assistant-undelivered.sending_now")))
-			return
-		}
-		machine, dropped := s.undeliveredDropMachine(sid, mid)
-		if !dropped {
-			if s.logicalOwnerAction(w, r, sid, mid, false) || s.heldAction(w, r, sid, mid, false) {
-				return
+		undeliveredbg.HandleDelete(w, r, s.lang(r.Context()), sid, mid, func(sid string) bool {
+			s.undelivered.mu.Lock()
+			defer s.undelivered.mu.Unlock()
+			return s.undelivered.sending[sid]
+		}, s.undeliveredDropMachine, func() bool {
+			return s.logicalOwnerAction(w, r, sid, mid, false) || s.heldAction(w, r, sid, mid, false)
+		}, func(ctx context.Context, machine string) {
+			s.forgetOwnerRelayLater(ctx, sid, mid)
+			s.publish(ctx)
+			if machine != "" && !s.hasWaitingUndelivered(sid) && s.queuedFor(sid) > 0 {
+				go s.drainConversations(machine, []string{sid})
 			}
-			apierr.Write(w, http.StatusNotFound, errors.New("no such message"))
+		})
+	})
+	s.handle(assistantwire.RouteUndeliveredStopAndSend, func(w http.ResponseWriter, r *http.Request) {
+		sid, mid, ok := find(w, r)
+		if !ok {
 			return
 		}
-		s.forgetOwnerRelayLater(context.WithoutCancel(r.Context()), sid, mid)
-		s.publish(context.WithoutCancel(r.Context()))
-		if machine != "" && !s.hasWaitingUndelivered(sid) && s.queuedFor(sid) > 0 {
-			go s.drainConversations(machine, []string{sid})
-		}
-		apierr.WriteJSON(w, map[string]any{"ok": true})
+		undeliveredbg.HandleStopAndSend(w, r, s.lang(r.Context()), sid, mid, undeliveredStopOps{s})
 	})
 }
 
-// heldAction is Retry (retry) or Delete on message mid of session sid when none of the conversations keeps it: one an
-// Agent's computer's manager holds (internal/devices held.go, #10661). Older apps call these routes for every row's
-// undelivered message, whatever kind it is. Only a person's own app may change one (assistantwire.PersonHeader, set by
-// the hub): its delivery carries that person's provenance. False when no machine holds it, or another asks: the route
-// answers 404 as before.
+type undeliveredStopOps struct{ s *Service }
+
+func (o undeliveredStopOps) BeginStop(ctx context.Context, sid, mid string) (string, int, error) {
+	b := &o.s.undelivered
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var m *keptMessage
+	if !b.sending[sid] && o.s.undeliveredLocked(ctx) {
+		m = o.s.keptLocked(sid, mid)
+	}
+	blocked := m != nil && m.State == proto.UndeliveredWaiting && (m.Blocker == proto.UndeliveredBlockerBackgroundTasks || m.WaitBackground)
+	if status, err := undeliveredbg.CheckStopEligible(o.s.lang(ctx), b.sending[sid], m != nil, m != nil && m.SignedOut, blocked); err != nil {
+		return "", status, err
+	}
+	b.sending[sid] = true
+	return m.Machine, 0, nil
+}
+
+func (o undeliveredStopOps) EndStop(sid string) {
+	o.s.undelivered.mu.Lock()
+	delete(o.s.undelivered.sending, sid)
+	o.s.undelivered.mu.Unlock()
+}
+
+func (o undeliveredStopOps) CallStop(ctx context.Context, machine string, p assistantwire.StopBackgroundTasksParams) (assistantwire.StopBackgroundTasksResult, error) {
+	var res assistantwire.StopBackgroundTasksResult
+	return res, o.s.call(ctx, machine, assistantwire.DeviceAssistantStopBackgroundTasks, p, &res)
+}
+
+func (o undeliveredStopOps) FinishStop(ctx context.Context, sid, mid string, stopped []string, now time.Time) error {
+	b := &o.s.undelivered
+	b.mu.Lock()
+	defer func() { delete(b.sending, sid); b.mu.Unlock() }()
+	if !o.s.undeliveredLocked(ctx) {
+		return nil
+	}
+	err := o.s.updateKeptLocked(sid, mid, func(m *keptMessage) {
+		if len(stopped) > 0 {
+			m.StoppedTasks = append(slices.Clone(m.StoppedTasks), stopped...)
+		}
+		m.State, m.NextAt, m.Attempts, m.Error = proto.UndeliveredWaiting, now, 0, i18n.T(i18n.Lang(m.Lang), "assistant-undelivered.queued")
+		m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = false, false, false, false
+		m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = "", nil, 0
+	})
+	if err == nil {
+		for i := range b.st[sid] {
+			if b.st[sid][i].ID != mid && b.st[sid][i].State == proto.UndeliveredWaiting && b.st[sid][i].WaitBackground {
+				b.st[sid][i].WaitBackground, b.st[sid][i].WaitIdle, b.st[sid][i].Blocker, b.st[sid][i].BackgroundTasks, b.st[sid][i].BackgroundTasksCount = false, false, "", nil, 0
+			}
+		}
+		_ = o.s.saveUndeliveredLocked()
+	}
+	return err
+}
+
+func (o undeliveredStopOps) AfterStop(ctx context.Context)   { o.s.publish(ctx); o.s.wakeUndelivered() }
+func (o undeliveredStopOps) Logf(format string, args ...any) { o.s.logf(format, args...) }
+
+// heldAction is Retry (retry) or Delete on a held Agent message (internal/devices held.go, #10661).
 func (s *Service) heldAction(w http.ResponseWriter, r *http.Request, sid, mid string, retry bool) bool {
-	if s.devs == nil || r.Header.Get(assistantwire.PersonHeader) != "1" {
+	if s.devs == nil {
 		return false
 	}
 	act := s.devs.HeldDelete
 	if retry {
 		act = s.devs.HeldRetry
 	}
-	found, err := act(r.Context(), sid, mid)
-	switch {
-	case !found:
-		return false
-	case err != nil:
-		apierr.Call(w, err) // coded for the app: 409 while it is being sent
-	default:
-		apierr.WriteJSON(w, map[string]any{"ok": true})
-	}
-	return true
+	return undeliveredbg.HandleHeldAction(w, r, act, sid, mid)
 }

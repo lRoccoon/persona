@@ -16,9 +16,8 @@ import (
 // A recommendation the node refused with a code of its own (a dialog open in the agent's terminal) answers with that
 // code and says what to do in the request's language. It used to be 502 "internal" with the reason folded into the
 // sentence, which the web app showed as "the service could not complete this request (HTTP 502)" however often it was
-// pressed (#7343). Nothing is taken, and the button works again. The status is 423, not the 409 other node calls
-// answer: the iOS and Android apps already installed read any 409 on this route as "already handled" and lock the
-// button.
+// pressed (#7343). The answer is recorded, while the terminal refusal stays actionable. The status remains 423, not
+// 409, so existing clients do not treat it as an ordinary completed round.
 func TestAcceptRouteSaysTheTerminalDialogBlocksIt(t *testing.T) {
 	for _, lang := range []i18n.Lang{i18n.ZhHans, i18n.En} {
 		s, f, todo, _, _ := conclusionService(t, false)
@@ -34,17 +33,41 @@ func TestAcceptRouteSaysTheTerminalDialogBlocksIt(t *testing.T) {
 		asked, _ := json.Marshal(a.AskedAt)
 		status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", string(lang), `{"asked_at":`+string(asked)+`}`)
 		want := i18n.T(lang, "rpc-errors.dialog_open")
-		if status != http.StatusLocked || body["code"] != "dialog_open" || body["error"] != want || body["delivered"] != "none" {
-			t.Fatalf("%s: %d %v, want 423 dialog_open %q", lang, status, body, want)
+		if status != http.StatusLocked || body["code"] != "dialog_open" || body["error"] != want ||
+			body["delivered"] != "pending" || body["recorded"] != true {
+			t.Fatalf("%s: %d %v, want 423 dialog_open %q with recorded pending", lang, status, body, want)
 		}
 		// what the card says and where it sends the owner: the dialog's own first line, read off a Codex screen whose node
 		// did not say it, and the agent whose terminal it is
 		if body["dialog"] != "Approaching rate limits" || body["machine_id"] == nil || body["machine_id"] == "" || body["session_id"] == nil || body["session_id"] == "" {
 			t.Fatalf("%s: %v, want the dialog's first line and the agent", lang, body)
 		}
-		if got := askOf(s, todo.ID); !got.AcceptedAt.IsZero() {
-			t.Fatalf("%s: taken after all: %+v", lang, got)
+		if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() || got.Answer == nil || got.Answer.Delivery != decisionAnswerBlocked {
+			t.Fatalf("%s: recorded answer missing: %+v", lang, got)
 		}
+	}
+}
+
+// A host that is still starting refused before writing. The same decision can be
+// submitted again after startup, without asking the owner to reconcile a 502.
+func TestAcceptRouteKeepsDecisionWhenPromptIsNotDelivered(t *testing.T) {
+	s, f, todo, _, _ := conclusionService(t, false)
+	waitsForReview(t, s, f, todo.ID, "Choose a verification target.")
+	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Which target?", "recommend": "Use staging."})
+	asked, _ := json.Marshal(askOf(s, todo.ID).AskedAt)
+	answer := `{"asked_at":` + string(asked) + `}`
+	f.mu.Lock()
+	f.failSend = &rpc.Error{Code: "not_delivered", Data: json.RawMessage(`{"delivered":"none","reason":"terminal_refused"}`)}
+	f.mu.Unlock()
+	status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", answer)
+	if status != http.StatusLocked || body["code"] != "not_delivered" || body["delivered"] != "pending" || body["recorded"] != true {
+		t.Fatalf("startup refusal = %d %v", status, body)
+	}
+	f.mu.Lock()
+	f.failSend = nil
+	f.mu.Unlock()
+	if status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", answer); status != http.StatusOK || body["ok"] != true {
+		t.Fatalf("retry after startup = %d %v", status, body)
 	}
 }
 
@@ -84,7 +107,7 @@ func TestAcceptRouteRecordsADecisionWhoseAgentCannotTakeIt(t *testing.T) {
 		t.Fatalf("supervisor not handed it: %+v (told %v)", g, told)
 	}
 	sent := len(sentToAgent(f))
-	if status, _ := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", `{"asked_at":`+string(asked)+`}`); status != http.StatusConflict || len(sentToAgent(f)) != sent {
+	if status, _ := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", `{"asked_at":`+string(asked)+`}`); status != http.StatusOK || len(sentToAgent(f)) != sent {
 		t.Fatalf("a second press: %d, %d sends", status, len(sentToAgent(f))-sent)
 	}
 	s.waitWorkEvents()

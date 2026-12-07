@@ -107,6 +107,22 @@ func TestConversationLinesKeepOnlyTheOwnersWords(t *testing.T) {
 	if asked != 0 {
 		t.Fatal("a page without the owner's words looked up the conversation's name")
 	}
+
+	// A conversation an extension opened holds the extension's words (#24949): its opening prompt, Lark /agent's
+	// relayed messages. Nothing of it joins the queue, whichever way it says so.
+	duty := []proto.Item{line(30, "user", "Example duty has an event: 2 accounts need to sign in again.")}
+	st.Origins = map[string]db.ConversationOrigin{"booked": {Origin: "extension", Ext: "example-duty"}} // the index's list has no origin
+	for _, opened := range []proto.Session{
+		{MachineID: "server", SessionID: "booked"},
+		{MachineID: "server", SessionID: "duty", Origin: "extension", OriginRef: "example-duty"},
+		{MachineID: "server", SessionID: "lark", Origin: "lark_agent", OriginRef: "example-lark"},
+		{MachineID: "server", SessionID: "opened", OpenedBy: "example-notes"},
+	} {
+		w.ConversationLines(context.Background(), opened, title, indexRows(duty), duty, since)
+	}
+	if got := len(st.Rows()); got != 2 {
+		t.Fatalf("the queue holds %d lines after conversations extensions opened, want the owner's two", got)
+	}
 }
 
 // An app send joins the queue named by its client message id, else the hub's time, with the route and principal that
@@ -267,7 +283,10 @@ func TestBackfill(t *testing.T) {
 			{MachineID: "hub", SessionID: "main", ItemID: "i2", Role: "user", TS: in.Add(time.Minute), Body: "/compact"},
 			{MachineID: "hub", SessionID: "main", ItemID: "i3", Role: "user", Body: "No time: outside every window."},
 			{MachineID: "hub", SessionID: "main", ItemID: "i4", Role: "user", TS: until, Body: "After the window."},
+			// an extension's opening prompt in the conversation it opened (#24949): not the owner's
+			{MachineID: "hub", SessionID: "duty", ItemID: "d1", Role: "user", TS: in, Body: "Example duty has an event to handle."},
 		},
+		Origins: map[string]db.ConversationOrigin{"duty": {Origin: "extension", Ext: "example-duty"}, "main": {Origin: "user"}},
 		Events: []db.WorkEvent{
 			{At: in, MachineID: "mbp", SessionID: "a-1", Kind: source.OwnerInputEvent, Detail: ownerwords.WithClientMsgID(map[string]any{"text": "Ship it."}, "c-1")},
 			{At: in.Add(time.Hour), MachineID: "mbp", SessionID: "a-1", Kind: source.OwnerInputEvent, Detail: map[string]any{"text": "Before the queue."}},
@@ -284,7 +303,7 @@ func TestBackfill(t *testing.T) {
 	}
 	text := out.String()
 	// read, kept, left out, same place, stored, already there
-	if got := reportRow(text, "chat_search_index"); !slices.Equal(got, []string{"2", "1", "1", "0", "-", "-"}) {
+	if got := reportRow(text, "chat_search_index"); !slices.Equal(got, []string{"3", "1", "2", "0", "-", "-"}) {
 		t.Fatalf("the index's row %q:\n%s", got, text)
 	}
 	if got := reportRow(text, "owner_input"); !slices.Equal(got, []string{"2", "2", "0", "0", "-", "-"}) {
@@ -317,7 +336,7 @@ func TestBackfill(t *testing.T) {
 	if err := ownerwords.Backfill(ctx, st, since, until, false, 0, &out); err != nil {
 		t.Fatal(err)
 	}
-	if got := reportRow(out.String(), "total"); len(st.Rows()) != 3 || !slices.Equal(got, []string{"4", "3", "1", "0", "0", "3"}) {
+	if got := reportRow(out.String(), "total"); len(st.Rows()) != 3 || !slices.Equal(got, []string{"5", "3", "2", "0", "0", "3"}) {
 		t.Fatalf("a second run (%q):\n%s", got, out.String())
 	}
 }

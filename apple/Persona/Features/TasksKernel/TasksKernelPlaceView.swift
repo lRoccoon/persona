@@ -20,12 +20,18 @@ struct TasksKernelPlaceView: View {
     @State private var pushedPersonalTodo: PersonalTodoDetailRoute? = nil
     @State private var scopeSnapshot: HostScopeSnapshot? = nil
     @State private var visitToken = 0
+    /// The side the sidebar's entry asked for, once To-dos has split (#24893).
+    @State private var requested = TodosSurfaceRequest.shared
+
+    /// To-dos has split: the sidebar opens each side, and this page has no switch between them (`TodosSplit`).
+    private var split: Bool { scopeSnapshot.map { TodosSplit.isOn(features: $0.helloFeatures) } ?? false }
 
     private var showsSurfaceSwitcher: Bool {
-        session.coreAccess.canRead && session.personalAccess == .available
+        !split && session.coreAccess.canRead && session.personalAccess == .available
     }
 
     private var effectiveSurface: TasksKernelSurface {
+        if split { return requested.surface }
         if showsSurfaceSwitcher { return surface }
         if !session.coreAccess.canRead && session.personalAccess == .available { return .personal }
         return .core
@@ -136,6 +142,9 @@ struct TasksKernelPlaceView: View {
                     },
                     showCreate: $showCreatePersonal
                 )
+            } else if effectiveSurface == .personal, split {
+                // Personal To-dos' module is not up yet: how far it is, not To-dos (#24893)
+                PersonalTodosStartingView(moduleSwitch: session.personalModuleSwitch(), onUp: { visitToken &+= 1 })
             } else if session.coreAccess == .offline {
                 offlineView
             } else if let coreStore = session.coreStore {
@@ -187,6 +196,8 @@ struct TasksKernelPlaceView: View {
                 PersonalTodoDetailView(itemID: route.itemID, store: personalStore, session: session)
             }
         }
+        // a to-do a link asked for, pushed once the workspace (and its destinations) is up and its side can show it
+        .task(id: detailReadiness) { pushRequestedDetail() }
         .accessibilityIdentifier("tasksKernel.workspace")
     }
 
@@ -215,6 +226,29 @@ struct TasksKernelPlaceView: View {
         .accessibilityIdentifier("tasksKernel.core.offline")
     }
 
+    /// What decides whether a requested to-do can be pushed now: the request, and what the side needs to show it.
+    private var detailReadiness: String {
+        "\(requested.detail ?? "")|\(requested.surface.rawValue)|\(session.resolvedManager?.rawValue ?? "")|\(session.personalStore != nil)"
+    }
+
+    /// A to-do a link, the widget or Overview asked for (`TodosSurfaceRequest.detail`): pushed on its side from the
+    /// workspace itself (its destinations are there), once the side can show it — Tasks once the place knows its
+    /// assistant, Personal To-dos once its module is up (until then its page says how far it is, and the request
+    /// waits). Taken only once pushed.
+    private func pushRequestedDetail() {
+        guard split, let id = requested.detail, session.discoveryLoaded else { return }
+        switch requested.surface {
+        case .core:
+            guard let manager = session.resolvedManager else { return }
+            requested.detail = nil
+            pushedCoreTask = CoreTaskDetailRoute(address: TaskAddress(manager: manager, id: TaskID(id)))
+        case .personal:
+            guard session.personalStore != nil else { return }
+            requested.detail = nil
+            pushedPersonalTodo = PersonalTodoDetailRoute(itemID: PersonalTodoID(rawValue: id))
+        }
+    }
+
     private func openDelegatedCoreTask(_ address: TaskAddress) {
         if showsSurfaceSwitcher {
             surface = .core
@@ -235,8 +269,9 @@ struct TasksKernelPlaceView: View {
     #if DEBUG
     private func applyDebugLaunchTarget() {
         let defaults = UserDefaults.standard
-        if defaults.bool(forKey: "openPersonalTodos"), session.personalAccess == .available {
-            surface = .personal
+        if defaults.bool(forKey: "openPersonalTodos") {
+            // split, Personal To-dos' side whether or not its module is up (its page says how far it is)
+            if split { requested.surface = .personal } else if session.personalAccess == .available { surface = .personal }
         }
         if let raw = defaults.string(forKey: "openCoreTask"), !raw.isEmpty {
             let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)

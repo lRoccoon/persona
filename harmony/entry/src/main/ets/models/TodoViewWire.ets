@@ -676,6 +676,7 @@ export interface TodoAskAnswered {
   outcome: TodoAskOutcome;
   /**
    * none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
+   * pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation.
    * Absent when it reached the Agent or nothing had to be sent.
    */
   delivered?: string;

@@ -56,7 +56,9 @@
     <string name="chat_agent_share_lost">链接可能已创建，但无法再次获取。请刷新已有链接，撤销不确定的创建结果，然后新建链接。请勿重试创建。</string>
     <string name="chat_agent_share_conflict">分享已改变。请刷新已有链接并重新打开编辑。旧预览已失效。</string>
     <string name="chat_agent_share_authority">连接或分享权限已改变。请关闭此面板，再用当前连接打开。</string>
-    <string name="chat_agent_share_ownership">分享需要登记所有者，并明确将会话绑定给该所有者。请联系中枢管理员验证归属。</string>
+    <string name="chat_agent_share_unbound">此会话还没有已核验的所有者。它可能是在此设备登记分享之前开启的，也可能是其他人或助手代你开启的。请管理员在中心 Hub 的管理后台「会话分享 › 认领会话」中核验并认领，然后刷新。</string>
+    <string name="chat_agent_share_enrollment">此设备尚未登记用于分享。请管理员在中心 Hub 的管理后台「设备」页登记此设备，然后刷新。</string>
+    <string name="chat_agent_share_not_owner">只有此会话已核验的所有者才能分享它。</string>
     <string name="chat_agent_share_source">该来源暂不能提供完整且经过验证的分享历史。仍可检查或撤销已有链接。</string>
     <string name="chat_agent_share_preview_required">请生成并检查新的预览，然后确认。</string>
     <string name="chat_agent_share_origin">中枢需要配置独立的公开分享地址才能创建链接。</string>

@@ -166,6 +166,11 @@ describe("Settings v2 shell behavior", () => {
       expect(tab.getAttribute("title")).toBe(categoryHint(cat));
       expect(tab.querySelector("span[title]")).toBeNull();
     }
+    const sidebarTop = host.querySelector(".sv2-sidebar-top");
+    const sidebarHead = sidebarTop?.querySelector(".sv2-sidebar-head");
+    expect(sidebarHead).not.toBeNull();
+    expect(sidebarHead!.nextElementSibling?.classList.contains("sv2-search-box")).toBe(true);
+    expect(sidebarHead!.querySelector("[data-settings-sidebar-title]")?.textContent).toBe("Settings");
     expect(host.querySelector("[data-settings-back-home]")).toBeNull();
     expect(host.querySelector("[data-settings-search-input]")).not.toBeNull();
     expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Appearance");
@@ -174,19 +179,21 @@ describe("Settings v2 shell behavior", () => {
     expect(focusToggle).not.toBeNull();
     expect(focusToggle!.getAttribute("aria-pressed")).toBe("false");
 
-    // Toggle focus mode ON: sets data-settings-focused and reveals Back to Persona button.
+    // Toggle focus mode ON: sets data-settings-focused and reveals Back to Persona inline inside .sv2-sidebar-head.
     await act(async () => focusToggle!.click());
     await flush();
     expect(readSettingsFocusMode()).toBe(true);
     expect(appShell.hasAttribute("data-settings-focused")).toBe(true);
     expect(focusToggle!.getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector("[data-settings-back-home]")).not.toBeNull();
+    expect(sidebarHead!.querySelector("[data-settings-sidebar-title]")?.textContent).toBe("Settings");
+    expect(sidebarHead!.querySelector("[data-settings-back-home]")?.textContent).toContain("Back to Persona");
 
-    // Toggle focus mode OFF: removes data-settings-focused and hides Back to Persona again.
+    // Toggle focus mode OFF: removes data-settings-focused and hides Back to Persona while keeping the Settings heading.
     await act(async () => focusToggle!.click());
     await flush();
     expect(readSettingsFocusMode()).toBe(false);
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
+    expect(sidebarHead!.querySelector("[data-settings-sidebar-title]")?.textContent).toBe("Settings");
     expect(host.querySelector("[data-settings-back-home]")).toBeNull();
 
     // Turning ON then unmounting always removes data-settings-focused cleanly.
@@ -215,6 +222,36 @@ describe("Settings v2 shell behavior", () => {
 
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
     expect(host.querySelector("[data-settings-focus-mode-toggle]")).toBeNull();
+    expect(host.querySelector("[data-settings-sidebar-title]")).toBeNull();
+  });
+
+  it.each([
+    ["en", "Settings", "Back to Persona"],
+    ["zh-Hans", "设置", "返回 Persona"],
+    ["ja", "設定", "Persona に戻る"],
+  ])("renders localized sidebar heading and inline focus-mode Back button in %s", async (lang, expectedTitle, expectedBack) => {
+    await initI18n(lang);
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const sidebarHead = host.querySelector(".sv2-sidebar-top > .sv2-sidebar-head");
+    expect(sidebarHead).not.toBeNull();
+    expect(sidebarHead!.querySelector("[data-settings-sidebar-title]")?.textContent).toBe(expectedTitle);
+    expect(sidebarHead!.querySelector("[data-settings-back-home]")).toBeNull();
+
+    const focusToggle = host.querySelector<HTMLButtonElement>("[data-settings-focus-mode-toggle]")!;
+    await act(async () => focusToggle.click());
+    await flush();
+
+    expect(sidebarHead!.querySelector("[data-settings-sidebar-title]")?.textContent).toBe(expectedTitle);
+    expect(sidebarHead!.querySelector("[data-settings-back-home]")?.textContent).toContain(expectedBack);
   });
 
   it("shows right-rail TOC on 2-3 group pages (Shortcuts) at non-fullscreen desktop width (840px)", async () => {
@@ -448,6 +485,12 @@ describe("Settings v2 shell behavior", () => {
     localStorage.setItem(MODULE_SWITCH_KEY, JSON.stringify(["weekly-review"]));
     expect(detectModifiedCategories().has("modules")).toBe(true);
     expect(detectModifiedCategories().has("appearance")).toBe(false);
+  });
+
+  it("marks Labs modified when Settings v2 is explicitly turned off", () => {
+    expect(detectModifiedCategories({}).has("labs")).toBe(false);
+    expect(detectModifiedCategories({ settings_v2: true }).has("labs")).toBe(false);
+    expect(detectModifiedCategories({ settings_v2: false }).has("labs")).toBe(true);
   });
 
   it("does not steal Cmd+K or Ctrl+K into the search box while recording a shortcut chord", async () => {

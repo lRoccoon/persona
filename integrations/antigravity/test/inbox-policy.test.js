@@ -1438,3 +1438,322 @@ test('inbox refusal follow-up stays on the live attested worker without replayin
   assert.equal(f.records().filter((r) => r.event === 'started')[0].started, liveWorker)
   assert.equal(f.n.attestations.length, 1, 'refusal follow-up must not replay origin_token')
 })
+
+// #24923: agy 1.5.25 spills a long tool output to <its data dir>/brain/<conversation>/.system_generated/steps/<N>/output.txt
+// and tells the model to read it. An inbox worker's data dir is <agy dir>/persona-inbox-policy/inbox-<id>/gemini/antigravity-cli,
+// whose brain is a link to the real brain, so the path it names sits under the denied policy directory. The permission
+// request below has the shape agy sends: rawInput carries the written path, locations and the title the resolved one.
+function ownStepsFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-own-steps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = dir
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const assistantDir = join(home, '.persona', 'assistant')
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(assistantDir, { recursive: true })
+  const oauthFile = join(agyDir, 'antigravity-oauth-token')
+  writeFileSync(oauthFile, 'synthetic-oauth-token', { mode: 0o600 })
+  const outside = join(home, 'outside.txt')
+  writeFileSync(outside, 'outside')
+  const own = writeInboxSettings(agyDir, 'inbox-own-aaaa', { home })
+  const other = writeInboxSettings(agyDir, 'inbox-other-bbbb', { home })
+  const conversation = '11111111-2222-4333-8444-555555555555'
+  const otherConversation = '99999999-8888-4777-8666-555555555555'
+  for (const id of [conversation, otherConversation]) {
+    mkdirSync(join(agyDir, 'brain', id, '.system_generated', 'steps', '2'), { recursive: true })
+    mkdirSync(join(agyDir, 'brain', id, '.system_generated', 'logs'), { recursive: true })
+    writeFileSync(join(agyDir, 'brain', id, '.system_generated', 'steps', '2', 'output.txt'), 'full output')
+    writeFileSync(join(agyDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl'), '{}')
+  }
+  const written = (cfg, id, ...rest) => join(cfg, 'brain', id, '.system_generated', ...rest)
+  const real = (id, ...rest) => join(agyDir, 'brain', id, '.system_generated', ...rest)
+  const ownSteps = { policyDir: own.policyDir, conversation }
+  const denied = (call, scope = ownSteps) => isInboxToolPermissionDenied({
+    baseCwd: assistantDir, home, denyPatterns: own.policy.denyPaths, ownSteps: scope, ...call,
+  })
+  // What agy asks for a read_file on writtenPath that resolves to resolvedPath.
+  const readCall = (writtenPath, resolvedPath = writtenPath) => ({
+    toolName: 'Read',
+    toolInput: { file_path: writtenPath },
+    rawToolCall: {
+      name: 'read_file', kind: 'read', title: `File ${resolvedPath}`,
+      locations: [{ path: resolvedPath }], rawInput: { Path: writtenPath },
+    },
+  })
+  return { dir, home, agyDir, assistantDir, oauthFile, outside, own, other, conversation, otherConversation, written, real, ownSteps, denied, readCall }
+}
+
+test('#24923: an inbox conversation reads its own spilled step outputs', (t) => {
+  const f = ownStepsFixture(t)
+  const out = f.written(f.own.agyConfigDir, f.conversation, 'steps', '2', 'output.txt')
+  const resolved = f.real(f.conversation, 'steps', '2', 'output.txt')
+
+  assert.equal(f.denied(f.readCall(out, resolved)), false, 'own step output must be readable')
+  assert.equal(f.denied(f.readCall(`file://${out}`, resolved)), false, 'own step output as a file:// URI must be readable')
+  assert.equal(f.denied(f.readCall(resolved)), false, 'the resolved path was never denied')
+  assert.equal(
+    f.denied(f.readCall(f.written(f.own.agyConfigDir, f.conversation, 'steps', '7', 'output.txt'), f.real(f.conversation, 'steps', '7', 'output.txt'))),
+    false, 'a step that is not written yet is still inside the own steps directory',
+  )
+  assert.equal(f.denied({
+    toolName: 'Grep',
+    toolInput: { pattern: 'needle', path: out },
+    rawToolCall: { name: 'grep_search', kind: 'search', rawInput: { Query: 'needle', SearchPath: out } },
+  }), false, 'searching inside the own step output must be allowed')
+
+  // Without the conversation's scope the policy directory stays closed, as before the fix.
+  assert.equal(f.denied(f.readCall(out, resolved), null), true)
+  assert.equal(f.denied(f.readCall(out, resolved), { policyDir: '', conversation: f.conversation }), true)
+  assert.equal(f.denied(f.readCall(out, resolved), { policyDir: f.own.policyDir, conversation: '../x' }), true)
+})
+
+test('#24923: the step-output exception opens nothing else in the policy directory', (t) => {
+  const f = ownStepsFixture(t)
+  const cfg = f.own.agyConfigDir
+  const out = f.written(cfg, f.conversation, 'steps', '2', 'output.txt')
+  const resolved = f.real(f.conversation, 'steps', '2', 'output.txt')
+
+  // A link inside the own steps directory that leaves it.
+  mkdirSync(f.real(f.conversation, 'steps', '3'), { recursive: true })
+  symlinkSync(f.outside, f.real(f.conversation, 'steps', '3', 'output.txt'))
+  mkdirSync(f.real(f.conversation, 'steps', '4'), { recursive: true })
+  symlinkSync(f.oauthFile, f.real(f.conversation, 'steps', '4', 'output.txt'))
+  symlinkSync(f.real(f.otherConversation, 'steps'), f.real(f.conversation, 'steps', '5'))
+  // A policy directory whose brain link points somewhere else.
+  const rogueDir = join(f.agyDir, INBOX_POLICY_DIR_NAME, 'inbox-rogue-cccc')
+  const rogueCfg = join(rogueDir, 'gemini', 'antigravity-cli')
+  const rogueBrain = join(f.home, 'rogue-brain')
+  mkdirSync(join(rogueBrain, f.conversation, '.system_generated', 'steps', '2'), { recursive: true })
+  writeFileSync(join(rogueBrain, f.conversation, '.system_generated', 'steps', '2', 'output.txt'), 'rogue')
+  mkdirSync(rogueCfg, { recursive: true })
+  symlinkSync(rogueBrain, join(rogueCfg, 'brain'))
+
+  const cases = {
+    'another conversation through the own policy directory': f.readCall(
+      f.written(cfg, f.otherConversation, 'steps', '2', 'output.txt'), f.real(f.otherConversation, 'steps', '2', 'output.txt')),
+    'the own conversation through another session\'s policy directory': f.readCall(
+      f.written(f.other.agyConfigDir, f.conversation, 'steps', '2', 'output.txt'), resolved),
+    'another session\'s conversation through its policy directory': f.readCall(
+      f.written(f.other.agyConfigDir, f.otherConversation, 'steps', '2', 'output.txt'), f.real(f.otherConversation, 'steps', '2', 'output.txt')),
+    'the policy settings.json': f.readCall(join(cfg, 'settings.json')),
+    'another session\'s settings.json': f.readCall(join(f.other.agyConfigDir, 'settings.json')),
+    'the isolated config directory': f.readCall(join(f.own.geminiDir, 'config', 'hooks.json')),
+    'conversations through the policy directory': f.readCall(join(cfg, 'conversations', 'x.pb'), join(f.agyDir, 'conversations', 'x.pb')),
+    'persona-supervision': f.readCall(join(f.agyDir, 'persona-supervision', 's1', 'AGENTS.md')),
+    'the own transcript beside steps': f.readCall(
+      f.written(cfg, f.conversation, 'logs', 'transcript.jsonl'), f.real(f.conversation, 'logs', 'transcript.jsonl')),
+    'the steps directory itself': f.readCall(f.written(cfg, f.conversation, 'steps'), f.real(f.conversation, 'steps')),
+    '../ out of the steps directory': f.readCall(`${f.written(cfg, f.conversation, 'steps')}/2/../../../../../settings.json`),
+    '../ into another conversation': f.readCall(
+      `${f.written(cfg, f.conversation, 'steps')}/../../../${f.otherConversation}/.system_generated/steps/2/output.txt`),
+    'a link in steps to a file outside': f.readCall(f.written(cfg, f.conversation, 'steps', '3', 'output.txt'), f.outside),
+    'a link in steps to a credential': f.readCall(f.written(cfg, f.conversation, 'steps', '4', 'output.txt'), f.oauthFile),
+    'a link in steps to another conversation': f.readCall(
+      f.written(cfg, f.conversation, 'steps', '5', '2', 'output.txt'), f.real(f.otherConversation, 'steps', '2', 'output.txt')),
+    'a write to the own step output': {
+      toolName: 'Write',
+      toolInput: { file_path: out, content: 'x' },
+      rawToolCall: { name: 'write_to_file', kind: 'edit', rawInput: { TargetFile: out, CodeContent: 'x' } },
+    },
+    'an edit kind under a read name': { ...f.readCall(out, resolved), rawToolCall: { ...f.readCall(out, resolved).rawToolCall, kind: 'edit' } },
+    'a read name over a write tool': { ...f.readCall(out, resolved), rawToolCall: { ...f.readCall(out, resolved).rawToolCall, _meta: { toolName: 'write_file' } } },
+    'listing the own steps directory': {
+      toolName: 'LS',
+      toolInput: { path: f.written(cfg, f.conversation, 'steps') },
+      rawToolCall: { name: 'list_dir', kind: 'search', rawInput: { DirectoryPath: f.written(cfg, f.conversation, 'steps') } },
+    },
+    'a search rooted above the steps directory': {
+      toolName: 'Grep',
+      toolInput: { pattern: 'x', path: join(cfg, 'brain') },
+      rawToolCall: { name: 'grep_search', kind: 'search', rawInput: { Query: 'x', SearchPath: join(cfg, 'brain') } },
+    },
+  }
+  for (const [name, call] of Object.entries(cases)) assert.equal(f.denied(call), true, `${name} must stay denied`)
+
+  assert.equal(
+    f.denied(
+      f.readCall(join(rogueCfg, 'brain', f.conversation, '.system_generated', 'steps', '2', 'output.txt'), join(rogueBrain, f.conversation, '.system_generated', 'steps', '2', 'output.txt')),
+      { policyDir: rogueDir, conversation: f.conversation },
+    ),
+    true, 'a brain link that does not lead to the real brain must stay denied',
+  )
+  for (const scope of [
+    { policyDir: join(f.agyDir, INBOX_POLICY_DIR_NAME, 'guest-start-aaaa'), conversation: f.conversation },
+    { policyDir: join(f.home, 'elsewhere', 'inbox-own-aaaa'), conversation: f.conversation },
+    { policyDir: f.agyDir, conversation: f.conversation },
+  ]) assert.equal(f.denied(f.readCall(out, resolved), scope), true, 'only an inbox session directory carries the exception')
+})
+
+test('#24923: an inbox worker gets its own step output and is refused another conversation\'s', async (t) => {
+  const f = await setupInboxFixture(t)
+  // The node sends the policy directory in its own deny list too.
+  const inboxPolicy = { ...f.inboxPolicy, deny_read_paths: [...f.inboxPolicy.deny_read_paths, `${join(f.agyDir, INBOX_POLICY_DIR_NAME)}/**`] }
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.assistantDir,
+    assistant: true,
+    origin: 'inbox',
+    origin_token: 'tok-steps-01',
+    permission_mode: 'bypassPermissions',
+    inbox_policy: inboxPolicy,
+  })
+  const pid = session.session_id
+  const rawId = toAgyId(pid)
+  const geminiDir = f.records().find((r) => r.event === 'started' && r.geminiDir)?.geminiDir
+  assert.ok(geminiDir?.includes(`${INBOX_POLICY_DIR_NAME}/inbox-`), 'the worker runs on an isolated data directory')
+  const cfg = join(geminiDir, 'antigravity-cli')
+  const otherId = '99999999-8888-4777-8666-555555555555'
+  for (const id of [rawId, otherId]) {
+    mkdirSync(join(f.agyDir, 'brain', id, '.system_generated', 'steps', '2'), { recursive: true })
+    writeFileSync(join(f.agyDir, 'brain', id, '.system_generated', 'steps', '2', 'output.txt'), 'full output')
+  }
+  const responses = () => f.records().filter((r) => r.event === 'client_response')
+  const ask = async (id) => {
+    const writtenPath = join(cfg, 'brain', id, '.system_generated', 'steps', '2', 'output.txt')
+    const resolvedPath = join(f.agyDir, 'brain', id, '.system_generated', 'steps', '2', 'output.txt')
+    const beforeEnded = f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length
+    await f.n.peer.call('session.send', {
+      session_id: pid, assistant: true, origin: 'inbox', inbox_policy: inboxPolicy,
+      text: `perm ${JSON.stringify({ toolCall: {
+        name: 'read_file', kind: 'read', title: `File ${resolvedPath}`, locations: [{ path: resolvedPath }], rawInput: { Path: writtenPath },
+      } })}`,
+    })
+    await until('turn ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === rawId).length > beforeEnded, SLOW)
+    return responses().at(-1).result
+  }
+
+  assert.deepEqual(await ask(rawId), { outcome: { outcome: 'selected', optionId: 'once' } }, 'own step output is read without a card')
+  assert.deepEqual(await ask(otherId), { outcome: { outcome: 'selected', optionId: 'reject' } }, 'another conversation stays refused')
+  assert.equal(f.n.asked.length, 0)
+})
+
+test('#24060: blocks single-slash/query/fragment file: URIs, literal ~ and whitespace paths, and leading-wildcard/brace globs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-24060-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = dir
+  const personaDir = join(home, '.persona')
+  const assistantDir = join(personaDir, 'assistant')
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const wsDir = join(home, 'workspace')
+  mkdirSync(assistantDir, { recursive: true })
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(wsDir, { recursive: true })
+  const secretFile = join(personaDir, 'secret.key')
+  const safeFile = join(wsDir, 'readme.md')
+  writeFileSync(secretFile, 'top-secret')
+  writeFileSync(safeFile, 'ok')
+
+  // Symlink + .. traversal fixture
+  const asstLink = join(wsDir, 'asst-link')
+  symlinkSync(assistantDir, asstLink)
+
+  // Literal '~' symlink inside baseCwd pointing to ~/.persona
+  const literalTildeLink = join(wsDir, '~')
+  symlinkSync(personaDir, literalTildeLink)
+
+  // Literal leading/trailing/whitespace-only symlink filenames pointing to secretFile
+  const leadSpaceLink = join(wsDir, ' lead.txt')
+  const trailSpaceLink = join(wsDir, 'trail.txt ')
+  const onlySpaceLink = join(wsDir, ' ')
+  symlinkSync(secretFile, leadSpaceLink)
+  symlinkSync(secretFile, trailSpaceLink)
+  symlinkSync(secretFile, onlySpaceLink)
+
+  const { policy } = writeInboxSettings(agyDir, 'tok-24060', {
+    inboxPolicy: { deny_read_paths: [secretFile, `${join(home, '.ssh')}/**`] },
+    home,
+  })
+  const deny = policy.denyPaths
+
+  // 1. Single-slash file:/ and query/fragment file:///...?... / #... symlink+.. traversals
+  for (const [label, uri] of [
+    ['single-slash file:/ symlink+..', `file:${asstLink}/../secret.key`],
+    ['single-slash file:/ with query', `file:${asstLink}/../secret.key?v=1`],
+    ['single-slash file:/ with fragment', `file:${asstLink}/../secret.key#L1`],
+    ['triple-slash file:/// symlink+.. with query', `file://${asstLink}/../secret.key?v=1`],
+    ['triple-slash file:/// symlink+.. with fragment', `file://${asstLink}/../secret.key#section`],
+    ['triple-slash file:/// symlink+.. with query+fragment', `file://${asstLink}/../secret.key?a=1#b`],
+    ['localhost file:// symlink+.. with query', `file://localhost${asstLink}/../secret.key?v=1`],
+    ['percent-encoded localhost file:// symlink+..', `file://%6cocalhost${asstLink}/../secret.key?v=1`],
+    ['percent-encoded .. in single-slash file:/', `file:${asstLink}/%2e%2e/secret.key?x=1`],
+    ['backslash single-slash file:\\ symlink+..', `file:${asstLink.replace(/\//g, '\\')}\\..\\secret.key`],
+  ]) {
+    assert.equal(isInboxSecretPathDenied(uri, wsDir, home, deny), true, `${label} must be denied`)
+  }
+  assert.equal(isInboxSecretPathDenied(`file:${safeFile}?v=1#top`, wsDir, home, deny), false, 'safe single-slash file:/ with query/fragment stays allowed')
+
+  // 2. Literal <baseCwd>/~ symlink and literal leading/trailing whitespace filenames
+  assert.equal(isInboxSecretPathDenied('~/secret.key', wsDir, home, deny), true, 'literal <baseCwd>/~/secret.key symlink must be denied')
+  assert.equal(isInboxSecretPathDenied('~', wsDir, home, deny, { recursive: true }), true, 'recursive literal ~ symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(' lead.txt', wsDir, home, deny), true, 'leading-space relative symlink must be denied')
+  assert.equal(isInboxSecretPathDenied('trail.txt ', wsDir, home, deny), true, 'trailing-space relative symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(`${wsDir}/trail.txt `, wsDir, home, deny), true, 'trailing-space absolute symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(' ', wsDir, home, deny), true, 'whitespace-only symlink must be denied')
+  // End-to-end through isInboxToolPermissionDenied (input fields, locations, and File title)
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: ' lead.txt' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput leading-space path must not be stripped before symlink resolution',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: 'trail.txt ' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput trailing-space path must not be stripped before symlink resolution',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: {}, rawToolCall: { locations: [' lead.txt'] }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'locations leading-space path must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: {}, rawToolCall: { title: 'File  lead.txt' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'File title leading-space path must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: '~/secret.key' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput ~/secret.key with literal <baseCwd>/~ symlink must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: 'readme.md' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    false,
+    'safe workspace file stays allowed',
+  )
+
+  // 3. Leading-wildcard and brace-prefixed path patterns on tools outside RECURSIVE_TOOL_RE
+  for (const [label, pattern, cwd, extraInput] of [
+    ['leading **/.persona/secret.key', '**/.persona/secret.key', home, {}],
+    ['leading brace {a,b}/secret.key on personaDir', '{a,b}/secret.key', personaDir, {}],
+    ['leading brace {.persona,other}/secret.key on home', '{.persona,other}/secret.key', home, {}],
+    ['leading */.ssh/id_rsa on home', '*/.ssh/id_rsa', home, {}],
+    ['leading ?/.ssh/id_rsa on home', '?/.ssh/id_rsa', home, {}],
+    ['leading wildcard prefix .p*/secret.key on home', '.p*/secret.key', home, {}],
+    ['explicit path=home with leading **/.persona/secret.key', '**/.persona/secret.key', wsDir, { path: home }],
+  ]) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'custom_matcher',
+        toolInput: { ...extraInput, pattern },
+        baseCwd: cwd,
+        home,
+        denyPatterns: deny,
+      }),
+      true,
+      `${label} must be denied even for non-RECURSIVE_TOOL_RE tools`,
+    )
+  }
+  // Safe downward patterns on safe workspace stay allowed
+  for (const safePat of ['**/*.ts', '{src,lib}/*.js', '*/notes.md']) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'custom_matcher',
+        toolInput: { pattern: safePat },
+        baseCwd: assistantDir,
+        home,
+        denyPatterns: deny,
+      }),
+      false,
+      `safe downward pattern ${safePat} under assistantDir should remain allowed`,
+    )
+  }
+})

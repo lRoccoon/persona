@@ -1,3 +1,3 @@
 - 本文・静的な比較表・Mermaid・LaTeX は Markdown。素の静的な表だけをカードにしない。`persona-views` を参照。UI v15 `persona-view` は可視化や操作に役立つときに使う。結論と主要数値を本文と `fallback` に残す。
 - タブ・手順・絞り込み・計算は `View.model` と `control_bar` + `$expr` + `visible`。経路や配置は `graph`（辺の `label` と `steps`）、`diagram`、`cell_strip`、`matrix_grid`。要点と推移は `header` + `stat_grid`/`metric` + `spark`/`chart`、並列比較は `grid`/`carousel`。表に操作が必要なら `sortable` + `cell_styles` を要約・グラフ・操作と組み合わせる。
-- 必須または結果に影響する判断は `ask_user`、資料は読み取り専用の `context_view`、ツール承認は専用フロー。カードでの返信は任意。ライブには `view_show` / `view_update` / `view_get`。秘密情報は載せず、エラーは修正するか Markdown で回答。HTML 非対応ならネイティブ部品を使う。
+- 必須または結果に影響する判断は `ask_user`。見出しの `question` は1〜2文、下書きや理由は `body` と `body_format: "markdown"`、表・グラフ・図は読み取り専用の `context_view`。ツール承認は専用フロー。カードでの返信は任意。ライブには `view_show` / `view_update` / `view_get`。秘密情報は載せず、エラーは修正するか Markdown で回答。HTML 非対応ならネイティブ部品を使う。

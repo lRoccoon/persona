@@ -301,6 +301,24 @@ func (h *Hub) AssistantEvent(ctx context.Context, p wire.AssistantEventParams) (
 	return callHub[wire.AssistantEventResult](ctx, h, "assistant.event", p)
 }
 
+// DeviceRelayDevices lists online paired full-access devices advertising a named relay channel over /api/v1/ws
+// (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayDevices(ctx context.Context, p wire.DeviceRelayDevicesParams) (wire.DeviceRelayDevicesResult, error) {
+	return callHub[wire.DeviceRelayDevicesResult](ctx, h, "device.relay.devices", p)
+}
+
+// DeviceRelayCall relays one opaque JSON payload to a specific paired device on a named channel without cross-device
+// fallback (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayCall(ctx context.Context, p wire.DeviceRelayCallParams) (wire.DeviceRelayCallResult, error) {
+	return callHub[wire.DeviceRelayCallResult](ctx, h, "device.relay.call", p)
+}
+
+// DeviceRelayCancel cancels an in-flight relay call started by this extension on a named channel
+// (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayCancel(ctx context.Context, p wire.DeviceRelayCancelParams) (wire.DeviceRelayCancelResult, error) {
+	return callHub[wire.DeviceRelayCancelResult](ctx, h, "device.relay.cancel", p)
+}
+
 // APIBroadcast sends an api.broadcast event notification to online apps (docs/extensions/extensions.md
 // "App endpoints"). event is written as the top-level "type" field and must match one of the events declared by the
 // extension's api contribution, otherwise the hub drops and logs it. payload may be nil, a map[string]any, or any

@@ -17,6 +17,11 @@ struct TodoCalendarDayCard: View {
     var tick: ((CalendarEntry) -> Void)?
     /// "Change Due Date…" for VoiceOver and Switch Control (#2045); nil where nothing is moved.
     var reschedules: Bool
+    /// The page's own save and New To-Do sheet (`TodoCalendarView.host`); nil for the to-dos store's.
+    var host: TodoCalendarHost? = nil
+    /// A to-do of a page that opens it on its own page (`TodoCalendarView.host`): the card closes first. Nil opens it
+    /// in the card.
+    var openOutside: ((String) -> Void)? = nil
     var showDay: () -> Void
     var close: () -> Void
     /// An Agent opened from a to-do's page in the card: the card goes first. Not `openAgent`: a stored property's name
@@ -75,10 +80,10 @@ struct TodoCalendarDayCard: View {
             CalendarEventSheet(event: event)
         }
         .sheet(item: $rescheduling) { todo in
-            TodoRescheduleSheet(todo: todo)
+            TodoRescheduleSheet(todo: todo, write: host?.write)
         }
         .sheet(item: $adding) { slot in
-            TodoQuickAddSheet(slot: slot, onCreated: onCreated)
+            if let host { host.newToDo(slot) } else { TodoQuickAddSheet(slot: slot, onCreated: onCreated) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top($0) } // perf-ok: only y, taken once per card (TodoCalendarView.cardTop)
         .accessibilityIdentifier("todo.calendar.dayCard")
@@ -125,7 +130,7 @@ struct TodoCalendarDayCard: View {
 
     private func open(_ entry: CalendarEntry) {
         switch entry.source {
-        case .todo(let id): path.append(TodoDetailRoute(id: id))
+        case .todo(let id): if let openOutside { openOutside(id) } else { path.append(TodoDetailRoute(id: id)) }
         case .event: shownEvent = entry
         }
     }

@@ -104,6 +104,7 @@ class RealAssistantRepository(
     private fun decode(data: JsonObject, request: Request): AssistantSnapshot {
         val main = data.string("main")
         val conversations = data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }
+            .filterNot { it.deleted }
         (conversations.map { it.sessionId } + main).filter { it.isNotEmpty() }
             .forEach { noteConversation(it, request) }
         return AssistantSnapshot(
@@ -295,15 +296,18 @@ class RealAssistantRepository(
                     if (restoredScope != request.key || base.managerId != request.owner) return@withLock null
                     // A space's chat (health or a domain space, docs/assistant/health.md): never on the assistant's own list.
                     val owned = updates.filter { choice.owns(it.manager) && !it.isSpace }
-                    val byKey = owned.associateBy { it.key }
+                    val deletedKeys = owned.filter { it.deleted }.mapTo(HashSet()) { it.key }
+                    val activeOwned = owned.filterNot { it.deleted }
+                    val byKey = activeOwned.associateBy { it.key }
                     val fences = pendingArchives[request.key]
+                    deletedKeys.forEach { fences?.remove(it) }
                     updateSessionsArchiveConvergence(fences, byKey)
                     val before = base
                     val pendingOptimistic = sessions.optimisticUndelivered.value
                     // A summary row (paged lists) leaves the launcher, the permission mode, the compaction and the
                     // other chat details out: they stay as the conversation had them (#5055); its model_pick is its own.
                     var staleTransientDetail = false
-                    val appended = owned.mapNotNull { candidate ->
+                    val appended = activeOwned.mapNotNull { candidate ->
                         if (candidate.assistant != true) return@mapNotNull null
                         val fence = fences?.get(candidate.key)
                         when {
@@ -312,7 +316,9 @@ class RealAssistantRepository(
                             else -> candidate
                         }
                     }
-                    val next = before.copy(conversations = (before.conversations.map { prior ->
+                    val next = before.copy(conversations = (before.conversations
+                        .filterNot { it.deleted || it.key in deletedKeys }
+                        .map { prior ->
                         val incoming = byKey[prior.key]
                         val rawMerged = incoming?.keepingDetails(prior) ?: prior
                         val fence = fences?.get(prior.key)
@@ -377,6 +383,15 @@ class RealAssistantRepository(
             }
             val before = base
             val index = before.conversations.indexOfFirst { it.key == row.key }
+            if (row.deleted) {
+                pendingArchives[request.key]?.remove(row.key)
+                pruneConvergedArchives(request.key)
+                if (index < 0) return
+                val next = before.copy(conversations = before.conversations.filterNot { it.key == row.key })
+                cached[request.key] = next
+                publish(next)
+                return
+            }
             if (index < 0 && (row.assistant != true || fence?.archived == true)) {
                 pruneConvergedArchives(request.key)
                 return
@@ -735,11 +750,14 @@ class RealAssistantRepository(
         }
     }
 
-    override suspend fun startConversation(): SessionKey = start(null)
+    override suspend fun startConversation(): SessionKey = start(null, null)
 
-    override suspend fun startConversation(launcher: String): SessionKey = start(persona.core.contracts.ModelPick(launcher))
+    override suspend fun startConversation(launcher: String): SessionKey = start(persona.core.contracts.ModelPick(launcher), null)
 
-    override suspend fun startConversation(pick: persona.core.contracts.ModelPick): SessionKey = start(pick)
+    override suspend fun startConversation(pick: persona.core.contracts.ModelPick): SessionKey = start(pick, null)
+
+    override suspend fun startConversation(pick: persona.core.contracts.ModelPick, serviceTier: String?): SessionKey =
+        start(pick, serviceTier?.takeIf(String::isNotBlank))
 
     override suspend fun mainConversationOrNull(manager: String): SessionKey? {
         val held = current.value
@@ -784,20 +802,30 @@ class RealAssistantRepository(
         return session.key
     }
 
-    private suspend fun start(pick: persona.core.contracts.ModelPick?): SessionKey {
+    private suspend fun start(pick: persona.core.contracts.ModelPick?, serviceTier: String? = null): SessionKey {
         // Capture identity before waiting behind another creation.
         val request = request()
         return creationLock.withLock {
             val config = request.transport.assistantOf(request.owner)
             check(connection.current.value === request.transport) { CoreText.of(Key.ConnectionSwitched).shown }
-            create(request, config.string("main").isEmpty(), pick, config)
+            create(request, config.string("main").isEmpty(), pick, config, serviceTier)
         }
     }
 
-    private suspend fun create(request: Request, isMain: Boolean, pick: persona.core.contracts.ModelPick?, config: JsonObject): SessionKey {
-        // A model or an effort goes with the launcher only (the new-chat page's panel); a launcher alone as before.
-        val result = if (pick != null && (pick.model != null || pick.effort != null)) request.transport.createConversationOf(request.owner, isMain, pick)
-            else request.transport.createConversationOf(request.owner, isMain, pick?.launcher)
+    private suspend fun create(
+        request: Request,
+        isMain: Boolean,
+        pick: persona.core.contracts.ModelPick?,
+        config: JsonObject,
+        serviceTier: String? = null,
+    ): SessionKey {
+        // A model, effort, or start service_tier goes with the launcher pick; a launcher alone as before.
+        val cleanTier = serviceTier?.takeIf(String::isNotBlank)
+        val result = if (pick != null && (pick.model != null || pick.effort != null || cleanTier != null)) {
+            request.transport.createConversationOf(request.owner, isMain, pick, cleanTier)
+        } else {
+            request.transport.createConversationOf(request.owner, isMain, pick?.launcher)
+        }
         val session = JsonCodec.decodeFromJsonElement<Session>(result.getValue("session"))
         check(connection.current.value === request.transport) { CoreText.of(Key.ConnectionSwitched).shown }
         noteConversation(session.sessionId, request)
@@ -872,7 +900,9 @@ internal fun mainSessionOf(data: JsonObject): SessionKey? {
  */
 internal fun spaceConversationsOf(data: JsonObject, space: String): List<Session> {
     val machine = data.string("machine_id")
-    return data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }.map {
+    return data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }
+        .filterNot { it.deleted }
+        .map {
         it.copy(space = it.space ?: space, machineId = it.machineId.ifEmpty { machine })
     }
 }

@@ -39,12 +39,30 @@ func (m *Meta) trackActivity(it proto.Item) {
 	}
 }
 
-// activityLen: an activity is one short line on a task card.
-const activityLen = 40
+// activityLen: an activity is one short line on a task card. activityWordsLen: the Agent's own words a line quotes,
+// as ActivityWords gives them for a row's opened part (#24758): the first line, clipped only past this.
+const (
+	activityLen      = 40
+	activityWordsLen = 400
+)
 
 // Activity says in a few words what a tool call is doing: "running tests", "reading tasks.go", "waiting for CI". Shown on the task cards
 // and agent rows while an agent only runs tools (docs/assistant/unified-entry.md "Task cards").
 func Activity(name string, input json.RawMessage) string {
+	return clipActivity(activityLine(name, input))
+}
+
+// ActivityWords is Activity's line and the Agent's own words it quotes (ActivityParts' original) at up to
+// activityWordsLen characters rather than the line's 40: the node sends them for a row's opened part
+// (proto.Session.ActivityOriginal, #24758). words is "" when the line quotes none.
+func ActivityWords(name string, input json.RawMessage) (line, words string) {
+	s := activityLine(name, input)
+	_, words = activityParts(s)
+	return clipActivity(s), words
+}
+
+// activityLine is Activity's line before it is clipped to activityLen.
+func activityLine(name string, input json.RawMessage) string {
 	var in map[string]any
 	_ = json.Unmarshal(input, &in)
 	str := func(k string) string { v, _ := in[k].(string); return strings.TrimSpace(v) }
@@ -117,7 +135,7 @@ func Activity(name string, input json.RawMessage) string {
 		}
 		s = join("在调用", tool)
 	}
-	return clipActivity(s)
+	return s
 }
 
 // commandRule: a shell command matching re is doing what says.
@@ -177,9 +195,9 @@ func join(verb, what string) string {
 	return verb + " " + what
 }
 
-// actLine is the first non-blank line of s, its spaces collapsed.
+// actLine is the first non-blank line of s, its spaces collapsed, clipped past activityWordsLen characters.
 func actLine(s string) string {
-	return strings.Join(strings.Fields(oneLine(s, 200)), " ")
+	return strings.Join(strings.Fields(oneLine(s, activityWordsLen)), " ")
 }
 
 func clipActivity(s string) string {
@@ -219,7 +237,16 @@ var activityQuotes = map[string]string{"在跑": "在跑命令", "在查": "在�
 // Agent's own words (ActivityKey knows it: a fixed line, a verb on something named, a file's, a host's, a skill's or a
 // tool's, or the kind of step a line quoting the Agent is) and the Agent's own words it quotes, as written (#24549).
 // Both are "" for a line it does not know (an older or newer node's wording); original is "" when it quotes none.
-func ActivityParts(s string) (summary, original string) {
+// words, when not "", are the node's own copy of the quoted words (ActivityWords, Session.ActivityOriginal): they
+// stand for the line's, which the line clips at activityLen (#24758); an older node sends none.
+func ActivityParts(s, words string) (summary, original string) {
+	if summary, original = activityParts(s); original != "" && words != "" {
+		original = words
+	}
+	return summary, original
+}
+
+func activityParts(s string) (summary, original string) {
 	if _, ok := activityPhrases[s]; ok {
 		return s, ""
 	}

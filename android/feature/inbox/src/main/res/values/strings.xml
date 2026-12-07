@@ -131,6 +131,8 @@
     <string name="inbox_conn_certificate">The hub\'s certificate changed</string>
     <string name="inbox_conn_revoked">Pairing is no longer valid</string>
     <string name="inbox_section_folded">Collapsed</string>
+    <string name="inbox_folded_loading">Loading collapsed items</string>
+    <string name="inbox_folded_failed">Couldn\'t load collapsed items.</string>
     <string name="inbox_bulk_search">Search “%1$s”</string>
     <plurals name="inbox_bulk_newer">
         <item quantity="one">New messages came in; %1$d item wasn\'t marked</item>
@@ -145,6 +147,8 @@
         <item quantity="other">Marked %1$d items done</item>
     </plurals>
     <string name="inbox_bulk_scope_all">the whole inbox</string>
+    <string name="inbox_bulk_clean_all_uncounted">Clean up all</string>
+    <string name="inbox_bulk_clean_filtered_uncounted">Clean up filtered</string>
     <plurals name="inbox_bulk_clean_all">
         <item quantity="one">Clean up all · %1$d item</item>
         <item quantity="other">Clean up all · %1$d items</item>

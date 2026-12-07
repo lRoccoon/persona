@@ -39,6 +39,12 @@ func TestRecordingIdempotentAndOrdered(t *testing.T) {
 	if st, err := e.PutRecording(recID, computer, now); err != nil || st.Status != RecordingStored {
 		t.Fatalf("a computer's upload: %v %v", st, err)
 	}
+	// a meeting captured server-side by the Feishu / Lark bot
+	lark := recUpload(4, start, false, "First line.")
+	lark.Device = "lark"
+	if st, err := e.PutRecording(recID, lark, now); err != nil || st.Status != RecordingStored {
+		t.Fatalf("a lark upload: %v %v", st, err)
+	}
 	for _, bad := range []struct {
 		id string
 		u  RecordingUpload

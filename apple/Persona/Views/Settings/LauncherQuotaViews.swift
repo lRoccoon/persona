@@ -72,7 +72,7 @@ struct LauncherQuotaSection: View {
         var parts: [String] = []
         if let k = a.quota?.keyName, !k.isEmpty { parts.append(String(localized: "Key name on the gateway: \(k)")) }
         if let m = a.machine, !m.isEmpty { parts.append(String(localized: "Read by \(model.machine(model.hubRef(m))?.name ?? m), and the key never leaves that computer")) }
-        if let t = a.checkedAt { parts.append(String(localized: "Checked \(Fmt.relative(t)); opening again within a minute reuses this result")) }
+        if let t = a.checkedAt { parts.append(String(localized: "Checked \(WhenText.text(of: t)); opening again within a minute reuses this result")) }
         return parts.joined(separator: String(localized: "; ", comment: "Separator between footer sentences")) + String(localized: "。", comment: "Sentence-ending period after the quota footer")
     }
 

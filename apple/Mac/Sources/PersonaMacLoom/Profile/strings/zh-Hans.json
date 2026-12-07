@@ -69,6 +69,8 @@
   "Error.unreachable": "无法连接中枢。",
   "Filter.All": "全部",
   "Home.Empty": "现在没有需要你处理的事。",
+  "Home.ShowFull": "展开全文",
+  "Home.ShowLess": "收起",
   "Home.Waiting": "{0} 项等待中",
   "Inbox.Done": "完成",
   "Inbox.Empty": "收件箱已清空。",

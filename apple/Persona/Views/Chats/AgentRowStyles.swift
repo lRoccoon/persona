@@ -210,6 +210,7 @@ extension SlotRow {
                 if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
                 if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                 RunningChildrenCaption(session: session)
+                backgroundStallHint
                 if hasPlaceLine { placeLine().padding(.top, Theme.Space.xxs) }
             }
         }
@@ -263,6 +264,7 @@ extension SlotRow {
                 if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
                 if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                 RunningChildrenCaption(session: session)
+                backgroundStallHint
             }
         }
         .padding(.vertical, Theme.Space.xxs)
@@ -293,6 +295,7 @@ extension SlotRow {
             if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
             if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
             RunningChildrenCaption(session: session)
+            backgroundStallHint
             HStack(spacing: Theme.Space.s) {
                 if dot, let word {
                     Text(word).font(Theme.Font.captionMedium).foregroundStyle(tone.text).lineLimit(1).fixedSize()

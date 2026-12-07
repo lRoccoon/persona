@@ -5,7 +5,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { build } from "esbuild";
+import { build } from "vite";
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [mainPort = "10305", publicPort = "10306"] = process.argv.slice(2);
 const machine = "synthetic-computer", sessionID = "synthetic-session", manager = "assistant";
@@ -84,17 +84,23 @@ async function api(req, res, url, publicHost) {
   return json(res, {});
 }
 // Compile the actual pre-sharing worker and its actual transitive helpers, not a stand-in algorithm.
-const legacy = await build({ entryPoints: [resolve(web, "src/sw.ts")], bundle: true, write: false, format: "iife", target: "es2022", plugins: [{
-  name: "baseline-worker",
-  setup(build) {
-    build.onLoad({ filter: /\.ts$/ }, ({ path }) => {
+// Vite's own build (no config file): each TypeScript module's source is the one at 307790f7b, resolved as today.
+const legacy = await build({
+  configFile: false, root: web, logLevel: "silent",
+  build: { write: false, target: "es2022", minify: false, lib: { entry: resolve(web, "src/sw.ts"), formats: ["iife"], name: "legacyWorker" } },
+  plugins: [{
+    name: "baseline-worker",
+    enforce: "pre",
+    load(id) {
+      const path = id.split("?")[0];
+      if (!path.endsWith(".ts")) return null;
       if (!path.startsWith(resolve(web, "src") + "/")) throw new Error("Legacy worker left its source graph");
       const repoPath = `web/${path.slice(web.length + 1)}`;
-      return { contents: execFileSync("git", ["-C", resolve(web, ".."), "show", `307790f7b:${repoPath}`], { encoding: "utf8" }), loader: "ts", resolveDir: dirname(path) };
-    });
-  },
-}] });
-const oldWorker = legacy.outputFiles[0].text;
+      return execFileSync("git", ["-C", resolve(web, ".."), "show", `307790f7b:${repoPath}`], { encoding: "utf8" });
+    },
+  }],
+});
+const oldWorker = (Array.isArray(legacy) ? legacy[0] : legacy).output[0].code;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 function server(publicHost) {
   const s = createServer(async (req, res) => {

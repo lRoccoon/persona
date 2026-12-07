@@ -14,5 +14,9 @@
   "started_on": "Running on {run}.",
   "pick_save_failed": "The model pick could not be saved for future turns: {error}",
   "pin_requested": "After its first turn, Persona will ask you to approve pinning this chat.",
-  "pin_save_failed": "The request to pin this chat could not be saved."
+  "pin_save_failed": "The request to pin this chat could not be saved.",
+  "main_chat": "Main chat",
+  "relay_setup_held_title": "Messages paused: launcher unavailable",
+  "relay_setup_held_launcher": "Messages to “{conversation}” are held because launcher “{launcher}” is missing or unavailable. Fix the launcher or choose another one for this conversation to resume delivery.",
+  "relay_setup_held_generic": "Messages to “{conversation}” are held until its computer or launcher setup is fixed."
 }

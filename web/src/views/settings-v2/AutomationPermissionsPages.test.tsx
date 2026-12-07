@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { act, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const mediaState = vi.hoisted(() => ({ phone: false }));
 vi.hoisted(() => {
@@ -206,6 +206,48 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await initI18n("zh-Hans");
+});
+
+describe.each([false, true])("Settings v2 reply search (narrow screen: %s)", (phone) => {
+  it.each([
+    ["follow-up-behavior", "automation", "settings-assistantsettings.follow_up_behavior"],
+    ["relay-replies", "automation", "settings-assistantsettings.relay_replies"],
+    ["owner-reply-approval", "safety", "settings-assistantsettings.owner_approval_title"],
+    ["triage-reply-reminder", "automation", "settings-triagesettings.reply_reminder"],
+  ])("shows the category and scrolls to %s on %s", async (anchor, category, labelKey) => {
+    await initI18n("zh-Hans");
+    installApiMock();
+    mediaState.phone = phone;
+    history.replaceState(null, "", "/settings");
+    const scrolled: { element: HTMLElement; block?: ScrollLogicalPosition }[] = [];
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (options) {
+      scrolled.push({ element: this, block: typeof options === "object" ? options.block : undefined });
+    };
+    onTestFinished(() => { HTMLElement.prototype.scrollIntoView = originalScroll; });
+    await act(async () => {
+      root.render(<SettingsV2Shell onToggleSidebar={() => {}} />);
+    });
+
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "回复");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+      .find((button) => button.textContent?.includes(t(labelKey)));
+    expect(result?.textContent).toBe(`${t(`settings-v2.cat_${category}`)}›${t(labelKey)}`);
+    await act(async () => result!.click());
+    await flush();
+
+    expect(location.search + location.hash).toBe(`?tab=${category}#${anchor}`);
+    expect(host.querySelector("h1")?.textContent).toBe(t(`settings-v2.cat_${category}`));
+    const target = host.querySelector<HTMLElement>(`[data-settings-row="${anchor}"], [data-settings-group="${anchor}"]`);
+    expect(target).not.toBeNull();
+    expect(scrolled).toContainEqual({ element: target, block: target?.hasAttribute("data-settings-row") ? "center" : "start" });
+    expect((target?.querySelector<HTMLElement>(":scope > .rounded-card") ?? target)?.style.boxShadow).toContain("var(--accent)");
+  });
 });
 
 describe("Settings v2 lazy chunk boundaries", () => {

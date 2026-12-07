@@ -1,9 +1,8 @@
 // Lazy Settings page for the Task Workspace module (#19908 P4-8).
-// Hosts the 3+1 workspace configuration items for the active (or deep-linked) Manager:
+// Hosts the workspace configuration for the active (or deep-linked) Manager:
 //   1. Workspace preference & Workspace naming rules (/api/v1/modules/task-workspace/workspace-profiles)
 //   2. Directions & direction notes (/api/v1/modules/task-workspace/directions*)
-//   3. Saved repositories catalog (/api/v1/modules/task-workspace/repositories*, #repositories anchor)
-//   4. Task attention preferences (/api/v1/modules/task-workspace/attention-prefs + /assistant)
+//   3. Task attention preferences (/api/v1/modules/task-workspace/attention-prefs + /assistant)
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ModuleSettingsProps } from "../../core/module-host";
 import { t } from "../../i18n";
@@ -33,12 +32,10 @@ import { Icon } from "../../ui/icons";
 import { WorkspaceNamingPreview, WorkspaceRulesEditor } from "../../ui/WorkspaceNaming";
 import { ConfigurationManager } from "../../views/settings/ConfigurationManager";
 import { DirectionNotes } from "../../views/settings/DirectionNotes";
-import { Repositories } from "../../views/settings/Repositories";
 import { Group, Row, SettingsHint, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
 import { SettingsChapter } from "../../views/settings/SettingsToc";
 import { TodosV2AttentionPrefs } from "../../views/settings/TodosV2AttentionPrefs";
 import {
-  createWorkspaceRepositoriesTransport,
   fetchWorkspaceAttentionPrefs,
   fetchWorkspaceProfile,
   isAbortLikeError,
@@ -102,13 +99,7 @@ function TaskWorkspaceSettingsForManager({
     };
   }, []);
 
-  const settingsV2 = useStore((s) => s.assistant?.settings_v2 === true);
-  const initialRepositoriesExpanded = useRef(
-    typeof location !== "undefined" && location.hash === "#repositories",
-  ).current;
-
   const directionDeps = useMemo(() => workspaceDirectionNotesDeps(manager, owner), [manager, owner]);
-  const repoTransport = useMemo(() => createWorkspaceRepositoriesTransport(), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -345,17 +336,6 @@ function TaskWorkspaceSettingsForManager({
           }}
         />
       </SettingsChapter>
-
-      {!settingsV2 && (
-        <SettingsChapter id="repositories" title={t("task-workspace.settings_chapter_repositories")}>
-          <Repositories
-            manager={manager}
-            owner={owner}
-            transport={repoTransport}
-            defaultExpanded={initialRepositoriesExpanded}
-          />
-        </SettingsChapter>
-      )}
 
       <SettingsChapter id="attention-prefs" title={t("task-workspace.settings_chapter_attention")}>
         <Group

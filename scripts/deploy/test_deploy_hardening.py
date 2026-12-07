@@ -60,6 +60,16 @@ class InstallProgramHardeningTests(unittest.TestCase):
                 tools / "codesign",
                 f"#!{BASH}\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n",
             )
+            signing = work / "internal/update/macsign.py"
+            signing.parent.mkdir(parents=True)
+            signing.write_text(
+                "from pathlib import Path\nimport sys\n"
+                "assert sys.argv[1] == 'binary'\n"
+                "staged, installed, runtime = map(Path, sys.argv[2:5])\n"
+                "assert staged.is_file() and staged == runtime / 'bin/persona-hub.new'\n"
+                "assert installed == runtime / 'bin/persona-hub'\n"
+                "staged.with_suffix('.checked').touch()\n"
+            )
             for plat, expect_signed in (("darwin-arm64", True), ("darwin-amd64", True), ("linux-amd64", False)):
                 log.write_text("", encoding="utf-8")
                 script = (
@@ -97,6 +107,9 @@ class InstallProgramHardeningTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 recorded = log.read_text(encoding="utf-8").splitlines()
+                checked = state / "bin/persona-hub.checked"
+                self.assertEqual(checked.exists(), expect_signed)
+                checked.unlink(missing_ok=True)
                 if expect_signed:
                     self.assertEqual(
                         recorded,
@@ -191,6 +204,10 @@ class LocalHubDeployTests(unittest.TestCase):
         (self.repo / "server").mkdir()
         (self.repo / "web").mkdir()
         shutil.copy2(ROOT / "server/build-tags.txt", self.repo / "server/build-tags.txt")
+        signing = self.repo / "server/internal/update/macsign.py"
+        signing.parent.mkdir(parents=True)
+        signing.write_text("import sys\nassert sys.argv[1] == 'binary'\n")
+
         shutil.copytree(ROOT / "scripts", self.repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "web/package.json").write_text("{}", encoding="utf-8")
         (self.repo / "web/package-lock.json").write_text("{}", encoding="utf-8")

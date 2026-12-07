@@ -45,7 +45,7 @@
   "err_authority_unavailable": "负责这台电脑的助手当前不可用。",
   "err_manager_unsupported": "负责此电脑的助手暂不支持分享归属。",
   "err_revision_conflict": "该分享链接已在别处变更，请刷新后重试。",
-  "err_manager_owner_unbound": "此助手尚未绑定到分享所有者。",
+  "err_manager_owner_unbound": "此助手尚未绑定到分享所有者，请前往管理后台「会话分享 › 分享所有者 › 助手归属」完成绑定。",
   "rate_limited_seconds_other": "尝试次数过多，请在 {count} 秒后重试。",
   "rate_limited": "尝试次数过多，请稍后重试。",
   "hub_unreachable": "无法连接到 hub"
