@@ -281,8 +281,7 @@ func TestA2ASpaceNodeListedAndFirstTurn(t *testing.T) {
 	}
 }
 
-// X9: a Space caller's a2a_sessions defaults to its bounded Space; scope=all restores the global directory,
-// an unknown scope is refused, and catalog_only returns just the catalog envelope.
+// X9: a Space caller's a2a_sessions defaults to its bounded Space; scope=all restores the global directory.
 func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 	s, h, _, space, other, main, peer := spaceA2AFixture(t)
 	h.sessions["mac"] = append(h.sessions["mac"], proto.Session{SessionID: "qa-notes-peer", Assistant: true, Space: "qa-notes", Status: proto.StatusIdle, Agent: "claude"})

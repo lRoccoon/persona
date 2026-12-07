@@ -102,7 +102,7 @@ func (b *relayBook) ownerNoticeTextLocked(sessionID string, now time.Time, exclu
 	// an older quote still in its retry gap), and a hub restart reloads the reordered slice with the in-memory
 	// announced set reset. Taking the slice's last element could therefore label an older tail message "newest".
 	// Select by the message's event time (At; QueuedAt only fills a zero At) with a stable slice-order tie-break.
-	latest := newestOwnerQuote(fresh)
+	latest := inturn.NewestByTime(fresh, ownerQuoteTime)
 	notice := inturn.OwnerNotice{
 		Count:     len(quotes),
 		FromTitle: latest.FromTitle,
@@ -125,23 +125,6 @@ func ownerQuoteTime(msg relayMsg) time.Time {
 		return msg.At
 	}
 	return msg.QueuedAt
-}
-
-// newestOwnerQuote returns the fresh verified quote with the latest event time.
-// The scan walks the slice from the tail and replaces the current choice on a
-// strictly later timestamp only; an equal timestamp keeps the already-selected
-// (later-in-slice) element, so identical clocks tie-break to the later slice
-// position deterministically and the common monotonic case matches arrival order.
-func newestOwnerQuote(msgs []relayMsg) relayMsg {
-	latest := msgs[len(msgs)-1]
-	latestAt := ownerQuoteTime(latest)
-	for i := len(msgs) - 2; i >= 0; i-- {
-		if at := ownerQuoteTime(msgs[i]); at.After(latestAt) {
-			latest = msgs[i]
-			latestAt = at
-		}
-	}
-	return latest
 }
 
 // appendOwnerWaitingNotice is the tools.go hook: it appends the notice as a separate second text block without

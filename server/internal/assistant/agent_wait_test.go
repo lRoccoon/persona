@@ -20,8 +20,6 @@ func inlineItems(id string, at time.Time) []proto.Item {
 	}
 }
 
-// A reply landing in the final poll window after the regular reads missed the idle snapshot is returned by the
-// deadline's final recheck, not reported as a false timeout (the observed agent_send wait_seconds=30 race).
 func TestAgentWaitFinalRecheckCatchesReplyArrivingAtDeadline(t *testing.T) {
 	shortInlinePoll(t)
 	s, f := newTaskService(t)
@@ -48,7 +46,6 @@ func TestAgentWaitFinalRecheckCatchesReplyArrivingAtDeadline(t *testing.T) {
 	}
 }
 
-// Without the reply ever completing, the final recheck still ends in timeout.
 func TestAgentWaitFinalRecheckStillTimesOutWithoutReply(t *testing.T) {
 	shortInlinePoll(t)
 	s, f := newTaskService(t)

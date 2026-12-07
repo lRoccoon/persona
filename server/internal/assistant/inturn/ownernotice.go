@@ -123,3 +123,19 @@ func formatOwnerNoticeAge(d time.Duration) string {
 		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
 	}
 }
+
+// NewestByTime returns the element with the latest timestamp per at. The scan walks from
+// the tail and replaces the choice only on a strictly later time; an equal timestamp keeps
+// the already-selected later-in-slice element, giving a deterministic slice-order tie-break
+// (matching relay move-to-front reorder and hub-restart reload semantics).
+func NewestByTime[T any](items []T, at func(T) time.Time) T {
+	latest := items[len(items)-1]
+	latestAt := at(latest)
+	for i := len(items) - 2; i >= 0; i-- {
+		if t := at(items[i]); t.After(latestAt) {
+			latest = items[i]
+			latestAt = t
+		}
+	}
+	return latest
+}

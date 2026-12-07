@@ -105,9 +105,7 @@ func TestConversationRelayReachesRunningTurnInTurn(t *testing.T) {
 	f.mu.Lock()
 	f.known["conv2"] = true
 	f.mu.Unlock()
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking, Agent: "claude"},
-		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Agent: "claude"})
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking, Agent: "claude"}, proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Agent: "claude"})
 	args, _ := json.Marshal(map[string]any{"id": "conv1", "text": "Parent alert: the baseline moved, wrap up the research."})
 	receipt, err := s.toolConversationSend(ctx, "conv2", args)
 	if err != nil {
@@ -141,8 +139,6 @@ func TestConversationRelayReachesRunningTurnInTurn(t *testing.T) {
 		t.Fatalf("claimed relay redelivered by drain: %d sends", got)
 	}
 }
-
-// The wake-merge path (includeConv=false) leaves conversation relays for the tool-result path.
 func TestInTurnBlockWakePathLeavesConversationRelays(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := t.Context()

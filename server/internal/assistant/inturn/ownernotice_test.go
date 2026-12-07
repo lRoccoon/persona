@@ -116,3 +116,57 @@ func TestOwnerWaitingNoticeBoundedSizeAdversarialSweep(t *testing.T) {
 		}
 	}
 }
+
+// quoteSample is the primitive selection input for the generic NewestByTime helper; the root
+// relayMsg carries the same At/QueuedAt ordering via ownerQuoteTime.
+type quoteSample struct {
+	at   time.Time
+	text string
+}
+
+// Re-home of root TestOwnerWaitingNoticeNewestByTimestampAfterReorder: selection by timestamp
+// (not slice position) under move-to-front reorder and restart reload, the rendered notice's
+// count/newest/age/size invariants, and the equal-timestamp slice-order tie-break.
+func TestNewestByTimeOwnerNoticeReorder(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	olderAt := now.Add(-5 * time.Minute)
+	newerAt := now.Add(-1 * time.Minute)
+	older := quoteSample{at: olderAt, text: "older correction: keep the old endpoint"}
+	newer := quoteSample{at: newerAt, text: "newer correction: use the new endpoint instead"}
+
+	// Move-to-front reorder exactly as relayBook.frontLocked: newer at index 0, older at tail.
+	reordered := []quoteSample{newer, older}
+	got := NewestByTime(reordered, func(q quoteSample) time.Time { return q.at })
+	if got.text != newer.text {
+		t.Fatalf("newest by timestamp must pick the head-positioned newer quote: %+v", got)
+	}
+	text := RenderOwnerNotice(OwnerNotice{Count: 2, FromTitle: "Main conversation", At: got.at, QuoteText: got.text}, now)
+	for _, want := range []string{"2 verified owner corrections are waiting", "newer correction: use the new endpoint instead", "1m ago"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("notice must contain %q: %s", want, text)
+		}
+	}
+	for _, banned := range []string{"older correction: keep the old endpoint", "5m ago"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("notice must not contain %q: %s", banned, text)
+		}
+	}
+	if len(text) > OwnerNoticeBlockMaxBytes || !utf8.ValidString(text) {
+		t.Fatalf("reorder case broke size/UTF-8 invariant: len=%d valid=%v", len(text), utf8.ValidString(text))
+	}
+
+	// Restart shape: a fresh selection over the same reordered slice is deterministic.
+	again := NewestByTime(reordered, func(q quoteSample) time.Time { return q.at })
+	if again.text != newer.text {
+		t.Fatalf("after restart the first selection must still pick the timestamp-newest quote: %+v", again)
+	}
+
+	// Equal timestamps tie-break to the later slice element; pair is seeded earlier-first.
+	tiedAt := now.Add(-2 * time.Minute)
+	tieEarlier := quoteSample{at: tiedAt, text: "tie earlier in slice"}
+	tieLater := quoteSample{at: tiedAt, text: "tie later in slice"}
+	tie := NewestByTime([]quoteSample{tieEarlier, tieLater}, func(q quoteSample) time.Time { return q.at })
+	if tie.text != "tie later in slice" {
+		t.Fatalf("equal At must tie-break to the later slice element: %+v", tie)
+	}
+}
