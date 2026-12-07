@@ -123,13 +123,13 @@ struct BriefCard: View {
 
     private func progressRow(_ p: BriefBody.Progress) -> some View {
         DigestRow(mark: .dot(AgentState.working.color), title: p.title, open: { TasksStore.shared.detailTask = p.id },
-                  identifier: "brief.progress.\(p.id)") {
+                  identifier: "brief.progress.\(p.id)", below: {
             if let stage = TodoStage(hub: p.shownStage) {
                 TodoStageBar(stage: stage).padding(.top, Theme.Space.xxs)
             } else if let stage = p.shownStage?.trimmingCharacters(in: .whitespacesAndNewlines), !stage.isEmpty {
                 BriefNote(stage) // a stage this build doesn't know: the hub's word for it
             }
-        }
+        }, action: { EmptyView() })
     }
 }
 

@@ -112,9 +112,11 @@ struct DigestRemove {
     var run: () -> Void
 }
 
-/// One row of a digest, the tray's task row. `open`: the whole row opens it (› at its end); `remove`: on a row that
-/// opens, its end control instead of the ›; `action`: an action that is not opening (Prepare, Go Through) ends a row that
-/// opens nothing. `at`: its time in the state column, by the one time rule; `state`: a quiet word there instead.
+/// One row of a digest, the tray's task row, its mark and › on its title's line (as the web's). `open`: the whole row
+/// opens it (› at its end); `remove`: on a row that opens, its end control instead of the ›; `action`: an action that is
+/// not opening (Prepare, Go Through) ends a row that opens nothing (the one trailing closure the short forms take);
+/// `below`: what it shows under its line (a stage bar). `at`: its time in the state column, by the one time rule;
+/// `state`: a quiet word there instead.
 struct DigestRow<Below: View, Action: View>: View {
     var mark: DigestMark
     var title: String
@@ -165,7 +167,7 @@ struct DigestRow<Below: View, Action: View>: View {
 
     private func line(trail: TaskRowTrail) -> some View {
         TaskRowLine(title: title, detail: state ?? WhenText.text(of: at), subtitle: detail, subtitleLines: detailLines,
-                    subtitleID: "digest.row.detail", trail: trail, hugsDetail: true) {
+                    subtitleID: "digest.row.detail", trail: trail, hugsDetail: true, marksTitleLine: true) {
             switch mark {
             case .dot(let color):
                 Circle().fill(color).scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)
@@ -191,14 +193,6 @@ extension DigestRow where Below == EmptyView {
          identifier: String? = nil, @ViewBuilder action: @escaping () -> Action) {
         self.init(mark: mark, title: title, detail: detail, detailLines: detailLines, at: at, identifier: identifier,
                   below: { EmptyView() }, action: action)
-    }
-}
-
-extension DigestRow where Action == EmptyView {
-    init(mark: DigestMark, title: String, detail: String? = nil, open: (() -> Void)? = nil, identifier: String? = nil,
-         @ViewBuilder below: @escaping () -> Below) {
-        self.init(mark: mark, title: title, detail: detail, open: open, identifier: identifier, below: below,
-                  action: { EmptyView() })
     }
 }
 

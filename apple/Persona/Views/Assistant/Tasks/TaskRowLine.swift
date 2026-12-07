@@ -21,12 +21,14 @@ struct TaskRowLine<Mark: View, Below: View>: View {
     /// The state column as wide as its words (a digest's times, always short); else up to `box160`, which a tray's
     /// long wait words need.
     var hugsDetail = false
+    /// The mark and the trail on the title's line (a digest's rows, as the web's), not in the middle of the row.
+    var marksTitleLine = false
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var below: () -> Below
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            mark().scaledFrame(width: Theme.Size.markM)
+        HStack(alignment: marksTitleLine ? .top : .center, spacing: Theme.Space.s) {
+            titleLine { mark() }.scaledFrame(width: Theme.Size.markM)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 HStack(spacing: Theme.Space.s) {
                     Text(title).font(Theme.Font.body).lineLimit(1)
@@ -58,12 +60,16 @@ struct TaskRowLine<Mark: View, Below: View>: View {
             // A row that opens in place turns the shared fold's chevron (3.10.1, as the web's trays since #24685); one
             // that opens elsewhere keeps its ›.
             if trail == .folded || trail == .expanded {
-                DisclosureChevron(open: trail == .expanded)
-                    .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+                titleLine {
+                    DisclosureChevron(open: trail == .expanded)
+                        .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+                }
             } else if trail == .open {
-                ThemedIcon(Theme.Icon.disclosure)
-                    .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                titleLine {
+                    ThemedIcon(Theme.Icon.disclosure)
+                        .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .padding(.horizontal, Theme.Space.m)
@@ -73,12 +79,24 @@ struct TaskRowLine<Mark: View, Below: View>: View {
     }
 }
 
+extension TaskRowLine {
+    /// `content` as tall as the title's line, centred on it, when the row keeps its mark there; else as it is.
+    @ViewBuilder fileprivate func titleLine<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if marksTitleLine {
+            Text(verbatim: " ").font(Theme.Font.body).hidden().overlay { content() }.accessibilityHidden(true)
+        } else {
+            content()
+        }
+    }
+}
+
 extension TaskRowLine where Below == EmptyView {
     init(title: String, detail: String, tint: Color? = nil, subtitle: String? = nil, subtitleTint: Color? = nil,
          subtitleLines: Int? = 1, subtitleID: String = "action-tray.subtitle", trail: TaskRowTrail = .open,
-         activity: AssistantTrayActivity = .init(), hugsDetail: Bool = false, @ViewBuilder mark: @escaping () -> Mark) {
+         activity: AssistantTrayActivity = .init(), hugsDetail: Bool = false, marksTitleLine: Bool = false,
+         @ViewBuilder mark: @escaping () -> Mark) {
         self.init(title: title, detail: detail, tint: tint, subtitle: subtitle, subtitleTint: subtitleTint,
                   subtitleLines: subtitleLines, subtitleID: subtitleID, trail: trail, activity: activity,
-                  hugsDetail: hugsDetail, mark: mark, below: { EmptyView() })
+                  hugsDetail: hugsDetail, marksTitleLine: marksTitleLine, mark: mark, below: { EmptyView() })
     }
 }
