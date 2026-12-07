@@ -82,7 +82,7 @@ func TailShowsMidTurnWork(items []proto.Item, turnDurationKind string) bool {
 // an active compaction that must keep the scheduled-run watcher and state draft open.
 func SessionInProgress(c proto.Session) bool {
 	return c.Status == proto.StatusWorking ||
-		c.State == proto.StateWorking ||
+		(c.State == proto.StateWorking && !c.BackgroundWorking) ||
 		c.Starting ||
 		len(c.Queued) > 0 ||
 		(c.Compaction != nil && c.Compaction.State == proto.CompactionRunning)

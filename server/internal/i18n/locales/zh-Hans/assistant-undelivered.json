@@ -14,5 +14,22 @@
   "switch_pending": "对话正在切换引擎，切换完成后自动发送",
   "queued": "排队中，马上发送",
   "receipt_expired": "超时未收到确认，已移出发送队列，后面的消息照常发送。它可能已经送达，请先看一下对话，再选择重新发送或忽略",
-  "not_expired": "这条消息还在发送中或已经处理过，没有做任何改动"
+  "not_expired": "这条消息还在发送中或已经处理过，没有做任何改动",
+  "background_tasks_one": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_other": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_no_desc_one": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "background_tasks_no_desc_other": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "background_task_running": "{task}，已运行 {duration}",
+  "background_task_unnamed": "后台任务",
+  "background_tasks_sep": "；",
+  "background_tasks_more_one": "另有 {count} 个",
+  "background_tasks_more_other": "另有 {count} 个",
+  "duration_under_minute": "不足 1 分钟",
+  "duration_minutes_one": "{count} 分钟",
+  "duration_minutes_other": "{count} 分钟",
+  "duration_hours_one": "{count} 小时",
+  "duration_hours_other": "{count} 小时",
+  "duration_hours_minutes": "{hours} 小时 {minutes} 分钟",
+  "not_background_blocked": "这条消息已经不再等待后台任务了。",
+  "stop_background_unsupported": "请先更新这台电脑上的 Persona Link，才能从这里停止后台任务。"
 }

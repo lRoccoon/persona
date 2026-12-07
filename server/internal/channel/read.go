@@ -175,7 +175,7 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 				text = full.Text
 			}
 		}
-		out = append(out, strings.TrimSpace(text))
+		out = append(out, TrimAnswer(text))
 	}
 	words := endsInWords(tail)
 	return Reading{

@@ -2,10 +2,18 @@ package nodeupdate
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 )
+
+func TestProcessStartSelf(t *testing.T) {
+	start, err := processStart(os.Getpid())
+	if err != nil || start == "" {
+		t.Fatalf("processStart(self) = %q, %v", start, err)
+	}
+}
 
 func TestAliveIsIdentityFallback(t *testing.T) {
 	for _, tc := range []struct {

@@ -40,7 +40,9 @@ Domains are examples; replace with your configuration. HTTP addresses should be 
 | `public.advertise_lan` | Unset or `true` automatically advertises LAN IPv4 / ULA candidates, delivered only after authentication |
 | `public.ddns` | Omitted disables it; use a domain to recover hub after prefix changes; see [configuration](config.md#ddnspublicddns) |
 
-Both listeners share header timeout, idle-connection timeout, and header-size limits. No whole-request read / write timeout, avoiding truncating WebSockets or large-file transfers. Instead a request body that sends nothing for 2 minutes is answered and let go: over HTTP/1 its connection is closed; over HTTP/2, which clients of the TLS listener usually negotiate, only that request's stream ends. A slow upload that keeps moving is not cut (`server/internal/hub/bodyidle.go`).
+Both listeners share header timeout, idle-connection timeout, and header-size limits.
+The 310-second idle timeout lets browsers such as Chrome reuse connections through their five-minute idle window.
+No whole-request read / write timeout, avoiding truncating WebSockets or large-file transfers. Instead a request body that sends nothing for 2 minutes is answered and let go: over HTTP/1 its connection is closed; over HTTP/2, which clients of the TLS listener usually negotiate, only that request's stream ends. A slow upload that keeps moving is not cut (`server/internal/hub/bodyidle.go`).
 
 The two `advertise_*` switches control only discovery, not explicitly configured `public_url` / `public.advertise`. With TLS enabled, discovered candidates use HTTPS and the TLS port; explicit HTTP URLs remain unchanged.
 
@@ -137,7 +139,7 @@ What the switch does:
 - **Pushes with the hub's own key, content-free.** The publisher's [push relay](push-relay.md) is never used, so a hub without `~/.persona/apns.json` sends no Apple pushes. With the key, every alert to Apple is content-free: title "Persona" and a localized "New message"; the phone shows the details once the app opens over the organization's network. When the phone has registered a push key with the hub (the app sends it with a relay grant), the payload also travels sealed to that key in `e`, and the notification service extension shows the full notification; background pushes and urgent calls need that key and are not sent without it. Apple sees which device is pushed and when, never the content. Live Activities are not pushed, because iOS reads their content in the clear.
 - **No tailcat.** The manager never dials tailcat, and every node it connects stops its tailcat endpoint (`node.configure private_network`). Delete `~/.persona/tailcat.json` on those computers so the endpoint does not start again before the hub connects. Connect computers with Persona Link instead ([link.md](link.md)).
 
-Not covered: what the manager reaches because the administrator turned it on (model providers, mail, Lark, GitHub and other connectors, extension markets, Web Push to browsers). Allow those destinations in the firewall's outbound rules; allow `api.push.apple.com:443` for pushes.
+Not covered: what the manager reaches because the administrator turned it on (model providers, mail, Lark, GitHub and other connectors, extension markets, Web Push to browsers). Allow those destinations in the firewall's outbound rules; allow `api.push.apple.com:443` for pushes. The manager also reads OpenRouter's public model list once a day for reference prices (`openrouter.ai:443`, no key or user data; `docs/integrations/launchers.md`, "Reference prices"); where it cannot, the built-in catalog alone prices models and nothing else changes.
 
 ## Candidate addresses and DDNS
 

@@ -24,8 +24,9 @@ import (
 
 // The agy CLI reads its account once when a process starts, keeps it in memory and writes that account's token back at
 // every hourly refresh, so a sign-in made after the warm model.run worker started never reaches it (#10368, #17860).
-// The worker's key therefore stamps who the CLI is signed in as: antigravity-oauth-token in its data directory
-// (agyTokenFileStamp) and, on macOS, the login-keychain item (agyKeychainStamp).
+// The worker's key therefore stamps who the CLI is signed in as via a single storage-agnostic canonical stamp
+// (agyEffectiveSignInStamp) resolved across antigravity-oauth-token in its data directory and, on macOS, the
+// login-keychain item (agyKeychainStamp).
 //
 // The stamp is the account, not the write. agy rewrites the stored token at every hourly access-token refresh, which
 // changes the file's size and mtime and the keychain item's dates for the same account; a stamp of those replaced the
@@ -85,8 +86,8 @@ var agyKeychainDate = lazyre.New(`^\s*"(cdat|mdat)"<timedate>=.*?"([0-9]{14}Z)`)
 type agyKeychainCache struct {
 	sync.Mutex
 	stamp    string // the last answer
-	dates    string // the dates the identity was read for
-	identity string // "" while the secret could not be read
+	dates    string // the dates the identity (or cdat fallback) was read for
+	identity string // non-empty while stamp is cached for dates
 }
 
 var agyKeychainLast agyKeychainCache
@@ -131,10 +132,19 @@ func (c *agyKeychainCache) read(program string) string {
 		c.dates, c.identity = dates, agySignInIdentity(string(secret))
 		c.stamp = "keychain:" + c.identity
 	default:
-		// The secret could not be read: fall back to the dates, as before #20670, and try again next time.
-		c.stamp, c.dates, c.identity = dates, dates, ""
+		// Unreadable secret (e.g. non-interactive launchd): use cdat only when available so hourly mdat access-token
+		// refreshes do not invalidate the warm worker; retry -w only when dates change again (#22245).
+		fallback := agyKeychainCdatFallback(dates)
+		c.stamp, c.dates, c.identity = fallback, dates, fallback
 	}
 	return c.stamp
+}
+
+func agyKeychainCdatFallback(dates string) string {
+	if parts := strings.Split(dates, ":"); len(parts) >= 2 && parts[1] != "" {
+		return "keychain:cdat:" + parts[1]
+	}
+	return dates
 }
 
 // runAgyKeychain runs `security find-generic-password` for agy's item, with -w (the secret) when secret is set.
@@ -157,50 +167,143 @@ func runAgyKeychain(program string, secret bool) (out []byte, missing, ok bool) 
 	return nil, false, false
 }
 
-// agyTokenFileStamp answers "file:<identity>" for the account in agy's token file, or "" without the file. A file
-// that cannot be read is stamped by its metadata, which still changes with a new sign-in.
-func agyTokenFileStamp(path string) string {
+func agyFileStorageMode(env []string) string {
+	var raw string
+	found := false
+	prefix := agyFileSignInEnv + "="
+	for _, kv := range env {
+		if val, ok := strings.CutPrefix(kv, prefix); ok {
+			raw, found = val, true
+		}
+	}
+	if !found {
+		raw, found = os.LookupEnv(agyFileSignInEnv)
+	}
+	if !found {
+		return "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true":
+		return "force"
+	default:
+		return "off"
+	}
+}
+
+func canonicalAgyKeychainStamp(item string) string {
+	if item == "keychain:none" {
+		return "none"
+	}
+	if rest, ok := strings.CutPrefix(item, "keychain:"); ok {
+		if strings.HasPrefix(rest, "account:") || strings.HasPrefix(rest, "content:") {
+			return rest
+		}
+	}
+	return item
+}
+
+func readAgyTokenFileState(path string) (identity string, valid bool, exists bool) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		return "file:" + agySignInIdentity(string(data))
+		id, ok := parseAgyToken(string(data))
+		return id, ok, true
 	case errors.Is(err, os.ErrNotExist):
-		return ""
+		return "", false, false
+	default:
+		return fmt.Sprintf("stat:%+v", statAgyFileStamp(path)), false, true
 	}
-	return fmt.Sprintf("stat:%+v", statAgyFileStamp(path))
+}
+
+// agyEffectiveSignInStamp resolves the canonical storage-agnostic sign-in identity for a warm agy worker, matching
+// integrations/antigravity/src/sign-in.ts so moving the same account between antigravity-oauth-token and the macOS
+// login keychain does not invalidate the worker.
+func agyEffectiveSignInStamp(tokenPath string, env []string) string {
+	mode := agyFileStorageMode(env)
+	if mode == "off" {
+		kc := agyKeychainStampFn()
+		if kc != "" || agyRuntimeGOOS == "darwin" {
+			return canonicalAgyKeychainStamp(kc)
+		}
+		fileID, _, exists := readAgyTokenFileState(tokenPath)
+		if !exists {
+			return "none"
+		}
+		return fileID
+	}
+	fileID, valid, exists := readAgyTokenFileState(tokenPath)
+	if mode == "force" || (mode == "auto" && valid) {
+		if !exists {
+			return "none"
+		}
+		return fileID
+	}
+	kc := agyKeychainStampFn()
+	if kc == "" {
+		if !exists {
+			return "none"
+		}
+		return fileID
+	}
+	canonical := canonicalAgyKeychainStamp(kc)
+	if !exists {
+		return canonical
+	}
+	if canonical == "none" {
+		return fileID
+	}
+	return fileID + " " + canonical
 }
 
 const agyKeyringPrefix = "go-keyring-base64:"
 
-// agySignInIdentity is who a stored agy token belongs to: hashes of its email and refresh token (an access-token
-// refresh keeps both), or a hash of the whole value when it does not parse. Nothing in the clear leaves it.
-func agySignInIdentity(text string) string {
+func parseAgyToken(text string) (identity string, valid bool) {
 	raw := strings.TrimSpace(text)
+	if raw == "" {
+		return "content:" + agySignInDigest(""), false
+	}
 	doc := raw
 	if rest, ok := strings.CutPrefix(raw, agyKeyringPrefix); ok {
-		if b, err := base64.StdEncoding.DecodeString(rest); err == nil {
-			doc = string(b)
+		b, err := base64.StdEncoding.DecodeString(rest)
+		if err != nil {
+			return "content:" + agySignInDigest(raw), false
+		}
+		doc = strings.TrimSpace(string(b))
+		if doc == "" {
+			return "content:" + agySignInDigest(raw), false
 		}
 	}
 	var value struct {
 		Email        *string         `json:"id_token_email"`
 		Token        json.RawMessage `json:"token"`
 		RefreshToken *string         `json:"refresh_token"`
+		AccessToken  *string         `json:"access_token"`
 	}
 	if json.Unmarshal([]byte(doc), &value) == nil {
 		refresh := value.RefreshToken
+		access := value.AccessToken
 		var token struct {
 			RefreshToken *string `json:"refresh_token"`
+			AccessToken  *string `json:"access_token"`
 		}
 		if len(value.Token) > 0 && value.Token[0] == '{' && json.Unmarshal(value.Token, &token) == nil {
 			refresh = token.RefreshToken
+			access = token.AccessToken
 		}
-		email, rt := agyDeref(value.Email), agyDeref(refresh)
-		if email != "" || rt != "" {
-			return "account:" + agySignInDigest(email) + ":" + agySignInDigest(rt)
+		email, rt, at := agyDeref(value.Email), agyDeref(refresh), agyDeref(access)
+		if strings.TrimSpace(email) != "" || strings.TrimSpace(rt) != "" {
+			return "account:" + agySignInDigest(email) + ":" + agySignInDigest(rt), true
 		}
+		return "content:" + agySignInDigest(raw), strings.TrimSpace(at) != ""
 	}
-	return "content:" + agySignInDigest(raw)
+	return "content:" + agySignInDigest(raw), false
+}
+
+// agySignInIdentity is who a stored agy token belongs to: hashes of its email and refresh token (an access-token
+// refresh keeps both), or a hash of the whole value when it does not parse. Nothing in the clear leaves it.
+func agySignInIdentity(text string) string {
+	id, _ := parseAgyToken(text)
+	return id
 }
 
 func agyDeref(s *string) string {

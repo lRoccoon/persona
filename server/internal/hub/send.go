@@ -639,7 +639,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			if outcome == sendUnknown {
 				keepCode = assistantwire.CodeDeliveryUnknown
 			}
-			if status, body, ok := h.keepUndelivered(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body)); ok {
+			if status, body, ok := h.keepUndeliveredWithBody(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body), f.body); ok {
 				f.status, f.body, outcome = status, body, sendLater
 			}
 		}
@@ -924,11 +924,34 @@ func keepableMessage(p map[string]any) map[string]any {
 	return out
 }
 
+func parseBackgroundTasksBlocker(body []byte) (proto.UndeliveredBlocker, []proto.BlockingBackgroundTask, int) {
+	if len(body) == 0 {
+		return "", nil, 0
+	}
+	var detail struct {
+		Reason               assistantwire.BusyReason       `json:"reason"`
+		BackgroundTasks      []proto.BlockingBackgroundTask `json:"background_tasks"`
+		BackgroundTasksCount int                            `json:"background_tasks_count"`
+	}
+	if json.Unmarshal(body, &detail) != nil || detail.Reason != assistantwire.BusyReasonBackgroundTasks {
+		return "", nil, 0
+	}
+	count := detail.BackgroundTasksCount
+	if count < len(detail.BackgroundTasks) {
+		count = len(detail.BackgroundTasks)
+	}
+	return proto.UndeliveredBlockerBackgroundTasks, detail.BackgroundTasks, count
+}
+
 // keepUndelivered hands the owner's message to conversation sid that could not go in to the conversation's manager,
 // which keeps it and sends it again by itself (assistant.keep_undelivered, #10194), and makes the app's answer: 202
 // {"delivered":"later","undelivered":{…}}. False when the manager did not keep it (away, an older one, refused): the
 // app then gets the failure as before.
 func (h *Hub) keepUndelivered(ctx context.Context, m *Machine, sid string, msg map[string]any, code, why string) (int, []byte, bool) {
+	return h.keepUndeliveredWithBody(ctx, m, sid, msg, code, why, nil)
+}
+
+func (h *Hub) keepUndeliveredWithBody(ctx context.Context, m *Machine, sid string, msg map[string]any, code, why string, errBody []byte) (int, []byte, bool) {
 	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	tried := time.Time{}
@@ -940,9 +963,16 @@ func (h *Hub) keepUndelivered(ctx context.Context, m *Machine, sid string, msg m
 	if p.Role == roleFull || p.Role == roleAnswer {
 		credential = p.ID
 	}
+	var blocker proto.UndeliveredBlocker
+	var bgTasks []proto.BlockingBackgroundTask
+	var bgCount int
+	if code == assistantwire.CodeConversationBusy {
+		blocker, bgTasks, bgCount = parseBackgroundTasksBlocker(errBody)
+	}
 	res, err := callAssistant(kctx, h.asstOf(h.sessionOwner(m.cfg.ID, sid)), assistantwire.KeepUndeliveredMethod, assistantwire.KeepUndeliveredParams{
 		MachineID: m.cfg.ID, SessionID: sid, Params: msg, Human: personSent(ctx), Lang: string(h.contextLang(ctx)), Code: code, Error: why, TriedAt: tried,
 		CredentialID: credential, OriginDeviceID: wireids.DeviceID(originDeviceID(ctx)),
+		Blocker: blocker, BackgroundTasks: bgTasks, BackgroundTasksCount: bgCount,
 	})
 	if err != nil || res.Undelivered == nil {
 		h.logf("send to %s/%s: not kept for later: %v", m.cfg.ID, sid, err)

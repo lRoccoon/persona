@@ -24,7 +24,6 @@ func (p workspaceConfigPort) CheckTarget(w http.ResponseWriter, r *http.Request)
 
 func (p workspaceConfigPort) WriteError(w http.ResponseWriter, err error) {
 	var notes *notesChanged
-	var repository workspaceRepositoryFailure
 	var naming workspacenaming.Problem
 	switch {
 	case errors.Is(err, errNoDirection):
@@ -35,8 +34,6 @@ func (p workspaceConfigPort) WriteError(w http.ResponseWriter, err error) {
 		apierr.Write(w, http.StatusConflict, err)
 	case errors.As(err, &notes):
 		writeDirectionNotesError(w, err)
-	case errors.As(err, &repository):
-		repositoryError(w, err)
 	case errors.As(err, &naming):
 		namingError(w, err)
 	default:

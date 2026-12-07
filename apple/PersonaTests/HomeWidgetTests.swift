@@ -78,6 +78,47 @@ struct HomeWidgetTests {
         #expect(context.agentCounts.working == HomeSnapshot.Agents.cap + 5)
     }
 
+    @Test func workingAndDoneAgentsAreNewestFirstWithStableTies() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func session(_ id: String, _ state: String, at offset: Double, hasStateTime: Bool = true) -> Session {
+            var session = Self.session(id, state: state)
+            let time = now.addingTimeInterval(offset)
+            session.stateSince = hasStateTime ? time : nil
+            session.updatedAt = time
+            return session
+        }
+        let sessions = [session("old-work", "working", at: -4 * 86_400), session("old-done", "unread", at: -20),
+                        session("b", "working", at: -1), session("a", "working", at: -1, hasStateTime: false),
+                        session("new-done", "unread", at: -1)]
+        let agents = HomeAgents.build(needsYou: [], sessions: sessions, place: { _ in .agents }, session: { _ in nil },
+                                      machineName: { _ in nil }, isTask: { _ in false })
+        #expect(agents.rows.map(\.id) == ["m/a", "m/b", "m/old-work", "m/new-done", "m/old-done"])
+
+        let full = HomeAgents.build(needsYou: [], sessions: (0..<HomeSnapshot.Agents.cap).map { session("w\($0)", "working", at: 0) }
+                                    + [sessions[1], sessions[4]], place: { _ in .agents }, session: { _ in nil },
+                                    machineName: { _ in nil }, isTask: { _ in false })
+        #expect(full.rows.allSatisfy { $0.state == .working })
+        #expect(HomeAttention.build(HomeSnapshot(agents: full), now: now).l1.map(\.id) == ["agent/m/new-done", "agent/m/old-done"])
+    }
+
+    @Test func summaryOnlyAgentWidgetOpensTheAgentsList() {
+        let agents = HomeSnapshot.Agents(rows: [.init(id: "m/session", title: "Review", state: .needsYou)])
+        let context = HomeContext(snapshot: HomeSnapshot(paired: true, agents: agents), date: .now)
+        let small = HomeLink.url(.agents, context, family: .systemSmall)
+        let medium = HomeLink.url(.agents, context, family: .systemMedium)
+        #expect(small.absoluteString == "persona://widget/agents")
+        #expect(HomeWidgetLink.kind(small) == .agents)
+        #expect(HubPageLink.appPage(medium)?.page == .agent(machine: "m", session: "session", item: nil))
+        let empty = HomeContext(snapshot: HomeSnapshot(paired: true), date: .now)
+        #expect(HomeLink.url(.agents, empty, family: .systemMedium) == small)
+    }
+
+    @Test func attentionRowsUseTheExistingInboxAndTodoRoutes() {
+        let inbox = HomeLink.inboxItem("m/1 #")
+        #expect(HubPageLink.appPage(inbox)?.page == .inboxItem(id: "m/1 #", manager: nil))
+        #expect(HubPageLink.appPage(HomeLink.todo("a b"))?.page == .todo(id: "a b"))
+    }
+
     private static func session(_ id: String, state: String) -> Session {
         let json = """
         {"machine_id":"m","session_id":"\(id)","title":"\(id)","cwd":"/tmp/p","status":"idle","state":"\(state)"}
@@ -110,7 +151,7 @@ struct HomeWidgetTests {
         }
         var b = a
         b.inbox = .init(needsYou: 1)
-        #expect(changed(b) == [.inbox])
+        #expect(changed(b) == [.inbox, .attention])
         b = a
         b.recording = .init(id: "r", title: "Review", started: 1)
         #expect(changed(b) == [.record])
@@ -118,8 +159,28 @@ struct HomeWidgetTests {
         b.machines = [.init(id: "m", name: "Studio", online: true)]
         #expect(changed(b) == [.agents, .computers]) // the Agents widget names the computer an agent runs on
         b = a
+        b.today = .init(events: [.init(title: "Review", start: 10, end: 20)])
+        #expect(changed(b) == [.today, .record, .attention])
+        b = a
+        b.todos = .init(items: [.init(id: "t", title: "Follow up")])
+        #expect(changed(b) == [.todos, .attention])
+        b = a
+        b.agents.rows = [.init(id: "m/a", title: "Review", state: .needsYou)]
+        #expect(changed(b) == [.agents, .attention])
+        var working = HomeSnapshot(agents: .init(rows: [.init(id: "m/b", title: "Build", state: .working, detail: "Compiling")]))
+        let beforeProgress = HomeWidgetWriter.parts(working)
+        working.agents.rows[0].detail = "Running tests"
+        let afterProgress = HomeWidgetWriter.parts(working)
+        #expect(beforeProgress[.agents] != afterProgress[.agents])
+        #expect(beforeProgress[.attention] == afterProgress[.attention])
+        b = a
+        b.conversations = [.init(id: "c", title: "Chat", role: .recent, updatedAt: 3)]
+        #expect(changed(b) == [.attention])
+        b = a
         b.look.name = "Milk Frog"
         #expect(changed(b) == Set(HomeKind.allCases))
+        #expect(HomeKind.agents.widgetKind == "persona.home.agents")
+        #expect(HomeKind.attention.widgetKind == "persona.home.attention")
     }
 
     /// Written once; the same content again writes nothing (the file keeps its time); new content writes again.
@@ -283,7 +344,8 @@ struct HomeWidgetTests {
         #expect(HomeChoices.computers(s).map(\.id) == ["studio", "air", "hub", "mini"])
         #expect(HomeChoices.computers(s).first?.name == "Studio")
         #expect(HomeChoices.accounts(s).map(\.name) == ["Claude Max", "Codex Pro"])
-        #expect(HomeChoices.computers(nil).isEmpty && HomeChoices.accounts(HomeSnapshot()).isEmpty)
+        #expect(HomeChoices.conversations(s).map(\.id) == ["travel", "weekly"])
+        #expect(HomeChoices.computers(nil).isEmpty && HomeChoices.accounts(HomeSnapshot()).isEmpty && HomeChoices.conversations(nil).isEmpty)
         #expect(HomeChoices.filter("") == nil && HomeChoices.filter(nil) == nil && HomeChoices.filter("air") == "air")
     }
 
@@ -308,7 +370,9 @@ struct HomeWidgetTests {
         func score(_ kind: HomeKind, _ snapshot: HomeSnapshot = s, at date: Date = now) -> Float {
             HomeRelevance.score(kind, HomeContext(snapshot: snapshot, date: date))
         }
-        #expect(score(.agents) == 100 && score(.computers) == 100 && score(.inbox) == 100)
+        #expect(score(.attention) == 100 && score(.agents) == 100 && score(.computers) == 100 && score(.inbox) == 100)
+        #expect(score(.attention, HomeSamples.calm()) == 10 && score(.attention, HomeSamples.quiet()) == 10)
+        #expect(score(.attention, HomeSamples.stale()) == 0 && score(.attention, HomeSamples.unpaired) == 0)
         #expect(score(.record, HomeSamples.recording()) == 90)
         #expect(score(.today) == 10) // the review starts in 40 minutes
         #expect(score(.today, at: now.addingTimeInterval(30 * 60)) == 70) // and now in 10

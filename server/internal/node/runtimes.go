@@ -249,10 +249,14 @@ type runtimeConn struct {
 	hubStateInit     bool   // true once hello reply or a runtime.hub push recorded hubLastConnected/hubLastEpoch
 	hubLastConnected bool   // last connected state delivered to this runtime (hello reply or runtime.hub)
 	hubLastEpoch     uint64 // RuntimeHost.hubEpoch of that last delivered state
-	hubTargetSeq     uint64 // highest RuntimeHost.hubSeq applied to this connection
-	hubTargetEpoch   uint64 // RuntimeHost.hubEpoch of hubTargetSeq
-	hubTargetConn    bool   // RuntimeHost connected state of hubTargetSeq
-	hubClosed        bool   // connection closed/removed; stop delivering runtime.hub
+	hubTargetSeq     uint64   // highest RuntimeHost.hubSeq applied to this connection
+	hubTargetEpoch   uint64   // RuntimeHost.hubEpoch of hubTargetSeq
+	hubTargetConn    bool     // RuntimeHost connected state of hubTargetSeq
+	hubClosed        bool     // connection closed/removed; stop delivering runtime.hub
+	keepNotifying    bool     // true while this connection's drainKeepNotifications goroutine is active
+	keepLastSeq      uint64   // last keepSeq delivered to this runtime (hello reply or runtime.keep)
+	keepTargetSeq    uint64   // highest keepSeq queued for this connection
+	keepTarget       []string // kept session list for keepTargetSeq
 }
 
 // isDaemon: the node dialed it (a daemon in daemons.json), it did not connect to the socket.

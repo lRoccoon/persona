@@ -131,13 +131,14 @@ func (m *extensionMetrics) metrics(ctx context.Context, store extensionMetricsSt
 	return report(id, window, rows, from, to, w.step, exits)
 }
 
-// flush writes the buckets that changed since the last flush and are closed (and the open one too when all), and
-// drops what is older than the database keeps.
-func (m *extensionMetrics) flush(ctx context.Context, store extensionMetricsStore, all bool) error {
+// flush writes changed buckets that are closed (or all changed buckets when all), deletes expired buckets, and
+// returns the number successfully written and the first store error.
+func (m *extensionMetrics) flush(ctx context.Context, store extensionMetricsStore, all bool) (int, error) {
 	if m == nil || store == nil {
-		return nil
+		return 0, nil
 	}
 	open := m.now().Truncate(metricsBucket)
+	written := 0
 	var firstErr error
 	for _, id := range m.known() {
 		s := m.of(id)
@@ -165,6 +166,7 @@ func (m *extensionMetrics) flush(ctx context.Context, store extensionMetricsStor
 				}
 				continue
 			}
+			written++
 			s.mu.Lock()
 			if d, _ := json.Marshal(p.row.data); string(d) == string(p.data) { // not counted into since
 				p.row.flushed = true
@@ -175,7 +177,7 @@ func (m *extensionMetrics) flush(ctx context.Context, store extensionMetricsStor
 	if err := store.DeleteExtensionMetricsBefore(ctx, m.now().Add(-metricsKept)); err != nil && firstErr == nil {
 		firstErr = err
 	}
-	return firstErr
+	return written, firstErr
 }
 
 // load takes the database's buckets of the last 24 hours into memory (after a restart), as flushed.
@@ -277,9 +279,11 @@ func (m *extensionMetrics) overview(ctx context.Context, store extensionMetricsS
 	return out
 }
 
-// extensionMetricsLoop writes the counts to the database once an hour (and when the hub stops), after taking the last
-// day's back into memory.
-func (h *Manager) extensionMetricsLoop(ctx context.Context) {
+// Check often so a wall-clock deadline missed during sleep is picked up soon after waking.
+const metricsFlushCheckEvery = 5 * time.Minute
+
+// extensionMetricsLoop loads the last day's counts, then writes them hourly by wall clock and when the hub stops.
+func (h *Manager) extensionMetricsLoop(ctx context.Context, checkEvery time.Duration) {
 	ps := h.extensions
 	if ps == nil || ps.stats == nil {
 		return
@@ -293,20 +297,31 @@ func (h *Manager) extensionMetricsLoop(ctx context.Context) {
 		ids = append(ids, p.Record.ID)
 	}
 	ps.stats.load(ctx, store, ids)
-	t := time.NewTicker(metricsFlushEvery)
+	// Go's monotonic clock can stop during sleep. Strip it from the times used to decide when to flush.
+	nextFlush := ps.stats.now().Round(0).Add(metricsFlushEvery)
+	t := time.NewTicker(checkEvery)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			fctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if err := ps.stats.flush(fctx, store, true); err != nil {
+			if _, err := ps.stats.flush(fctx, store, true); err != nil {
 				h.logf("extensions: writing the counts: %v", err)
 			}
 			cancel()
 			return
 		case <-t.C:
-			if err := ps.stats.flush(ctx, store, false); err != nil {
+			now := ps.stats.now().Round(0)
+			if now.Before(nextFlush) {
+				continue
+			}
+			nextFlush = now.Add(metricsFlushEvery)
+			written, err := ps.stats.flush(ctx, store, false)
+			if err != nil {
 				h.logf("extensions: writing the counts: %v", err)
+			}
+			if written > 0 {
+				h.logf("extensions: wrote %d metric buckets", written)
 			}
 		}
 	}

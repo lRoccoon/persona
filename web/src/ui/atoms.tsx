@@ -279,17 +279,35 @@ export function Spinner({ size = 12 }: { size?: number }) {
   );
 }
 
-/** `animated`: crossfade tone changes (#2757). `wrap`: keep long explanatory chips inside a narrow row. */
-export function Pill({ children, tone, animated, wrap, size }: { children: React.ReactNode; tone?: "accent" | "green" | "red" | "orange"; animated?: boolean; wrap?: boolean; size?: "sm" }) {
+/** `outline`: a pill lighter than the filled ones, for a label that names something else (a row's source conversation,
+ *  a direction) rather than a state of its own; it carries no colour of its own, so what it says gives it one (#24888). */
+export type PillTone = "accent" | "green" | "red" | "orange" | "outline";
+
+/** The pill's size, shape and tone, without its display. Exported for the pills that are controls (a row's source
+ *  label, a fold's count), which draw it on their own element instead of nesting a span inside a button; everything
+ *  else uses `Pill`, so there is one pill in the product and not one per view. */
+export function pillClass({ tone, size, wrap }: { tone?: PillTone; size?: "sm"; wrap?: boolean } = {}): string {
+  return cx(
+    "items-center rounded-full text-[11px] font-medium",
+    size === "sm" ? "px-1" : "px-1.5",
+    wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5" : "h-5 shrink-0 whitespace-nowrap",
+    tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : tone === "outline" ? "border border-line" : "bg-inset text-ink-2 shadow-hairline",
+  );
+}
+
+/** `animated`: crossfade tone changes (#2757). `wrap`: keep long explanatory chips inside a narrow row.
+ *  `className`: only the room the row gives it (how much width it may take, whether it is cut). */
+export function Pill({ children, tone, animated, wrap, size, className, title, ...rest }: { children: React.ReactNode; tone?: PillTone; animated?: boolean; wrap?: boolean; size?: "sm"; className?: string; title?: string } & { [key: `data-${string}`]: string | undefined }) {
   return (
     <span
+      {...rest}
+      title={title}
       style={animated ? { transitionTimingFunction: EASE } : undefined}
       className={cx(
         animated && "transition-[background-color,color,box-shadow] duration-300",
-        "inline-flex items-center rounded-full text-[11px] font-medium",
-        size === "sm" ? "px-1" : "px-1.5",
-        wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5" : "h-5 shrink-0 whitespace-nowrap",
-        tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : "bg-inset text-ink-2 shadow-hairline",
+        "inline-flex",
+        pillClass({ tone, size, wrap }),
+        className,
       )}
     >
       {children}
@@ -371,7 +389,7 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
   const unclippedNow = unclipped && shown && !moving;
   return (
     <div
-      className={`grid ${sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
+      className={`grid ${sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
       style={{
         gridTemplateRows: shown ? "1fr" : "0fr",
         opacity: sidebarFold || shown ? 1 : 0,
@@ -382,7 +400,9 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
       // inert once closed, not while it closes: switching a long trace inert is a full style pass (34 ms for 650 steps)
       inert={(!open && !moving) || undefined}
     >
-      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
+      {/* overflow-clip rather than overflow-hidden: the collapsing track is still masked, but clip does not create a
+          scroll container, so a sticky code head inside a fold sticks to the outer scroller instead of this box (#25169). */}
+      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
     </div>
   );
 }
@@ -1369,9 +1389,10 @@ function pauseToasts(on: boolean) {
 
 const gate = new FeedbackGate();
 
-/** The least a toast with a button (Undo) stays (#18014, HIG-005): long enough to reach it with a keyboard or a screen
- *  reader. A caller's `durationMs` can lengthen it, never shorten it. Pointer or focus on it holds it (pauseToasts). */
-export const UNDO_TOAST_MS = 8000;
+/** The least a toast with a button (Undo) stays (HIG-005): five seconds, long enough to see it and press it without a
+ *  stack lingering after a run of removals. Keyboard and screen-reader users get more time from the hold: pointer or
+ *  focus on it stops the clock (pauseToasts). A caller's `durationMs` can lengthen it, never shorten it. */
+export const UNDO_TOAST_MS = 5000;
 
 /** Shows a line at the bottom. While the hub is out of reach an error that is about it (lib/feedback.ts
  *  isOfflineError) is one calm "didn't go through" at most every few seconds; any other error keeps its words. The

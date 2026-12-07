@@ -33,6 +33,22 @@ import PersonaWire
         #expect(folderTarget.sessions == ["notes"] && folderTarget.workspaceID == nil && folderTarget.kind == nil)
     }
 
+    /// A herdr workspace also lists the folder's agy conversations on the Antigravity companion (#24961). When the row
+    /// Close Space… opens from holds only those, its herdr Agent pinned and listed apart, the workspace's kind is still
+    /// herdr, which the hub closes: "agy" made the hub keep the workspace.
+    @Test func aWorkspacesKindComesFromAllItsAgents() throws {
+        let herdr = session("herdr")
+        let fields: [String: Any] = ["machine_id": "m", "session_id": "agy-1", "title": "agy-1", "cwd": "/code/course",
+                                     "status": "idle", "state": "idle", "updated_at": "2026-11-30T10:00:00Z",
+                                     "space_id": "w1", "space_name": "course", "space_kind": "agy",
+                                     "source_kind": "runtime", "source_instance_id": "agy"]
+        let companion = try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: fields))
+        let space = SpaceGroup(id: "m/w1", machineID: "m", spaceID: "w1", name: "course", index: 0, sessions: [companion])
+        let target = CloseSpaceTarget.of(space, all: [companion, herdr])
+        #expect(Set(target.sessions) == ["agy-1", "herdr"])
+        #expect(target.workspaceID == "w1" && target.kind == "herdr")
+    }
+
     @Test func theRequestEncodesOnlyWhatItSays() throws {
         let preview = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SpaceCloseRequest(preview: true, sessions: ["a"], workspaceID: "w1", kind: "herdr"))) as? [String: Any]
         #expect(preview?["workspace_id"] as? String == "w1" && preview?["preview"] as? Bool == true && preview?["token"] == nil)

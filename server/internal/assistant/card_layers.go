@@ -71,6 +71,7 @@ const (
 	cardWeeklyReview       = "weekly_review"        // modules_weekly_review_meeting.go: the scheduled review is ready
 	cardDayRecap           = "day_recap"            // kb_day.go: the day's recap
 	cardBriefFallback      = "brief_fallback"       // briefing_fallback.go: the briefing itself, when its run failed
+	cardNodeUpdateFailed   = "node_update_failed"   // main.go, nodeupdate.FailedNotice: an automatic update failed (#24921)
 	cardAgentDone          = "agent_done"           // fleet_push.go: a turn finished (the devices' "done" pushes setting)
 	cardAskEscalated       = "ask_escalated"        // ask_route.go: legacy/fallback ask_escalate source kept for historical rows and untagged escalations
 	cardPlanWaiting        = "plan_waiting"         // tasks_plan.go: a plan waits for Start
@@ -187,6 +188,7 @@ var cardCategories = map[string]int{
 	cardWeeklyReview:      cardCatSubscribed, // the weekly review the owner scheduled
 	cardDayRecap:          cardCatSubscribed, // the recap the owner subscribed to
 	cardBriefFallback:     cardCatSubscribed, // the briefing the owner subscribed to, when its run failed
+	cardNodeUpdateFailed:  cardCatSubscribed, // the automatic computer updates the owner switched on, when one failed
 	cardAgentDone:         cardCatSubscribed, // the owner's own "done" pushes setting
 	cardAgentCardsToOwner: cardCatSubscribed, // the owner's own "Agents' cards come straight to me" setting (#20354)
 	cardNotifyScheduled:   cardCatSubscribed, // an owner-subscribed scheduled or watch task's notify_user

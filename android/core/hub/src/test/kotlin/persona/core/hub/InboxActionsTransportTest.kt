@@ -11,6 +11,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InboxActionsTransportTest {
+    @Test fun collectionUsesTheStatusWithoutReadingAnotherInboxList() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxActionsTransport(OkHttpClient(), { server.url("/").toString().toHttpUrl() }, "fixture-token") { true }
+            // The collection has succeeded by the time the hub sends headers. The following GET owns the list.
+            server.enqueue(MockResponse().setBody("""{"items":[]}""")
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            transport.collectNow()
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/api/v1/inbox/refresh", request.path)
+            assertEquals("{}", request.body.readUtf8())
+
+            server.enqueue(MockResponse().setResponseCode(502).setBody("""{"code":"inbox_refresh_failed","error":"Collection failed"}"""))
+            val failure = runCatching { transport.collectNow() }.exceptionOrNull() as HubFailure
+            assertEquals(502, failure.status)
+            assertEquals("inbox_refresh_failed", failure.code)
+        }
+    }
+
     @Test fun draftPostsTheInstructionAndReturnsTheText() = runBlocking {
         MockWebServer().use { server ->
             var current = true

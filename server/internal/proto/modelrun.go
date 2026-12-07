@@ -81,7 +81,11 @@ var (
 	// cliErrorStatus matches agy's streamed status error: "⚠ STATUS (code NNN): ..." or "⚠ STATUS: ...",
 	// single-line or multi-line. STATUS is uppercase (2+ chars) so prose warnings such as "⚠ Careful: ..." do not match.
 	cliErrorStatus = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`(?s)^⚠ ([A-Z][A-Z_]+)(?: \(code (\d{3})\))?: (.+)$`)
+		return regexp.MustCompile(`(?s)^⚠\x{FE0F}? ([A-Z][A-Z_]+)(?: \(code (\d{3})\))?: (.+)$`)
+	})
+	// Without a status, only a complete warning line counts. An answer may discuss the same quota.
+	cliQuotaLine = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^(?:⚠\x{FE0F}? |RESOURCE_EXHAUSTED(?: \(code 429\))?: )((?:Individual|Third-party) quota reached(?:\.[^\r\n]*)?)$`)
 	})
 	// cliErrorPrefix matches agy's non-status warning errors ("⚠ Error: ...", "⚠ API error: ..."), single- or multi-line.
 	cliErrorPrefix = sync.OnceValue(func() *regexp.Regexp {
@@ -119,6 +123,9 @@ func CLIErrorKind(text string) (kind, words string) {
 	}
 	if m := cliErrorStatus().FindStringSubmatch(trimmed); m != nil {
 		return classifyCLIError(m[1], m[2], m[3])
+	}
+	if m := cliQuotaLine().FindStringSubmatch(trimmed); m != nil {
+		return CLIErrorQuota, m[1]
 	}
 	if m := cliErrorStreamInterrupted().FindStringSubmatch(trimmed); m != nil {
 		return CLIErrorOther, strings.TrimSpace(m[1])

@@ -12,6 +12,12 @@ import SwiftUI
 struct ShellTabBar: View {
     enum Item: Hashable, CaseIterable {
         case agents, assistant, messages, more
+
+        /// The places, in the owner's order (2026-12-06): Agents, Assistant, Messages while it is on, then More.
+        /// One list, because the drawer shows the same places over its chats and the two must not drift (#24480).
+        static func places(messages: Bool) -> [Item] {
+            messages ? [.agents, .assistant, .messages, .more] : [.agents, .assistant, .more]
+        }
     }
 
     let items: [Item]
@@ -109,7 +115,8 @@ struct ShellTabBar: View {
         }
     }
 
-    private static func id(_ item: Item) -> String {
+    /// A place's stable name for accessibility identifiers (the drawer writes the same ones, #24480).
+    static func id(_ item: Item) -> String {
         switch item {
         case .agents: "agents"
         case .assistant: "assistant"

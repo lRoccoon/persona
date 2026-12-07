@@ -1,0 +1,25 @@
+{
+  "name": "task_update",
+  "description": "修改任务的标题、备注或静默设置。仅更新提供的字段。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "notes": {
+        "type": "string"
+      },
+      "quiet": {
+        "type": "boolean"
+      }
+    }
+  }
+}

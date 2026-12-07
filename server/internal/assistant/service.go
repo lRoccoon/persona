@@ -119,6 +119,8 @@ type Options struct {
 	// SpeakerTurnsImport enables the debug-only PUT /api/v1/recordings/{id}/speakers/turns route (#17674), matching
 	// manager.json's kb.speaker_turns_import. Read at start only; off by default.
 	SpeakerTurnsImport bool
+	// RelayNow overrides time.Now for relay backoff and drain scheduling (tests; nil uses time.Now).
+	RelayNow func() time.Time
 }
 
 // Service is the assistant. It implements Handler.
@@ -436,6 +438,7 @@ type Service struct {
 	adoptMu        sync.Mutex             // agent_control.go: one agent_supervise at a time
 	placeBook      placeBook              // places.go
 	accept         acceptBook             // acceptance.go
+	decisionSends  decisionAnswerSendBook // decision_answer_receipt.go
 	pushQuiet      quietSwitch            // push_quiet.go: the hub's low-distraction switch as last read
 	attention      attentionClock         // attention.go: the attention mode as last read, and its end
 	deploy         deployProbe            // deploy_check.go: is the work in the running hub
@@ -586,6 +589,7 @@ func New(o Options) *Service {
 		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
 		devicesList: devicelist.New[devicesListReply](time.Now)}
 	s.knowledge = newKnowledge(s, o.KB) // the knowledge base (knowledge_wire.go); it opens when first needed
+	s.relays.now = o.RelayNow
 	if o.SpeakerTurnsImport {
 		s.speakerTurnsImport.Store(true)
 	} else if b, ok := o.Hub.(*BusHub); ok && b.speakerTurnsImport {
@@ -1357,14 +1361,18 @@ func (s *Service) publish(ctx context.Context) {
 	snap := s.snapshot(ctx)
 	s.seq++
 	snap.Epoch, snap.Seq, snap.At = s.epoch, s.seq, time.Now().UTC()
-	s.pubMu.Unlock()
-	if s.fleetOn() {
-		s.fleetTakeSnapshot(snap) // the lists' decoration, its own cards on the phone (fleet_snapshot.go)
+	finishFleet := s.fleetKeepSnapshot(snap)
+	if finishFleet != nil {
 		snap.Interactions = nil
 	}
 	s.directionTreeSoon() // invalidate before the hub can announce the snapshot (direction_tree.go)
-	if _, err := s.currentHub().Snapshot(ctx, snap); err != nil && !errors.Is(err, ErrStaleSnapshot) {
+	_, err := s.currentHub().Snapshot(ctx, snap)
+	s.pubMu.Unlock()
+	if err != nil && !errors.Is(err, ErrStaleSnapshot) {
 		s.logf("assistant: snapshot: %v", err)
+	}
+	if finishFleet != nil {
+		go finishFleet()
 	}
 	s.directionsSoon() // a leader, its title or its tasks may have changed (directions.go)
 }
@@ -1467,7 +1475,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	if cfg.Main != "" { // not snap.Profile: that is left out while a settings read fails
 		view(cfg.Main, cfg.mainRouteMachine()).Title = mainTitle // never its first message, a model's name or a rename (#1313)
 	}
-	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetTakeSnapshot reads both
+	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetKeepSnapshot reads both
 	snap.Work = s.workReport(ctx) // before the cards: they are read back with it
 	snap.Partial = snap.Partial || snap.Work == nil
 	snap.Interactions = append(s.pendingQuestions(), s.workCards()...)

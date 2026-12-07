@@ -28,6 +28,8 @@
   "tool_search_unsupported_fallback_detail": "モデルのゲートウェイはツールを必要に応じて読み込めません。Persona は今後このゲートウェイにはすべてのツールを毎回送るので、もう一度お試しください。",
   "images_too_large_title": "画像が多すぎるか大きすぎます",
   "images_too_large_detail": "この会話の画像が多すぎるか大きすぎるため、処理できませんでした。会話を圧縮してから再送信してください。",
+  "context_too_long_title": "会話が長すぎます",
+  "context_too_long_detail": "この会話のコンテキストがモデルの長さの上限を超えています。会話を圧縮してから再送信してください。",
   "model_route_title": "このモデルは今使えません",
   "model_route_launcher_title": "{launcher}でモデルを使えません",
   "model_route_detail": "モデル名が間違っているか、このモデルは今使えません。別のモデルを試してください。",

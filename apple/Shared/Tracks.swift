@@ -435,7 +435,7 @@ nonisolated extension APIClient {
     /// each on the list's computer when it names none, marked with the space.
     func spaceConversations(_ slug: String) async throws -> [Session] {
         let st = try await tracksAPI.get("/api/v1/assistant", query: ["space": slug], as: AssistantState.self)
-        return st.conversations.map { s in
+        return st.conversations.filter { $0.deleted != true }.map { s in
             var s = s
             if s.machineID.isEmpty { s.machineID = st.machineID }
             if s.assistantSpace == nil { s.assistantSpace = slug }

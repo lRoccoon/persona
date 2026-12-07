@@ -179,6 +179,9 @@ type RecordingUpload struct {
 	Transcription        string    `json:"-"`
 	Timeline             *Timeline `json:"-"`
 	TranscriptionProblem string    `json:"-"`
+	// Capture is server-internal capture metadata persisted in meeting.json (capture.go): set only by in-process
+	// capture callers via Capture.Put, never decoded from HTTP JSON.
+	Capture *MeetingCapture `json:"-"`
 }
 
 // Recording is a recording's meta.json.

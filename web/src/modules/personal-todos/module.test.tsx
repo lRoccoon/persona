@@ -140,7 +140,7 @@ describe("the personal-todos module", () => {
 
   it("registers its sidebar entry and routes without loading code until drawn when the hub serves module.personal-todos", async () => {
     registerModule(counted());
-    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.personal-todos"] });
+    Object.assign(getState(), { loaded: true, features: ["tasks_contracts_v1", MODULES_FEATURE, "module.personal-todos"] });
     await renderSidebar();
     expect(links()).toContain(t("sidebar.nav_personal_todos"));
     expect(chunk).not.toHaveBeenCalled();

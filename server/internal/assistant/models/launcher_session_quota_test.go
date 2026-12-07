@@ -14,6 +14,8 @@ func TestUsageLimitResetTextStates(t *testing.T) {
 		ok     bool
 	}{
 		{name: "CLI quota line", text: "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.", offset: 2*time.Hour + 30*time.Minute, ok: true},
+		{name: "bare third-party warning", text: "⚠ " + agyThirdPartyQuotaWords, offset: 5*time.Hour + 38*time.Minute + 11*time.Second, ok: true},
+		{name: "status-prefixed third-party warning", text: "⚠ RESOURCE_EXHAUSTED (code 429): " + agyThirdPartyQuotaWords, offset: 5*time.Hour + 38*time.Minute + 11*time.Second, ok: true},
 		{name: "CLI quota line without the word quota", text: "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.", offset: 30 * time.Minute, ok: true},
 		{name: "non-CLI individual quota line", text: "API Error: Individual quota reached. Resets in 72h.", offset: 72 * time.Hour, ok: true},
 		{name: "ordinary text with resets in is not a limit", text: "The test environment resets in 15m while it restarts.", ok: false},
@@ -32,6 +34,9 @@ func TestUsageLimitResetTextStates(t *testing.T) {
 			}
 			if want := at.Add(tc.offset).UTC(); !got.Equal(want) {
 				t.Fatalf("reset = %s, want %s anchored to the turn timestamp", got, want)
+			}
+			if reset := LimitResetOf(HealthResult{Err: tc.text}, at); reset == nil || !reset.Equal(got) {
+				t.Fatalf("LimitResetOf = %v, want %s", reset, got)
 			}
 		})
 	}

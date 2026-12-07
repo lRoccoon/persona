@@ -172,6 +172,9 @@ func (m *Manifest) Validate() error {
 		if name == "routine_facts" && !m.Permissions.RoutineFacts {
 			bad("contributes.routine_facts needs permissions.routine_facts")
 		}
+		if name == "meeting_audio" && !m.Permissions.MeetingAudio {
+			bad("contributes.meeting_audio needs permissions.meeting_audio")
+		}
 		// A category only labels alerts the notify scope already allows; a package that declares categories must hold
 		// that scope. The legacy full-hub token counts only when hub_api is combined with no named scopes
 		// (Permissions.FullHub): with named hub scopes the issued token is scoped to those alone, whatever hub_api says.

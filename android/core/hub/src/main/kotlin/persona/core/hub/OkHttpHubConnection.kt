@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okio.utf8Size
@@ -81,7 +83,7 @@ class OkHttpHubConnection(
     // Android callers should inject SystemClock.elapsedRealtime, which includes deep sleep.
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     private val webSocketFactory: WebSocket.Factory = http.client,
-    /** How often a running socket looks for an answer from a candidate listed above it; shorter only in tests. */
+    /** How often a running socket checks for a better verified route; shorter only in tests. */
     private val recheckMillis: Long = RECHECK_MILLIS,
     /**
      * A hub of the group refused its credential (401): it is no longer tried by this connection. [ownToken] is false
@@ -102,8 +104,11 @@ class OkHttpHubConnection(
 ) : HubConnection, ConnectionDiagnosticsSource, AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
+    private val dialLock = Mutex()
     private val sharingGeneration = AtomicLong()
     private val selector = HubRouteSelector(clockMillis) { endpoint -> probe(endpoint) }
+    private val freshSelector = HubRouteSelector(clockMillis) { endpoint -> probe(endpoint, fresh = true) }
+    private val routePreferences = HubRoutePreferences(clockMillis)
     @Volatile private var members: List<HubMember> = config.members
     @Volatile private var centerHubId: String? = config.centerHubId
         ?: if (config.center) config.hubId else config.members.firstOrNull { it.center }?.hubId
@@ -290,6 +295,11 @@ class OkHttpHubConnection(
         }
     }
 
+    private fun publishRoute(selected: HubRoute) {
+        _route.value = selected
+        updateDiagnostics { it.copy(currentPath = "${selected.endpoint.kind} · ${selected.endpoint.url}") }
+    }
+
     private fun clearRoute() {
         if (_currentHello.value != null) _currentHello.value = null
         _route.value = null
@@ -298,11 +308,13 @@ class OkHttpHubConnection(
     }
 
     /**
-     * Races the enabled candidates in the order settings lists them; diagnostics start over for this attempt. With
-     * tunnels, the way is picked step by step as [HubWay.next] says.
+     * Races the enabled candidates; diagnostics start over for this attempt. With tunnels, the way is picked
+     * step by step as [HubWay.next] says.
      */
-    private suspend fun selectRoute(): HubRoute {
-        val candidates = usableEndpoints()
+    private suspend fun selectRoute(
+        directRoutes: DirectRoutes, attemptNetwork: HubNetwork, preferred: String?,
+    ): HubRoute {
+        val candidates = directRoutes.candidates
         syncPins()
         tunnelRoutes.clear()
         updateDiagnostics { it.copy(candidates = candidates.map { endpoint ->
@@ -310,7 +322,7 @@ class OkHttpHubConnection(
         }) }
         val tunnels = usableTunnels()
         val ways = ways
-        if (tunnels.isEmpty() || ways == null) return selectDirect(candidates)
+        if (tunnels.isEmpty() || ways == null) return selectDirect(directRoutes, attemptNetwork, preferred)
         val options = tunnels.map { HubWay.Option(it.always, ways.recent(it)) }
         var seen = HubWay.Seen()
         val through = HashMap<Int, HubRoute>()
@@ -333,7 +345,7 @@ class OkHttpHubConnection(
                             }
                             tried
                         }
-                        val answer = try { Result.success(selectDirect(candidates)) }
+                        val answer = try { Result.success(selectDirect(directRoutes, attemptNetwork, preferred)) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (error: Exception) { Result.failure(error) }
                         if (answer.isSuccess) warming?.cancel()
@@ -359,9 +371,59 @@ class OkHttpHubConnection(
         }
     }
 
-    private suspend fun selectDirect(candidates: List<Endpoint>): HubRoute {
-        val centerEndpoints = routes().filter { it.second.center }.map { endpointKey(it.first.url) }.toSet()
-        return probeRoutes(candidates, centerEndpoints = centerEndpoints)
+    private suspend fun selectDirect(
+        routes: DirectRoutes, attemptNetwork: HubNetwork, preferred: String?,
+    ): HubRoute {
+        if (!routes.automaticRace) {
+            return probeRoutes(routes.candidates, customOrder = routes.customOrder)
+        }
+        val transport = attemptNetwork.transport
+        val (usual, deferred) = synchronized(lock) {
+            routePreferences.order(transport, routes.candidates)
+                .sortedBy { preferred != null && endpointKey(it.url) != preferred }
+                .partition { !routePreferences.isDeferred(transport, endpointKey(it.url)) }
+        }
+        val samples = mutableMapOf<String, Long>()
+        val failures = mutableMapOf<Endpoint, HubFailure>()
+        suspend fun race(candidates: List<Endpoint>): HubRoute? = try {
+            freshSelector.select(candidates, onProbeMeasured = { endpoint, elapsed, result ->
+                recordProbe(endpoint, elapsed, result)
+                val error = result.exceptionOrNull()
+                if (error == null) samples[endpointKey(endpoint.url)] = elapsed
+                else failures[endpoint] = HubFailure.from(error)
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: HubFailure) { null }
+
+        val selected = race(usual) ?: race(deferred) ?: throw (
+            HubRouteSelector.worst(routes.candidates.mapNotNull { endpoint -> failures[endpoint]?.let { endpoint to it } })
+                ?: HubFailure(HubError.Unreachable)
+            )
+        val attempt = currentCoroutineContext()
+        synchronized(lock) {
+            attempt.ensureActive()
+            if (network === attemptNetwork && directRoutes() == routes) routePreferences.observe(transport, samples)
+        }
+        return selected
+    }
+
+    private data class DirectRoutes(
+        val candidates: List<Endpoint>,
+        val customOrder: Boolean,
+        val identities: List<Pair<String?, String?>>,
+    ) {
+        val automaticRace: Boolean get() = !customOrder && candidates.size > 1
+    }
+
+    private fun directRoutes(): DirectRoutes {
+        val overrides = _overrides.value
+        val routes = routes(overrides)
+        val customMembers = members.filter { it.overrides.order != null }.mapTo(HashSet()) { it.hubId }
+        val customOrder = routes.any { (_, owner) ->
+            if (owner.home) overrides.order != null else owner.hubId in customMembers
+        }
+        return DirectRoutes(routes.map { it.first }, customOrder, routes.map { (_, owner) -> owner.hubId to owner.fingerprint })
     }
 
     /** The tunnel up and the hub answering its health check through it; null when either fails. */
@@ -392,40 +454,66 @@ class OkHttpHubConnection(
     /** The tunnel the route goes through; null for a route straight to a hub. */
     private fun tunnelOf(route: HubRoute?): HubTunnel? = route?.let { tunnelRoutes[endpointKey(it.endpoint.url)]?.first }
 
-    /** Probes [candidates] in order ([HubRouteSelector]), recording each measured probe in the diagnostics. */
     private suspend fun probeRoutes(
         candidates: List<Endpoint>,
         probeTimeoutMillis: Long? = null,
-        centerEndpoints: Set<String> = emptySet(),
-    ): HubRoute =
-        selector.select(candidates, probeTimeoutMillis, centerEndpoints = centerEndpoints, onProbeMeasured = { endpoint, elapsed, result ->
-            updateDiagnostics { snapshot -> snapshot.copy(candidates = snapshot.candidates.map { candidate ->
-                if (candidate.url != endpoint.url) candidate else candidate.copy(
-                    result = endpointResultLabel(result.exceptionOrNull()?.let { HubFailure.from(it).kind }),
-                    checkedAt = Instant.now().toString(), probeDurationMillis = elapsed,
-                    sampleCount = 1, measurementNote = CoreText.of(Key.SingleProbe),
-                )
-            }) }
-        })
+        customOrder: Boolean = false,
+    ): HubRoute = selector.select(
+        candidates, probeTimeoutMillis,
+        staggerMillis = if (customOrder) HubRouteSelector.MANUAL_STEP_MILLIS else HubRouteSelector.STEP_MILLIS,
+        compareOverlappingRtt = !customOrder,
+        onProbeMeasured = ::recordProbe,
+    )
+
+    private fun recordProbe(endpoint: Endpoint, elapsed: Long, result: Result<HubRoute>) {
+        updateDiagnostics { snapshot -> snapshot.copy(candidates = snapshot.candidates.map { candidate ->
+            if (candidate.url != endpoint.url) candidate else candidate.copy(
+                result = endpointResultLabel(result.exceptionOrNull()?.let { HubFailure.from(it).kind }),
+                checkedAt = Instant.now().toString(), probeDurationMillis = elapsed,
+                sampleCount = 1, measurementNote = CoreText.of(Key.SingleProbe),
+            )
+        }) }
+    }
+
+    private data class RoutePromotion(
+        val route: HubRoute,
+        val network: HubNetwork,
+        val routes: DirectRoutes,
+        val socketNumber: Long,
+        val preferred: String?,
+    )
 
     override fun reconnect() {
+        restartConnection()
+    }
+
+    private fun restartConnection(promotion: RoutePromotion? = null): Boolean {
         val toCancel: WebSocket?
         synchronized(lock) {
-            if (closed || revoked) return
-            val previous = runner
-            previous?.cancel()
+            if (closed || revoked) return false
+            if (promotion != null) {
+                if (_route.value !== promotion.route || network !== promotion.network ||
+                    !foreground || _currentHello.value?.generation != promotion.socketNumber ||
+                    directRoutes() != promotion.routes) return false
+            }
+            runner?.cancel()
             toCancel = socket
             socket = null
             clearRoute()
-            runner = scope.launch { previous?.join(); connectLoop() }
+            runner = scope.launch {
+                dialLock.withLock { connectLoop(promotion?.takeIf { it.preferred != null }) }
+            }
         }
         toCancel?.cancel()
+        return true
     }
 
     fun updateNetwork(value: HubNetwork) {
-        if (network == value) return
-        network = value
-        _networkAvailable.value = value.available
+        synchronized(lock) {
+            if (network == value) return
+            network = value
+            _networkAvailable.value = value.available
+        }
         // A tunnel's connection was made on the network before: it is made again on this one.
         closeTunnels(forget = false)
         http.evictConnections()
@@ -521,12 +609,15 @@ class OkHttpHubConnection(
      * recheck in [runSocket], so dragging an address never drops a working connection (user decision, 2026-11-02).
      */
     fun updateOverrides(value: EndpointOverrides) {
-        val previous = _overrides.getAndUpdate { value }
-        if (previous == value) return
-        val active = _route.value?.endpoint?.url?.let(::endpointKey)
-        // Through a tunnel the addresses are asked again every so often anyway.
-        if (active != null && tunnelRoutes.containsKey(active)) return
-        if (active == null || active !in usableEndpoints(value).map { endpointKey(it.url) }) reconnect()
+        val restart = synchronized(lock) {
+            val previous = _overrides.getAndUpdate { value }
+            if (previous == value) return
+            val active = _route.value?.endpoint?.url?.let(::endpointKey)
+            // Through a tunnel the addresses are asked again every so often anyway.
+            if (active != null && tunnelRoutes.containsKey(active)) return
+            active == null || active !in usableEndpoints(value).map { endpointKey(it.url) }
+        }
+        if (restart) reconnect()
     }
 
     fun setForeground(value: Boolean) {
@@ -579,8 +670,17 @@ class OkHttpHubConnection(
     }
 
     /** The call owns its body through validation and consumption, including cancellation after its headers. */
-    internal suspend fun <T> consumeStream(path: String, headers: Map<String, String>, consume: (Response) -> T): T {
-        val (call, owner) = prepareRequest(path, "GET", null, headers, null, null, null)
+    internal suspend fun <T> consumeStream(path: String, headers: Map<String, String>, consume: (Response) -> T): T =
+        consumeStream(path, headers, "GET", null, consume)
+
+    internal suspend fun <T> consumeStream(
+        path: String,
+        headers: Map<String, String>,
+        method: String,
+        body: RequestBody?,
+        consume: (Response) -> T,
+    ): T {
+        val (call, owner) = prepareRequest(path, method, body, headers, null, null, null)
         return try {
             call.awaitConsumedResponse { response ->
                 // A 403 whose body cannot be read may still be a coded denial. On a streaming call an incomplete
@@ -660,40 +760,73 @@ class OkHttpHubConnection(
         _route.value ?: throw HubFailure(HubError.NoNetwork)
     }
 
-    private suspend fun connectLoop() {
+    private suspend fun connectLoop(promotion: RoutePromotion? = null) {
         var backoff = 1L
+        var pendingPromotion = promotion
         while (currentCoroutineContext().isActive && !closed && !revoked) {
-            if (!network.available) {
+            val attemptNetwork = network
+            if (!attemptNetwork.available) {
                 publishState(ConnectionState.WaitingForNetwork)
                 return
             }
             publishState(ConnectionState.Connecting)
             updateDiagnostics { it.copy(nextRetryAt = null) }
+            var openingDirectRoute: HubRoute? = null
+            val routes = directRoutes()
+            val promoting = pendingPromotion?.takeIf { it.network === attemptNetwork && it.routes == routes }
+            pendingPromotion = null
             try {
-                val candidates = usableEndpoints()
-                if (candidates.isEmpty() && usableTunnels().isEmpty() && permissionMissing()) {
+                if (routes.candidates.isEmpty() && usableTunnels().isEmpty() && permissionMissing()) {
                     throw HubFailure(HubError.LocalNetworkPermission, retryable = false)
                 }
                 attemptOwner = null
-                val selected = selectRoute()
-                currentCoroutineContext().ensureActive()
-                val owner = ownerFor(selected.endpoint)
-                routeOwner = selected to owner
-                attemptOwner = owner
-                _tunnel.value = tunnelOf(selected)
-                _route.value = selected
-                updateDiagnostics { it.copy(currentPath = "${selected.endpoint.kind} · ${selected.endpoint.url}") }
-                runSocket(selected) { backoff = 1L; updateDiagnostics { it.copy(lastAttemptFailure = null) } }
+                val selected = selectRoute(routes, attemptNetwork, promoting?.preferred)
+                val context = currentCoroutineContext()
+                val selectedKey = endpointKey(selected.endpoint.url)
+                val published = synchronized(lock) {
+                    context.ensureActive()
+                    if (network !== attemptNetwork) return
+                    val tunnel = tunnelOf(selected)
+                    if (tunnel == null && routes != directRoutes()) return@synchronized false
+                    val owner = ownerFor(selected.endpoint)
+                    routeOwner = selected to owner
+                    attemptOwner = owner
+                    _tunnel.value = tunnel
+                    // A candidate discovered by racing must verify hello before API requests can use it.
+                    if (routes.automaticRace && tunnel == null) openingDirectRoute = selected
+                    else publishRoute(selected)
+                    true
+                }
+                if (!published) continue
+                runSocket(selected, attemptNetwork) {
+                    synchronized(lock) {
+                        if (_route.value === selected && network === attemptNetwork &&
+                            _tunnel.value == null && !directRoutes().customOrder) {
+                            routePreferences.confirm(attemptNetwork.transport, selectedKey)
+                        }
+                    }
+                    openingDirectRoute = null
+                    backoff = 1L
+                    updateDiagnostics { it.copy(lastAttemptFailure = null) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                currentCoroutineContext().ensureActive()
+                val context = currentCoroutineContext()
                 var failure = HubFailure.from(error)
                 if (failure.kind == HubError.Timeout && permissionMissing()) {
                     failure = HubFailure(HubError.LocalNetworkPermission, retryable = false, cause = failure)
                 }
-                clearRoute()
+                val failedRoute = openingDirectRoute
+                val recovered = synchronized(lock) {
+                    context.ensureActive()
+                    if (network !== attemptNetwork) return
+                    clearRoute()
+                    failedRoute != null && routes == directRoutes() &&
+                        deferFailedDirectRoute(routes, attemptNetwork.transport, failedRoute, failure, promoting?.route)
+                }
                 if (failure.kind == HubError.Timeout) http.evictConnections()
+                if (recovered) continue
                 // A hub of the group refusing its credential is dropped; the next round tries the others at once.
                 if (recordFailure(failure)) { backoff = 1L; continue }
                 if (!failure.retryable || revoked) return
@@ -709,6 +842,26 @@ class OkHttpHubConnection(
         }
     }
 
+    private fun deferFailedDirectRoute(
+        routes: DirectRoutes, transport: HubNetworkTransport, failed: HubRoute, failure: HubFailure, previous: HubRoute?,
+    ): Boolean {
+        val key = endpointKey(failed.endpoint.url)
+        if (routePreferences.isDeferred(transport, key)) return false
+        // A proxy can refuse a WebSocket upgrade even while another ingress accepts the same credential.
+        // For a hub with no other ingress, keep the existing per-hub revocation behavior.
+        val candidates = if (failure.kind == HubError.PairingExpired) {
+            routes.candidates.zip(routes.identities).filter { (_, identity) -> identity.first == attemptOwner?.hubId }
+                .map { it.first }
+        } else routes.candidates
+        if (candidates.none {
+                val candidate = endpointKey(it.url)
+                candidate != key && !routePreferences.isDeferred(transport, candidate)
+            }) return false
+        routePreferences.defer(transport, key)
+        previous?.let { routePreferences.prefer(transport, endpointKey(it.endpoint.url)) }
+        return true
+    }
+
     /** Waits [millis] before the next attempt, saying when it is (the connection details' "Retrying in N s"). */
     private suspend fun waitToRetry(millis: Long): Boolean {
         updateDiagnostics { it.copy(nextRetryAt = Instant.now().plusMillis(millis).toString()) }
@@ -722,7 +875,7 @@ class OkHttpHubConnection(
         return wait.isCompleted
     }
 
-    private suspend fun runSocket(selected: HubRoute, ready: () -> Unit): Unit = coroutineScope {
+    private suspend fun runSocket(selected: HubRoute, attemptNetwork: HubNetwork, ready: () -> Unit): Unit = coroutineScope {
         // One attempt's mutable state. It groups the locals the runSocket lambda owned so the signal dispatch and
         // the large Text/Hello handling live in separate methods instead of growing this coroutine's lambda past
         // ART's 10,000 code-unit compile limit (#24344). Every field is the same local the original lambda owned.
@@ -742,6 +895,7 @@ class OkHttpHubConnection(
             owner = ownerOf(selected),
             resumeFrom = resumePoint,
             socketNumber = socketCount.incrementAndGet(),
+            attemptNetwork = attemptNetwork,
             pendingPing = AtomicReference(null),
         )
         resumed = false
@@ -824,10 +978,23 @@ class OkHttpHubConnection(
                 }
             },
         )
-        state.ws = ws
-        socketDrop = { recordSocketDrop(state) }
-        socket = ws
-        mailbox = state.messages
+        val installed = synchronized(lock) {
+            if (!isActive || network !== attemptNetwork || closed || revoked) false else {
+                state.ws = ws
+                socketDrop = { recordSocketDrop(state) }
+                socket = ws
+                mailbox = state.messages
+                true
+            }
+        }
+        if (!installed) {
+            recordSocketDrop(state)
+            state.readerLifetime.cancel()
+            ws.cancel()
+            state.messages.cancel()
+            state.activity.close()
+            return@coroutineScope
+        }
         _weakNetwork.value = false
         val languageWatch = launch { persona.core.contracts.ClientLanguage.changes.drop(1).collect { state.messages.trySend(Signal.Language) } }
         val inactivity = launch {
@@ -845,55 +1012,7 @@ class OkHttpHubConnection(
             if (!state.receivedHello) state.messages.send(Signal.Failed(HubFailure(HubError.Timeout)))
         }
         state.helloDeadline = helloDeadline
-        val tunnel = tunnelOf(selected)
-        val recheck = launch {
-            // Always through the tunnel: nothing to move back to.
-            if (tunnel?.always == true) return@launch
-            while (isActive) {
-                delay(if (tunnel != null) tunnelRecheckMillis else recheckMillis)
-                if (!foreground) continue
-                if (tunnel != null) {
-                    // Through a tunnel only because no address answered: back straight to the hub once one does.
-                    val direct = usableEndpoints().takeIf { it.isNotEmpty() } ?: continue
-                    try { probeRoutes(direct, DIRECT_PROBE_MILLIS) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { continue }
-                    reconnect()
-                    break
-                }
-                val currentRoutes = routes()
-                val candidates = currentRoutes.map { it.first }
-                val selectedKey = endpointKey(selected.endpoint.url)
-                val position = candidates.indexOfFirst { endpointKey(it.url) == selectedKey }
-                if (position < 0) {
-                    state.messages.send(Signal.Failed(HubFailure(HubError.Transport)))
-                    break
-                }
-                val centerCandidates = currentRoutes.filter { it.second.center }.map { it.first }
-                if (centerCandidates.isNotEmpty()) {
-                    val centerEndpoints = centerCandidates.map { endpointKey(it.url) }.toSet()
-                    // selectDirect() races center endpoints concurrently without list-order preference among them:
-                    // once directly connected to a healthy center endpoint, probing an earlier center candidate
-                    // would tear down a healthy WebSocket only for the concurrent race to pick the same one again.
-                    if (selectedKey in centerEndpoints) continue
-                    try { probeRoutes(centerCandidates, HubRouteSelector.STEP_MILLIS, centerEndpoints = centerEndpoints) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { continue }
-                    reconnect()
-                    break
-                }
-                // Only a candidate listed above the one in use can take over; the list's order is the order tried. Each
-                // gets the step it has alone in the race: one that answers later would lose the race to the one in use
-                // again, and the connection would start over at every recheck for nothing.
-                if (position == 0) continue
-                try { probeRoutes(candidates.take(position), HubRouteSelector.STEP_MILLIS) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { continue }
-                // Starts over as a choice in settings does (no failure recorded, no backoff): the race picks the first that answers.
-                reconnect()
-                break
-            }
-        }
+        val recheck = launch { recheckRoutes(state, selected, attemptNetwork) }
         try {
             dispatchSocketSignals(state, ready)
         } finally {
@@ -917,6 +1036,72 @@ class OkHttpHubConnection(
             state.activity.close()
             synchronized(lock) { if (socket === ws) { socket = null; _currentHello.value = null } }
             if (mailbox === state.messages) mailbox = null
+        }
+    }
+
+    private suspend fun recheckRoutes(state: SocketRunState, selected: HubRoute, attemptNetwork: HubNetwork) {
+        val selectedKey = endpointKey(selected.endpoint.url)
+        val tunnel = tunnelOf(selected)
+        if (tunnel?.always == true) return
+        val transport = attemptNetwork.transport
+        val rttRecheck = routePreferences.Recheck(transport, selectedKey)
+        while (currentCoroutineContext().isActive) {
+            delay(if (tunnel != null) tunnelRecheckMillis else recheckMillis)
+            if (network !== attemptNetwork) return
+            if (!foreground || _currentHello.value?.generation != state.socketNumber) {
+                rttRecheck.reset()
+                continue
+            }
+            val routes = directRoutes()
+            val candidates = routes.candidates
+            val position = candidates.indexOfFirst { endpointKey(it.url) == selectedKey }
+            val preferred = when {
+                tunnel != null -> {
+                    // A fallback tunnel gives way once a direct address answers.
+                    if (candidates.isEmpty()) continue
+                    firstVerified(candidates, DIRECT_PROBE_MILLIS, routes.customOrder) ?: continue
+                    null
+                }
+                position < 0 -> {
+                    state.messages.send(Signal.Failed(HubFailure(HubError.Transport)))
+                    return
+                }
+                routes.customOrder -> {
+                    rttRecheck.reset()
+                    if (position == 0) continue
+                    firstVerified(candidates.take(position), HubRouteSelector.MANUAL_STEP_MILLIS, customOrder = true)
+                        ?: continue
+                    null
+                }
+                candidates.size == 1 -> {
+                    rttRecheck.reset()
+                    continue
+                }
+                else -> {
+                    val samples = measureRoutes(listOf(candidates[position]) + candidates.filterIndexed { index, _ -> index != position })
+                    val candidate = synchronized(lock) {
+                        if (_route.value !== selected || network !== attemptNetwork || !foreground ||
+                            _currentHello.value?.generation != state.socketNumber || directRoutes() != routes) {
+                            rttRecheck.reset()
+                            null
+                        } else rttRecheck.challenger(samples)
+                    }
+                    candidate ?: continue
+                }
+            }
+            if (restartConnection(RoutePromotion(selected, attemptNetwork, routes, state.socketNumber, preferred))) return
+        }
+    }
+
+    private suspend fun firstVerified(candidates: List<Endpoint>, timeout: Long, customOrder: Boolean): HubRoute? =
+        try { probeRoutes(candidates, timeout, customOrder) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+
+    private suspend fun measureRoutes(candidates: List<Endpoint>): Map<String, Long> = buildMap {
+        freshSelector.measure(candidates, DIRECT_PROBE_MILLIS).forEach { sample ->
+            recordProbe(sample.endpoint, sample.elapsedMillis, sample.result)
+            if (sample.result.isSuccess) put(endpointKey(sample.endpoint.url), sample.elapsedMillis)
         }
     }
 
@@ -1070,7 +1255,13 @@ class OkHttpHubConnection(
             throw HubFailure(HubError.Incompatible, retryable = false)
         }
         state.receivedHello = true
-        synchronized(lock) { if (socket === ws && !state.ended) _currentHello.value = SocketHello(state.socketNumber, event) }
+        synchronized(lock) {
+            if (socket === ws && state.scope.isActive && network === state.attemptNetwork &&
+                !closed && !revoked && !state.ended) {
+                if (_route.value == null) routeOwner?.first?.let(::publishRoute)
+                _currentHello.value = SocketHello(state.socketNumber, event)
+            }
+        }
         state.helloDeadline?.cancel()
         resumed = event.resumed == true && state.resumeFrom != null && event.eventStream == state.resumeFrom.first
         val waitToStartOver = !resumed && state.previousDrain?.isCompleted == false
@@ -1283,6 +1474,7 @@ class OkHttpHubConnection(
         val owner: Owner,
         val resumeFrom: Pair<String, Long>?,
         val socketNumber: Long,
+        val attemptNetwork: HubNetwork,
         val pendingPing: AtomicReference<Pair<String, CompletableDeferred<Unit>>?>,
     ) {
         var queuedDelivery = false
@@ -1349,7 +1541,7 @@ class OkHttpHubConnection(
     private fun permissionMissing() = network.homeWifi && !network.localNetworkPermissionGranted
 
     /**
-     * The enabled candidates in the order settings lists them (the order tried), minus what local-network permission
+     * The enabled candidates in the order settings lists them, minus what local-network permission
      * rules out; then each other hub's of the group the same way, by its own route choices.
      */
     private fun usableEndpoints(overrides: EndpointOverrides = _overrides.value) = routes(overrides).map { it.first }
@@ -1424,16 +1616,16 @@ class OkHttpHubConnection(
     }
 
     /** Pinned health probes; without other hubs exactly the single-hub probe. */
-    private suspend fun probe(endpoint: Endpoint): Health {
+    private suspend fun probe(endpoint: Endpoint, fresh: Boolean = false): Health {
         // A replacement tunnel can listen on the same loopback address: never probe it through the old listener's connection.
-        val fresh = endpoint.kind == "ssh" || endpoint.kind == "proxy"
-        if (members.isEmpty()) return http.health(endpoint, fresh = fresh)
+        val isolatedPool = fresh || endpoint.kind == "ssh" || endpoint.kind == "proxy"
+        if (members.isEmpty()) return http.health(endpoint, fresh = isolatedPool)
         val owner = ownerFor(endpoint)
         // HTTPS without a pin is only checked against the system CAs when the group's own pairing had no fingerprint.
         if (endpoint.baseUrl().isHttps && owner.fingerprint == null && !http.systemTrusted) {
             throw HubFailure(HubError.CertificateMismatch, retryable = false)
         }
-        return http.health(endpoint, fresh = fresh, expectedHubId = owner.hubId, expectedPin = owner.fingerprint)
+        return http.health(endpoint, fresh = isolatedPool, expectedHubId = owner.hubId, expectedPin = owner.fingerprint)
     }
 
     /** The hub behind a route: id, pin, the credential to send and whether it is that hub's own. */
@@ -1611,7 +1803,7 @@ class OkHttpHubConnection(
     }
 
     companion object {
-        /** How often the connection looks for an answer from a candidate listed above the one in use; configured, not measured. */
+        /** How often a direct connection checks for a better verified route. */
         const val RECHECK_MILLIS = 300_000L
         /** How long the hub has to answer its health check through a tunnel that just came up. */
         const val TUNNEL_PROBE_MILLIS = 10_000L

@@ -70,7 +70,6 @@ type TodoCriterion struct {
 	EvidenceAt    *time.Time                        `json:"evidence_at,omitempty"`
 	ReturnReason  string                            `json:"return_reason,omitempty"`
 	ReturnPending bool                              `json:"return_pending,omitempty"`
-	Review        *assistantwire.CriterionReview    `json:"review,omitempty"`
 	Artifacts     []assistantwire.CriterionArtifact `json:"artifacts,omitempty"`
 	Criterion     string                            `json:"criterion"`
 	State         string                            `json:"state"` // pending, met, not_met
@@ -97,7 +96,6 @@ func AlignTodoCriteria(doneWhen []string, criteria []TodoCriterion) []TodoCriter
 			at := *c.EvidenceAt
 			c.EvidenceAt = &at
 		}
-		c.Review = nil // a read-only action projection is never persisted as authority
 		c.Artifacts = slices.Clone(c.Artifacts)
 		if c.At != nil {
 			at := *c.At

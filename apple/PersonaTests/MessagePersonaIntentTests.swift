@@ -39,7 +39,7 @@ import Testing
         #expect(model.composerFocus == main)
     }
 
-    /// A fresh install has no main conversation yet: the new conversation page, and no composer is asked.
+    /// Without a Main, Message opens the new conversation with the keyboard ready for the first message.
     @Test func withoutAMainConversationOpensTheNewConversationPage() async throws {
         let model = try Self.model()
         defer { Self.close(model) }
@@ -51,6 +51,52 @@ import Testing
         #expect(model.selectedTab == .assistant)
         #expect(model.assistantCurrent == nil)
         #expect(model.composerFocus == nil)
+        #expect(model.starterComposerFocus != nil)
+    }
+
+    @Test func messageForAnExistingConversationOrOneThatWasRemoved() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant", json: """
+        {"machine_id":"m","launcher":"claude","cwd":"/","main":"main","leaders":["side"],"conversations":[
+          {"machine_id":"m","session_id":"main","status":"idle","assistant":true},
+          {"machine_id":"m","session_id":"recent","title":"Notes","status":"idle","assistant":true,"updated_at":"2026-01-02T00:00:00Z"},
+          {"machine_id":"m","session_id":"side","title":"Planning","status":"idle","assistant":true},
+          {"machine_id":"m","session_id":"archived","status":"idle","assistant":true,"archived":true}]}
+        """)
+        let model = try Self.model(hub)
+        defer { Self.close(model) }
+        await model.refreshAssistant()
+        let main = try #require(model.assistantMain)
+        let side = SessionKey(machineID: "m", sessionID: "side")
+
+        let choices = try #require(model.homeSnapshot()?.conversations)
+        #expect(choices.map(\.id) == ["main", "side", "recent"])
+        #expect(choices.map(\.role) == [.main, .direction, .recent])
+        #expect(choices.last?.updatedAt != nil)
+        model.openHomeQuickAction(try #require(HomeQuickAction(url: HomeQuickAction.message(conversationID: side.sessionID).url)))
+        await model.homeQuickActionTask?.value
+        #expect(model.assistantCurrent == side && model.composerFocus == side)
+
+        await model.openAssistantForTyping(conversationID: "removed", waits: 0)
+        #expect(model.assistantCurrent == main && model.composerFocus == main)
+    }
+
+    @Test func widgetNewAndInboxUseTheAppRoutes() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/navigation", json: #"{"pages":{"hidden":[]}}"#)
+        let model = try Self.model(hub)
+        defer { Self.close(model) }
+        model.assistantCurrent = SessionKey(machineID: "m", sessionID: "previous")
+        model.openHomeQuickAction(try #require(HomeQuickAction(url: HomeQuickAction.newConversation.url)))
+        #expect(model.selectedTab == .assistant && model.assistantCurrent == nil)
+        #expect(model.starterComposerFocus != nil && model.composerFocus == nil)
+
+        let router = PadRouter(unified: true)
+        router.attach(to: model)
+        await model.refreshPageVisibility()?.value
+        model.openHomeQuickAction(try #require(HomeQuickAction(url: HomeQuickAction.inbox.url)))
+        #expect(router.request?.page == .inbox)
+        #expect(model.starterComposerFocus == nil)
     }
 
     /// Listed for the Action button on the phone (an App Shortcut) and drawn by its control, still ten App Shortcuts.

@@ -165,6 +165,10 @@ func TestTaskTrustSettingsTool(t *testing.T) {
 			}
 		}()
 	}
+	if out, _ := tool(`{"action":"list","category":"tasks"}`); !strings.Contains(out, "- tasks.trust [tasks] (") {
+		t.Fatalf("the tasks category does not offer tasks.trust:\n%s", out)
+	}
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff }) // opted out, list shows every setting (#25006)
 	if out, _ := tool(`{"action":"list"}`); !strings.Contains(out, "- tasks.trust (") {
 		t.Fatalf("list does not offer tasks.trust:\n%s", out)
 	}

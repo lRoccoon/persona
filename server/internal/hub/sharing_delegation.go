@@ -239,6 +239,22 @@ func (h *Hub) deletePlanStartProof(token string) {
 	h.shareTurnProofs.delete(token)
 }
 
+func isShareCatalogRoute(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/sessions/")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, "/share-catalog")
+	if !ok || rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
+}
+
 func isShareClaimRoute(r *http.Request) bool {
 	if r == nil {
 		return false

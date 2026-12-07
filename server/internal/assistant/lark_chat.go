@@ -427,7 +427,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		ask.Response = resp
 	} else if opt := a.Str("opt"); opt != "" { // an option of the decision other than the recommended one
 		if currentCard {
-			result, err = s.chooseOption(ctx, id, cardRound, opt)
+			result, err = s.chooseOption(withOwnerDecisionAnswer(ctx), id, cardRound, opt)
 		}
 		ask.Chosen = opt
 		ask.OptionTaken = result.taken && err == nil && !result.supervisorHandled // this successful click, not an ambiguous legacy choice
@@ -435,9 +435,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withoutCompositeOneShot(ctx), id, at)
+		result, err = s.acceptReviewRound(withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, at)
 	} else {
-		result, err = s.acceptTry(ctx, id, card)
+		result, err = s.acceptTry(withOwnerDecisionAnswer(ctx), id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")
@@ -462,6 +462,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		return "success", acceptedNote(l, &ask)
 	}
 	if result.taken {
+		if cur, ok := s.askCopy(id); ok && cur.Answer != nil {
+			ask = cur
+		}
 		return "success", acceptedNote(l, &ask) // "verified", "got it", or the recommendation taken (conclusion.go)
 	}
 	return "info", i18n.T(l, "assistant-feishu_cards.already_handled")

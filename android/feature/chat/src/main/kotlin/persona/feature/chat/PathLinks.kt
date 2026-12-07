@@ -14,6 +14,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import persona.core.designsystem.PersonaTheme
 import persona.core.domain.PathRef
 import persona.core.domain.PathRefs
+import persona.core.domain.views.AssistantFence
+import persona.core.domain.views.AssistantFences
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -40,7 +42,18 @@ internal object PathLinks {
         if (uri.startsWith(SCHEME)) uri.substringAfter('#', "").removePrefix("L").toIntOrNull()?.takeIf { it > 0 } else null
 
     /** The paths to ask the machine about for a message's text (as written: Markdown's code spans are its backticks). */
-    fun asked(text: String): List<String> = PathRefs.unique(PathRefs.find(text))
+    fun asked(text: String): List<String> {
+        val cards = cardFences(text)
+        val refs = if (cards.isEmpty()) PathRefs.find(text)
+            else outsideCards(PathRefs.find(text, Int.MAX_VALUE), cards).take(40)
+        return PathRefs.unique(refs)
+    }
+
+    fun cardFences(text: String): List<AssistantFence> =
+        if (AssistantFences.mentions(text)) AssistantFences.blocks(text) else emptyList()
+
+    fun outsideCards(refs: List<PathRef>, cards: List<AssistantFence>): List<PathRef> =
+        if (cards.isEmpty()) refs else refs.filter { ref -> cards.none { ref.start < it.end && it.start < ref.end } }
 
     // Where a path is not to become a link: code blocks (fenced, also unclosed while streaming; indented after a blank
     // line), Markdown links and images, <autolinks> and HTML.
@@ -54,9 +67,10 @@ internal object PathLinks {
     fun markdown(text: String, linkable: Set<String>): String = apply(text, edits(text, linkable))
 
     /** Source replacements made by [markdown], so incremental callers can retain settled edits. */
-    fun edits(text: String, linkable: Set<String>): List<PathLinkEdit> {
+    fun edits(text: String, linkable: Set<String>, cards: List<AssistantFence>? = null): List<PathLinkEdit> {
         if (linkable.isEmpty()) return emptyList()
         val closed = blocked.findAll(text).map { it.range }.toMutableList()
+        closed += (cards ?: cardFences(text)).map { it.start until it.end }
         closed += ChatLinks.matches(text).map { it.start until it.end }
         val edits = ArrayList<PathLinkEdit>()
         for (m in codeSpan.findAll(text)) {

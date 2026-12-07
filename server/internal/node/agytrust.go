@@ -32,7 +32,7 @@ var (
 	agyTrustPoll = 300 * time.Millisecond
 )
 
-// agyWelcomeGrace is how long agy's first-run welcome screen may stay up before a start fails on it (#19638). With no
+// agyWelcomeGrace lets a transient first-run screen clear before the node acts on it (#19638). With no
 // settings.json yet, agy also paints that screen for a moment while it loads its keyring sign-in, then draws its input
 // box by itself (about half a second on a slow CPU), so one look at it proves nothing. A variable for tests.
 var agyWelcomeGrace = 5 * time.Second
@@ -93,20 +93,15 @@ func agyInputReady(text string) bool {
 // once the input box is drawn with no dialog and herdr no longer reports status unknown, bounded by agyInitWait
 // and agyTrustWait. herdr can report the process before agy takes the terminal, and agy can draw its input box before
 // it finishes loading its model, mode and notices (#11437, #11345). A start notice over the box gets one Esc first.
-func (n *Node) agyTrustFolder(ctx context.Context, pane string, exit ...*paneStartExit) error {
+func (n *Node) agyTrustFolder(ctx context.Context, pane string, exited *paneStartExit, welcome *agyWelcomeWatch) error {
 	deadline := time.Now().Add(agyTrustWait)
 	var initDeadline time.Time
-	var exited *paneStartExit
-	if len(exit) > 0 {
-		exited = exit[0]
-	}
 	answered := "" // the dialog screen last answered: the same screen is not answered twice
 	dismissed := false
-	var welcome agyWelcomeWatch
 	for {
 		text, err := n.readPane(ctx, pane, "visible", 40)
 		if err == nil {
-			if err := n.agyStartupFailure(ctx, pane, text, exited, &welcome); err != nil {
+			if err := n.checkAgyStartup(ctx, pane, text, exited, welcome); err != nil {
 				return err
 			}
 			if keys := agyTrustKeys(text); keys != nil {
@@ -142,6 +137,9 @@ func (n *Node) agyTrustFolder(ctx context.Context, pane string, exit ...*paneSta
 			}
 		}
 		if time.Now().After(deadline) {
+			if (welcome.confirmed || !welcome.since.IsZero()) && (err != nil || !agyInputReady(text) || screen.Choosing(text)) {
+				return errAgySetup
+			}
 			return nil
 		}
 		select {
@@ -152,32 +150,85 @@ func (n *Node) agyTrustFolder(ctx context.Context, pane string, exit ...*paneSta
 	}
 }
 
-// agyWelcomeWatch is when a start's reads of the pane began showing agy's welcome screen in a row; the zero value has
-// not seen it. Each wait of a start keeps its own.
-type agyWelcomeWatch struct{ since time.Time }
-
-// stuck reports whether text shows agy's first-run welcome screen ("Welcome to Antigravity CLI", "Choose your color
-// scheme") and the reads before it have shown it for agyWelcomeGrace. A read without it starts the watch over.
-func (w *agyWelcomeWatch) stuck(text string) bool {
-	if !strings.Contains(text, "Welcome to Antigravity CLI") || !strings.Contains(text, "Choose your color scheme") {
-		w.since = time.Time{}
-		return false
-	}
-	if w.since.IsZero() {
-		w.since = time.Now()
-	}
-	return time.Since(w.since) >= agyWelcomeGrace
+// One start can see the same welcome screen before and after the host registers the process.
+type agyWelcomeWatch struct {
+	since     time.Time
+	confirmed bool
 }
 
-// agyStartupFailure is why agy's start failed, nil while it may still come up: an error line agy printed, its
-// welcome screen held past agyWelcomeGrace (welcome watches it across reads), or the start command gone from the pane.
-func (n *Node) agyStartupFailure(ctx context.Context, pane, text string, exited *paneStartExit, welcome *agyWelcomeWatch) error {
+var errAgySetup = errors.New("Antigravity CLI is waiting for first-run setup. Run agy in a terminal on this computer to finish setup.")
+
+// Only the color picker may take Enter. Other setup steps, including sign-in and consent, belong to the owner.
+func agyColorPicker(text string) bool {
+	inPicker, selected, choices := false, false, 0
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for index, line := range lines {
+		line = strings.TrimSpace(line)
+		if !inPicker {
+			inPicker = strings.TrimSuffix(line, ":") == "Choose your color scheme"
+			continue
+		}
+		footer := strings.ToLower(line)
+		if strings.Contains(footer, "↑/↓ navigate") && (strings.Contains(footer, "enter confirm") ||
+			strings.Contains(footer, "enter select") || strings.Contains(footer, "enter save")) {
+			return index == len(lines)-1 && selected && choices >= 2
+		}
+		// Wide terminals show a code sample next to the list. Only the left column is selectable.
+		if edge := strings.IndexAny(line, "╭│╰"); edge >= 0 {
+			line = strings.TrimSpace(line[:edge])
+		}
+		if line == "" || (line == "Color Scheme" && choices == 0) {
+			continue
+		}
+		cursor := strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "❯ ")
+		label := strings.TrimSpace(strings.TrimLeft(line, ">❯"))
+		label = strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(label), " (current)"), " (default)")
+		switch label {
+		case "terminal", "system", "light", "dark", "solarized light", "solarized dark",
+			"colorblind-friendly light", "colorblind-friendly dark", "tokyo night":
+			choices++
+		default:
+			return false
+		}
+		if cursor && selected {
+			return false
+		}
+		selected = selected || cursor
+	}
+	return false
+}
+
+func (n *Node) checkAgyStartup(ctx context.Context, pane, text string, exited *paneStartExit, welcome *agyWelcomeWatch) error {
 	if reason := startupErrorLine(text, "CLI error:", "error: invalid model selection", "Error: invalid model selection",
 		"Error: Antigravity", "Invalid effort:", "Unknown model:"); reason != "" {
 		return errors.New(reason)
 	}
-	if welcome.stuck(text) {
-		return errors.New("Antigravity CLI is waiting for first-run setup. Run agy in a terminal on this computer to finish setup.")
+	ready := agyInputReady(text) && !screen.Choosing(text)
+	palette := strings.Contains(text, "Welcome to Antigravity CLI") && strings.Contains(text, "Choose your color scheme")
+	signedOut := strings.Contains(text, "Welcome to the Antigravity CLI. You are currently not signed in.")
+	if ready || (!palette && !signedOut) {
+		welcome.since = time.Time{}
+	} else if welcome.since.IsZero() {
+		welcome.since = time.Now()
+	} else if time.Since(welcome.since) >= agyWelcomeGrace {
+		if welcome.confirmed {
+			return errAgySetup
+		}
+		if !palette || !agyColorPicker(text) {
+			// A sign-in in progress or an incomplete paint can take longer than the initial grace.
+			if time.Since(welcome.since) >= agyTrustWait {
+				return errAgySetup
+			}
+			return exited.check(ctx, n, pane, "Antigravity", text)
+		}
+		// Auth can replace a transient welcome page between polls. Recheck the actual choice before pressing a key.
+		current, err := n.readPane(ctx, pane, "visible", 40)
+		welcome.since = time.Time{}
+		if err != nil || !strings.Contains(current, "Welcome to Antigravity CLI") || !agyColorPicker(current) {
+			return nil
+		}
+		welcome.confirmed = true
+		return n.sendKeys(ctx, pane, "enter")
 	}
 	return exited.check(ctx, n, pane, "Antigravity", text)
 }

@@ -69,4 +69,18 @@ describe("PersonalTodosGate", () => {
       expect(host.textContent).toBe("Page");
     }
   });
+
+  it("swaps smoothly from PersonalTodosStarting into the real page as soon as Personal To-dos becomes ready", async () => {
+    split.on = true;
+    split.ready = false;
+    act(() => root.render(<PersonalTodosGate route={address}><p>Personal To-dos Page</p></PersonalTodosGate>));
+    await act(() => vi.dynamicImportSettled());
+    await flush();
+    expect(host.textContent).toBe("Starting");
+
+    split.ready = true;
+    act(() => root.render(<PersonalTodosGate route={{ name: "module", module: "personal-todos", base: "personal-todos", path: [] }}><p>Personal To-dos Page</p></PersonalTodosGate>));
+    await flush();
+    expect(host.textContent).toBe("Personal To-dos Page");
+  });
 });

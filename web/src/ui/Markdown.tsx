@@ -582,49 +582,53 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
     timerRef.current = window.setTimeout(() => setCopied(false), 1500);
   };
 
-  // a title bar on top, as Telegram draws it (#2984): the language, line-wrap toggle, and Copy
+  // a title bar on top, as Telegram draws it (#2984): the language, line-wrap toggle, and Copy. The bar and the notice
+  // under it are the block's head, which stays at the top of the scrolling area while a long block passes under it
+  // (#25133, styles.css `[data-code-head]`), so Copy is in reach wherever the block is read and a notice shows by the bar
   return (
     <div
       className="code-block group/code"
       data-code-block=""
       data-wrap={wrapped ? "true" : undefined}
     >
-      <div className="flex h-8 items-center gap-2 bg-ink/[0.05] pr-1.5 pl-3 text-xs text-ink-3 select-none" data-code-bar>
-        {label && <span className="min-w-0 truncate font-mono font-medium">{label}</span>}
-        <div className="ml-auto flex shrink-0 flex-row-reverse items-center gap-1">
-          <button
-            type="button"
-            aria-label={t("ui-markdown.copy_code")}
-            title={t("ui-markdown.copy_code")}
-            onClick={handleCopy}
-            className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
-              copied ? "text-green" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
-            }`}
-          >
-            <Icon name={copied ? "check" : "copy"} size={12.5} stroke={copied ? 2.4 : 1.9} />
-            {copied ? t("ui-atoms.copied") : t("ui-markdown.copy")}
-          </button>
-          <button
-            type="button"
-            aria-label={t("ui-markdown.toggle_wrap")}
-            title={t("ui-markdown.toggle_wrap")}
-            aria-pressed={wrapped}
-            onClick={() => setWrapped((w) => !w)}
-            className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
-              wrapped ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
-            }`}
-          >
-            <Icon name="wrap" size={12.5} />
-            {t("ui-markdown.wrap")}
-          </button>
-          {terminal && (
-            <Suspense fallback={null}>
-              <terminal.Action chat={terminal} text={textOf(children)} lang={label} notice={notice} />
-            </Suspense>
-          )}
+      <div data-code-head="">
+        <div className="flex h-8 items-center gap-2 bg-ink/[0.05] pr-1.5 pl-3 text-xs text-ink-3 select-none" data-code-bar>
+          {label && <span className="min-w-0 truncate font-mono font-medium">{label}</span>}
+          <div className="ml-auto flex shrink-0 flex-row-reverse items-center gap-1">
+            <button
+              type="button"
+              aria-label={t("ui-markdown.copy_code")}
+              title={t("ui-markdown.copy_code")}
+              onClick={handleCopy}
+              className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
+                copied ? "text-green" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
+              }`}
+            >
+              <Icon name={copied ? "check" : "copy"} size={12.5} stroke={copied ? 2.4 : 1.9} />
+              {copied ? t("ui-atoms.copied") : t("ui-markdown.copy")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("ui-markdown.toggle_wrap")}
+              title={t("ui-markdown.toggle_wrap")}
+              aria-pressed={wrapped}
+              onClick={() => setWrapped((w) => !w)}
+              className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
+                wrapped ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
+              }`}
+            >
+              <Icon name="wrap" size={12.5} />
+              {t("ui-markdown.wrap")}
+            </button>
+            {terminal && (
+              <Suspense fallback={null}>
+                <terminal.Action chat={terminal} text={textOf(children)} lang={label} notice={notice} />
+              </Suspense>
+            )}
+          </div>
         </div>
+        {terminal && <div ref={setNotice} data-code-notice="" />}
       </div>
-      {terminal && <div ref={setNotice} data-code-notice="" />}
       <pre ref={pre}>{lit && isValidElement(code) ? cloneElement(code as ReactElement<{ className?: string }>, lit) : children}</pre>
     </div>
   );

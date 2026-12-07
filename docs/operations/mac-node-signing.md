@@ -97,8 +97,8 @@ keychain is open: from an ssh session codesign fails with `errSecInternalCompone
   the program keeps the signature it has, which may still match the permissions given to it. Usual causes: the
   certificate's name is not exact, the keychain is locked or asks (codesign gets 15 seconds), the certificate expired.
 
-The node of the hub's own Mac runs under the hub's or the manager's agent, and macOS holds it to that agent's program
-([server.md](../server/server.md)); this setting does not sign those programs, nor the Persona Link app.
+On the Hub's own Mac, the hub or manager program can be responsible for the node's privacy access.
+Local source deploys and native builds from Settings → Updates also sign these programs (see “Builds” below).
 
 **The live-screen video helper (Persona Screen) uses the same setting.** Its Screen Recording grant is its own, so
 signing the node alone wouldn't keep it. With this setting the node runs its own copy, `~/.persona/bin/Persona
@@ -112,9 +112,16 @@ runs; Persona Link builds it the same way each time, so its grant lasts until th
 
 ## Builds
 
-`scripts/deploy/deploy.sh` and `scripts/release/publish.sh`, run on a Mac, sign their darwin builds ad hoc again as
-`com.nwverse.<program>` instead of `a.out`. That gives the builds a readable name and nothing more: their DR is still the
-cdhash. Builds made elsewhere (the Docker image, Linux release workers) keep `a.out`.
+On a Mac, a local source deploy and a Web development update sign the native binaries before installation.
+The Web builder signs before computing the manifest hashes. Both use `PERSONA_LINK_SIGNING_IDENTITY` when set,
+then the identity in the local `node-signing.json`. With neither configured, a certificate-backed installation
+reuses its signing key. An ad-hoc installation adopts the only valid identity when the keychain offers exactly
+one. With several keys, choose one in the signing setting. A signing failure or a candidate that fails the
+installed designated requirement stops the replacement. Moving from ad-hoc signing to a certificate may need
+one final grant in System Settings.
+
+Cross-built development packages retain their build signatures. Self-published release packaging on a Mac gives
+ad-hoc binaries a readable identifier; official release signing is described below.
 
 A self-built hub that builds its own node on Linux and redeploys that darwin binary to Mac nodes therefore always
 ships the Go linker's ad-hoc `a.out` signature: every overnight redeploy installs a program whose cdhash TCC has

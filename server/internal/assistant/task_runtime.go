@@ -55,19 +55,13 @@ func (st todoStage) applyRuntime(t *Todo) {
 	t.mergeTrain = st.MergeTrain
 }
 
-func sameTaskWait(a, b *assistantwire.TaskWaitState) bool { return taskapp.SameTaskWait(a, b) }
-
 func sameTaskRuntime(a, b Todo) bool {
 	return a.Phase == b.Phase && a.runtimeObservedWait == b.runtimeObservedWait &&
-		a.runtimeAt.Equal(b.runtimeAt) && sameTaskWait(a.WaitState, b.WaitState) && sameRuntimeBlock(a.runtimeBlock, b.runtimeBlock)
+		a.runtimeAt.Equal(b.runtimeAt) && taskapp.SameTaskWait(a.WaitState, b.WaitState) && sameRuntimeBlock(a.runtimeBlock, b.runtimeBlock)
 }
 
 func taskRuntimeWork(t Todo, lang i18n.Lang) *proto.WorkState {
 	return taskapp.TaskRuntimeWork(t.Phase, t.WaitState, lang)
-}
-
-func readTaskRuntimeReport(phase *assistantwire.TaskPhase, wait *assistantwire.TaskWaitState) (assistantwire.TaskPhase, error) {
-	return taskapp.ReadTaskRuntimeReport(phase, wait)
 }
 
 func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, session, kind string,

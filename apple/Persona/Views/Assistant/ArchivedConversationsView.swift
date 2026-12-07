@@ -2,10 +2,12 @@ import PersonaKit
 import SwiftUI
 
 /// Archived: the conversations swiped out of the sidebar (or archived by Persona), newest first. A tap opens one, a swipe
-/// or a long press brings it back into the list. Nothing here deletes: archiving only hides (docs/assistant/assistant.md).
+/// or a long press brings it back into the list. Long press also offers permanent deletion when the hub supports
+/// `assistant_conversation_delete` and the conversation is eligible (docs/assistant/assistant.md).
 struct ArchivedConversationsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var deleting = ConversationDeleteController()
     var open: (SessionKey) -> Void
 
     var body: some View {
@@ -28,6 +30,7 @@ struct ArchivedConversationsView: View {
             .toolbar {
                 SheetClose { dismiss() }
             }
+            .confirmPermanentDelete(deleting)
         }
     }
 
@@ -42,7 +45,7 @@ struct ArchivedConversationsView: View {
                     Text(title).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                 }
                 if let at = s.updatedAt {
-                    Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                    Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .padding(.vertical, Theme.Space.xs)
@@ -60,6 +63,15 @@ struct ArchivedConversationsView: View {
         .contextMenu {
             Button { Task { await model.archiveConversation(s.key, false) } } label: {
                 Label("Unarchive", systemImage: Theme.Icon.unarchive)
+            }
+            if model.canDeleteAssistantConversation(s) {
+                Divider()
+                Button(role: .destructive) {
+                    deleting.requestConfirmation(for: s, canDelete: true)
+                } label: {
+                    Label(ConversationDeleteText.menuTitle, systemImage: Theme.Icon.delete)
+                }
+                .accessibilityIdentifier("archived-conversation-delete")
             }
         }
     }

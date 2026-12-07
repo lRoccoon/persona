@@ -147,7 +147,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   // Opening confirmation is deliberate. Keep the guard for the incoming request, so its first confirmation tap lands.
   const tapGuard = useChatCardTapGuard(ix);
   const gated = ix.gated_command;
-  const title = action.verbs[0] === "unknown" && !ix.tool_input && !gated
+  const title = action.verbs[0] === "unknown" && !gated && (!ix.tool_input || impactLine === "local_change")
     ? t("chat-interactions.permission_title", { tool: cardToolName(ix) })
     : t("approval-action.sentence", { actions: formatList(action.verbs.map(verb => t(`approval-action.action_${verb}`))) });
   const subtitleParts = [impactLine === "local_read" || impactLine === "local_change"

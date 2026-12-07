@@ -167,18 +167,21 @@ nonisolated struct CloseSpaceTarget: Identifiable, Equatable, Sendable {
     var id: String { machine.path + "|" + name + "|" + sessions.joined(separator: ",") }
 
     /// The group's Agents and every other live Agent of its workspace on that computer (a pinned one is listed apart, and
-    /// the hub refuses a close that leaves one of the workspace's out).
+    /// the hub refuses a close that leaves one of the workspace's out). The workspace's kind is read from all of them: the
+    /// group may hold only the folder's conversations on a runtime, its engine's Agents pinned apart (#24961).
     static func of(_ g: SpaceGroup, all: [Session]) -> CloseSpaceTarget {
         let workspace = g.looseFolder == nil ? NodeMenu.workspaceID(g) : nil
         var ids = g.sessions.filter { !$0.assistant }.map(\.sessionID)
+        var others: [Session] = []
         if let workspace {
             for s in all where s.machineRef == g.machineRef && s.state.isLive && !s.assistant
                 && (s.workspaceID == workspace || s.spaceID == workspace) && !ids.contains(s.sessionID) {
                 ids.append(s.sessionID)
+                others.append(s)
             }
         }
         return CloseSpaceTarget(machine: g.machineRef, name: g.name, sessions: ids, workspaceID: workspace,
-                                kind: workspace == nil ? nil : NodeMenu.kind(g))
+                                kind: workspace == nil ? nil : NodeMenu.kind(of: g.sessions + others))
     }
 
     var preview: SpaceCloseRequest { SpaceCloseRequest(preview: true, sessions: sessions, workspaceID: workspaceID, kind: kind) }

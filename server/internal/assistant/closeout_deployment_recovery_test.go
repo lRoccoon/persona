@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -355,7 +356,7 @@ func TestRecoveredWaitReasonUsesByteLimitAndKeepsDeploymentSHA(t *testing.T) {
 			if len(w.Reason) > 600 {
 				t.Fatalf("recovered reason exceeds contract: %d bytes", len(w.Reason))
 			}
-			if _, err := readTaskRuntimeReport(nil, w); err != nil {
+			if _, err := taskapp.ReadTaskRuntimeReport(nil, w); err != nil {
 				t.Fatalf("recovered wait violates admission: %v", err)
 			}
 			if deployment {

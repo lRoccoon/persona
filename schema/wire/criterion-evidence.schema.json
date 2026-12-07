@@ -83,33 +83,6 @@
         }
       }
     },
-    "CriterionAction": {
-      "type": "string",
-      "enum": [
-        "pass",
-        "return"
-      ],
-      "x-enum": "closed"
-    },
-    "CriterionReview": {
-      "type": "object",
-      "required": [
-        "revision",
-        "actions"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "revision": {
-          "type": "string"
-        },
-        "actions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CriterionAction"
-          }
-        }
-      }
-    },
     "TodoDeliverables": {
       "type": "object",
       "description": "Read-only task products, with task-bound ended-turn sources to supplement missing file/image registrations. Final words supply preview paths and links, never acceptance or live provider facts.",

@@ -1,10 +1,6 @@
 // @vitest-environment jsdom
-// Transitional convergence in AssistantSettings (#19908 P4-8):
-// - When `tasks_kernel` AND `task-workspace` are active: hides ONLY WorkspaceNaming, DirectionNotes,
-//   and Repositories, renders a single link to Settings › Task Workspace, and keeps ALL other
-//   AssistantSettings items (including task_workspace_preference /assistant write) 100% intact.
-// - When either is off: preserves all 3 sections intact (auto-expanding Repositories on #repositories)
-//   and renders a clear Labs enablement link.
+// Legacy Assistant Settings owns Repositories with Task Workspace on or off.
+// Workspace naming and direction notes move to Task Workspace when it is active.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,20 +162,21 @@ function stubAssistantFetch(opts: { tasks_kernel?: boolean; manager?: string } =
 }
 
 describe("AssistantSettings transitional convergence for task-workspace", () => {
-  it("hides only the 3 migrated sections when tasks_kernel and task-workspace are ON, preserving all other settings", async () => {
+  it("opens repositories in Assistant Settings when Task Workspace is active", async () => {
     const { writes } = stubAssistantFetch({ tasks_kernel: true });
     Object.assign(getState(), {
       loaded: true,
       features: [MODULES_FEATURE, "module.task-workspace"],
     });
+    history.replaceState(null, "", "/settings?tab=persona#repositories");
 
     act(() => root.render(<AssistantSettings />));
     await flush();
 
-    // The 3 migrated sections are omitted
     expect(host.querySelector('[data-settings-group="workspace-naming"]')).toBeNull();
     expect(host.querySelector('[data-settings-group="direction-notes"]')).toBeNull();
-    expect(host.querySelector('[data-settings-group="repositories"]')).toBeNull();
+    expect(host.querySelector('[data-settings-group="repositories"] [data-repository="repo_1"]')).not.toBeNull();
+    expect(host.querySelector('[data-task-workspace-enable-cta]')).toBeNull();
 
     // Single lightweight link pointing to Settings › Task Workspace
     const movedLink = host.querySelector<HTMLAnchorElement>('[data-task-workspace-moved]');

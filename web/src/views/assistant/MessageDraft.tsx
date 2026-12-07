@@ -11,6 +11,7 @@ import { Button, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { When } from "../../ui/When";
 import { CardBlock, CardHead, CardQuestion } from "../../ui/CardHead";
+import { ReplyDraftEditor } from "../../ui/ReplyDraftEditor";
 import type { MenuItem } from "../../ui/menu-model";
 import { cardOffer } from "../../lib/card-actions";
 import { t } from "../../i18n";
@@ -171,13 +172,12 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       <CardBlock tone={sent ? "sent" : resolved ? "settled" : "neutral"} labelId={headingId}
         label={<><Icon name={sent ? "check" : resolved ? "archive" : "pencil"} size={12} />{resolved ? t("assistant-task-actions.draft_reply_label") : t("assistant-task-actions.draft_from_progress")}</>}>
         {!resolved ? (
-          // Named by the visible label above it; the global focus ring covers only buttons and links, so it draws its own.
-          <textarea
+          <ReplyDraftEditor
             value={draft}
             onChange={(e) => setText(e.target.value)}
             aria-labelledby={headingId}
-            rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-card-title outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            editHint={t("assistant-task-actions.draft_editable")}
+            className="text-card-title"
           />
         ) : displayed && (
           <div className="whitespace-pre-line text-card-title">{displayed}</div>

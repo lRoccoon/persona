@@ -45,7 +45,7 @@ prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
 | `start_then_not_kept` | Every Agent of the to-do has stopped, a new one starts with the words as its first, then the conversation's routed item cannot be written |
 | `typed_then_not_kept` | The Agent takes the words, then the conversation's routed item cannot be written |
 | `typed_then_deleted` | The node takes the words, then the Agent's conversation is marked deleted before the manager answers |
-| `typed_then_gone` | The Agent takes the words, then the to-do is gone before the decision they answer is recorded |
+| `typed_then_gone` | Recording the decision before delivery finds the to-do gone (`ErrTodoNotFound`), so nothing is sent to the Agent (#24952) |
 | `round_over` | The answer names a round of the decision that no longer waits |
 | `no_such_todo` | The answer names a to-do that is not there |
 
@@ -60,7 +60,8 @@ prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
   and a phone checks the op id instead of sending again (and shows `yes` as delivered, with no run named). The
   conversation route answers them 409, as its other refusals; the asks route 502, since apps read its 409s as
   "answered elsewhere".
-- **Never a 2xx in doubt.** A 200 is delivered on the hub, `delivered: "none"` included: the words were recorded and
-  handed to the supervisor, and answering again would only be stale.
+- **Never a 2xx in doubt.** A 200 is delivered on the hub, `delivered: "none"` (recorded for the supervisor) and
+  `delivered: "pending"` (recorded before Agent delivery, #24952) included: answering again under a new op id would only
+  duplicate or be stale.
 - **An older manager** answers 409 `conflict` or 502 `accept_not_taken` with no `delivered`; the hub reads those as
   `unknown` (`server/internal/hub/todo_receipts.go`, `todoSendOutcome`), the cautious reading these cases replace.

@@ -1,8 +1,8 @@
 import type { RunningItem } from "./assistant-entries";
 import type { Todo } from "./todos";
 
-/** Assign each parked task to its highest visible parked ancestor, through unparked intermediates if needed. */
-export function parkedTaskRoots(items: readonly RunningItem[], todos: readonly Todo[] = []): Map<string, string> {
+/** Assign each task to its highest visible ancestor in the same tray, through off-tray intermediates. */
+export function trayTaskRoots(items: readonly RunningItem[], todos: readonly Todo[] = []): Map<string, string> {
   const roots = new Map<string, string>();
   for (const item of items) if (item.kind === "task") roots.set(item.todo.id, item.todo.id);
   if (roots.size < 2) return roots;
@@ -16,7 +16,7 @@ export function parkedTaskRoots(items: readonly RunningItem[], todos: readonly T
     while (parent) {
       const cycle = path.indexOf(parent);
       if (cycle >= 0) {
-        // Cycle members remain individually visible. A tail attaches to the first parked member it reaches.
+        // Cycle members remain individually visible. A tail attaches to the first visible member it reaches.
         if (cycle === 0) root = id;
         else root = path.slice(cycle).find((key) => roots.has(key)) ?? root;
         break;
@@ -29,3 +29,5 @@ export function parkedTaskRoots(items: readonly RunningItem[], todos: readonly T
   }
   return roots;
 }
+
+export { trayTaskRoots as parkedTaskRoots };

@@ -1035,7 +1035,8 @@ func TestDeclaredSupervisorNeedsPsThatReportsStartTimes(t *testing.T) {
 	}
 	t.Setenv("XPC_SERVICE_NAME", "")
 	t.Setenv("INVOCATION_ID", "")
-	// BusyBox's ps fails on -p / -o lstart; another may answer with nothing.
+	// Linux shells out to ps, so BusyBox's failing ps or empty output blocks supervised updates.
+	// macOS reads kern.proc.pid directly and continues to work even if ps is unavailable.
 	for name, script := range map[string]string{
 		"busybox": "#!/bin/sh\necho \"ps: invalid option -- 'p'\" >&2\nexit 1\n",
 		"empty":   "#!/bin/sh\nexit 0\n",
@@ -1044,7 +1045,14 @@ func TestDeclaredSupervisorNeedsPsThatReportsStartTimes(t *testing.T) {
 			onlyPS(t, script)
 			m := New("old", func(string) {}, Options{Supervised: true})
 			t.Cleanup(m.Close)
-			if ok, reason := m.Capability(); ok || reason != psNoStart {
+			ok, reason := m.Capability()
+			if runtime.GOOS == "darwin" {
+				if !ok {
+					t.Fatalf("darwin reads kern.proc.pid without ps, got %v %q", ok, reason)
+				}
+				return
+			}
+			if ok || reason != psNoStart {
 				t.Fatalf("got %v %q, want the ps reason", ok, reason)
 			}
 		})

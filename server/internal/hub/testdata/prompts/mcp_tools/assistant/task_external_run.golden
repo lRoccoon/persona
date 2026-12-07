@@ -1,0 +1,63 @@
+{
+  "name": "task_external_run",
+  "description": "在任务上关联、更新或解除外部运行。link 和 update 需要在 run 中提供来源、运行 ID、状态和观测时间。解除关联会保留任务。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "action"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "link",
+          "update",
+          "unlink"
+        ]
+      },
+      "run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "run_id",
+          "status",
+          "updated_at"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "waiting",
+              "done",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -16,11 +16,20 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private(set) var currentRoute: AppRoute = .persona
     private var appearanceObservation: NSKeyValueObservation?
 
-    init(controller: AppController) {
+    static func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.title = "Persona"
+        window.setFrameAutosaveName("PersonaMain")
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
+    }
+
+    init(controller: AppController, window: NSWindow) {
         self.controller = controller
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        self.window = window
         let side = NSViewController()
         side.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 720))
         sidebarItem = NSSplitViewItem(sidebarWithViewController: side)
@@ -31,11 +40,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(NSSplitViewItem(viewController: detail))
         window.contentViewController = split
-        window.title = "Persona"
-        window.setFrameAutosaveName("PersonaMain")
-        window.isReleasedWhenClosed = false
         window.delegate = self
-        window.center()
         if let screen = HostedScreen.make("sidebar", controller: controller) {
             sidebar = screen
             embed(screen.view, in: side.view)
@@ -58,7 +63,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         host.addSubview(view)
     }
 
-    func show() {
+    func show() { Self.show(window) }
+
+    static func show(_ window: NSWindow) {
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()

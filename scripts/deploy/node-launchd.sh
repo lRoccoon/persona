@@ -122,6 +122,12 @@ if os.path.exists(path):
     original.update(updated)
     original['EnvironmentVariables'] = values
     updated = original
+key = 'PERSONA_NODE_PREVENT_IDLE_SLEEP'
+if key in os.environ:
+    mode = os.environ[key]
+    if mode not in ('0', '1'):
+        raise SystemExit(f'{key} must be 0 or 1')
+    updated['EnvironmentVariables'][key] = mode
 with open(path + '.new', 'wb') as target:
     plistlib.dump(updated, target)
 os.replace(path + '.new', path)

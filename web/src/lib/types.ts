@@ -1081,6 +1081,8 @@ export interface ItemsPage {
 
 export interface Question {
   question: string;
+  body?: string;
+  body_format?: string;
   header?: string;
   recommend?: string;
   multi_select?: boolean;
@@ -1410,6 +1412,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   leaders?: string[];
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
+  /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */
+  interject_background?: boolean;
   /** Opt-in to fold routine relay replies and skip their finished notification in the main conversation. */
   fold_routine_relay_replies?: boolean;
   /** "Show scheduled task chats" in the sidebar's Recent (#8324, lib/recent-task-chats.ts): one value on the hub for all
@@ -1428,7 +1432,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   background_supervisor?: string;
   /** Unified experimental To-dos & Tasks Labs toggle (#14538, #14584); off by default and absent from older hubs. */
   todos_v2?: boolean;
-  /** Experimental Task Kernel Labs toggle (#19908); off by default and absent from older hubs. */
+  /** Task Kernel Labs toggle (#19908). On by default and absent from older hubs. */
   tasks_kernel?: boolean;
   /** Auto-clear unseen badges for autonomously completed to-dos under todos_v2 (#16098, #16111); defaults to "all_autonomous". */
   todos_v2_auto_seen?: TodosV2AutoSeen;
@@ -1448,7 +1452,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   timeline_highlights?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
-  /** Settings preview Labs toggle (#23352); off by default and absent from older hubs. */
+  /** Settings preview Labs toggle (#23352). On by default and absent from older hubs. */
   settings_v2?: boolean;
   /** Visual answer density preference: "auto" (default), "compact", or "text_only". */
   visual_answers_density?: "auto" | "compact" | "text_only";
@@ -1530,6 +1534,11 @@ export interface LiveEvent {
 }
 
 /** One of Session.undelivered: an owner's message kept after it could not go in (proto.UndeliveredMessage). */
+export interface BlockingBackgroundTask {
+  description?: string;
+  started_at?: string;
+}
+
 export interface UndeliveredMessage {
   /** Its client_msg_id. */
   id: string;
@@ -1547,6 +1556,12 @@ export interface UndeliveredMessage {
   /** True when a waiting kept message is queued behind active conversation work (busy, compacting, or earlier queued
    *  messages) rather than delayed by an offline computer or startup failure. */
   queued?: boolean;
+  /** Set when a waiting kept message is blocked only by running background tasks/monitors after the turn ended. */
+  blocker?: "background_tasks";
+  /** Running background tasks blocking delivery of this message. */
+  background_tasks?: BlockingBackgroundTask[];
+  /** Total count of running background tasks blocking delivery (may exceed background_tasks.length). */
+  background_tasks_count?: number;
   /** Held for an Agent while its computer was away (#10661): that computer's name. `error` is then the whole line to
    *  show under the bubble, and Retry / Delete go to the session's held routes (lib/undelivered-actions.ts). */
   computer?: string;

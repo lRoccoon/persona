@@ -20,10 +20,10 @@ import {
   type ConnectorTone, type HubConnector,
 } from "../../../lib/connectors";
 import {
-  botStateText, botStatus, botTone, credentialsChanged, credentialsOf, credentialsUpdate,
+  botStateText, botStatus, botTone, configureBotMeeting, credentialsChanged, credentialsOf, credentialsUpdate,
   DEFAULT_FEATURES, DEFAULT_NUDGE_AFTER, featureEdit, livePairing, nudgeChoices,
   nudgeLabel, pairBot, pairingLeft, testBot, unpairBot, updateBot,
-  type BotCredentials, type BotFeatures, type FeishuBotStatus,
+  type BotCredentials, type BotFeatures, type FeishuBotStatus, type MeetingConfigureResult,
 } from "../../../lib/feishu-bot";
 import { ago, safeWebURL } from "../../../lib/format";
 import { ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
@@ -89,6 +89,7 @@ const HUB_GATED_FEATURE_KEYS = new Set<keyof BotFeatures>([
   "cot_answer",
   "read_group",
   "read_group_direct",
+  "meetings",
 ]);
 
 function shortAppID(id: string): string {
@@ -531,6 +532,25 @@ export function FeishuBotDetail({
   const [credError, setCredError] = useState("");
   const [confirmAction, setConfirmAction] = useState<"" | "unpair" | "deleteData" | "deleteArchive">("");
   const [deletedNotice, setDeletedNotice] = useState("");
+  const [configuringMeetings, setConfiguringMeetings] = useState(false);
+  const [meetingConfigResult, setMeetingConfigResult] = useState<MeetingConfigureResult | null>(null);
+
+  const runMeetingConfigure = async () => {
+    setConfiguringMeetings(true);
+    try {
+      const res = await configureBotMeeting(client);
+      setMeetingConfigResult(res);
+      if (res.ok) {
+        toast(t("settings-feishubot.meetings_configure_ok"), "ok");
+      } else if (res.reason) {
+        toast(res.reason, "error");
+      }
+    } catch (e) {
+      toast(t("settings-feishubot.meetings_configure_failed", { error: errorText(e) }), "error");
+    } finally {
+      setConfiguringMeetings(false);
+    }
+  };
 
   const handleLarkSyncPresence = useCallback((present: boolean) => setHasLarkSync(present), []);
 
@@ -745,7 +765,11 @@ export function FeishuBotDetail({
   const nudgeAfter = status?.nudge_after ?? DEFAULT_NUDGE_AFTER;
   const reportDelay = status?.source_report_delay_minutes;
   const fullReply = status?.source_report_full_reply;
-  const advancedTuningCount = advancedFeatures.length + 1 + (fullReply !== undefined ? 1 : 0) + (reportDelay !== undefined ? 1 : 0);
+  const canConfigureMeetings = Boolean(botEditable && status?.owner && features.meetings !== undefined);
+  const meetingActionLink = meetingConfigResult
+    ? safeWebURL(meetingConfigResult.apply_url || meetingConfigResult.console_url, true)
+    : "";
+  const advancedTuningCount = advancedFeatures.length + 1 + (fullReply !== undefined ? 1 : 0) + (reportDelay !== undefined ? 1 : 0) + (canConfigureMeetings ? 1 : 0);
 
   const renderFeatureRow = (f: (typeof FEATURES)[number]) => {
     const off = isFeatureDisabled(f.key, features);
@@ -812,6 +836,39 @@ export function FeishuBotDetail({
           >
             <div className="divide-y divide-line">
               {advancedFeatures.map(renderFeatureRow)}
+              {canConfigureMeetings && (
+                <div className="px-4 py-2.5">
+                  <div className="flex items-start gap-3">
+                    <Icon name="video" size={15} className="mt-0.5 shrink-0 text-accent" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-meta text-ink">{t("settings-feishubot.meetings_configure_title")}</div>
+                      <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.meetings_configure_detail")}</div>
+                    </div>
+                    <Button
+                      busy={configuringMeetings}
+                      disabled={saving || configuringMeetings}
+                      onClick={() => void runMeetingConfigure()}
+                    >
+                      {t("settings-feishubot.meetings_configure_button")}
+                    </Button>
+                  </div>
+                  {meetingConfigResult && !meetingConfigResult.ok && meetingConfigResult.reason && (
+                    <div className="mt-2 ml-7 space-y-1.5 text-submeta text-orange">
+                      <div>{meetingConfigResult.reason}</div>
+                      {meetingActionLink && (
+                        <a
+                          href={meetingActionLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-accent underline underline-offset-2"
+                        >
+                          {t(meetingConfigResult.apply_url ? "settings-feishubot.meetings_configure_apply" : "settings-feishubot.meetings_configure_console")}
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex items-start gap-3 px-4 py-2.5">
                 <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
                 <div className="min-w-0 flex-1">

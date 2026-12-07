@@ -1,4 +1,4 @@
-// What an approval would do outside this computer (lib/approval-impact.ts) is read only where an approval card is: the
+// Whether an approval may affect other people or an external system (lib/approval-impact.ts) is read only where an approval card is: the
 // Overview's "Needs you" rows, and the chat's own cards, which are lazy already. It loads with the first such row, so its
 // rules are not on every first screen (#18057). Until it is in, a row offers nothing to answer in one tap: it never
 // shows an Allow that the explanation would have taken away.

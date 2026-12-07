@@ -156,6 +156,8 @@ func assertBriefingAbsent(t *testing.T, s *Service) {
 			t.Errorf("POST %s = %d, want %d", tc.path, w.Code, tc.status)
 		}
 	}
+	// An opted-out assistant removes module settings relayed by the legacy hub catalog.
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	f := s.hub.(*fakeHub)
 	f.answerAppBlocking(AppSettings, SettingsList, func(json.RawMessage) (any, error) {
 		return map[string]any{"settings": []Setting{{Key: "assistant.briefing_waits"}, {Key: "inbox.rules"}}}, nil

@@ -1246,9 +1246,9 @@ func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy reply
 	if a != nil && (a.Of == it.Last && !a.InterruptedByDisable || a.savingRetry) {
 		return false
 	}
-	handled := it.handled()
 	twin := b.policyTwin(it)
-	if !handled && (twin == TwinNever || it.Tier != TierAction && twin != TwinFirst || !it.tiered()) {
+	if !it.handlesNewMessages() &&
+		(!it.tiered() || twin == TwinNever || !it.handled() && it.Tier != TierAction && twin != TwinFirst) {
 		return false
 	}
 	if (a == nil || a.Of == "" && a.StartedAt == nil && a.SessionID == "") && !it.UpdatedAt.After(since) {

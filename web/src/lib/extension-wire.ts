@@ -359,6 +359,11 @@ export interface Permissions {
    */
   routine_facts?: boolean;
   /**
+   * The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+   * recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio.
+   */
+  meeting_audio?: boolean;
+  /**
    * It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
    * user names, machine names or IP addresses). Needed by contributes.error_reports.
    */
@@ -400,6 +405,7 @@ export interface Contributes {
   connectors?: ConnectorItem[];
   voice?: NamedItem[];
   transcription?: NamedItem[];
+  meeting_audio?: MeetingAudioItem[];
   speech?: NamedItem[];
   computer?: NamedItem[];
   browser?: NamedItem[];
@@ -1006,6 +1012,25 @@ export function routineContributionID(raw: string): RoutineContributionID {
 export interface RoutineFactsItem {
   id: RoutineContributionID;
   title: string;
+}
+
+/**
+ * Identifies one meeting audio contribution within its extension.
+ */
+export type MeetingAudioContributionID = string & { readonly __brand: "MeetingAudioContributionID" };
+/** A MeetingAudioContributionID from its raw string. */
+export function meetingAudioContributionID(raw: string): MeetingAudioContributionID {
+  return raw as MeetingAudioContributionID;
+}
+
+/**
+ * A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the
+ * manager. Requires an HTTP runtime and permissions.meeting_audio.
+ */
+export interface MeetingAudioItem {
+  id: MeetingAudioContributionID;
+  name?: string;
+  kinds: string[];
 }
 
 /**
@@ -1841,6 +1866,16 @@ export interface InitializeResult {
 }
 
 /**
+ * The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified
+ * callers.
+ */
+export type ViewerDeviceID = string & { readonly __brand: "ViewerDeviceID" };
+/** A ViewerDeviceID from its raw string. */
+export function viewerDeviceID(raw: string): ViewerDeviceID {
+  return raw as ViewerDeviceID;
+}
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 export interface UIParams {
@@ -1859,6 +1894,7 @@ export interface UIParams {
   tz?: string;
   locale?: string;
   platform?: Platform;
+  viewer_device_id?: ViewerDeviceID;
   machine?: UIMachine;
   launcher?: UILauncher;
   item?: UIInboxItem;

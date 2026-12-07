@@ -15,6 +15,7 @@ type routedFeedBody struct {
 	From      string `json:"from"`
 	Relay     string `json:"relay"`
 	Answer    string `json:"answer"`
+	Delivery  string `json:"delivery"`
 	MachineID string `json:"machine_id"`
 	SessionID string `json:"session_id"`
 }

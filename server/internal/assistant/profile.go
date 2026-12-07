@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
@@ -213,9 +214,10 @@ type Settings struct {
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
-	// TasksKernel opts this assistant into the Task Kernel experiment (#19908). The default is off.
+	// TasksKernel enables the Task Kernel (#19908). Unset defaults to on. Explicit false opts out.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
-	// SettingsV2 opts this assistant into the Settings v2 experiment (#23334). The default is off.
+	// SettingsV2 enables the new Settings layout (#23334). An unset preference defaults to on.
+	// An explicit false opts out.
 	SettingsV2 labsPreference `json:"settings_v2,omitzero"`
 	// TodosV2 enables the unified New To-dos & Tasks experience (#14538, #14584). An unset preference defaults to on.
 	// An explicit false opts out.
@@ -559,7 +561,7 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 	mcpSettings := func(v Settings) settings.MCPToolSettings {
 		v = s.effective(ctx, v)
 		return settings.NewMCPToolSettings(v.ToolFolding, v.LoadAllTools, v.WorkGuide, v.Dashboards, v.TodosV2, v.OwnerReplyApproval,
-			v.tasksKernelOn(), v.SettingsV2.enabled(), v.MachineID, v.Main, v.mainRouteMachine(),
+			v.tasksKernelOn(), v.settingsV2On(), v.MachineID, v.Main, v.mainRouteMachine(),
 			v.BackgroundSupervisor, cmp.Or(v.BackgroundSupervisorMachineID, v.MachineID), v.Leaders)
 	}
 	before := mcpSettings(v)
@@ -632,7 +634,15 @@ func (s *Service) memoryExtensionStandingBytes(ctx context.Context) int {
 
 func (v Settings) workGuideOn() bool   { return v.WorkGuide == nil || *v.WorkGuide }
 func (v Settings) todosV2On() bool     { return v.TodosV2 == nil || *v.TodosV2 }
-func (v Settings) tasksKernelOn() bool { return v.TasksKernel.enabled() }
+func (v Settings) tasksKernelOn() bool { return v.TasksKernel.state != labsOff }
+func (v Settings) settingsV2On() bool  { return v.SettingsV2.state != labsOff }
+
+func (v Settings) hasTaskWorkspaceSettings() bool {
+	return len(v.Leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
+		v.todosV2PendingReviewSLAHours() != todosV2DefaultPendingReviewSLAHours ||
+		v.todosV2CanWaitSLAHours() != todosV2DefaultCanWaitSLAHours ||
+		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
+}
 
 func (v Settings) promptContextDedupOn() bool {
 	return v.PromptContextDedup != nil && *v.PromptContextDedup
@@ -641,7 +651,7 @@ func (v Settings) promptContextDedupOn() bool {
 // SettingsV2Enabled reports the assistant's effective Labs preference.
 func (s *Service) SettingsV2Enabled(ctx context.Context) bool {
 	v, _ := s.settingsLastGood(ctx)
-	return v.SettingsV2.enabled()
+	return v.settingsV2On()
 }
 func (v Settings) restartAutoResumeOn() bool {
 	return v.RestartAutoResume != nil && *v.RestartAutoResume
@@ -662,8 +672,7 @@ const (
 	labsOn    = settings.LabsOn
 )
 
-func (v labsPreference) isSet() bool   { return v.state != labsUnset }
-func (v labsPreference) enabled() bool { return v.state == labsOn }
+func (v labsPreference) isSet() bool { return v.state != labsUnset }
 
 func (v labsPreference) MarshalJSON() ([]byte, error) {
 	return settings.MarshalLabsPreference(v.state)
@@ -1070,24 +1079,20 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 		if placed, err := s.directionKeep(ctx, v); err != nil {
 			s.logf("assistant: keep: %v", err)
 		} else {
-			p.Keep = keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), s.spaceKeep(ctx, v), placed)
+			rows, _, _ := s.logicalIndex()
+			var canon func(string) string
+			if d := s.physicalDevices(); d != nil {
+				canon = d.Canonical
+			}
+			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), s.spaceKeep(ctx, v), placed), rows, s.isArchived, canon)
 		}
 	}
 	return p
 }
 
-// keptSessions are the conversations their machines list however long they have been quiet: the main conversation,
-// the main ones it replaced, scheduled tasks' own, the agents of open todos, the current leaders (leads) and those listed
-// for their spaces to be told (convs, spaceKeep: the task leaders' agents of open tasks, and a batch at a time of the
-// conversations to-dos name that were never noted). Otherwise a busy machine's 80 newest transcripts crowd them out of
-// the list and the Persona tab has no main chat (2026-11-01: the main one, quiet for two days, was gone), a weekly
-// task's conversation drops out in between, with the app's link to it and the check that its last run still goes, an
-// open task whose agent finished and exited shows "Starting Agent" for ever: its todo names a session the list no
-// longer has (#4510), a direction the owner leaves alone for a week loses its Pinned row and its tasks' supervision
-// messages go to the main chat (#11392), and the space of a to-do's conversation quiet since before the manager noted
-// spaces could never be told (conversation_space_backfill.go, #10941). Last come the sessions placed under the current
-// directions (placed, directionKeep), or a quiet one reads not_listed in its direction and can no longer be moved
-// (#11515). Keeping a row listed does not keep its transcript file.
+// keptSessions are the conversations their machines list however long they have been quiet: main, former mains,
+// scheduled tasks, open todo agents, background supervisor, current leaders, spaceKeep, and directionKeep (#4510,
+// #10941, #11392, #11515). logicalrow.ResolveKeep resolves logical entries to active physical segments.
 func keptSessions(v Settings, tasks []TaskView, links []TodoLink, leads, convs, placed []SessionRef) []SessionRef {
 	out := []SessionRef{}
 	add := func(machine, id string) {
@@ -1105,16 +1110,11 @@ func keptSessions(v Settings, tasks []TaskView, links []TodoLink, leads, convs, 
 	for _, l := range links {
 		add(l.MachineID, l.SessionID)
 	}
-	// The background supervisor: quiet between tasks, still the one their signals go to (supervise_background.go).
 	add(v.BackgroundSupervisorMachineID, v.BackgroundSupervisor)
-	for _, l := range leads {
-		add(l.MachineID, l.SessionID)
-	}
-	for _, c := range convs {
-		add(c.MachineID, c.SessionID)
-	}
-	for _, p := range placed {
-		add(p.MachineID, p.SessionID)
+	for _, group := range [][]SessionRef{leads, convs, placed} {
+		for _, r := range group {
+			add(r.MachineID, r.SessionID)
+		}
 	}
 	return out
 }
@@ -1399,7 +1399,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		PromptRuntimeSlim:               settings.BoolOn(v.PromptRuntimeSlim),
 		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
 		TasksKernel:                     v.tasksKernelOn(),
-		SettingsV2:                      v.SettingsV2.enabled(),
+		SettingsV2:                      v.settingsV2On(),
 		TodosV2:                         v.todosV2On(),
 		TodosV2AutoSeen:                 v.todosV2AutoSeenMode(),
 		TodosV2PendingReviewSLAHours:    v.todosV2PendingReviewSLAHours(),

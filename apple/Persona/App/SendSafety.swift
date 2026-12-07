@@ -302,6 +302,55 @@ extension AppModel {
         await changeUndelivered(key, id, retry: false, target: target, offer: nil)
     }
 
+    func isStoppingBackgroundUndelivered(_ key: SessionKey) -> Bool {
+        stoppingBackgroundUndelivered.contains(key)
+    }
+
+    func stopBackgroundUndeliveredError(_ key: SessionKey) -> String? {
+        stopBackgroundUndeliveredErrors[key]
+    }
+
+    /// Stops running background tasks/monitors for an assistant conversation on explicit owner action and delivers the
+    /// queued message (#25101). Single-flight per conversation so repeated taps from bubble or banner never double-submit.
+    func stopBackgroundTasksAndSend(_ key: SessionKey, _ id: String) async {
+        guard let row = latest(key),
+              let message = row.undelivered?.first(where: { $0.id == id }),
+              message.isBackgroundBlocked,
+              let client = api(key.group) else { return }
+        guard !stoppingBackgroundUndelivered.contains(key),
+              undeliveredActions[key, default: []].insert(id).inserted else { return }
+        stoppingBackgroundUndelivered.insert(key)
+        stopBackgroundUndeliveredErrors.removeValue(forKey: key)
+        defer {
+            stoppingBackgroundUndelivered.remove(key)
+            undeliveredActions[key]?.remove(id)
+            if undeliveredActions[key]?.isEmpty == true { undeliveredActions.removeValue(forKey: key) }
+        }
+        do {
+            try await client.stopBackgroundTasksAndSend(key, message)
+            patchListedSession(key) { row in
+                guard var list = row.undelivered else { return }
+                for i in list.indices where list[i].id == id || list[i].isBackgroundBlocked {
+                    list[i].state = "waiting"
+                    list[i].blocker = nil
+                    list[i].backgroundTasks = nil
+                    list[i].backgroundTasksCount = nil
+                    list[i].error = nil
+                }
+                row.undelivered = list
+            }
+        } catch {
+            if error.isCancellation { return }
+            if error.isOffline { notDone(); return }
+            if (error as? APIError)?.code == DemoText.code { toast = Toast(DemoText.notSent); return }
+            let hasPendingQuestion = !interactions(for: key).isEmpty || latest(key)?.state == .needsYou
+            let text = UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: error, hasPendingQuestion: hasPendingQuestion)
+            stopBackgroundUndeliveredErrors[key] = text
+            toast = Toast(text, style: .error)
+            Haptics.error()
+        }
+    }
+
     private func changeUndelivered(_ key: SessionKey, _ id: String, retry: Bool, target: HeldActionTarget?, offer: HeldRetryOffer?) async {
         // The existing guards below must see the restored receipt before another Retry or Delete can run.
         await waitForHeldRetryRestoration()
@@ -330,6 +379,9 @@ extension AppModel {
             } else {
                 try await client.deleteUndelivered(key, message)
                 patchListedSession(key) { $0.undelivered?.removeAll { $0.id == id } }
+                if latest(key)?.undelivered?.contains(where: \.isBackgroundBlocked) != true {
+                    stopBackgroundUndeliveredErrors.removeValue(forKey: key)
+                }
             }
         } catch { show(error) }
     }

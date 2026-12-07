@@ -9,7 +9,7 @@ const randomId = () => crypto.randomUUID?.() ?? Math.random().toString(36).slice
 
 // This document's instance ties a REST request to its own socket's client_hello. Keep it only in memory: duplicated tabs
 // inherit sessionStorage, so a persisted value would let an older tab borrow the upgraded tab's approval_mirrors capability.
-export const clientInstance = randomId();
+export const clientInstance = globalThis.window?.__personaEarlyReads?.instance ?? randomId();
 
 /**
  * The id this browser's prefs go by on the hub: made once, kept in this browser (`kept`). The hub ties the row to the

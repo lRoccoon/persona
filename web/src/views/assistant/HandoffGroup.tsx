@@ -1,8 +1,8 @@
 // Collapsible summary card and consecutive-run batching for multi-task hand-offs (#17766).
 // Loaded with task feed entries, keeping the grouping and its copy off the cold first screen.
 import { Fragment, memo, useContext, useId, useMemo, useState } from "react";
-import { field, itemPlan, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
-import { interruption, isSupersededFailedStart, todoStatus } from "../../lib/todos";
+import { field, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
+import { interruption, isSupersededFailedStart, todoStatus, type Todo } from "../../lib/todos";
 import { supersededFailedStarts, supersededFailedStartTargets, type SupersededTarget } from "../../lib/todo-triage";
 import { stateOf } from "../../lib/format";
 import { stateCount } from "../../lib/state-labels";
@@ -26,8 +26,162 @@ import {
   type Handoff,
 } from "./Handoff";
 
+const HANDOFF_PREREQ_INLINE_LIMIT = 3;
+const PREREQ_QUEUE_KEYS = new Set(["todo_blockers", "request_prerequisites"]);
+
+interface HandoffPrerequisiteState {
+  hadPrerequisites: boolean;
+  waiting: boolean;
+  line?: string;
+  tooltip?: string;
+}
+
+function cleanPrerequisiteTitle(raw: string | undefined, id?: string): string | undefined {
+  const text = raw?.replace(/\s+/g, " ").trim();
+  if (!text) return undefined;
+  if (id && text === id) return undefined;
+  return text;
+}
+
+function formatPrerequisiteTitles(titles: readonly string[]): { line?: string; tooltip?: string } {
+  if (titles.length === 0) return {};
+  const sep = t("assistant-tasks.list_separator");
+  const tooltip = titles.join(sep);
+  if (titles.length <= HANDOFF_PREREQ_INLINE_LIMIT) {
+    return { line: t("assistant-tasks.multi_handoff_waiting_for", { titles: tooltip }), tooltip };
+  }
+  const shown = titles.slice(0, HANDOFF_PREREQ_INLINE_LIMIT - 1).join(sep);
+  const more = titles.length - (HANDOFF_PREREQ_INLINE_LIMIT - 1);
+  return { line: t("assistant-tasks.multi_handoff_waiting_for_more", { titles: shown, count: more }), tooltip };
+}
+
+function isTodoCompletedForPrerequisite(dep: Todo): boolean {
+  return Boolean(dep.done_at) && !dep.cancelled_at && !dep.start_error;
+}
+
+function findPlanSiblingTitle(plan: TaskPlan | undefined, id: string): string | undefined {
+  if (!plan) return undefined;
+  for (const task of plan.tasks) {
+    if (task.todo_id === id || task.reuse_todo === id) {
+      return cleanPrerequisiteTitle(task.title, id);
+    }
+  }
+  return undefined;
+}
+
+function resolveHandoffPrerequisites(
+  todo: Todo | undefined,
+  task: PlanTask | undefined,
+  plan: TaskPlan | undefined,
+  todos: readonly Todo[],
+): HandoffPrerequisiteState {
+  if (todo && (todo.done_at || todo.cancelled_at)) {
+    return { hadPrerequisites: false, waiting: false };
+  }
+  const titles: string[] = [];
+  const seenTitle = new Set<string>();
+  const addTitle = (raw: string | undefined, id?: string) => {
+    const title = cleanPrerequisiteTitle(raw, id);
+    if (!title || seenTitle.has(title)) return;
+    seenTitle.add(title);
+    titles.push(title);
+  };
+
+  if (todo?.prerequisites && todo.prerequisites.length > 0) {
+    let unmet = 0;
+    for (const p of todo.prerequisites) {
+      if (p.done) continue;
+      unmet++;
+      const dep = todos.find((x) => x.id === p.todo_id);
+      addTitle(p.title ?? dep?.title ?? findPlanSiblingTitle(plan, p.todo_id), p.todo_id);
+    }
+    const formatted = unmet > 0 ? formatPrerequisiteTitles(titles) : {};
+    return { hadPrerequisites: true, waiting: unmet > 0, ...formatted };
+  }
+
+  if (todo) {
+    const activeTodoBlockers = (todo.active_blockers ?? []).filter(
+      (b) => b.kind === "todo_done" && b.state === "active",
+    );
+    const rawIds = todo.prerequisite_blockers ?? todo.after;
+    const hasLegacyPrereqs = activeTodoBlockers.length > 0
+      || (rawIds !== undefined && rawIds.length > 0)
+      || Boolean(task?.prerequisites?.length);
+    if (hasLegacyPrereqs) {
+      let unmet = 0;
+      const counted = new Set<string>();
+      for (const b of activeTodoBlockers) {
+        counted.add(b.target_ref);
+        unmet++;
+        const dep = todos.find((x) => x.id === b.target_ref);
+        addTitle(b.target_title ?? dep?.title ?? findPlanSiblingTitle(plan, b.target_ref), b.target_ref);
+      }
+      if (todo.prerequisite_blockers !== undefined) {
+        for (const id of todo.prerequisite_blockers) {
+          if (counted.has(id)) continue;
+          counted.add(id);
+          unmet++;
+          const dep = todos.find((x) => x.id === id);
+          addTitle(dep?.title ?? findPlanSiblingTitle(plan, id), id);
+        }
+      } else if (todo.after?.length) {
+        for (const id of todo.after) {
+          if (counted.has(id)) continue;
+          const dep = todos.find((x) => x.id === id);
+          if (dep && isTodoCompletedForPrerequisite(dep)) continue;
+          counted.add(id);
+          unmet++;
+          addTitle(dep?.title ?? findPlanSiblingTitle(plan, id), id);
+        }
+      } else if (task?.prerequisites?.length) {
+        for (const p of task.prerequisites) {
+          if (p.done || counted.has(p.todo_id)) continue;
+          const dep = todos.find((x) => x.id === p.todo_id);
+          if (dep && isTodoCompletedForPrerequisite(dep)) continue;
+          counted.add(p.todo_id);
+          unmet++;
+          addTitle(p.title ?? dep?.title ?? findPlanSiblingTitle(plan, p.todo_id), p.todo_id);
+        }
+      }
+      const formatted = unmet > 0 ? formatPrerequisiteTitles(titles) : {};
+      return { hadPrerequisites: true, waiting: unmet > 0, ...formatted };
+    }
+  }
+
+  if (task?.prerequisites && task.prerequisites.length > 0) {
+    let unmet = 0;
+    for (const p of task.prerequisites) {
+      if (p.done) continue;
+      const dep = todos.find((x) => x.id === p.todo_id);
+      if (dep && isTodoCompletedForPrerequisite(dep)) continue;
+      unmet++;
+      addTitle(p.title ?? dep?.title ?? findPlanSiblingTitle(plan, p.todo_id), p.todo_id);
+    }
+    const formatted = unmet > 0 ? formatPrerequisiteTitles(titles) : {};
+    return { hadPrerequisites: true, waiting: unmet > 0, ...formatted };
+  }
+
+  const queueIds = task?.queue && !task.queue.claimed && task.queue.key && PREREQ_QUEUE_KEYS.has(task.queue.key)
+    ? (task.queue.blockers ?? []).filter((ref) => !/[\s/:\\?#]/.test(ref))
+    : [];
+  const fallbackIds = [...new Set([...(task?.after ?? []), ...queueIds])];
+  if (fallbackIds.length > 0) {
+    let unmet = 0;
+    for (const id of fallbackIds) {
+      const dep = todos.find((x) => x.id === id);
+      if (dep && isTodoCompletedForPrerequisite(dep)) continue;
+      unmet++;
+      addTitle(dep?.title ?? findPlanSiblingTitle(plan, id), id);
+    }
+    const formatted = unmet > 0 ? formatPrerequisiteTitles(titles) : {};
+    return { hadPrerequisites: true, waiting: unmet > 0, ...formatted };
+  }
+
+  return { hadPrerequisites: false, waiting: false };
+}
+
 /** Live summary bucket of a single hand-off card, mirroring HandoffCard's own precedence. */
-export type HandoffBucket = "failed" | "interrupted" | "needs_you" | "starting" | "working" | "done" | "covered";
+export type HandoffBucket = "failed" | "interrupted" | "needs_you" | "starting" | "working" | "waiting_prerequisites" | "done" | "covered";
 
 export function handoffLiveBucket(h: Handoff, s: State, superseded?: ReadonlySet<string>): HandoffBucket {
   if (h.mid && h.sid) {
@@ -50,6 +204,9 @@ export function handoffLiveBucket(h: Handoff, s: State, superseded?: ReadonlySet
   }
   if (h.ended) return "done";
   if (todoItem?.done_at) return "done";
+  if (h.waitingPrerequisites || (todoItem && resolveHandoffPrerequisites(todoItem, undefined, undefined, s.todos).waiting)) {
+    return "waiting_prerequisites";
+  }
   return "starting";
 }
 
@@ -60,7 +217,7 @@ export interface HandoffSummarySegment {
   tone: "danger" | "attention" | "muted";
 }
 
-const BUCKET_ORDER: readonly HandoffBucket[] = ["failed", "interrupted", "needs_you", "starting", "working", "done", "covered"];
+const BUCKET_ORDER: readonly HandoffBucket[] = ["failed", "interrupted", "needs_you", "starting", "working", "waiting_prerequisites", "done", "covered"];
 
 function summarySegment(bucket: HandoffBucket, count: number): HandoffSummarySegment {
   switch (bucket) {
@@ -74,6 +231,8 @@ function summarySegment(bucket: HandoffBucket, count: number): HandoffSummarySeg
       return { bucket, count, label: t("assistant-tasks.multi_handoff_starting", { count }), tone: "muted" };
     case "working":
       return { bucket, count, label: stateCount("working", count), tone: "muted" };
+    case "waiting_prerequisites":
+      return { bucket, count, label: t("assistant-tasks.multi_handoff_waiting_prerequisites", { count }), tone: "muted" };
     case "done":
       return { bucket, count, label: stateCount("done", count), tone: "muted" };
     case "covered":
@@ -83,7 +242,7 @@ function summarySegment(bucket: HandoffBucket, count: number): HandoffSummarySeg
 
 /** Ordered non-zero live status breakdown segments for a collapsed hand-off group, urgent states first. */
 export function handoffStatusSummary(buckets: readonly HandoffBucket[]): HandoffSummarySegment[] {
-  const counts: Record<HandoffBucket, number> = { failed: 0, interrupted: 0, needs_you: 0, starting: 0, working: 0, done: 0, covered: 0 };
+  const counts: Record<HandoffBucket, number> = { failed: 0, interrupted: 0, needs_you: 0, starting: 0, working: 0, waiting_prerequisites: 0, done: 0, covered: 0 };
   for (const b of buckets) counts[b]++;
   const out: HandoffSummarySegment[] = [];
   for (const bucket of BUCKET_ORDER) {
@@ -110,7 +269,7 @@ function CarriedOverGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKe
     });
   };
   return (
-    <div data-handoff-cards={handoffs.length} data-handoff-group={expanded ? "expanded" : "collapsed"} className="w-full min-w-0 overflow-hidden rounded-card bg-surface shadow-card">
+    <div data-handoff-cards={handoffs.length} data-handoff-group={expanded ? "expanded" : "collapsed"} className="w-full min-w-0 overflow-clip rounded-card bg-surface shadow-card">
       <button
         type="button"
         data-handoff-group-toggle
@@ -165,8 +324,9 @@ function DispatchGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKey: 
   };
   return (
     // one card: a one-line head counting the hand-offs, then each as a progress row (P6 Q3; no card inside a card, the
-    // owner 2026-12-04)
-    <div data-handoff-cards={handoffs.length} data-handoff-group={folds ? (all ? "expanded" : "collapsed") : "open"} className="w-full min-w-0 overflow-hidden rounded-card bg-surface shadow-card">
+    // owner 2026-12-04). overflow-clip (not hidden) rounds the corners without becoming a scroll box, so a code head in
+    // a hand-off row sticks to the conversation scroller (#25169).
+    <div data-handoff-cards={handoffs.length} data-handoff-group={folds ? (all ? "expanded" : "collapsed") : "open"} className="w-full min-w-0 overflow-clip rounded-card bg-surface shadow-card">
       <div data-handoff-group-head className="flex min-h-8 min-w-0 items-center gap-2 px-3.5 pt-2 pb-1.5 text-label text-ink-2">
         <Icon name="cornerDownRight" size={13} stroke={2} className="shrink-0" />
         <span className="min-w-0 truncate font-medium tabular-nums">
@@ -238,10 +398,18 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
     const todo = id ? state.todos.find((x) => x.id === id) : undefined;
     const superseded = Boolean(id && !task.todo_id && Object.values(plans).some((p) => p.id !== plan.id && p.tasks.some((x) => x.todo_id === id)));
     const coveredBy = todo ? targets.get(todo.id) : undefined;
+    const prereq = resolveHandoffPrerequisites(todo, task, plan, state.todos);
+    const placementWait = taskPlacementWait(task);
+    const startingFromQueue = Boolean(task.queue?.claimed)
+      || (prereq.hadPrerequisites && !prereq.waiting && !placementWait && (!task.queue || (task.queue.key !== undefined && PREREQ_QUEUE_KEYS.has(task.queue.key))));
     return taskHandoffs(todo, {
       key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, superseded,
       coveredBy,
-      placementWait: taskPlacementWait(task), quotaNote: task.dispatch?.quota_note,
+      placementWait, quotaNote: task.dispatch?.quota_note,
+      waitingPrerequisites: prereq.waiting,
+      waitingPrerequisiteLine: prereq.line,
+      waitingPrerequisiteTitles: prereq.tooltip,
+      startingFromQueue,
     }, task.continues ? "continuation" : "started", plans, state.todosLoaded, since);
   });
 }
@@ -296,7 +464,15 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         if (planned) continue;
         const wake = feedWake(field(item, "wake"));
         const todo = s.todos.find((x) => x.id === item.ref);
-        for (const h of taskHandoffs(todo, { key: item.id, title: "", todoId: item.ref, coveredBy: todo ? supersededTargets?.get(todo.id) : undefined }, wake, plans, s.todosLoaded, item.at, TASK_LINE_SLACK_MS)) {
+        const prereq = resolveHandoffPrerequisites(todo, undefined, undefined, s.todos);
+        for (const h of taskHandoffs(todo, {
+          key: item.id, title: "", todoId: item.ref,
+          coveredBy: todo ? supersededTargets?.get(todo.id) : undefined,
+          waitingPrerequisites: prereq.waiting,
+          waitingPrerequisiteLine: prereq.line,
+          waitingPrerequisiteTitles: prereq.tooltip,
+          startingFromQueue: prereq.hadPrerequisites && !prereq.waiting,
+        }, wake, plans, s.todosLoaded, item.at, TASK_LINE_SLACK_MS)) {
           const key = seen.has(h.key) ? `${item.id}:${h.key}` : h.key;
           seen.add(key);
           out.push(key === h.key ? h : { ...h, key });

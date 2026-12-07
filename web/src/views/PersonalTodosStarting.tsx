@@ -1,9 +1,14 @@
 // Personal To-dos' page while its module is not up, with To-dos already split (#24893, lib/todos-split.ts): never
 // To-dos again, never a blank or "not found" page. It says how far Personal To-dos is, in plain words, with the one
-// step left: turn it on (saved, then the assistant restarts), or restart the assistant; while the assistant restarts,
-// a spinner; if it does not come up, why, with Try again. Once the module is up the page itself takes over
-// (views/TodosSplitGate.tsx, PersonalTodosGate). A lazy page: only this address loads it.
-import { useCallback, useEffect, useRef, useState } from "react";
+// step left: show it again when hidden only in this browser (#24955), turn it on (saved, then the assistant restarts),
+// or restart the assistant; while the assistant restarts, a spinner; if it does not come up, why, with Try again. Once
+// the module is up the page itself takes over (views/TodosSplitGate.tsx, PersonalTodosGate). A lazy page: only this
+// address loads it.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { moduleFeature } from "../core/module-flags";
+import { hubServes, subscribeModules } from "../core/module-host";
+import { moduleSwitchedOff } from "../core/module-switch";
+import { setModuleSwitchedOff } from "../core/module-switch-write";
 import { t } from "../i18n";
 import { ApiError, errorText, isAbort } from "../lib/api";
 import { useShownManager } from "../lib/manager-choice";
@@ -20,6 +25,7 @@ const START_POLL_MS = 2_000;
 
 type Phase =
   | { k: "checking" }
+  | { k: "hidden" }
   | { k: "off" }
   | { k: "restart" }
   | { k: "starting" }
@@ -31,8 +37,14 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 
 export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const manager = useShownManager();
+  const browserHidden = useSyncExternalStore(
+    subscribeModules,
+    () => moduleSwitchedOff(PERSONAL_TODOS_PAGE),
+    () => false,
+  );
   const [phase, setPhase] = useState<Phase>({ k: "checking" });
   const run = useRef(0);
+  const serverLoaded = useRef(false);
 
   /** The assistant has loaded the module: the hello that names it is asked for, and the gate swaps the page in. */
   const loaded = useCallback(() => {
@@ -40,25 +52,29 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     if (isOpen()) reconnectNow();
   }, []);
 
-  /** Waits for the restarted assistant to have Personal To-dos, saying so if it does not within START_TIMEOUT_MS. */
+  /** Waits for the restarted assistant to load Personal To-dos. */
   const waitForStart = useCallback(async (mine: number) => {
     setPhase({ k: "starting" });
-    const until = Date.now() + START_TIMEOUT_MS;
-    while (run.current === mine && Date.now() < until) {
+    while (run.current === mine) {
       await wait(START_POLL_MS);
       if (run.current !== mine) return;
       try {
         const view = await getAssistantModules(manager, { dedupe: false });
-        if (view.loaded.includes(PERSONAL_TODOS_PAGE)) return loaded();
+        if (run.current !== mine) return;
+        if (view.loaded.includes(PERSONAL_TODOS_PAGE)) {
+          serverLoaded.current = true;
+          if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) return setPhase({ k: "hidden" });
+          return loaded();
+        }
       } catch (e) {
         if (!offline(e) && !isAbort(e)) return setPhase({ k: "failed", why: errorText(e) });
       }
     }
-    if (run.current === mine) setPhase({ k: "failed", why: t("todos-split.start_timeout") });
   }, [manager, loaded]);
 
   const restart = useCallback(async () => {
     const mine = ++run.current;
+    if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
     setPhase({ k: "starting" });
     try {
       const res = await restartManager(manager);
@@ -72,6 +88,7 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
 
   const turnOn = useCallback(async () => {
     const mine = ++run.current;
+    if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
     setPhase({ k: "starting" });
     try {
       await setAssistantModuleState(manager, PERSONAL_TODOS_PAGE, "enabled");
@@ -81,13 +98,24 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     }
   }, [manager, restart]);
 
+  const showHere = useCallback(() => {
+    setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
+    if (serverLoaded.current && !hubServes(moduleFeature(PERSONAL_TODOS_PAGE), undefined, manager)) {
+      setPhase({ k: "starting" });
+      loaded();
+    }
+  }, [manager, loaded]);
+
   const check = useCallback(async () => {
     const mine = ++run.current;
+    serverLoaded.current = false;
     setPhase({ k: "checking" });
     try {
       const view = await getAssistantModules(manager, { dedupe: false });
       if (run.current !== mine) return;
       if (view.loaded.includes(PERSONAL_TODOS_PAGE)) {
+        serverLoaded.current = true;
+        if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) return setPhase({ k: "hidden" });
         setPhase({ k: "starting" });
         return loaded();
       }
@@ -105,6 +133,28 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     return () => void run.current++;
   }, [check]);
 
+  useEffect(() => {
+    if (phase.k !== "starting") return;
+    const timeout = setTimeout(() => {
+      run.current++;
+      setPhase({ k: "failed", why: t("todos-split.start_timeout") });
+    }, START_TIMEOUT_MS);
+    return () => clearTimeout(timeout);
+  }, [phase.k]);
+
+  useEffect(() => {
+    if (!serverLoaded.current) return;
+    if (browserHidden) {
+      if (phase.k !== "hidden") {
+        run.current++;
+        setPhase({ k: "hidden" });
+      }
+    } else if (phase.k === "hidden" && !hubServes(moduleFeature(PERSONAL_TODOS_PAGE), undefined, manager)) {
+      setPhase({ k: "starting" });
+      loaded();
+    }
+  }, [browserHidden, phase.k, manager, loaded]);
+
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
@@ -117,6 +167,9 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
             <Spinner size={18} />
             <div className="text-sm text-ink-2">{t(phase.k === "checking" ? "todos-split.checking" : "todos-split.starting")}</div>
           </div>
+        ) : phase.k === "hidden" ? (
+          <Empty icon="checklist" title={t("todos-split.hidden_title")} detail={t("todos-split.hidden_detail")}
+            action={<Button tone="primary" onClick={showHere}>{t("todos-split.show_here")}</Button>} />
         ) : phase.k === "off" ? (
           <Empty icon="checklist" title={t("todos-split.off_title")} detail={t("todos-split.off_detail")}
             action={<Button tone="primary" onClick={() => void turnOn()}>{t("todos-split.turn_on")}</Button>} />

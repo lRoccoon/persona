@@ -233,7 +233,7 @@ struct ChannelDetailView: View {
                 if let at = c.lastEventAt, at.timeIntervalSince1970 > 0 {
                     LabeledContent("Last Message") {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.relative(at, now: ctx.date)).lineLimit(1)
+                            Text(WhenText.text(of: at, now: ctx.date)).lineLimit(1)
                         }
                     }
                 }
@@ -411,7 +411,7 @@ struct ChannelDetailView: View {
                         model.openAssistantConversation(SessionKey(group: model.hub?.group ?? "", machineID: conv.machineID, sessionID: conv.sessionID))
                     } label: {
                         LabeledContent {
-                            if let at = conv.at { Text(Fmt.relative(at)).lineLimit(1) }
+                            if let at = conv.at { Text(WhenText.text(of: at)).lineLimit(1) }
                         } label: {
                             Label { Text(conv.title?.isEmpty == false ? conv.title! : String(localized: "A chat")).lineLimit(1) } icon: {
                                 ThemedIcon(Theme.Icon.conversation)

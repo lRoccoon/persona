@@ -42,6 +42,7 @@ import persona.android.ui.AppearanceOverride
 import persona.feature.assistant.conversationOpeningSource
 import persona.core.contracts.LarkFeatures
 import persona.core.contracts.api.HubConnection
+import persona.core.designsystem.AppStyle
 import persona.core.designsystem.GlassThrottle
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.LocalAppStyleStore
@@ -105,11 +106,12 @@ class MainActivity : ComponentActivity() {
             input.style?.let { (application as PersonaApp).appearance.setStyle(it) }
         }
         val app = application as PersonaApp
+        app.appearance.restoreGlassThrottle()
         lifecycleScope.launch { shell.restoreDemo() }
         persona.android.platform.GlassFrameMonitor.attach(
             this,
             deviceLevel = { app.appearance.deviceLevel(app.appearance.glass.value) },
-            enabled = { !shell.automation },
+            enabled = { !shell.automation && app.appearance.style.value == AppStyle.Glass },
         )
         managerRoster.start()
         setContent {

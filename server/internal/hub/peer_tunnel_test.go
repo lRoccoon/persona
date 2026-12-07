@@ -534,7 +534,7 @@ func startFakeResidentNode(t *testing.T, uid, sessionID, sessionTitle string, tr
 							Version:      "test",
 							Protocol:     nodeproto.Version,
 							ProtocolMin:  nodeproto.MinManagerVersion,
-							Capabilities: []string{nodeproto.Sessions, devicewire.CreationCapability, devicewire.ProjectionCapability},
+							Capabilities: []string{nodeproto.Sessions, devicewire.CreationCapability, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability},
 						}, nil
 					case "sessions.list":
 						return map[string]any{

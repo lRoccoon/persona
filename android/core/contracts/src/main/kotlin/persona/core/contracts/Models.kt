@@ -1441,6 +1441,8 @@ data class Question(
     @SerialName("header") val header: String? = null,
     @SerialName("multi_select") val multiSelect: Boolean = false,
     @SerialName("options") val options: List<QuestionOption> = emptyList(),
+    val body: String? = null,
+    @SerialName("body_format") val bodyFormat: String? = null,
 )
 
 @KeepGeneratedSerializer

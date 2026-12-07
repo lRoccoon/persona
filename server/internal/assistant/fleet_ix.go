@@ -553,6 +553,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		ix.GatedCommand = nil
 	}
 	ix.DecisionClass, ix.ContextView = "", nil
+	ix = ix.WithoutQuestionBodies()
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	if reservedCard(ix) {
 		return proto.Resolution{}, errReservedCard
@@ -2405,6 +2406,7 @@ func (s *Service) askHub(ctx context.Context, ix proto.Interaction) (proto.Resol
 	}
 	// Only the manager's own tools can attach sender options or question evidence.
 	ix.SenderOptions, ix.DefaultSender, ix.ContextView = nil, "", nil
+	ix = ix.WithoutQuestionBodies()
 	if ix.ID == "" {
 		ix.ID = "ix_" + randomHex(6)
 	}

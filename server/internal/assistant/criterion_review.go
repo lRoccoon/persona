@@ -2,28 +2,16 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-var errCriterionChanged = errors.New("criterion evidence changed; reload and review again")
 
 // criterionView uses dated provider facts without rewriting the checked revision or its author.
 func criterionView(t Todo, c db.TodoCriterion) db.TodoCriterion {
-	c.Review = nil
 	proofAt := c.EvidenceAt
 	if proofAt == nil {
 		proofAt = c.At
@@ -52,6 +40,10 @@ func artifactViews(t Todo, artifacts []assistantwire.CriterionArtifact, proofAt 
 				continue
 			}
 			observedAt, _ := time.Parse(time.RFC3339Nano, observation.ObservedAt)
+			// An Inbox event older than this criterion's own recheck is history, not a new version change.
+			if proofAt != nil && observedAt.Before(*proofAt) {
+				continue
+			}
 			prior, _ := time.Parse(time.RFC3339Nano, a.ObservedAt)
 			if observedAt.Before(prior) {
 				continue
@@ -97,241 +89,13 @@ func artifactViews(t Todo, artifacts []assistantwire.CriterionArtifact, proofAt 
 	return artifacts
 }
 
-func criterionRevision(t Todo, c db.TodoCriterion) string {
-	c.Review = nil
-	c.Artifacts = slices.Clone(c.Artifacts)
-	for i := range c.Artifacts {
-		c.Artifacts[i].ObservedAt = ""
-	}
-	data, _ := json.Marshal(struct {
-		ID       string
-		Reopened *time.Time
-		Criteria []string
-		Entry    db.TodoCriterion
-	}{t.ID, t.ReopenedAt, t.Supervision.DoneWhen, c})
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
 func projectCriterionReviews(t *Todo) {
 	if t.Supervision == nil {
 		return
 	}
 	for i, c := range t.Supervision.Criteria {
-		c = criterionView(*t, c)
-		if t.DoneAt == nil {
-			actions := []assistantwire.CriterionAction{assistantwire.CriterionActionReturn}
-			if (strings.TrimSpace(c.Evidence) != "" || len(c.Artifacts) > 0) && !slices.ContainsFunc(c.Artifacts, func(a assistantwire.CriterionArtifact) bool {
-				return a.Kind == assistantwire.CriterionArtifactKindDeploy && a.Stale
-			}) {
-				actions = append([]assistantwire.CriterionAction{assistantwire.CriterionActionPass}, actions...)
-			}
-			c.Review = &assistantwire.CriterionReview{Revision: criterionRevision(*t, c), Actions: actions}
-		}
-		t.Supervision.Criteria[i] = c
+		t.Supervision.Criteria[i] = criterionView(*t, c)
 	}
-}
-
-func (s *Service) criterionReviewRoutes() {
-	s.criterionEvidenceRefreshRoutes()
-	s.handle("POST /api/v1/todos/{id}/criteria/review", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot review criteria"))
-			return
-		}
-		var in struct {
-			Criterion string                        `json:"criterion"`
-			Revision  string                        `json:"revision"`
-			Action    assistantwire.CriterionAction `json:"action"`
-			Reason    string                        `json:"reason"`
-		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&in); err != nil || strings.TrimSpace(in.Criterion) == "" || in.Revision == "" || !in.Action.Valid() || in.Action == "return" && strings.TrimSpace(in.Reason) == "" || len(in.Reason) > 1000 {
-			apierr.Write(w, http.StatusBadRequest, errors.New("criterion, revision, pass/return and a return reason are required"))
-			return
-		}
-		id := r.PathValue("id")
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		s.reviewDismissals.actions.acquire(id)
-		actionHeld := true
-		releaseAction := func() {
-			if actionHeld {
-				actionHeld = false
-				s.reviewDismissals.actions.release(id)
-			}
-		}
-		defer releaseAction()
-		task, ok := s.todoNow(id)
-		if !ok {
-			apierr.Write(w, http.StatusNotFound, db.ErrTodoNotFound)
-			return
-		}
-		if task.DoneAt != nil || task.Supervision == nil {
-			apierr.Write(w, http.StatusConflict, errCriterionChanged)
-			return
-		}
-		// Refresh the local serving build before admitting a review; a failed read never fabricates a build.
-		s.refreshServingCriterionBuilds(r.Context())
-		task, _ = s.todoNow(id)
-		now := time.Now().UTC()
-		matched := false
-		_, changed, err := s.updateSupervisionGuarded(r.Context(), id, func(cur Todo) bool { task = cur; return cur.DoneAt == nil }, func(v *Supervision) bool {
-			matches := 0
-			index := -1
-			for i, c := range v.Criteria {
-				if c.Criterion == in.Criterion {
-					matches++
-					index = i
-				}
-			}
-			if matches != 1 {
-				return false
-			}
-			current := task
-			current.Supervision = v
-			c := criterionView(current, v.Criteria[index])
-			if criterionRevision(current, c) != in.Revision {
-				return false
-			}
-			if in.Action == "pass" && strings.TrimSpace(c.Evidence) == "" && len(c.Artifacts) == 0 {
-				return false
-			}
-
-			proofAt := c.EvidenceAt
-			if proofAt == nil {
-				proofAt = c.At
-			}
-			if c.EvidenceAt == nil && c.At != nil {
-				at := *c.At
-				c.EvidenceAt = &at
-			}
-			for i := range c.Artifacts {
-				a := &c.Artifacts[i]
-				if in.Action == "pass" {
-					if a.Kind == assistantwire.CriterionArtifactKindDeploy && a.Stale || a.Stale && a.CurrentHeadOid == "" && a.CurrentBuild == "" {
-						return false
-					}
-
-					observedAt, _ := time.Parse(time.RFC3339Nano, a.ObservedAt)
-					eligible := proofAt == nil || !observedAt.Before(*proofAt)
-					if a.Stale && !eligible {
-						return false
-					}
-					if eligible && a.Kind == assistantwire.CriterionArtifactKindPr && a.CurrentHeadOid != "" {
-						a.HeadOid = a.CurrentHeadOid
-					}
-					if eligible && a.CurrentBuild != "" {
-						a.Build = a.CurrentBuild
-					}
-					a.Stale = false
-				}
-			}
-			c.State, c.By, c.At = "met", "user", &now
-			c.ReturnPending = false
-			c.ReturnReason = ""
-			c.EvidenceAt = &now
-			if in.Action == "return" {
-				c.State = "not_met"
-				c.ReturnReason = strings.TrimSpace(in.Reason)
-				c.ReturnPending = true
-				c.EvidenceAt = proofAt
-			}
-
-			for i := range c.Artifacts {
-				a := &c.Artifacts[i]
-				a.CurrentHeadOid, a.CurrentBuild, a.ObservedAt, a.ObservedState, a.VersionChangedAt = "", "", "", "", ""
-				a.Stale = false
-			}
-			c.Review = nil
-			v.Criteria[index] = c
-			matched = true
-			// A criterion decision never consumes a task-level decision or closes the task.
-			return true
-		})
-		if err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		if !changed || !matched {
-			apierr.Write(w, http.StatusConflict, errCriterionChanged)
-			return
-		}
-		delivery := "none"
-		supervisorNotified := false
-		var handoffSig *superviseSignal
-		if in.Action == "return" {
-			reason := strings.TrimSpace(in.Reason)
-			text := prompts.RenderCriterionRework(in.Criterion, reason, string(s.lang(r.Context())))
-			if _, sendErr := s.sendToTask(r.Context(), task, text); sendErr != nil {
-				delivery = "failed"
-				s.logf("task %s: criterion return recorded, Agent delivery failed: %v", id, sendErr)
-				if cur, ok := s.todoNow(id); ok {
-					sig := superviseSignal{
-						Todo:    id,
-						Kind:    sigIdle,
-						Key:     criterionReturnHandoffKey(in.Revision),
-						Handoff: true,
-						Detail:  criterionReturnHandoffDetail(in.Criterion, reason, sendErr, s.botLang(r.Context())),
-					}
-					if s.canHandoffCriterionReturn(r.Context(), cur, sig) {
-						if cur.Supervision.state(cur) == reviewUserCheck {
-							ask, hasAsk := s.askCopy(id)
-							if reopenErr := s.reopenTodo(r.Context(), id); reopenErr != nil {
-								s.logf("task %s: criterion return reopen user_check: %v", id, reopenErr)
-							} else if hasAsk && !decideAsk(&ask) && !ask.Conclusion {
-								s.answeredInWords(r.Context(), id, ask.AskedAt)
-								s.askChanged(r.Context())
-							}
-						}
-						handoffSig = &sig
-					}
-				}
-			} else {
-				delivery = "sent"
-			}
-		}
-		current, _ := s.todoNow(id)
-		releaseAction()
-		if handoffSig != nil {
-			if s.signalReplacing(nil, *handoffSig) {
-				supervisorNotified = true
-			} else {
-				s.logf("task %s: criterion return supervisor handoff signal was not persisted", id)
-			}
-		}
-		reply := map[string]any{"todo": s.withBrief(formatTodo(current)), "delivery": delivery}
-		if supervisorNotified {
-			reply["supervisor_notified"] = true
-		}
-		apierr.WriteJSON(w, reply)
-	})
-}
-
-func (s *Service) canHandoffCriterionReturn(ctx context.Context, t Todo, sig superviseSignal) bool {
-	if t.DoneAt != nil || t.Supervision == nil {
-		return false
-	}
-	if t.Supervision.Supervisor == "" && t.Origin == "" && s.settings(ctx).Main == "" {
-		return false
-	}
-	return s.supervisionAllowed(ctx, sig) && !s.reporterStopped(ctx, t.Origin)
-}
-
-func criterionReturnHandoffKey(revision string) string {
-	return "criterion-return|" + revision
-}
-
-func criterionReturnHandoffDetail(criterion, reason string, sendErr error, l i18n.Lang) string {
-	return fmt.Sprintf(
-		"Owner returned criterion %q (%s), but delivery to the task Agent failed (%s). Take over: inspect the task, start or resume a worker if needed, and verify the returned criterion.",
-		clip(oneLine(criterion), 200),
-		clip(oneLine(reason), 300),
-		decisionNotDeliveredReason(sendErr, l),
-	)
 }
 
 // observeCriterionPR adds reference facts without changing delivery roles or the supervision activity clock.

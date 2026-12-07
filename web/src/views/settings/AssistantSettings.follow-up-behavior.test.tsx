@@ -11,11 +11,12 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(() => Promise.resolve()) }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { getState, reset } from "../../lib/store";
 import { toast } from "../../ui/atoms";
+import { AutomationPage } from "../settings-v2/AutomationPage";
 import { AssistantSettings } from "./AssistantSettings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -27,7 +28,7 @@ let answer: ((manager: string, body: Record<string, unknown>) => Response | Prom
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
 const selector = () => host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-assistantsettings.follow_up_behavior")}"]`);
-const state = (manager: string) => ({ manager, notes: "", ...(stored[manager] === undefined ? {} : { interject_background: stored[manager] }) });
+const state = (manager: string) => ({ manager, machine_id: "hub", conversations: [], notes: "", ...(stored[manager] === undefined ? {} : { interject_background: stored[manager] }) });
 
 async function choose(value: "queue" | "immediate") {
   await act(async () => {
@@ -52,7 +53,7 @@ beforeEach(async () => {
   answer = undefined;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
-    const manager = new Headers(init?.headers).get("X-Persona-Manager")!;
+    const manager = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
     if (path.endsWith("/assistant")) {
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body));
@@ -72,17 +73,18 @@ beforeEach(async () => {
 afterEach(async () => {
   act(() => root.unmount());
   host.remove();
+  reset();
   vi.unstubAllGlobals();
   resetManagerChoice();
 });
 
-async function render() {
-  await act(async () => root.render(<AssistantSettings />));
+async function render(v2 = false) {
+  await act(async () => root.render(v2 ? <AutomationPage onTriageModel={() => {}} onOpenTaskWorkspace={() => {}} /> : <AssistantSettings />));
   await flush();
 }
 
-it("shows Queue by default, renders plain-language choices, and saves selection", async () => {
-  await render();
+it.each([false, true])("shows Queue by default and refreshes the global assistant after either save (Settings v2: %s)", async (v2) => {
+  await render(v2);
   const node = selector()!;
   expect(node).not.toBeNull();
   expect(node.value).toBe("queue");
@@ -97,6 +99,7 @@ it("shows Queue by default, renders plain-language choices, and saves selection"
   await choose("immediate");
   expect(writes).toEqual([{ manager: "assistant", body: { interject_background: true } }]);
   expect(selector()!.value).toBe("immediate");
+  expect(getState().assistant).toMatchObject({ manager: "assistant", interject_background: true });
 
   await choose("queue");
   expect(writes).toEqual([
@@ -104,6 +107,7 @@ it("shows Queue by default, renders plain-language choices, and saves selection"
     { manager: "assistant", body: { interject_background: false } },
   ]);
   expect(selector()!.value).toBe("queue");
+  expect(getState().assistant).toMatchObject({ manager: "assistant", interject_background: false });
   expect(toast).not.toHaveBeenCalled();
 
   await act(async () => chooseManager("work"));

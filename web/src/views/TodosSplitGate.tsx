@@ -3,7 +3,6 @@
 // address while its module is not up shows how far it is (PersonalTodosStarting) rather than nothing.
 import { useEffect, type ReactNode } from "react";
 import { navigate, type Route } from "../lib/router";
-import { getState } from "../lib/store";
 import { isPersonalTodosAddress, todosSplitTarget, usePersonalTodosReady, useTodosSplit } from "../lib/todos-split";
 import { lazyPage } from "../lib/lazy-page";
 
@@ -16,8 +15,7 @@ export function TodosSplitGate({ route, children }: { route: Extract<Route, { na
   useEffect(() => {
     if (!split) return;
     const asked = new AbortController();
-    const known = (todo: string) => getState().todos.find((t) => t.id === todo);
-    todosSplitTarget({ name: "todos", id, view, manager }, ready, asked.signal, known).then(
+    todosSplitTarget({ name: "todos", id, view, manager }, ready, asked.signal).then(
       (to) => asked.signal.aborted || navigate(to, true),
       () => {},
     );

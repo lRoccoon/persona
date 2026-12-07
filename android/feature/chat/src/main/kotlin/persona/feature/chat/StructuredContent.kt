@@ -36,6 +36,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import persona.core.domain.diff.LineDiff
+import persona.core.domain.ports.PortLink
 import androidx.compose.ui.unit.dp
 import persona.core.contracts.Item
 import persona.core.contracts.api.ChannelSources
@@ -89,56 +90,24 @@ internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? =
     /** Optional footer drawn below the message outside long-press / pick overlays (e.g. [ReplyActionFooter]). */
     footer: (@Composable (MessageTarget) -> Unit)? = null) {
     var whole by remember(item.id) { mutableStateOf<String?>(null) }
-    val cut = item.fullSize != null && whole == null && update?.streaming != true
-    val text = (whole ?: update?.text ?: item.text.orEmpty().let { if (item.fullSize != null) cutText(it) else it })
-        .let { if (hideCloseout) persona.core.domain.sort.stripCloseout(it, complete = !cut && update?.streaming != true) else it }
-    val ancillaryStream = remember(item.id, update?.streaming == true) { AssistantAncillaryStream { _, _ -> } }
-    val ancillary = if (update?.streaming == true && !user && item.from.isNullOrBlank()) {
-        ancillaryStream.update(text, hostnames = LocalChatPorts.current?.hostnames.orEmpty(), linkable = emptySet())
-    } else null
-    val model = ancillary?.model ?: remember(text, item.from, user) { messageModel(text, item.from, user) }
-    val canonicalId = LocalCanonicalItemIds.current.canonicalItemId(item.id)
-    val uri = LocalUriHandler.current
-    // Forward (#3901) takes the transcript's text and who wrote it when that is another session (a relay, its "From" card).
-    val target = MessageTarget(item.id, model.plain, user, model.editText(), raw = text,
-        from = item.from?.takeIf { it.isNotBlank() } ?: (model.parts.singleOrNull() as? MessagePart.Source)?.name?.takeIf { it.isNotBlank() },
-        time = item.ts, cut = canonicalId.takeIf { cut }, starItem = item, canonicalId = canonicalId)
-    val ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null
-    val preparedImages = if (user) PreparedReplyImages(null, model.files)
-        else rememberPreparedReplyImages(model, ownReply, LocalChatRowActions.current)
+    val prepared = rememberMessagePresentation(item, user, update, whole, hideCloseout)
+    val (_, _, model, target, preparedImages, _, cards, ownReply) = prepared
+    val canonicalId = target.canonicalId
     val body: @Composable () -> Unit = {
         CompositionLocalProvider(LocalMessageImageGallery provides preparedImages.gallery) {
             PickableMessageColumn(target, Modifier.fillMaxWidth().messageMenu(target)) {
-                MessageForwardContexts(model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
-                AttachedFileCards(model.attached, alignEnd = user)
+                MessageLeading(prepared, item, user)
                 // a reply still being written: its quotes do not fold yet (#2984)
                 CompositionLocalProvider(LocalReplyStreaming provides (update?.streaming == true)) {
                     // "Select" selects these words where they are
                     SelectableWords(target) {
                         Column(Modifier.fillMaxWidth()) {
                             MessageParts(model.parts, user, item.id, boxed = boxed, streaming = update?.streaming == true,
-                                ancillaryCards = ancillary?.cards, ownReply = ownReply, canonicalId = canonicalId)
+                                ancillaryCards = cards, ownReply = ownReply, canonicalId = canonicalId)
                         }
                     }
                 }
-                StarredChatMark(item)
-                val viewBlocks = LocalViewBlocks.current
-                val readerText = remember(text, viewBlocks != null) {
-                    if (viewBlocks == null) text else readerTextWithoutCards(text)
-                }
-                if (cut) FullTextButton(item) { whole = it } else ReadingContent { ReaderEntry(readerText) }
-                if (update?.streaming == true) StreamingCursor()
-                // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
-                if (user) FileChips(model.files, alignEnd = true)
-                else {
-                    FileChips(
-                        preparedImages.bottomFiles.filterNot(FileThumbnails::isDocument),
-                        alignEnd = false,
-                        onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
-                    )
-                    DocumentCards(preparedImages.bottomFiles.filter(FileThumbnails::isDocument))
-                }
-                if (!user) PortBadges(text, ancillary?.ports)
+                MessageTrailing(prepared, item, user, update?.streaming == true) { whole = it }
             }
         }
     }
@@ -150,12 +119,78 @@ internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? =
 }
 
 @Composable
+internal fun MessageLeading(presentation: MessagePresentation, item: Item, user: Boolean) {
+    val uri = LocalUriHandler.current
+    MessageForwardContexts(presentation.model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
+    AttachedFileCards(presentation.model.attached, alignEnd = user)
+}
+
+@Composable
+internal fun MessageTrailing(presentation: MessagePresentation, item: Item, user: Boolean, streaming: Boolean,
+    onFullText: (String) -> Unit) {
+    val (text, cut, model, _, preparedImages, ports) = presentation
+    StarredChatMark(item)
+    val viewBlocks = LocalViewBlocks.current
+    val readerText = remember(text, viewBlocks != null) {
+        if (viewBlocks == null) text else readerTextWithoutCards(text)
+    }
+    if (cut) FullTextButton(item, onFullText) else ReadingContent { ReaderEntry(readerText) }
+    if (streaming) StreamingCursor()
+    // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
+    if (user) FileChips(model.files, alignEnd = true)
+    else {
+        FileChips(
+            preparedImages.bottomFiles.filterNot(FileThumbnails::isDocument),
+            alignEnd = false,
+            onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
+        )
+        DocumentCards(preparedImages.bottomFiles.filter(FileThumbnails::isDocument))
+    }
+    if (!user) PortBadges(text, ports)
+}
+
+internal data class MessagePresentation(
+    val text: String,
+    val cut: Boolean,
+    val model: MessageModel,
+    val target: MessageTarget,
+    val images: PreparedReplyImages,
+    val ports: List<PortLink>?,
+    val cards: List<persona.core.domain.views.AssistantFence>?,
+    val ownReply: Boolean,
+)
+
+@Composable
+internal fun rememberMessagePresentation(item: Item, user: Boolean, update: ChatTextUpdate?, whole: String?,
+    hideCloseout: Boolean, backgroundImages: Boolean = false): MessagePresentation {
+    val cut = item.fullSize != null && whole == null && update?.streaming != true
+    val text = (whole ?: update?.text ?: item.text.orEmpty().let { if (item.fullSize != null) cutText(it) else it })
+        .let { if (hideCloseout) persona.core.domain.sort.stripCloseout(it, complete = !cut && update?.streaming != true) else it }
+    val ancillaryStream = remember(item.id, update?.streaming == true) { AssistantAncillaryStream { _, _ -> } }
+    val ancillary = if (update?.streaming == true && !user && item.from.isNullOrBlank()) {
+        ancillaryStream.update(text, hostnames = LocalChatPorts.current?.hostnames.orEmpty(), linkable = emptySet())
+    } else null
+    val model = ancillary?.model ?: remember(text, item.from, user) { messageModel(text, item.from, user) }
+    val canonicalId = LocalCanonicalItemIds.current.canonicalItemId(item.id)
+    // Forward (#3901) takes the transcript's text and who wrote it when that is another session (a relay, its "From" card).
+    val target = MessageTarget(item.id, model.plain, user, model.editText(), raw = text,
+        from = item.from?.takeIf { it.isNotBlank() } ?: (model.parts.singleOrNull() as? MessagePart.Source)?.name?.takeIf { it.isNotBlank() },
+        time = item.ts, cut = canonicalId.takeIf { cut }, starItem = item, canonicalId = canonicalId)
+    val ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null
+    val preparedImages = if (user) PreparedReplyImages(null, model.files)
+        else rememberPreparedReplyImages(model, ownReply, LocalChatRowActions.current, item.id, backgroundImages)
+    return MessagePresentation(text, cut, model, target, preparedImages, ancillary?.ports, ancillary?.cards, ownReply)
+}
+
+@Composable
 private fun StreamingCursor() {
     val transition = rememberInfiniteTransition(label = "streaming-cursor")
     val alpha by transition.animateFloat(1f, 0f,
         infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "cursor-alpha")
     DisableSelection { Text("▍", Modifier.alpha(alpha), color = PersonaTheme.palette.accent, style = PersonaTheme.type.body) }
 }
+
+internal val replySourcePadding: Dp get() = 10.dp.dense
 
 @Composable
 private fun MessageParts(parts: List<MessagePart>, user: Boolean, id: String, onLastLine: ((Int) -> Unit)? = null, boxed: Boolean = false,
@@ -191,7 +226,7 @@ private fun MessageParts(parts: List<MessagePart>, user: Boolean, id: String, on
                         viewKeys = { n -> persona.core.domain.views.AssistantFences.key(canonicalId, firstCard[index] + n) }, streaming = streaming)
                 }
             is MessagePart.Source -> JGroupItem(GroupPosition.Single) {
-                Column(Modifier.fillMaxWidth().padding(10.dp.dense)) {
+                Column(Modifier.fillMaxWidth().padding(replySourcePadding)) {
                     Text(stringResource(R.string.chat_content_from, part.name.ifBlank { stringResource(R.string.chat_content_other_session) }), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
                     // Markdown like an answer: agents write Markdown, and the hub turns a teammate's JSON notes into it.
                     if (part.text.isNotBlank()) ReplyMarkdown(keepLineBreaks(part.text), "$id/$index", ownReply = false)

@@ -236,6 +236,7 @@ func TestBusHello(t *testing.T) {
 			ApprovalMirrors:          true, // display-only approval copies are capability-negotiated per client
 			WebBundleReviewSelection: true,
 			ContextViewPush:          true, // input notifications with visual evidence open the question for an answer (#24465)
+			QuestionBodyPush:         true,
 		}}
 	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.
 	want.Hello.QuietPush, want.Hello.PushGradingCards, want.Hello.PushGrading = h.pushGradingForHello(t.Context(), assistantwire.AssistantID)

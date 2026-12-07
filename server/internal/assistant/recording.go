@@ -131,6 +131,14 @@ func (s *Service) recordingAudioSocket(w http.ResponseWriter, r *http.Request) {
 	s.rec.AudioSocket(w, r)
 }
 
+// RecordingCapture is the server-internal meeting capture port; nil without the module.
+func (s *Service) RecordingCapture() recordinghost.Capture {
+	if s == nil {
+		return nil
+	}
+	return recordinghost.CaptureOf(s.rec)
+}
+
 func (s *Service) recordingHook(e *kb.Engine) {
 	if s.rec != nil {
 		s.rec.Hook(e, kb.RecordingCore(e))
@@ -164,61 +172,50 @@ func (s *Service) hubSweep(e *kb.Engine) {
 func (s *Service) justMeNow(machine, session string) bool {
 	return s.rec != nil && s.rec.JustMeNow(machine, session)
 }
-
 func (s *Service) justMeSent(machine, session string) {
 	if s.rec != nil {
 		s.rec.JustMeSent(machine, session)
 	}
 }
-
 func (s *Service) justMeStarted(machine, session string, newTurn, woken bool) {
 	if s.rec != nil {
 		s.rec.JustMeStarted(machine, session, newTurn, woken)
 	}
 }
-
 func (s *Service) justMeEnded(machine, session string, held bool) {
 	if s.rec != nil {
 		s.rec.JustMeEnded(machine, session, held)
 	}
 }
-
 func (s *Service) meetingTurnNow(machine, session string) bool {
 	return s.rec != nil && s.rec.MeetingTurnNow(machine, session)
 }
-
 func (s *Service) meetingTurnStarted(machine, session string, newTurn bool) bool {
 	return s.rec != nil && s.rec.MeetingTurnStarted(machine, session, newTurn)
 }
-
 func (s *Service) meetingTurnEnded(machine, session string) bool {
 	return s.rec != nil && s.rec.MeetingTurnEnded(machine, session)
 }
-
 func (s *Service) meetingTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
 	return s.rec != nil && s.rec.MeetingTurnStopped(machine, session, row, restarted)
 }
-
 func (s *Service) meetingTurnPrompt(machine, session string, p map[string]any) {
 	if s.rec != nil {
 		s.rec.MeetingTurnPrompt(machine, session, p)
 	}
 }
-
 func (s *Service) meetingTurnRunning(ctx context.Context, machine, session string) (bool, error) {
 	if s.rec == nil {
 		return false, nil
 	}
 	return s.rec.MeetingTurnRunning(ctx, machine, session)
 }
-
 func (s *Service) meetingTurnAgentRunning(ctx context.Context, machine string) (bool, error) {
 	if s.rec == nil {
 		return false, nil
 	}
 	return s.rec.MeetingTurnAgentRunning(ctx, machine)
 }
-
 func (s *Service) meetingTurnUserSpoke(machine, session string) {
 	if s.rec != nil {
 		s.rec.MeetingTurnUserSpoke(machine, session)

@@ -124,6 +124,8 @@
     <string name="inbox_conn_certificate">ハブの証明書が変わりました</string>
     <string name="inbox_conn_revoked">ペアリングが無効になりました</string>
     <string name="inbox_section_folded">折りたたみ済み</string>
+    <string name="inbox_folded_loading">折りたたまれた項目を読み込み中</string>
+    <string name="inbox_folded_failed">折りたたまれた項目を読み込めませんでした。</string>
     <string name="inbox_bulk_search">「%1$s」を検索</string>
     <plurals name="inbox_bulk_newer">
         <item quantity="other">新しいメッセージが届いたため、%1$d件は対応済みにしていません</item>
@@ -135,6 +137,8 @@
         <item quantity="other">%1$d件を対応済みにしました</item>
     </plurals>
     <string name="inbox_bulk_scope_all">受信トレイ全体</string>
+    <string name="inbox_bulk_clean_all_uncounted">すべて片付ける</string>
+    <string name="inbox_bulk_clean_filtered_uncounted">絞り込んだ項目を片付ける</string>
     <plurals name="inbox_bulk_clean_all">
         <item quantity="other">すべて片付ける・%1$d件</item>
     </plurals>

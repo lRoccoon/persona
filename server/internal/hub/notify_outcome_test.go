@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,33 +64,41 @@ func TestNotifyRequestSaysWhereThePushWent(t *testing.T) {
 	}
 }
 
-func TestNotifyContextViewQuestionHasNoOneTapOptionsAcrossHubVersions(t *testing.T) {
+func TestNotifyQuestionPreviewHasNoOneTapOptionsAcrossHubVersions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		current bool
+		body    bool
 	}{
-		{"current hub", true},
-		{"older hub", false},
+		{"current hub with evidence", true, false},
+		{"older hub with evidence", false, false},
+		{"current hub with body", true, true},
+		{"context-view hub with body", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, phone := gradingHub(t)
 			ix := pushAskCard("Pilot", "Full rollout")
 			ix.ToolName = "ask_user"
 			ix.SessionTitle = "Release planning"
-			ix.ContextView = wire.ContextViewJSON(`{"fallback":"The pilot fits the maintenance window.","sections":[{"items":[{"type":"text","text":"The full rollout takes two hours."}]}]}`)
+			if tc.body {
+				ix.Questions[0].Body, ix.Questions[0].BodyFormat = "**Draft for review**", "markdown"
+			} else {
+				ix.ContextView = wire.ContextViewJSON(`{"fallback":"The pilot fits the maintenance window.","sections":[{"items":[{"type":"text","text":"The full rollout takes two hours."}]}]}`)
+			}
 			pending := ix
-			hello := assistantwire.Hello{Locale: "en"}
+			hello := assistantwire.Hello{Locale: "en", ContextViewPush: tc.body}
 			wantKind := assistantwire.NotifyReply
 			if tc.current {
 				var err error
 				hello, err = (assistantLink{h: h}).Hello(context.Background())
-				if err != nil || !hello.ContextViewPush {
-					t.Fatalf("current hub did not advertise context view push support: %v", err)
+				if err != nil || !hello.ContextViewPush || !hello.QuestionBodyPush {
+					t.Fatalf("current hub did not advertise question preview push support: %v", err)
 				}
 				wantKind = assistantwire.NotifyInput
 			} else {
-				// The older hub decodes the pending card without its context view.
+				// An older hub does not decode the new preview.
 				pending.ContextView = nil
+				pending = pending.WithoutQuestionBodies()
 				if _, ok := askQuestion(pending); !ok {
 					t.Fatal("the older hub's pending card must be eligible for one-tap options")
 				}
@@ -99,7 +108,7 @@ func TestNotifyContextViewQuestionHasNoOneTapOptionsAcrossHubVersions(t *testing
 			n, send := (assistantwire.Notification{
 				ID: "ntf_context_question", Kind: assistantwire.NotifyInput, Interaction: &ix,
 				DeviceID: ix.MachineID, SessionID: ix.SessionID, Level: assistantwire.LevelP0,
-			}).ForContextViewHub(hello, time.Now(), func(id string) (proto.Interaction, bool) { return ix, id == ix.ID }, i18n.PrivateCardReminder)
+			}).ForQuestionPreviewHub(hello, time.Now(), func(id string) (proto.Interaction, bool) { return ix, id == ix.ID }, i18n.PrivateCardReminder)
 			if !send || n.Kind != wantKind {
 				t.Fatalf("notification kind = %q, send = %v, want %q", n.Kind, send, wantKind)
 			}
@@ -121,8 +130,12 @@ func TestNotifyContextViewQuestionHasNoOneTapOptionsAcrossHubVersions(t *testing
 				t.Fatalf("allowed reminder outcome = %+v, want nil", out)
 			}
 			var payload map[string]any
-			if err := json.Unmarshal(phone.calls(t, 1)[0].Body, &payload); err != nil {
+			raw := phone.calls(t, 1)[0].Body
+			if err := json.Unmarshal(raw, &payload); err != nil {
 				t.Fatal(err)
+			}
+			if tc.body && strings.Contains(string(raw), "Draft for review") {
+				t.Fatalf("push exposes the question body: %s", raw)
 			}
 			if _, ok := payload["ask"]; ok {
 				t.Fatalf("push exposes one-tap options: %+v", payload)

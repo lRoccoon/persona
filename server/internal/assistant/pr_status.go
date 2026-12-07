@@ -538,28 +538,10 @@ func polledPRsExcept(t Todo, excluded map[string]bool) []string {
 	return out
 }
 
-// observedPRsExcept adds bounded criterion references only to provider reads. They never become
-// delivery or park prerequisites, and delivery-role exclusions do not suppress evidence observations.
+// observedPRsExcept keeps the delivery sample unchanged. Criterion-only reference PRs are updated by Inbox events,
+// not by a background poll; adding them here would spend GitHub API reads without a new event.
 func observedPRsExcept(t Todo, excluded map[string]bool) []string {
-	out := polledPRsExcept(t, excluded)
-	seen := make(map[string]bool, len(out))
-	for _, u := range out {
-		seen[normalizePRKey(u)] = true
-	}
-	added := 0
-	for _, u := range criterionPRs(t) {
-		key := normalizePRKey(u)
-		if u == "" || seen[key] {
-			continue
-		}
-		if added >= prsPolled {
-			break
-		}
-		out = append(out, u)
-		seen[key] = true
-		added++
-	}
-	return out
+	return polledPRsExcept(t, excluded)
 }
 
 // prFacts are t's last observed facts for PR url: its current PR's, or an earlier one's.
@@ -590,7 +572,7 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	s.todos.mu.RLock()
 	var tasks []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && (t.PRURL != "" || len(t.PRs) > 0 || len(criterionPRs(*t)) > 0 || externalParkPRURL(todoParking(*t)) != "") && !isAskTodo(t.ID) {
+		if t.DoneAt == nil && (t.PRURL != "" || len(t.PRs) > 0 || externalParkPRURL(todoParking(*t)) != "") && !isAskTodo(t.ID) {
 			tasks = append(tasks, copyTodoLocked(t))
 		}
 	}

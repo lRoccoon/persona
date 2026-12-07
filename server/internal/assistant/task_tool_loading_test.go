@@ -42,7 +42,10 @@ func TestCoreTaskToolLoading(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	beforeMain, revision := discover(ctx, "main0001", "")
+	main, revision := discover(ctx, "main0001", "")
+	leader, _ := discover(ctx, "lead0001", "")
+	setKernel(`{"tasks_kernel":false}`)
+	beforeMain, next := discover(ctx, "main0001", revision)
 	beforeLeader, _ := discover(ctx, "lead0001", "")
 	for _, name := range []string{"task_get", "task_list"} {
 		if toolListed(beforeMain, name) || toolListed(beforeLeader, name) || s.isOwnTool(ctx, name) {
@@ -50,12 +53,12 @@ func TestCoreTaskToolLoading(t *testing.T) {
 		}
 	}
 
-	setKernel(`{"tasks_kernel":true}`)
-	main, next := discover(ctx, "main0001", revision)
-	if next == revision {
-		t.Fatal("enabling Task Kernel did not refresh discovery")
+	setKernel(`{"tasks_kernel":null}`)
+	resetMain, resetRevision := discover(ctx, "main0001", next)
+	resetLeader, _ := discover(ctx, "lead0001", "")
+	if next == revision || resetRevision == next || !reflect.DeepEqual(resetMain, main) || !reflect.DeepEqual(resetLeader, leader) {
+		t.Fatal("opting out and resetting did not refresh and restore the default tool catalogs")
 	}
-	leader, _ := discover(ctx, "lead0001", "")
 	for _, name := range toolfold.TaskKernelToolNames {
 		if !toolListed(main, name) || !s.isOwnTool(ctx, name) {
 			t.Errorf("Task Kernel tool %s is unavailable", name)
@@ -75,7 +78,7 @@ func TestCoreTaskToolLoading(t *testing.T) {
 		t.Run(tc.role, func(t *testing.T) {
 			var want []string
 			for _, tool := range tc.before {
-				eager := slices.Contains(tc.legacyEager, tool.Name)
+				eager := slices.Contains(tc.legacyEager, tool.Name) && tool.Name != toolfold.SettingsToolName // Settings v2 (#25006)
 				if tool.DeferLoading == eager {
 					t.Errorf("Task Kernel off: %s deferred=%v", tool.Name, tool.DeferLoading)
 				}
@@ -123,13 +126,6 @@ func TestCoreTaskToolLoading(t *testing.T) {
 	}
 	if len(full) != len(main) || !toolListed(full, "task_list") || !toolListed(full, "todo_create") {
 		t.Fatal("load_all_tools changed the visible inventory")
-	}
-	setSettings(t, s, func(v *Settings) { v.LoadAllTools = nil })
-	setKernel(`{"tasks_kernel":false}`)
-	rolledBackMain, _ := discover(ctx, "main0001", next)
-	rolledBackLeader, _ := discover(ctx, "lead0001", "")
-	if !reflect.DeepEqual(rolledBackMain, beforeMain) || !reflect.DeepEqual(rolledBackLeader, beforeLeader) {
-		t.Fatal("disabling Task Kernel did not restore the default catalogs")
 	}
 }
 

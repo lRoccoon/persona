@@ -14,7 +14,9 @@ import (
 // turning auto-update on, widening the network level, and enabling downloads)
 // intentionally have NO bus RPCs: they are accepted exclusively from a live
 // interactive human device over the Hub HTTP API (including direct human
-// confirmation of a pending question card).
+// confirmation of a pending question card). Taking down (unpublishing) an active
+// page only reduces public exposure and is exposed as artifacts.unpublish,
+// strictly scoped to interactive calls from the originating conversation.
 const (
 	ArtifactToolName = "web_publish"
 
@@ -30,6 +32,19 @@ type ArtifactID string
 
 // ArtifactDraftID identifies a pending or settled web publishing draft on the center Hub.
 type ArtifactDraftID string
+
+// ArtifactSourceKind identifies what originated a web publishing draft or published site.
+type ArtifactSourceKind string
+
+const (
+	ArtifactSourceOwnerUpload   ArtifactSourceKind = "owner_upload"
+	ArtifactSourceAssistantTool ArtifactSourceKind = "assistant_tool"
+	ArtifactSourceAgentSession  ArtifactSourceKind = "agent_session"
+)
+
+func (k ArtifactSourceKind) Valid() bool {
+	return k == ArtifactSourceOwnerUpload || k == ArtifactSourceAssistantTool || k == ArtifactSourceAgentSession
+}
 
 // ArtifactStatus is the lifecycle state of a published static site.
 type ArtifactStatus string
@@ -116,6 +131,7 @@ var (
 	MethodArtifactsDraftSubmit      = buswire.Method[ArtifactDraftSubmitParams, ArtifactDraftSubmitResult]{Name: "artifacts.draft.submit"}
 	MethodArtifactsDraftBindCard    = buswire.Method[ArtifactDraftBindCardParams, buswire.None]{Name: "artifacts.draft.bind_interaction"}
 	MethodArtifactsDraftWithdraw    = buswire.Method[ArtifactDraftWithdrawParams, ArtifactDraftWithdrawResult]{Name: "artifacts.draft.withdraw"}
+	MethodArtifactsUnpublish        = buswire.Method[ArtifactUnpublishParams, ArtifactUnpublishResult]{Name: "artifacts.unpublish"}
 	MethodArtifactsConversationList = buswire.Method[ArtifactConversationListParams, ArtifactConversationListResult]{Name: "artifacts.conversation.list"}
 )
 
@@ -170,8 +186,13 @@ type ArtifactBlobPutResult struct {
 }
 
 type ArtifactDraftSubmitParams struct {
+	SourceKind           ArtifactSourceKind      `json:"source_kind,omitempty"`
 	MachineID            wireids.MachineID       `json:"machine_id"`
 	ConversationID       wireids.ConversationID  `json:"conversation_id"`
+	SourceMachineName    string                  `json:"source_machine_name,omitempty"`
+	SourceSessionTitle   string                  `json:"source_session_title,omitempty"`
+	SourceTodoID         wireids.TodoID          `json:"source_todo_id,omitempty"`
+	SourceTodoTitle      string                  `json:"source_todo_title,omitempty"`
 	Interactive          bool                    `json:"interactive"`
 	AllowAutoUpdateOptIn bool                    `json:"allow_auto_update_opt_in"`
 	TargetArtifactID     ArtifactID              `json:"target_artifact_id,omitempty"`
@@ -217,6 +238,8 @@ type ArtifactDraftBindCardParams struct {
 
 type ArtifactDraftWithdrawParams struct {
 	DraftID        ArtifactDraftID        `json:"draft_id"`
+	SourceKind     ArtifactSourceKind     `json:"source_kind,omitempty"`
+	MachineID      wireids.MachineID      `json:"machine_id,omitempty"`
 	ConversationID wireids.ConversationID `json:"conversation_id,omitempty"`
 }
 
@@ -226,38 +249,67 @@ type ArtifactDraftWithdrawResult struct {
 	Withdrawn bool                `json:"withdrawn"`
 }
 
+type ArtifactUnpublishParams struct {
+	ArtifactID     ArtifactID             `json:"artifact_id"`
+	MachineID      wireids.MachineID      `json:"machine_id"`
+	ConversationID wireids.ConversationID `json:"conversation_id"`
+	Interactive    bool                   `json:"interactive"`
+	Reason         string                 `json:"reason,omitempty"`
+}
+
+type ArtifactUnpublishResult struct {
+	ArtifactID  ArtifactID     `json:"artifact_id"`
+	Status      ArtifactStatus `json:"status"`
+	Unpublished bool           `json:"unpublished"`
+}
+
 type ArtifactConversationListParams struct {
+	SourceKind     ArtifactSourceKind     `json:"source_kind,omitempty"`
 	MachineID      wireids.MachineID      `json:"machine_id,omitempty"`
 	ConversationID wireids.ConversationID `json:"conversation_id,omitempty"`
 }
 
 type ArtifactSummaryItem struct {
-	ArtifactID        ArtifactID     `json:"artifact_id"`
-	Title             string         `json:"title"`
-	Status            ArtifactStatus `json:"status"`
-	CurrentVersion    int            `json:"current_version"`
-	NetworkLevel      string         `json:"network_level"`
-	AllowDownloads    bool           `json:"allow_downloads"`
-	FileCount         int            `json:"file_count"`
-	TotalBytes        int64          `json:"total_bytes"`
-	AutoUpdateEnabled bool           `json:"auto_update_enabled"`
-	SameConversation  bool           `json:"same_conversation"`
-	ExpiresAt         time.Time      `json:"expires_at,omitzero"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ArtifactID         ArtifactID         `json:"artifact_id"`
+	Title              string             `json:"title"`
+	Status             ArtifactStatus     `json:"status"`
+	CurrentVersion     int                `json:"current_version"`
+	NetworkLevel       string             `json:"network_level"`
+	AllowDownloads     bool               `json:"allow_downloads"`
+	FileCount          int                `json:"file_count"`
+	TotalBytes         int64              `json:"total_bytes"`
+	AutoUpdateEnabled  bool               `json:"auto_update_enabled"`
+	SameConversation   bool               `json:"same_conversation"`
+	SourceKind         ArtifactSourceKind `json:"source_kind,omitempty"`
+	SourceMachineID    wireids.MachineID  `json:"source_machine_id,omitempty"`
+	SourceMachineName  string             `json:"source_machine_name,omitempty"`
+	SourceSessionID    wireids.SessionID  `json:"source_session_id,omitempty"`
+	SourceSessionTitle string             `json:"source_session_title,omitempty"`
+	SourceTodoID       wireids.TodoID     `json:"source_todo_id,omitempty"`
+	SourceTodoTitle    string             `json:"source_todo_title,omitempty"`
+	ExpiresAt          time.Time          `json:"expires_at,omitzero"`
+	UpdatedAt          time.Time          `json:"updated_at"`
 }
 
 type ArtifactDraftSummaryItem struct {
-	DraftID        ArtifactDraftID     `json:"draft_id"`
-	Title          string              `json:"title"`
-	Status         ArtifactDraftStatus `json:"status"`
-	Revision       int64               `json:"revision"`
-	TargetArtifact ArtifactID          `json:"target_artifact_id,omitempty"`
-	NetworkLevel   string              `json:"network_level"`
-	AllowDownloads bool                `json:"allow_downloads"`
-	FileCount      int                 `json:"file_count"`
-	TotalBytes     int64               `json:"total_bytes"`
-	ExpiresAt      time.Time           `json:"expires_at"`
-	UpdatedAt      time.Time           `json:"updated_at"`
+	DraftID            ArtifactDraftID     `json:"draft_id"`
+	Title              string              `json:"title"`
+	Status             ArtifactDraftStatus `json:"status"`
+	Revision           int64               `json:"revision"`
+	TargetArtifact     ArtifactID          `json:"target_artifact_id,omitempty"`
+	NetworkLevel       string              `json:"network_level"`
+	AllowDownloads     bool                `json:"allow_downloads"`
+	FileCount          int                 `json:"file_count"`
+	TotalBytes         int64               `json:"total_bytes"`
+	SourceKind         ArtifactSourceKind  `json:"source_kind,omitempty"`
+	SourceMachineID    wireids.MachineID   `json:"source_machine_id,omitempty"`
+	SourceMachineName  string              `json:"source_machine_name,omitempty"`
+	SourceSessionID    wireids.SessionID   `json:"source_session_id,omitempty"`
+	SourceSessionTitle string              `json:"source_session_title,omitempty"`
+	SourceTodoID       wireids.TodoID      `json:"source_todo_id,omitempty"`
+	SourceTodoTitle    string              `json:"source_todo_title,omitempty"`
+	ExpiresAt          time.Time           `json:"expires_at"`
+	UpdatedAt          time.Time           `json:"updated_at"`
 }
 
 type ArtifactConversationListResult struct {
@@ -284,19 +336,26 @@ type ArtifactDraftSettledEvent struct {
 // preview iframe, lifetime picker, and auto-update toggle while iPhone renders
 // the standard IxQuestion card directly.
 type ArtifactConfirmCardPayload struct {
-	DraftID              ArtifactDraftID   `json:"draft_id"`
-	Revision             int64             `json:"revision"`
-	ContentSHA256        string            `json:"content_sha256"`
-	PreviewURL           string            `json:"preview_url"`
-	Title                string            `json:"title"`
-	Summary              string            `json:"summary,omitempty"`
-	TargetArtifactID     ArtifactID        `json:"target_artifact_id,omitempty"`
-	NetworkLevel         string            `json:"network_level"`
-	AllowDownloads       bool              `json:"allow_downloads"`
-	SuggestedExpiryDays  int               `json:"suggested_expiry_days"`
-	AllowAutoUpdateOptIn bool              `json:"allow_auto_update_opt_in"`
-	FileCount            int               `json:"file_count"`
-	TotalBytes           int64             `json:"total_bytes"`
-	FallbackReason       string            `json:"fallback_reason,omitempty"`
-	Warnings             []ArtifactWarning `json:"warnings,omitempty"`
+	DraftID              ArtifactDraftID    `json:"draft_id"`
+	Revision             int64              `json:"revision"`
+	ContentSHA256        string             `json:"content_sha256"`
+	PreviewURL           string             `json:"preview_url"`
+	Title                string             `json:"title"`
+	Summary              string             `json:"summary,omitempty"`
+	TargetArtifactID     ArtifactID         `json:"target_artifact_id,omitempty"`
+	NetworkLevel         string             `json:"network_level"`
+	AllowDownloads       bool               `json:"allow_downloads"`
+	SuggestedExpiryDays  int                `json:"suggested_expiry_days"`
+	AllowAutoUpdateOptIn bool               `json:"allow_auto_update_opt_in"`
+	FileCount            int                `json:"file_count"`
+	TotalBytes           int64              `json:"total_bytes"`
+	FallbackReason       string             `json:"fallback_reason,omitempty"`
+	Warnings             []ArtifactWarning  `json:"warnings,omitempty"`
+	SourceKind           ArtifactSourceKind `json:"source_kind,omitempty"`
+	SourceMachineID      wireids.MachineID  `json:"source_machine_id,omitempty"`
+	SourceMachineName    string             `json:"source_machine_name,omitempty"`
+	SourceSessionID      wireids.SessionID  `json:"source_session_id,omitempty"`
+	SourceSessionTitle   string             `json:"source_session_title,omitempty"`
+	SourceTodoID         wireids.TodoID     `json:"source_todo_id,omitempty"`
+	SourceTodoTitle      string             `json:"source_todo_title,omitempty"`
 }

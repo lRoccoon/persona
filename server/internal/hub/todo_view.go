@@ -622,15 +622,3 @@ func (h *Hub) mergeTodoPlaces(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New(http.StatusText(http.StatusNotFound)))
 	}
 }
-
-// todoCriterionReviewFeatures requires every owning manager to support the route, and this hub to relay it.
-func (h *Hub) todoCriterionReviewFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityCriterionReview) != http.StatusOK {
-			return nil
-		}
-	}
-	return []string{assistantwire.CapabilityCriterionReview}
-}

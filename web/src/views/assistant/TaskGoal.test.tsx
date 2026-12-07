@@ -24,3 +24,18 @@ it("returns goal-level feedback to the captured task round rather than writing a
  expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Add sources"),{todoId:"goal-task",askedAt:"old-round",manager:defaultManager(),verification:true});
  await act(async()=>root.unmount());
 });
+
+it("uses ordinary task feedback when no acceptance round is available", async () => {
+ const send=vi.spyOn(feed,"sendRouted").mockResolvedValue(true);
+ const todo:Todo={id:"legacy-task",title:"Read report",created_at:"",updated_at:"",origin:"main",supervision:{supervisor:"main",state:"user_check",done_when:[]}};
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ await act(async()=>root.render(<GoalReturn todo={todo}/>));
+ await act(async()=>host.querySelector("button")!.click());
+ const input=document.querySelector("textarea")!;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(input,"Fix the report");input.dispatchEvent(new Event("input",{bubbles:true}));});
+ const dialog=document.querySelector('[role="dialog"]')!;
+ const submit=[...dialog.querySelectorAll("button")].find(b=>b.textContent==="打回")!;
+ await act(async()=>submit.click());
+ expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Fix the report"),{todoId:"legacy-task",askedAt:"",manager:defaultManager(),verification:false});
+ await act(async()=>root.unmount());
+});

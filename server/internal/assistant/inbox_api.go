@@ -345,13 +345,7 @@ func (it *InboxItem) entityContext() inboxview.EntityContext {
 }
 
 func (s *Service) readInboxProjection(w http.ResponseWriter, r *http.Request, ids []string, hints inboxview.Hints) (map[string]assistantwire.InboxItemProjection, bool) {
-	var bindings func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error)
-	if store, ok := s.store().(interface {
-		InboxTodoBindings(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error)
-	}); ok {
-		bindings = store.InboxTodoBindings
-	}
-	projected, err := inboxview.Project(r.Context(), inboxResponseLang(w, r), ids, hints, s.inboxTodoLinkReader(), bindings, s.inboxTodoSummaries)
+	projected, err := inboxview.Project(r.Context(), inboxResponseLang(w, r), ids, hints, s.inboxTodoLinkReader(), inboxview.BindingsReader(s.store()), s.inboxTodoSummaries)
 	if err != nil {
 		s.logf("inbox: read item associations: %v", err)
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)

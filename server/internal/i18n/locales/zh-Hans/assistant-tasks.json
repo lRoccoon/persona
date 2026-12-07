@@ -8,7 +8,7 @@
   "delivery_pr_missing": "任务已进入评审或部署阶段，但没有交付 PR。请关联交付 PR，或确认本任务不需要 PR。",
   "quota_preview": "按当前额度预计。{route}",
   "quota_detour": "改用 {selected}。{preferred} 预计约 {wait}后恢复。",
-  "quota_no_account": "当前没有可用账号，最早预计约 {wait}后恢复。",
+  "quota_no_account": "当前没有可用账号，最早预计约 {wait}后恢复（{at}）。",
   "quota_wait_minutes": "{n} 分钟",
   "quota_wait_hours": "{n} 小时",
   "workers_accepted": "{count} 个子任务已全部验收，负责的 Agent 已停止。请查看父任务及已记录的决定，处理剩余工作。",
@@ -185,5 +185,7 @@
   "placement_hit_scratch_unsupported": "节点版本过旧，不支持受管 scratch 工作区",
   "admission_disk_full": "{mount} 所在的磁盘只剩 {free}。",
   "admission_out_of_processes": "电脑的进程数到了上限（{limit} 个里已有 {used} 个）。",
-  "admission_out_of_files": "电脑上的 Persona 打开了 {used} 个文件，到了上限 {limit}。"
+  "admission_out_of_files": "电脑上的 Persona 打开了 {used} 个文件，到了上限 {limit}。",
+  "answer_takeover_note": "无法恢复原来的 Agent；继续走现有的主管/新 Agent 接手流程：{reason}",
+  "answer_resume_why": "用户回答了关于这个任务的决策，继续使用原会话的上下文"
 }

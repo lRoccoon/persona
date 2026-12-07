@@ -154,6 +154,16 @@ describe("actual app UI stream adapter contract", () => {
     expect(f.failures).toEqual([]);
     expect(f.effects).toMatchObject([{ r: { open_url: "persona://tracks/computer-example/reading/session-example" } }]);
   });
+  it("presents the phone's own settings link from an accepted stream receipt", async () => {
+    const f = fixture(); await f.open();
+    const event = f.page.session.eventDisplayed(f.page.session.getState().snapshot!, "button", "save", "press", {});
+    const request = f.sent.at(-1)!;
+    f.receipt(request, { open_url: "persona://settings/connectors/phone" });
+    f.delta();
+    expect(await event).not.toBeNull(); await tick();
+    expect(f.failures).toEqual([]);
+    expect(f.effects).toMatchObject([{ r: { open_url: "persona://settings/connectors/phone" } }]);
+  });
   it("settles the native caller before a receipt effect synchronously disposes its navigation page", async () => {
     const f = fixture((page) => page.dispose()); await f.open();
     const event = f.page.session.event("button", "save", "press", {});
@@ -255,6 +265,10 @@ describe("actual app UI stream adapter contract", () => {
       { open_url: "persona://tracks/computer-example/health/session-example" },
       { open_url: "persona://tracks/computer-example/reading" },
       { open_url: "persona://settings/extensions/other" },
+      // The phone's own settings only exactly; its look-alikes and other connector pages stay out.
+      { open_url: "persona://settings/connectors/phone/" },
+      { open_url: "persona://settings/connectors/phone?tab=safety" },
+      { open_url: "persona://settings/connectors/mail" },
       { open_url: "persona://ask?text=today" },
       { open_url: "persona://compose?prompt=today" },
       { open_url: "persona://compose?prompt=today&text=today&x=1" },

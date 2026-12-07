@@ -76,6 +76,9 @@ describe("Settings v2 destinations", () => {
     ["/settings?tab=persona#knows", { category: "memory", anchor: "knows" }],
     ["/settings?tab=persona#standing-memory", { category: "memory", anchor: "standing-memory" }],
     ["/settings?tab=persona#watches", { category: "automation", anchor: "watches" }],
+    ["/settings?tab=persona#inbox-todo-forward", { category: "automation", anchor: "inbox-todo-forward" }],
+    ["/settings?tab=integrations&integration=-sources%3Arules#inbox-todo-forward", { category: "integrations", anchor: "inbox-todo-forward" }],
+    ["/settings?tab=general#configuration-features-example", { category: "modules", anchor: "configuration-features-example" }],
     ["/settings?tab=persona#recordings", { category: "modules", subpage: "voice-meetings", anchor: "recordings" }],
     ["/settings?tab=general#optional-features", { category: "modules", anchor: "optional-features" }],
     ["/settings?tab=task-workspace#attention-prefs", { category: "modules", subpage: "task-workspace", anchor: "attention-prefs" }],
@@ -103,6 +106,14 @@ describe("Settings v2 destinations", () => {
     ["/settings/sent", { category: "integrations" }],
   ])("resolves %s", (path, destination) => {
     expect(resolve(path)).toEqual(destination);
+  });
+
+  it("opens direction notes in Task Workspace when it owns them", () => {
+    const url = new URL("https://example.invalid/settings?tab=persona#direction-notes");
+    expect(resolveSettingsV2Route(url)).toEqual({ category: "memory", anchor: "direction-notes" });
+    expect(resolveSettingsV2Route(url, { taskWorkspace: true })).toEqual({
+      category: "modules", subpage: "task-workspace", anchor: "direction-notes",
+    });
   });
 
   it("leaves detail queries and non-anchor fragments for their existing owners", () => {

@@ -438,7 +438,7 @@ enum SettingsPage: Hashable {
     case knowledgeSelection
     /// Settings › hub: the hubs paired, by group (docs/protocol/multi-hub.md).
     case hubs
-    case hub, skills
+    case hub, skills, publishedPages
     /// A connector of the hub's by its id (GET /api/v1/connectors): GitHub…; `manager`: another manager's copy
     /// (docs/assistant/managers.md "Grouping"), nil the default's.
     case connector(String, manager: String? = nil)
@@ -507,6 +507,7 @@ private struct SettingsDestinations: ViewModifier {
             .navigationDestination(for: MachineDetailRoute.self) { r in MachineDetailView(ref: r.ref).splitDetailPage() }
             .navigationDestination(for: MachineUsageMapRoute.self) { r in UsageMapView(route: r).splitDetailPage() }
             .navigationDestination(for: TerminalsRoute.self) { r in TerminalsView(only: r.machine).splitDetailPage() }
+            .navigationDestination(for: HomeTerminalRoute.self) { r in HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal).splitDetailPage() }
             .navigationDestination(for: MessagesChatsRoute.self) { r in MessagesChatListView(manager: r.manager).splitDetailPage() }
             .navigationDestination(for: MessagesThreadRoute.self) { r in MessagesThreadView(id: r.id, name: r.name, manager: r.manager).splitDetailPage() }
             .navigationDestination(for: SessionKey.self) { key in ChatView(key: key).id(key).splitDetailPage(ownsBack: true) }
@@ -615,6 +616,7 @@ private struct SettingsDestinations: ViewModifier {
         case .connectors: ConnectorsView()
         case .sent: SentView()
         case .hub: HubSettingsPage()
+        case .publishedPages: PublishedPagesView()
         case .skills: SkillsPage()
         case .plugins: ExtensionsView()
         case .plugin(let id, let manager): ExtensionDetailView(id: id, manager: manager)
@@ -997,6 +999,22 @@ struct WelcomeView: View {
                     .themedButton(prominent: true)
                     .controlSize(.large)
                     .accessibilityIdentifier("welcome.pair")
+                    // Reviewer-facing full-feature path (#25136, Guideline 2.1(a)): the bundled Demo Mode runs the
+                    // whole app on sample data with no hub, so an Apple reviewer on an iPad can verify every surface.
+                    // Kept as a full-width button with the stable `welcome.demo` identifier used by the UI suites.
+                    Button { model.enterDemo() } label: {
+                        Label(String(localized: "Explore demo"), systemImage: Theme.Icon.playMedia)
+                            .font(Theme.Font.heading).lineLimit(1).minimumScaleFactor(0.8)
+                            .scaledFrame(maxWidth: .infinity, minHeight: Theme.Size.well)
+                    }
+                    .themedButton(prominent: false)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("welcome.demo")
+                    Text("No hub needed — explore every feature with sample data")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: Theme.Space.xl) { actions }
                         VStack(spacing: Theme.Space.s) { actions }
@@ -1032,7 +1050,7 @@ struct WelcomeView: View {
     @ViewBuilder private var actions: some View {
         shortcut("Other ways", icon: Theme.Icon.keyboard, id: "welcome.other") { pair = .other }
         shortcut("Help", icon: Theme.Icon.help, id: "welcome.help") { showHelp = true }
-        shortcut("Demo", icon: Theme.Icon.playMedia, id: "welcome.demo") { model.enterDemo() }
+        // The full-width "Explore demo" button above owns the `welcome.demo` entry (#25136).
     }
 
     private func shortcut(_ title: LocalizedStringKey, icon: String, id: String, action: @escaping () -> Void) -> some View {

@@ -39,28 +39,27 @@ func TestTasksKernelSettingsLifecycle(t *testing.T) {
 		return state.SettingsRevision
 	}
 
-	defaultRevision := check(service, http.MethodGet, "", false, true)
-	if got := check(service, http.MethodPut, `{"tasks_kernel":true}`, true, true); got != defaultRevision {
-		t.Fatalf("enabling tasks_kernel changed the to-do settings revision to %q, want %q", got, defaultRevision)
+	defaultRevision := check(service, http.MethodGet, "", true, true)
+	if got := check(service, http.MethodPut, `{"tasks_kernel":false}`, false, true); got != defaultRevision {
+		t.Fatalf("disabling tasks_kernel changed the to-do settings revision to %q, want %q", got, defaultRevision)
 	}
 	if !slices.Contains(hub.events, string(assistantwire.SettingsChangedEventType)) {
-		t.Fatal("enabling tasks_kernel did not broadcast a settings change")
+		t.Fatal("disabling tasks_kernel did not broadcast a settings change")
 	}
 
 	reloaded := newServiceOn(t, hub, store)
 	reloaded.id = service.id
-	check(reloaded, http.MethodGet, "", true, true)
-	check(reloaded, http.MethodPut, `{"tasks_kernel":null}`, true, true)
-	todosOptOutRevision := check(reloaded, http.MethodPut, `{"todos_v2":false}`, true, false)
-	if got := check(reloaded, http.MethodPut, `{"tasks_kernel":false}`, false, false); got != todosOptOutRevision {
-		t.Fatalf("disabling tasks_kernel changed the to-do settings revision to %q, want %q", got, todosOptOutRevision)
-	}
-	check(reloaded, http.MethodPut, `{"todos_v2":true}`, false, true)
+	check(reloaded, http.MethodGet, "", false, true)
+	todosOptOutRevision := check(reloaded, http.MethodPut, `{"todos_v2":false}`, false, false)
 
 	var stored map[string]json.RawMessage
 	if ok, err := store.Setting(t.Context(), settingsKey, &stored); err != nil || !ok || string(stored["tasks_kernel"]) != "false" {
 		t.Fatalf("explicit false was not persisted: tasks_kernel=%s, found=%t, err=%v", stored["tasks_kernel"], ok, err)
 	}
+	if got := check(reloaded, http.MethodPut, `{"tasks_kernel":null}`, true, false); got != todosOptOutRevision {
+		t.Fatalf("resetting tasks_kernel changed the to-do settings revision to %q, want %q", got, todosOptOutRevision)
+	}
+	check(newServiceOn(t, hub, store), http.MethodGet, "", true, false)
 }
 
 func TestTasksKernelManagerHelloNamesWireSupport(t *testing.T) {
@@ -80,7 +79,7 @@ func TestTasksKernelSettingsValidation(t *testing.T) {
 	}{
 		{"string", manager, "full", `{"tasks_kernel":"true","todos_v2":false}`, http.StatusBadRequest},
 		{"number", manager, "full", `{"tasks_kernel":1}`, http.StatusBadRequest},
-		{"missing manager", "", "full", `{"tasks_kernel":true}`, http.StatusBadRequest},
+		{"untargeted reset", "", "full", `{"tasks_kernel":null}`, http.StatusBadRequest},
 		{"other manager", "another", "full", `{"tasks_kernel":true}`, http.StatusForbidden},
 		{"read-only role", manager, "read", `{"tasks_kernel":true}`, http.StatusForbidden},
 	} {
@@ -141,30 +140,38 @@ func TestSettingsV2ProfileLifecycle(t *testing.T) {
 		}
 	}
 
-	check(s, http.MethodGet, "", "false")
+	check(s, http.MethodGet, "", "true")
 	checkStored("")
-	cursor, changed := s.mcpChanges.Snapshot()
-	check(s, http.MethodPut, `{"settings_v2":true}`, "true")
+	check(s, http.MethodPut, `{"settings_v2":false}`, "false")
+	checkStored("false")
+
+	reloaded := newServiceOn(t, hub, store)
+	check(reloaded, http.MethodGet, "", "false")
+	check(reloaded, http.MethodPut, `{}`, "false")
+	check(reloaded, http.MethodPut, `{"settings_v2":null}`, "false")
+	checkStored("false")
+
+	cursor, changed := reloaded.mcpChanges.Snapshot()
+	hub.mu.Lock()
+	eventsBefore := len(hub.events)
+	hub.mu.Unlock()
+	check(reloaded, http.MethodPut, `{"settings_v2":true}`, "true")
 	select {
 	case <-changed:
 	default:
 		t.Fatal("enabling settings_v2 did not wake tool discovery")
 	}
-	if next, _ := s.mcpChanges.Snapshot(); next == cursor {
+	if next, _ := reloaded.mcpChanges.Snapshot(); next == cursor {
 		t.Fatal("enabling settings_v2 kept the old discovery cursor")
 	}
 	checkStored("true")
-	if !slices.Contains(hub.events, string(assistantwire.SettingsChangedEventType)) {
+	hub.mu.Lock()
+	broadcast := slices.Contains(hub.events[eventsBefore:], string(assistantwire.SettingsChangedEventType))
+	hub.mu.Unlock()
+	if !broadcast {
 		t.Fatal("enabling settings_v2 did not broadcast a settings change")
 	}
-	reloaded := newServiceOn(t, hub, store)
-	check(reloaded, http.MethodGet, "", "true")
-	check(reloaded, http.MethodPut, `{}`, "true")
-	check(reloaded, http.MethodPut, `{"settings_v2":null}`, "true")
-	checkStored("true")
-	check(reloaded, http.MethodPut, `{"settings_v2":false}`, "false")
-	checkStored("false")
-	check(newServiceOn(t, hub, store), http.MethodGet, "", "false")
+	check(newServiceOn(t, hub, store), http.MethodGet, "", "true")
 }
 
 func TestSettingsV2ProfileWriteRequiresExplicitManagerAndBoolean(t *testing.T) {

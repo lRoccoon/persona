@@ -623,3 +623,334 @@ func TestOwnershipClaimHTTPFlowAndProtections(t *testing.T) {
 		t.Fatalf("already-owned POST = %d %+v, want 409 ownership_conflict", code, out)
 	}
 }
+
+func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := openClaimTestDB(t)
+
+	issuer := "issuer-single-" + rand.Text()
+	machine := "m-single-" + rand.Text()
+	meshMachine := "m-mesh-" + rand.Text()
+	oldMachine := "m-old-noproj-" + rand.Text()
+	oldAgyMachine := "m-old-noagy-" + rand.Text()
+	gen := "gen-" + rand.Text()
+	subjectA := "10000000-0000-4000-8000-000000000401"
+	subjectB := "10000000-0000-4000-8000-000000000402"
+
+	authMain := devicewire.ShareAuthority{Issuer: issuer, Machine: machine, Generation: gen}
+	authOld := devicewire.ShareAuthority{Issuer: issuer, Machine: oldMachine, Generation: gen}
+	authOldAgy := devicewire.ShareAuthority{Issuer: issuer, Machine: oldAgyMachine, Generation: gen}
+
+	callerSingle := devicewire.Caller{
+		Kind: devicewire.CallerKindDevice, Issuer: issuer, CredentialID: "cred-single-1",
+		OwnerSubject: subjectA, BindingRevision: 1, AdmissionID: "adm-s1",
+		SingleOwnerSelfClaim: true,
+	}
+	callerSingleOtherDev := devicewire.Caller{
+		Kind: devicewire.CallerKindDevice, Issuer: issuer, CredentialID: "cred-single-2",
+		OwnerSubject: subjectA, BindingRevision: 1, AdmissionID: "adm-s2",
+		SingleOwnerSelfClaim: true,
+	}
+	callerMulti := devicewire.Caller{
+		Kind: devicewire.CallerKindDevice, Issuer: issuer, CredentialID: "cred-single-1",
+		OwnerSubject: subjectA, BindingRevision: 1, AdmissionID: "adm-m1",
+		SingleOwnerSelfClaim: false,
+	}
+	callerOtherOwner := devicewire.Caller{
+		Kind: devicewire.CallerKindDevice, Issuer: issuer, CredentialID: "cred-other",
+		OwnerSubject: subjectB, BindingRevision: 1, AdmissionID: "adm-b1",
+		SingleOwnerSelfClaim: false,
+	}
+
+	cliSID := "sess-local-cli-" + rand.Text()
+	desktopAgySID := "desktop-agy-c0000000-0000-4000-8000-000000000401"
+	missingSID := "sess-missing-" + rand.Text()
+	assistantSID := "sess-asst-" + rand.Text()
+	alreadyOtherSID := "sess-other-owned-" + rand.Text()
+
+	if _, err := store.AttributeSession(ctx, db.SessionShareOwnership{
+		Machine: machine, SessionID: alreadyOtherSID, Issuer: issuer, Subject: subjectB,
+		Incarnation: "inc-other", Generation: gen,
+	}, "admin", "owned by B", "ckpt-other"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var sawInspect bool
+	claudeRaw := []byte(`{"type":"user","uuid":"u1","message":{"role":"user","content":"Local CLI typed question"}}
+{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":"Local CLI answer"}}
+{"type":"system","subtype":"turn_duration","uuid":"a1-end","parentUuid":"a1"}
+`)
+	agyRaw := []byte(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-02-01T00:00:00Z","content":"<USER_REQUEST>\nAntigravity Desktop local prompt\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-02-01T00:00:01Z","content":"Antigravity Desktop answer"}
+`)
+	transcripts := map[string][]byte{
+		cliSID:        claudeRaw,
+		desktopAgySID: agyRaw,
+	}
+	forceIncarnation := ""
+
+	attachMockNode := func(d *Devices, id string, caps []string, derived bool) {
+		mgrConn, nodeConn := net.Pipe()
+		mgrPeer := rpc.New("mgr-"+id, mgrConn)
+		nodePeer := rpc.New("node-"+id, nodeConn)
+		nodePeer.OnRequest = func(ctx context.Context, _ string, params json.RawMessage) (any, error) {
+			var req devicewire.ShareProjectionRequest
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			sawInspect = req.Inspect
+			raw, ok := transcripts[string(req.SessionID)]
+			inc := req.Incarnation
+			if forceIncarnation != "" {
+				inc = forceIncarnation
+			}
+			mu.Unlock()
+			if !ok {
+				return devicewire.ShareProjection{Complete: false, Reason: "source_incomplete", Messages: []devicewire.ShareProjectionMessage{}}, nil
+			}
+			return transcript.ProjectShareBytes(ctx, raw, "src:"+string(req.SessionID), inc, req.Previous)
+		}
+		go mgrPeer.Serve(ctx, mgrConn)
+		go nodePeer.Serve(ctx, nodeConn)
+		t.Cleanup(func() {
+			mgrPeer.Close(nil)
+			nodePeer.Close(nil)
+			_ = mgrConn.Close()
+			_ = nodeConn.Close()
+		})
+		d.byID[id] = &Machine{
+			d:       d,
+			cfg:     MachineConfig{ID: id},
+			peer:    mgrPeer,
+			online:  true,
+			derived: derived,
+			info:    proto.NodeInfo{Protocol: nodeproto.Version, Capabilities: caps},
+		}
+	}
+
+	d := New(Options{Store: store})
+	d.cfg = devicewire.Config{
+		ShareAuthorities: map[string]devicewire.ShareAuthority{
+			machine:       authMain,
+			oldMachine:    authOld,
+			oldAgyMachine: authOldAgy,
+		},
+	}
+	attachMockNode(d, machine, []string{nodeproto.Sessions, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}, false)
+	attachMockNode(d, meshMachine, []string{nodeproto.Sessions, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}, true)
+	attachMockNode(d, oldMachine, []string{nodeproto.Sessions}, false)
+	attachMockNode(d, oldAgyMachine, []string{nodeproto.Sessions, devicewire.ProjectionCapability}, false)
+	d.byID[machine].sessions = []proto.Session{
+		{SessionID: cliSID, Title: "Local CLI session", Agent: "claude"},
+		{SessionID: desktopAgySID, Title: "Antigravity Desktop session", Agent: "agy"},
+		{SessionID: assistantSID, Title: "Main Assistant", Assistant: true},
+	}
+
+	mux := d.Handler(http.NotFoundHandler())
+	call := func(c devicewire.Caller, a *devicewire.ShareAuthority, method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		rctx := devicewire.WithCaller(r.Context(), c)
+		if a != nil {
+			rctx = devicewire.WithShareAuthority(rctx, *a)
+		}
+		r = r.WithContext(rctx)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s: status=%d invalid JSON %q", method, path, w.Code, w.Body.String())
+		}
+		return w.Code, out
+	}
+
+	// 1. Multi-owner (SingleOwnerSelfClaim=false): unattributed CLI session has no can_claim and 404 on GET/POST.
+	baseCLI := "/api/v1/sessions/" + machine + "/" + cliSID
+	code, catMulti := call(callerMulti, &authMain, "GET", baseCLI+"/share-catalog", nil)
+	if code != 200 || catMulti["can_share"] != false || catMulti["reason"] != "ownership_unbound" {
+		t.Fatalf("multi-owner catalog = %d %+v", code, catMulti)
+	}
+	if _, ok := catMulti["can_claim"]; ok {
+		t.Fatalf("multi-owner leaked can_claim: %+v", catMulti)
+	}
+	if code, _ := call(callerMulti, &authMain, "GET", baseCLI+"/ownership-claim", nil); code != 404 {
+		t.Fatalf("multi-owner GET ownership-claim = %d, want 404", code)
+	}
+	if code, _ := call(callerMulti, &authMain, "POST", baseCLI+"/ownership-claim", map[string]any{"verification_id": "v", "verification_version": "v", "confirmed": true}); code != 404 {
+		t.Fatalf("multi-owner POST ownership-claim = %d, want 404", code)
+	}
+
+	// 2. Single-owner self-claim allowed for BOTH local CLI and Antigravity Desktop sessions.
+	for _, tc := range []struct {
+		name string
+		sid  string
+		want string
+	}{
+		{"local_cli", cliSID, "Local CLI answer"},
+		{"desktop_agy", desktopAgySID, "Antigravity Desktop answer"},
+	} {
+		base := "/api/v1/sessions/" + machine + "/" + tc.sid
+		code, cat := call(callerSingle, &authMain, "GET", base+"/share-catalog", nil)
+		if code != 200 || cat["can_share"] != false || cat["reason"] != "ownership_unbound" || cat["can_claim"] != true || cat["claim_kind"] != shareCatalogClaimKindSingleOwner {
+			t.Fatalf("%s catalog = %d %+v, want can_claim=true claim_kind=single_owner", tc.name, code, cat)
+		}
+
+		mu.Lock()
+		sawInspect = false
+		mu.Unlock()
+		code, insp := call(callerSingle, &authMain, "GET", base+"/ownership-claim", nil)
+		if code != 200 {
+			t.Fatalf("%s GET ownership-claim = %d %+v", tc.name, code, insp)
+		}
+		mu.Lock()
+		usedInspect := sawInspect
+		mu.Unlock()
+		if !usedInspect {
+			t.Fatalf("%s GET ownership-claim must pass Inspect=true for single-owner self-claim", tc.name)
+		}
+		vid, _ := insp["verification_id"].(string)
+		vver, _ := insp["verification_version"].(string)
+		preview, _ := insp["preview"].([]any)
+		if vid == "" || vver == "" || len(preview) == 0 {
+			t.Fatalf("%s incomplete preview: %+v", tc.name, insp)
+		}
+		// Sanitization check: native CLI / desktop USER_INPUT must be omitted; only assistant reply survives.
+		if len(preview) != 1 || preview[0].(map[string]any)["role"] != "assistant" || preview[0].(map[string]any)["text"] != tc.want {
+			t.Fatalf("%s preview not sanitized as expected: %+v", tc.name, preview)
+		}
+
+		// Forged owner_subject -> 400 invalid_request.
+		code, out := call(callerSingle, &authMain, "POST", base+"/ownership-claim", map[string]any{
+			"verification_id": vid, "verification_version": vver, "confirmed": true, "owner_subject": subjectB,
+		})
+		if code != 400 || out["code"] != "invalid_request" {
+			t.Fatalf("%s forged owner_subject = %d %+v, want 400 invalid_request", tc.name, code, out)
+		}
+
+		// Other device cannot confirm callerSingle's inspection.
+		code, out = call(callerSingleOtherDev, &authMain, "POST", base+"/ownership-claim", map[string]any{
+			"verification_id": vid, "verification_version": vver, "confirmed": true,
+		})
+		if code != 409 || out["code"] != "inspection_changed" {
+			t.Fatalf("%s other device confirm = %d %+v, want 409 inspection_changed", tc.name, code, out)
+		}
+
+		// Changed incarnation between GET and POST -> 409 source_changed.
+		mu.Lock()
+		forceIncarnation = "tampered-inc"
+		mu.Unlock()
+		code, out = call(callerSingle, &authMain, "POST", base+"/ownership-claim", map[string]any{
+			"verification_id": vid, "verification_version": vver, "confirmed": true,
+		})
+		mu.Lock()
+		forceIncarnation = ""
+		mu.Unlock()
+		if code != 409 || out["code"] != "source_changed" {
+			t.Fatalf("%s tampered incarnation = %d %+v, want 409 source_changed", tc.name, code, out)
+		}
+
+		// Valid confirmation binds immutable ownership and makes share-catalog shareable.
+		code, confirmed := call(callerSingle, &authMain, "POST", base+"/ownership-claim", map[string]any{
+			"verification_id": vid, "verification_version": vver, "confirmed": true,
+		})
+		if code != 200 || confirmed["owner_subject"] != subjectA || confirmed["audit_id"] == "" {
+			t.Fatalf("%s confirm = %d %+v", tc.name, code, confirmed)
+		}
+		code, afterCat := call(callerSingle, &authMain, "GET", base+"/share-catalog", nil)
+		if code != 200 || afterCat["can_share"] != true {
+			t.Fatalf("%s post-claim catalog = %d %+v, want can_share=true", tc.name, code, afterCat)
+		}
+
+		// Re-claiming already attributed session -> 409 ownership_conflict.
+		code, out = call(callerSingle, &authMain, "POST", base+"/ownership-claim", map[string]any{
+			"verification_id": vid, "verification_version": vver, "confirmed": true,
+		})
+		if code != 409 || out["code"] != "ownership_conflict" {
+			t.Fatalf("%s re-claim = %d %+v, want 409 ownership_conflict", tc.name, code, out)
+		}
+	}
+
+	// 3. Refused: mesh machine, old node (no share_projection.v1 and no share_projection_agy.v1), assistant session, non-existent session, already owned by another owner.
+	code, meshCat := call(callerSingle, nil, "GET", "/api/v1/sessions/"+meshMachine+"/"+cliSID+"/share-catalog", nil)
+	if code != 200 || meshCat["reason"] != "mesh_machine_unsupported" || meshCat["can_claim"] == true {
+		t.Fatalf("mesh catalog = %d %+v, want mesh_machine_unsupported", code, meshCat)
+	}
+	code, meshClaim := call(callerSingle, nil, "GET", "/api/v1/sessions/"+meshMachine+"/"+cliSID+"/ownership-claim", nil)
+	if code != 409 || meshClaim["code"] != "mesh_machine_unsupported" {
+		t.Fatalf("mesh GET ownership-claim = %d %+v, want 409 mesh_machine_unsupported", code, meshClaim)
+	}
+
+	code, oldCat := call(callerSingle, &authOld, "GET", "/api/v1/sessions/"+oldMachine+"/"+cliSID+"/share-catalog", nil)
+	if code != 200 || oldCat["reason"] != proto.CodeNodeOutdated || oldCat["can_claim"] == true {
+		t.Fatalf("old node catalog = %d %+v, want node_outdated without can_claim", code, oldCat)
+	}
+	code, oldClaim := call(callerSingle, &authOld, "GET", "/api/v1/sessions/"+oldMachine+"/"+cliSID+"/ownership-claim", nil)
+	if code != 409 || oldClaim["code"] != proto.CodeNodeOutdated {
+		t.Fatalf("old node GET ownership-claim = %d %+v, want 409 node_outdated", code, oldClaim)
+	}
+
+	code, oldAgyCat := call(callerSingle, &authOldAgy, "GET", "/api/v1/sessions/"+oldAgyMachine+"/"+desktopAgySID+"/share-catalog", nil)
+	if code != 200 || oldAgyCat["reason"] != proto.CodeNodeOutdated || oldAgyCat["can_claim"] == true {
+		t.Fatalf("old agy node catalog = %d %+v, want node_outdated without can_claim", code, oldAgyCat)
+	}
+	code, oldAgyClaim := call(callerSingle, &authOldAgy, "GET", "/api/v1/sessions/"+oldAgyMachine+"/"+desktopAgySID+"/ownership-claim", nil)
+	if code != 409 || oldAgyClaim["code"] != proto.CodeNodeOutdated {
+		t.Fatalf("old agy node GET ownership-claim = %d %+v, want 409 node_outdated", code, oldAgyClaim)
+	}
+
+	code, asstClaim := call(callerSingle, &authMain, "GET", "/api/v1/sessions/"+machine+"/"+assistantSID+"/ownership-claim", nil)
+	if code != 409 || asstClaim["code"] != "source_unsupported" {
+		t.Fatalf("assistant GET ownership-claim = %d %+v, want 409 source_unsupported", code, asstClaim)
+	}
+
+	code, missingClaim := call(callerSingle, &authMain, "GET", "/api/v1/sessions/"+machine+"/"+missingSID+"/ownership-claim", nil)
+	if code != 409 || missingClaim["code"] != "source_incomplete" {
+		t.Fatalf("non-existent session GET ownership-claim = %d %+v, want 409 source_incomplete", code, missingClaim)
+	}
+
+	code, _ = call(callerOtherOwner, &authMain, "GET", "/api/v1/sessions/"+machine+"/"+cliSID+"/ownership-claim", nil)
+	if code != 404 {
+		t.Fatalf("other owner on already claimed session = %d, want 404", code)
+	}
+	code, _ = call(callerSingle, &authMain, "GET", "/api/v1/sessions/"+machine+"/"+alreadyOtherSID+"/ownership-claim", nil)
+	if code != 404 {
+		t.Fatalf("claiming session already owned by another subject = %d, want 404", code)
+	}
+
+	// 4. Admin inventory exposes attribution_actor_kind=owner_self_claim and attribution_audits.
+	adminCaller := devicewire.Caller{Kind: devicewire.CallerKindAdmin, Issuer: issuer, CredentialID: "admin-1", AdmissionID: "adm-inv"}
+	code, inv := call(adminCaller, nil, "GET", "/api/v1/admin/sharing/inventory?include_shares=1", nil)
+	if code != 200 {
+		t.Fatalf("admin inventory = %d %+v", code, inv)
+	}
+	ownerships, _ := inv["ownerships"].([]any)
+	foundSelfClaimOwn := 0
+	for _, raw := range ownerships {
+		row := raw.(map[string]any)
+		if row["attribution_actor_kind"] == db.AttributionActorOwnerSelfClaim && row["attribution_credential_id"] == "cred-single-1" {
+			foundSelfClaimOwn++
+		}
+	}
+	if foundSelfClaimOwn != 2 {
+		t.Fatalf("expected 2 owner_self_claim ownership rows, got %d in %+v", foundSelfClaimOwn, ownerships)
+	}
+	audits, _ := inv["attribution_audits"].([]any)
+	foundSelfClaimAudit := 0
+	for _, raw := range audits {
+		row := raw.(map[string]any)
+		if row["actor_kind"] == db.AttributionActorOwnerSelfClaim && row["credential_id"] == "cred-single-1" {
+			foundSelfClaimAudit++
+		}
+	}
+	if foundSelfClaimAudit != 2 {
+		t.Fatalf("expected 2 owner_self_claim audit rows, got %d in %+v", foundSelfClaimAudit, audits)
+	}
+}

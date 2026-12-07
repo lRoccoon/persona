@@ -1080,21 +1080,24 @@ struct AgentSharingTests {
         switch localeID {
         case "en":
             #expect(emptyErr == "Nothing publishable remains after filtering hidden categories.")
-            #expect(managerUnboundErr.contains("Sharing owners"))
+            #expect(managerUnboundErr.contains("Hub Admin › Sharing › Sharing owners › Assistants"))
+            #expect(localized(unbound.nextStep).contains("Hub Admin › Sharing › Sharing owners › Assistants"))
             #expect(clearedErr.contains("/clear"))
             #expect(archivedErr.contains("archived"))
             #expect(unsupportedErr == "This kind of conversation can't be shared.")
             #expect(hubOutdatedErr.localizedCaseInsensitiveContains("hub") && hubOutdatedErr.localizedCaseInsensitiveContains("update"))
         case "zh-Hans":
             #expect(emptyErr == "过滤隐藏类别后没有可公开的内容，无法生成空链接。")
-            #expect(managerUnboundErr.contains("分享所有者"))
+            #expect(managerUnboundErr.contains("会话分享 › 分享所有者 › 助手归属"))
+            #expect(localized(unbound.nextStep).contains("会话分享 › 分享所有者 › 助手归属"))
             #expect(clearedErr.contains("/clear"))
             #expect(archivedErr.contains("归档"))
             #expect(unsupportedErr == "这类会话不支持分享。")
             #expect(hubOutdatedErr.contains("hub") && hubOutdatedErr.contains("更新"))
         case "ja":
             #expect(emptyErr == "非表示カテゴリを除外した結果、公開できる内容が残りませんでした。")
-            #expect(managerUnboundErr.contains("共有所有者"))
+            #expect(managerUnboundErr.contains("会話共有 › 共有所有者 › アシスタントの帰属"))
+            #expect(localized(unbound.nextStep).contains("会話共有 › 共有所有者 › アシスタントの帰属"))
             #expect(clearedErr.contains("/clear"))
             #expect(archivedErr.contains("アーカイブ"))
             #expect(unsupportedErr == "この種類の会話は共有できません。")

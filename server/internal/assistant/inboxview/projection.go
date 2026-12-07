@@ -25,7 +25,7 @@ type Item struct {
 }
 
 func NewItem(path []assistantwire.ExternalRef, forward, agent string) Item {
-	return Item{path: path, forward: forward, agent: agent}
+	return Item{path: slices.Clone(path), forward: forward, agent: agent}
 }
 
 func (item Item) WithEntityContext(entity EntityContext) Item {
@@ -48,6 +48,80 @@ func (h *Hints) Capture(id string, item Item) {
 
 type TodoLinkStore interface {
 	InboxTodoLinks(context.Context, []string) ([]db.InboxTodoLink, error)
+}
+
+// TodoBindingStore batch-reads live external bindings for Inbox item projection.
+type TodoBindingStore interface {
+	InboxTodoBindings(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error)
+}
+
+// BindingsReader extracts a batched external-binding reader when store implements TodoBindingStore.
+func BindingsReader(store any) func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error) {
+	if s, ok := store.(TodoBindingStore); ok {
+		return s.InboxTodoBindings
+	}
+	return nil
+}
+
+// SortWorkbenchItems orders open workbench Inbox items with items needing the owner first and newest first within.
+func SortWorkbenchItems(items []assistantwire.WorkbenchItem) {
+	needsYou := func(it assistantwire.WorkbenchItem) bool { return it.Tier == "action" || it.Urgent }
+	slices.SortStableFunc(items, func(a, b assistantwire.WorkbenchItem) int {
+		if na, nb := needsYou(a), needsYou(b); na != nb {
+			if na {
+				return -1
+			}
+			return 1
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+}
+
+// WorkbenchProjectLimit returns how many leading sorted workbench items should receive read-time
+// task projection: 0 skips projection, >0 caps at min(total, projectLimit), and <0 projects all.
+func WorkbenchProjectLimit(total, projectLimit int) int {
+	if total <= 0 || projectLimit == 0 {
+		return 0
+	}
+	if projectLimit > 0 && projectLimit < total {
+		return projectLimit
+	}
+	return total
+}
+
+// ProjectWorkbenchStatusLines resolves one batched read-time projection for the eligible workbench item IDs
+// and writes each item's PrimaryConfirmedTaskStatusLine onto items in place. Only IDs explicitly listed in ids
+// are eligible for write-back, even if a reader or hint map returns extra entries.
+func ProjectWorkbenchStatusLines(
+	ctx context.Context,
+	lang i18n.Lang,
+	items []assistantwire.WorkbenchItem,
+	ids []string,
+	hints Hints,
+	links func(context.Context, []string) ([]db.InboxTodoLink, error),
+	bindings func(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error),
+	summaries func(context.Context, map[string]bool, map[string]bool) (TaskBatch, error),
+) error {
+	if len(items) == 0 || len(ids) == 0 {
+		return nil
+	}
+	projected, err := Project(ctx, lang, ids, hints, links, bindings, summaries)
+	if err != nil || len(projected) == 0 {
+		return err
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	for i := range items {
+		if !allowed[items[i].ID] {
+			continue
+		}
+		if proj, ok := projected[items[i].ID]; ok {
+			items[i].TaskStatusLine = PrimaryConfirmedTaskStatusLine(proj.LinkedTasks)
+		}
+	}
+	return nil
 }
 
 // Project resolves one batch of item links, one batch of external bindings, and one batch of task summaries.

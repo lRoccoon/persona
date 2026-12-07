@@ -145,7 +145,7 @@ func TestShareAgyHubEndToEnd(t *testing.T) {
 				p.OnRequest = func(c context.Context, method string, params json.RawMessage) (any, error) {
 					switch method {
 					case "node.info":
-						return proto.NodeInfo{OS: "linux", Arch: "amd64", Home: "/synthetic", Capabilities: []string{devicewire.CreationCapability, devicewire.ProjectionCapability}}, nil
+						return proto.NodeInfo{OS: "linux", Arch: "amd64", Home: "/synthetic", Capabilities: []string{devicewire.CreationCapability, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}}, nil
 					case "sessions.list":
 						select {
 						case ready <- struct{}{}:

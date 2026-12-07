@@ -5,8 +5,7 @@ import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
 import { useReveal } from "./search-reveal";
 import { ago, clock } from "../../lib/format";
-import { retryable, type APIErrorInfo } from "../../lib/api-errors";
-import { isImageLimitError } from "../../lib/compact-resend";
+import { retryable, compactResendKind, CONTEXT_TOO_LONG_CODE, type APIErrorInfo } from "../../lib/api-errors";
 import type { RecoveryExhaustedView } from "../../lib/model-fallback";
 import { runAction, turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { wakeSummary } from "../../lib/tasks";
@@ -45,7 +44,7 @@ export interface LineProps {
   /** The hub's word on what to fix for the turn's model error (the session's turn_error_code): the chat's last line only,
    *  so its record reads as its banner did. */
   fix?: TurnFix | null;
-  /** The hub's session turn_error_code for the latest failed turn (e.g. images_too_large). */
+  /** The hub's session turn_error_code for the latest failed turn (e.g. images_too_large, context_too_long). */
   turnErrorCode?: string;
   /** The session is waiting out a subscription usage limit: the last error card says that, not that the turn was interrupted. */
   limit?: string;
@@ -340,11 +339,13 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, turnErrorCo
   onDismiss: () => void;
 }) {
   if (limit) return <UsageLimitLine text={limit} onDismiss={onDismiss} />;
-  const imageLimit = isImageLimitError(line.info.code, turnErrorCode);
+  // Image-limit (#13045) and context-too-long (#24951) failures share the Compact-and-send-again recovery: no Fix-it
+  // or ordinary Retry, and the card's own localized title/body keyed by the kind.
+  const compactKind = compactResendKind(line.info.code, turnErrorCode);
   // the text-derived fix points at Persona's model settings: only for Persona's own conversations
-  const f = !imageLimit && assistant ? (fix ?? turnErrorFix(line.info.code, launcher)) : null;
+  const f = !compactKind && assistant ? (fix ?? turnErrorFix(line.info.code, launcher)) : null;
   // A fix-type error (sign-in, model route) keeps its own fix card: an exhausted marker never overrides it (#7824).
-  const shownExhausted = f || imageLimit ? null : exhausted;
+  const shownExhausted = f || compactKind ? null : exhausted;
   return (
     <APIErrorCard
       info={line.info}
@@ -353,9 +354,9 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, turnErrorCo
       fix={f}
       turnErrorCode={turnErrorCode}
       exhausted={shownExhausted}
-      onRetry={!imageLimit && onRetry && (f ? f.action === "retry" : shownExhausted || retryable(line.info)) ? onRetry : undefined}
+      onRetry={!compactKind && onRetry && (f ? f.action === "retry" : shownExhausted || retryable(line.info)) ? onRetry : undefined}
       onEditLastMessage={!assistant && line.info.code === "safeguards" ? onEditLastMessage : undefined}
-      onCompactAndResend={imageLimit ? onCompactAndResend : undefined}
+      onCompactAndResend={compactKind ? onCompactAndResend : undefined}
       compactingToResend={compactingToResend}
       onDismiss={onDismiss}
     />
@@ -372,9 +373,17 @@ function UsageLimitLine({ text, onDismiss }: { text: string; onDismiss?: () => v
  *  ids, the status code, how many times in a row and the original are under "Error details". One the user must fix (not
  *  signed in, a wrong key, a model that is not there) says so instead, with "Fix it" (docs/assistant/onboarding.md 4.4). */
 function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAndResend, compactingToResend, fix, turnErrorCode, onDismiss, exhausted }: { info: APIErrorInfo; count: number; at?: string; onRetry?: () => void; onEditLastMessage?: () => void; onCompactAndResend?: () => void; compactingToResend?: boolean; fix?: TurnFix | null; turnErrorCode?: string; onDismiss?: () => void; exhausted?: RecoveryExhaustedView | null }) {
-  const imageLimit = isImageLimitError(info.code, turnErrorCode);
-  const sub = imageLimit ? "" : fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
-  const reason = (imageLimit ? t("lib-api-errors.images_too_large") : fix ? fix.title : info.reason) || t("chat-lines.reply_failed");
+  const compactKind = compactResendKind(info.code, turnErrorCode);
+  const contextTooLong = compactKind === CONTEXT_TOO_LONG_CODE;
+  // The image card is one plain sentence; the context card adds a second line saying compaction recovers it (#24951).
+  const sub = compactKind
+    ? contextTooLong
+      ? t("lib-api-errors.context_too_long_hint")
+      : ""
+    : fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
+  const reason = compactKind
+    ? t(contextTooLong ? "lib-api-errors.context_too_long" : "lib-api-errors.images_too_large")
+    : fix ? fix.title : info.reason || t("chat-lines.reply_failed");
   // An exhausted recovery chain says why every model failed and when the configured one recovers (#7824). The cause
   // and the reset time stay on the card's face; the tried-model list goes under "Error details" only.
   const exhaustedLines = exhausted

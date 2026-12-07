@@ -1,6 +1,7 @@
 package persona.feature.inbox
 
 import persona.core.contracts.api.InboxBulkAction
+import persona.core.contracts.api.InboxDoneTarget
 import persona.core.designsystem.text
 import androidx.compose.ui.platform.LocalResources
 import persona.core.designsystem.*
@@ -30,10 +31,13 @@ import persona.core.contracts.api.SUBSCRIPTIONS_UI
 import persona.core.navigation.ConnectionSettingsRoute
 import persona.core.navigation.Navigator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import persona.core.inbox.*
 import persona.core.moduleapi.HubModule
 import persona.core.moduleapi.ModuleRegistry
+
+private val emptyConversationList = MutableStateFlow(InboxConversationList())
 
 /** [onOpenCard]: the app opens a request card outside any session on Agents (#5610); without it, Agents opens. */
 @Composable
@@ -54,7 +58,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     val scope = rememberCoroutineScope()
     val composers = rememberReplyComposers(repository)
     val conversations by repository.conversationInbox.collectAsStateWithLifecycle()
-    val conversationList by (conversations?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(InboxConversationList()) })
+    val conversationList by (conversations?.state ?: emptyConversationList)
         .collectAsStateWithLifecycle()
     var filters by remember(repository) { mutableStateOf<InboxPreferences?>(null) }
     val currentFilters = filters ?: savedPreferences
@@ -93,6 +97,8 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     // An outside landing takes the list to the item's choice when needed. A list moved beside the item it opened goes
     // back when that page closes. An entry ([InboxLanding.enter]) puts the list back as it opens.
     val listActive = LocalInboxListActive.current
+    val foldedOpen = assistant.offline == null && (chosen == InboxBar.NOISE || chosen == InboxBar.ALL && InboxBar.NOISE in expanded)
+    val foldedKnown = snapshot.folded == InboxFoldedState.Loaded
     // A hidden host stays composed and shares this landing. It must not take one meant for the list in front.
     // [overEntry]: a sidebar return entered (Needs you) and then landed, in one turn. Apply the landing on that
     // fresh bar, even if the list left on All already shows the item. iOS lands on a new page
@@ -176,12 +182,22 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     // The bar's choices and counts over the rows as shown (an older hub's AI-twin rows In progress), and what an empty
     // choice says; the hub's day counts keep Done in it while the list holds no done item.
     val barView = InboxBar.bar(bySection, chosen, listSettings, if (filtering) null else history.days[historyManager]?.sumOf { it.count })
+    val offerFolded = !foldedKnown && assistant.offline == null
+    // An omitted list can't tell us whether the section has rows. Keep its existing entry points without a count.
+    val choices = if (offerFolded) InboxBar.CHOICES.mapNotNull { id ->
+        if (id == InboxBar.NOISE) InboxBar.Choice(id, null, null) else barView.choices.firstOrNull { it.id == id }
+    } else barView.choices
     // Done chosen on the hub's counts alone: drawn with its counted groups, which read their own pages as they open.
     val displayGroups = if (InboxBar.DONE !in barView.shown || bySection.any { it.id == InboxBar.DONE }) bySection
         else bySection + InboxGroup(InboxBar.DONE, persona.core.contracts.CoreText.of(persona.core.contracts.CoreText.Key.InboxDone),
             emptyList(), emptyList(), folded = false)
     // A choice draws its section alone; All draws every section, folding as before.
-    val groups = if (chosen == InboxBar.ALL) displayGroups else displayGroups.filter { it.id == chosen }
+    val sectionsWithFolded = if (offerFolded && displayGroups.none { it.id == InboxBar.NOISE }) {
+        val placeholder = InboxGroup(InboxBar.NOISE, InboxTier.Noise.title, emptyList(), emptyList(), folded = !foldedOpen)
+        val beforeDone = displayGroups.indexOfFirst { it.id == InboxBar.DONE }.takeIf { it >= 0 } ?: displayGroups.size
+        displayGroups.subList(0, beforeDone) + placeholder + displayGroups.drop(beforeDone)
+    } else displayGroups
+    val groups = if (chosen == InboxBar.ALL) sectionsWithFolded else sectionsWithFolded.filter { it.id == chosen }
     val sourceOptions = remember(snapshot.records, res) {
         snapshot.records.map { record ->
             val label = record.sourceLabel.ifBlank {
@@ -237,12 +253,12 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         }
     }
     val failedCompletions = remember(repository) {
-        mutableStateMapOf<String, Pair<persona.core.contracts.api.InboxDoneTarget, InboxBulkAction>>()
+        mutableStateMapOf<String, Pair<InboxDoneTarget, InboxBulkAction>>()
     }
     // Clean up all / Mark all as seen / Clear all, and their Undo: one request for them all (the hub skips the ones that took new
     // messages since this list), shown at once, then a notice with Undo when something was filed.
     fun markAll(
-        targets: List<persona.core.contracts.api.InboxDoneTarget>, action: InboxBulkAction,
+        targets: List<InboxDoneTarget>, action: InboxBulkAction,
         undoable: Boolean = true, animate: Boolean = false, after: (() -> Unit)? = null,
     ) {
         val done = action != InboxBulkAction.Reopen
@@ -259,12 +275,14 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         fun dropPending() { asked.forEach { pending.remove(it.id); inFlight.remove(it.id) } }
         suspend fun send() {
             try {
-                val result = repository.bulk(asked, action)
+                val result = repository.bulk(asked, action, snapshot.contentSource)
                 // The hub could not write some of them: they are back as they were.
                 asked.filter { it.id in result.failed }.forEach { failedCompletions[it.id] = it to action }
                 val notice = if (undoable) bulkNotice(res, result, cleaned = action == InboxBulkAction.Dismiss) else null
                 if (notice != null) {
-                    val back = result.changed.map { persona.core.contracts.api.InboxDoneTarget(it) }
+                    val changed = result.changed.toSet()
+                    // Done changed the version, but the original owner still owns the item if the default changed.
+                    val back = asked.filter { it.id in changed }.map { it.copy(version = null) }
                     val undo = if (back.isEmpty()) null else FeedbackAction(res.getString(R.string.inbox_undo)) { markAll(back, InboxBulkAction.Reopen, undoable = false) }
                     if (undo != null) feedback?.notice(notice, undo) else feedback?.notice(notice)
                 }
@@ -334,7 +352,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         scope.launch {
             try { repository.setDone(id, done) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failedCompletions[id] = persona.core.contracts.api.InboxDoneTarget(id, record.item.version) to action }
+            catch (e: Exception) { failedCompletions[id] = record.doneTarget() to action }
             finally { pending.remove(id) }
         }
     }
@@ -368,8 +386,6 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     // The title while the hub is out of reach opens why, since when and "Retry now" in place (iOS ConnectionTitle).
     val connectionDetails = rememberConnectionDetails(shownConnection, { navigator.navigate(ConnectionSettingsRoute) }, onRetry = { refresh(collectNow = false) })
     fun allTargets(shown: List<InboxGroup>) = bulkTargets(shown, records)
-    // Clean up all keeps its scope whatever the bar shows: every open item under the filters and search.
-    val bulk = allTargets(displayGroups)
     // Groups (#2576): one row is one item. Only open ones Persona isn't working on can be picked.
     fun rowRecords(row: InboxRow): List<InboxRecord> = listOfNotNull(records[row.id])
     fun selectable(row: InboxRow): Boolean = row.type == InboxRowType.Item && !working(row) &&
@@ -391,7 +407,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     val foldedPicked = picked.count { it !in visiblePickable }
     val pickedTargets = picked.mapNotNull { records[it] }
         .filterNot { pending[it.item.id] ?: it.item.isDone }.distinctBy { it.item.id }
-        .map { persona.core.contracts.api.InboxDoneTarget(it.item.id, it.item.version) }
+        .map(InboxRecord::doneTarget)
     var pickedMenu by remember { mutableStateOf(false) }
     var jumpMenu by remember { mutableStateOf<InboxJumpMenu?>(null) }
     var jumpTo by remember { mutableStateOf<String?>(null) }
@@ -417,20 +433,30 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     // Show older at the end of Done: for the managers whose hub doesn't count, and for all of them while filtering.
     val olderManagers = if (filtering) historyManagers else historyManagers.filter { it.orEmpty() !in history.days }
     val showOlder = doneOpen && !history.counting && olderManagers.isNotEmpty() && (history.more || history.failed || history.loading)
-    val scopeText = bulkScope(res, "", sources.firstOrNull { it.first == source && source.isNotEmpty() }?.second,
+    val sourceScope = source.takeIf { it.isNotEmpty() }?.let { chosenSource ->
+        sources.firstOrNull { it.first == chosenSource }?.second ?: res.getString(R.string.inbox_source)
+    }
+    val scopeText = bulkScope(res, "", sourceScope,
         if (kind == "agent") res.getString(R.string.inbox_kind_agent) else kindLabel(res, kind), query)
     var showMore by remember { mutableStateOf(false) }
+    val bulkView = InboxBulkView(snapshot.contentSource, assistant.choice, InboxListSettings(source, kind, query))
+    val foldedActions = rememberInboxFoldedActions(repository, bulkView, assistant, foldedOpen, listActive && assistant.offline == null)
+    val foldedBusy = foldedActions.busy(snapshot.folded)
+    val foldedNotice = if (!foldedKnown && foldedBusy) InboxFoldedState.Loading else snapshot.folded
     // Clean up all files every open item of the current view (filters and search) in one request, recorded as dismissed
     // (done_by=dismissed); over BULK_CONFIRM_AT items or more it asks first, for the items shown when it was asked.
-    var confirmBulk by remember { mutableStateOf<List<persona.core.contracts.api.InboxDoneTarget>?>(null) }
-    fun cleanAll() {
+    var confirmBulk by remember(repository, bulkView) { mutableStateOf<List<InboxDoneTarget>?>(null) }
+    fun cleanAll() = foldedActions.withCompleteTargets(bulkView) { targets ->
         // Clean up all (InboxView.swift:703). Asking first does not move rows yet.
-        if (bulk.size >= BULK_CONFIRM_AT) confirmBulk = bulk else {
-            markAll(bulk, InboxBulkAction.Dismiss, animate = true) // InboxView.swift:703
+        if (targets.size >= BULK_CONFIRM_AT) confirmBulk = targets else {
+            markAll(targets, InboxBulkAction.Dismiss, animate = true) // InboxView.swift:703
         }
     }
     if (showMore) {
-        InboxMoreSheet(chosen, grouping, bulk.size, scopeText, subscriptionsShown, inboxSourcesShown,
+        // Clean up all keeps its scope whatever the bar shows: every open item under the filters and search.
+        val bulkCount = if (offerFolded) null else allTargets(displayGroups).size
+        InboxMoreSheet(chosen, grouping, bulkCount, scopeText, subscriptionsShown, inboxSourcesShown,
+            bulkBusy = foldedBusy,
             navigator = navigator,
             onDismiss = { showMore = false },
             onGrouping = { filter(currentFilters.copy(grouping = it)) },
@@ -533,9 +559,9 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
           val keyed = KeyedListScope(tapScope, listIndex.positions)
           with(keyed) {
             item("filters") {
-                InboxListControls(isGlass = isGlass, choices = barView.choices, chosen = chosen, grouping = grouping,
+                InboxListControls(isGlass = isGlass, choices = choices, chosen = chosen, grouping = grouping,
                     sources = sourceOptions, kinds = kindFilterOptions, activeSource = source, activeKind = kind, query = query,
-                    onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, barView.choices[it].id)) },
+                    onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, choices[it].id)) },
                     onGrouping = { filter(currentFilters.copy(grouping = it)) },
                     onSelectSource = { next -> animateChange { filter(currentFilters.copy(source = next)) } },
                     onSelectKind = { next -> animateChange { filter(currentFilters.copy(kind = next)) } },
@@ -548,6 +574,9 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
             // Sources the hub could not read this round (#1849): what they show is the last round's.
             InboxTriageText.unread(res, snapshot.triage)?.let { text -> item("triage-unread") { InboxUnreadNotice(text) } }
             if (loadingFirst) item("loading") { JLoading(text = stringResource(R.string.inbox_loading)) }
+            if (foldedActions.showBulkRead && !foldedOpen && offerFolded) item("bulk-folded-read") {
+                InboxFoldedLoadNotice(foldedNotice, foldedActions::retry)
+            }
             if (!failedEmpty) (error ?: snapshot.error?.takeIf { feedback == null || connection == ConnectionState.Online })?.let { message ->
                 item("error") { JNotice(message, actionLabel = stringResource(R.string.inbox_retry),
                     onAction = { refresh(collectNow = false) }) }
@@ -566,7 +595,8 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
             } }
             // Nothing for the choice to draw (#9053): All caught up only when nothing is open anywhere, which under All
             // still draws Done below it; a chosen section with nothing says so in its own words, the counts right above.
-            barView.empty?.takeIf { !loadingFirst }?.let { empty -> item("empty") {
+            val incompleteChoice = offerFolded && (chosen == InboxBar.NOISE || chosen == InboxBar.ALL)
+            barView.empty?.takeIf { !loadingFirst && (!incompleteChoice || failedEmpty) }?.let { empty -> item("empty") {
                 val filtered = query.isNotEmpty() || source.isNotEmpty() || kind.isNotEmpty()
                 when {
                     // The hub's list leaves out an assistant that is offline: its inbox is not empty, it is out of reach.
@@ -575,7 +605,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                     !filtered && failedEmpty -> JEmptyState(stringResource(R.string.inbox_empty_failed_title), stringResource(R.string.inbox_empty_failed_text), action = {
                         JButton(stringResource(R.string.inbox_retry), { refresh() }, enabled = !refreshing, kind = JButtonKind.Secondary)
                     })
-                    empty == InboxBar.Empty.Section -> InboxSectionEmpty(chosen)
+                    empty == InboxBar.Empty.Section || offerFolded && empty == InboxBar.Empty.CaughtUp -> InboxSectionEmpty(chosen)
                     // A source or kind that hides every open item is not "all caught up": the Inbox outside it may still
                     // hold some. The filter mark and Clear filters are the way back (#7550).
                     empty == InboxBar.Empty.Filtered -> JEmptyState(
@@ -625,7 +655,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                         }
                     }
                 } else records[row.id]?.let { record ->
-                    val done = pending[record.item.id] ?: record.item.isDone
+                    val done = inboxRecordIsDone(record, optimisticDone = pending[record.item.id])
                     InboxItemRow(record, repository, navigator, composers, position, done, record.item.id in pending, onlineSince,
                         onDone = { markDone(record.item.id, !done) }, onHandOff = { handingOff = record.item.id },
                         onMute = { option -> mute(record, option) }, onRule = { ruleTarget = InboxPolicyTarget.of(record, it) },
@@ -639,13 +669,25 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 val sectionPickable = if (selecting && subs.isEmpty()) group.rows.filter(::selectable).map { it.id } else emptyList()
                 item("section:$prefix${group.id}", contentType = "section") {
                     InboxSectionHeader(group, chosen, subs, sectionPickable, picked,
-                        doneCount = if (group.id == "done") doneTotal(group, manager) else group.count,
+                        count = when (group.id) {
+                            InboxBar.DONE -> doneTotal(group, manager)
+                            InboxBar.NOISE -> group.count.takeIf { foldedKnown }
+                            else -> group.count
+                        },
                         expanded = expanded, sectionReader = sectionReader,
+                        foldedBusy = foldedBusy,
                         onJump = { jumpMenu = InboxJumpMenu(prefix, group.id, subs) },
                         onFold = { animateChange { filter(currentFilters.copy(expanded = it)) } },
-                        onClear = { markAll(allTargets(listOf(group)), InboxBulkAction.Done, animate = true) },
+                        onClear = {
+                            foldedActions.withCompleteTargets(bulkView, onlyFolded = true) {
+                                markAll(it, InboxBulkAction.Done, animate = true)
+                            }
+                        },
                         onPicked = { picked = it },
                     )
+                }
+                if (group.id == InboxBar.NOISE && offerFolded && foldedOpen) item("folded-read:$prefix") {
+                    InboxFoldedLoadNotice(foldedNotice, foldedActions::retry)
                 }
                 if (subs.isEmpty()) rows(prefix, group.visibleRows)
                 else subs.forEach { sub ->
@@ -660,7 +702,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                     val groupTargets = bulkTargets(listOf(group.copy(rows = sub.rows)), records)
                     // FYI and Collapsed group titles offer that group or the whole section (#10425). Needs you,
                     // In progress and Done keep their existing titles; one group keeps the section's direct action.
-                    val clearChoices = if (selecting || clear == null || groupTargets.isEmpty() ||
+                    val clearChoices = if (selecting || clear == null || groupTargets.isEmpty() || (group.id == InboxBar.NOISE && !foldedKnown) ||
                         sectionTargets.size <= groupTargets.size) emptyList() else {
                         listOf(
                             JAction(res.getQuantityString(clear.third, sub.count, sub.count, sub.title), subtitle = scopeText) {
@@ -742,10 +784,10 @@ private fun InboxSelectionSheets(
     onJumpDismiss: () -> Unit,
     onJump: (String) -> Unit,
     onFolds: (List<String>) -> Unit,
-    confirmBulk: List<persona.core.contracts.api.InboxDoneTarget>?,
+    confirmBulk: List<InboxDoneTarget>?,
     scopeText: String?,
     onBulkDismiss: () -> Unit,
-    onBulkConfirm: (List<persona.core.contracts.api.InboxDoneTarget>) -> Unit,
+    onBulkConfirm: (List<InboxDoneTarget>) -> Unit,
 ) {
     val res = LocalResources.current
     // One picked row: what its long-press offered before the selection took it (Hand to AI, mutes, rules).
@@ -785,10 +827,11 @@ private fun InboxSelectionSheets(
 private fun InboxMoreSheet(
     chosen: String,
     grouping: String,
-    bulkCount: Int,
+    bulkCount: Int?,
     scopeText: String?,
     subscriptionsShown: Boolean,
     inboxSourcesShown: Boolean,
+    bulkBusy: Boolean,
     navigator: Navigator,
     onDismiss: () -> Unit,
     onGrouping: (String) -> Unit,
@@ -797,6 +840,9 @@ private fun InboxMoreSheet(
     onRules: () -> Unit,
 ) {
     val res = LocalResources.current
+    val cleanupLabel = bulkCount?.let { bulkLabel(res, it, scopeText) } ?: stringResource(
+        if (scopeText == null) R.string.inbox_bulk_clean_all_uncounted else R.string.inbox_bulk_clean_filtered_uncounted,
+    )
     // By source / By time (#2576) sits here rather than in a row of its own over the list (#9053): QuickFilterBar has
     // no trailing control (only the Agents tab's home capsule has one), its choices already run past a phone's
     // width, and "List controls" puts grouping in a grouping control or the ⋯, where the Agents list's QuickFilterBar
@@ -810,7 +856,7 @@ private fun InboxMoreSheet(
     )
     JActionSheet(title = stringResource(R.string.inbox_title), onDismiss = onDismiss,
         actions = groupings + listOf(
-            JAction(bulkLabel(res, bulkCount, scopeText), PhIcons.Checks, enabled = bulkCount > 0,
+            JAction(cleanupLabel, PhIcons.Checks, enabled = !bulkBusy && (bulkCount == null || bulkCount > 0),
                 separatorBefore = groupings.isNotEmpty()) { onCleanAll() },
             JAction(res.getString(R.string.inbox_mutes_title), PhIcons.Prohibit, separatorBefore = true) { onMutes() },
             JAction(res.getString(R.string.inbox_rules_title), PhIcons.Target) { onRules() },
@@ -928,15 +974,26 @@ private fun InboxListControls(
 }
 
 @Composable
+private fun InboxFoldedLoadNotice(state: InboxFoldedState, onRetry: () -> Unit) {
+    when (state) {
+        InboxFoldedState.Omitted, InboxFoldedState.Loading -> JLoading(text = stringResource(R.string.inbox_folded_loading))
+        InboxFoldedState.Failed -> JNotice(stringResource(R.string.inbox_folded_failed),
+            actionLabel = stringResource(R.string.inbox_retry), onAction = onRetry)
+        InboxFoldedState.Loaded -> Unit
+    }
+}
+
+@Composable
 private fun InboxSectionHeader(
     group: InboxGroup,
     chosen: String,
     subs: List<InboxShownGroup>,
     sectionPickable: List<String>,
     picked: Set<String>,
-    doneCount: Int,
+    count: Int?,
     expanded: List<String>,
     sectionReader: InboxSectionReader,
+    foldedBusy: Boolean,
     onJump: () -> Unit,
     onFold: (List<String>) -> Unit,
     onClear: () -> Unit,
@@ -949,7 +1006,7 @@ private fun InboxSectionHeader(
         group.id in setOf("action", "fyi") && sectionReader.hasUnread(group) ->
             JAction(stringResource(R.string.inbox_conversations_read_all), enabled = !sectionReader.busy,
                 onClick = { sectionReader.read(group) })
-        group.id == "noise" -> JAction(stringResource(R.string.inbox_clear_all), enabled = !sectionReader.busy,
+        group.id == "noise" -> JAction(stringResource(R.string.inbox_clear_all), enabled = !foldedBusy && !sectionReader.busy,
             onClick = onClear) // InboxView.swift:1143
         else -> null
     }
@@ -959,7 +1016,7 @@ private fun InboxSectionHeader(
     JSectionHeader(
         title = title,
         // Done with the hub's counts (#3016): all of it, as its groups add up, not just what is loaded.
-        count = if (group.id == "done") doneCount else group.count,
+        count = count,
         status = when (group.id) { "action" -> Status.NeedsYou; "working" -> Status.Working; else -> null },
         trailing = if (!foldable) null else if (group.folded) stringResource(R.string.inbox_expand) else stringResource(R.string.inbox_collapse),
         open = !group.folded, trailingIsFoldAction = true,
@@ -980,7 +1037,7 @@ private fun InboxSectionHeader(
                     enabled = !sectionReader.busy)
             })
             group.id == "noise" -> ({
-                JTextButton(stringResource(R.string.inbox_clear_all), onClear, enabled = !sectionReader.busy)
+                JTextButton(stringResource(R.string.inbox_clear_all), onClear, enabled = !foldedBusy && !sectionReader.busy)
             })
             else -> null
         },

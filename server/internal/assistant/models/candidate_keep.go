@@ -102,7 +102,7 @@ func keepIndex(list []TierCandidate, prev TaskDispatch) int {
 // kept) while it is listed, present and healthy and no §6.2 rule holds, and answers true; when a rule holds it re-picks
 // among the others (reason switched, with the rule) and answers true too. False leaves the pick to the usual choice: no
 // previous dispatch, another tier, the candidate gone from the list or unusable here.
-func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, machine string, keep *TierKeep, pick *TierPick, list []TierCandidate) bool {
+func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avail *launcherAvailability, keep *TierKeep, pick *TierPick, list []TierCandidate) bool {
 	if keep == nil {
 		return false
 	}
@@ -114,15 +114,14 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, mach
 		return false
 	}
 	c := list[i]
-	scope := ""
+	var status launcherAvailabilityResult
 	if len(list) > 1 {
-		status := s.AvailabilityOn(machine).CheckQuota(ctx, c.Launcher)
+		status = avail.CheckQuota(ctx, c.Launcher, c.Model)
 		if !status.Available {
 			return false
 		}
-		scope = status.scope
 		if c.Model != "" {
-			resolved, offered := s.ResolveCandidateModel(ctx, machine, c.Launcher, c.Model)
+			resolved, offered := s.ResolveCandidateModel(ctx, avail.machine, c.Launcher, c.Model)
 			if !offered {
 				return false
 			}
@@ -130,10 +129,13 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, mach
 			list[i] = c
 		}
 	}
-	now := time.Now()
+	headroom := avail.headroom(ctx, c, status, pick.Policy)
+	if avail.taskDispatch && headroom.exhaustedUntil.After(avail.now) {
+		return false
+	}
 	facts := keepFacts{ReworkRounds: keep.Rework, FailStreak: keep.Prev.Failed,
-		Headroom: s.DispatchHeadroom(ctx, c, scope, s.UsageAccounts(ctx), machine, now, pick.Policy)}
-	rule, args := keepSwitch(facts, now)
+		Headroom: headroom}
+	rule, args := keepSwitch(facts, avail.now)
 	if rule == "" || len(list) == 1 {
 		pick.Candidate, pick.Reason = i, DispatchKept
 		pick.Args = map[string]any{"from": keep.Prev.Candidate}
@@ -142,7 +144,7 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, mach
 		}
 		return true
 	}
-	if !s.chooseTierCandidate(ctx, machine, pick, list, i) {
+	if !s.chooseTierCandidate(ctx, avail, pick, list, i) {
 		pick.Candidate, pick.Reason = i, DispatchKept
 		pick.Args = args
 		pick.Args["from"] = i

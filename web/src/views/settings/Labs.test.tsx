@@ -535,8 +535,8 @@ describe("Settings › Labs", () => {
     }
   });
 
-  it("mounts tasks_kernel off by default with subordinate personal-todos greyed out, then updates on toggle without touching todos_v2", async () => {
-    let tasksKernel = false;
+  it("opts out of default-on Task Kernel and restores the module controls with Reset", async () => {
+    let tasksKernel = true;
     const writes: unknown[] = [];
     connectModuleHub(getState, subscribe);
     Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE] });
@@ -561,10 +561,15 @@ describe("Settings › Labs", () => {
       const todosToggle = host.querySelector<HTMLButtonElement>('[data-configuration-field="todos_v2"] [role="switch"]')!;
       expect(todosToggle.getAttribute("aria-checked")).toBe("true");
 
-      // tasks_kernel is off by default and personal-todos sub-switch is greyed out/disabled
       const kernelForm = host.querySelector<HTMLElement>('[data-configuration="assistant-tasks-kernel"]')!;
-      expect(kernelForm).not.toBeNull();
-      const kernelToggle = kernelForm.querySelector<HTMLButtonElement>('[data-configuration-field="tasks_kernel"] [role="switch"]')!;
+      const kernelField = kernelForm.querySelector<HTMLElement>('[data-configuration-field="tasks_kernel"]')!;
+      const kernelToggle = kernelField.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      const resetKernel = () => [...kernelField.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => button.textContent === t("settings-configuration.reset"));
+      expect(kernelToggle.getAttribute("aria-checked")).toBe("true");
+      expect(resetKernel()).toBeUndefined();
+
+      await click(kernelToggle);
       expect(kernelToggle.getAttribute("aria-checked")).toBe("false");
 
       const subRow = kernelForm.querySelector<HTMLElement>('[data-tasks-kernel-module="personal-todos"]')!;
@@ -573,10 +578,9 @@ describe("Settings › Labs", () => {
       expect(subSwitch.disabled).toBe(true);
       expect(subRow.textContent).toContain(t("settings-labs.personal_todos_requires_kernel"));
 
-      // Turn tasks_kernel on -> sub-row now explains Manager restart is needed when hub omits module.personal-todos
-      await click(kernelToggle);
+      await click(resetKernel()!);
       expect(kernelToggle.getAttribute("aria-checked")).toBe("true");
-      expect(writes).toEqual([{ tasks_kernel: true }]);
+      expect(writes).toEqual([{ tasks_kernel: false }, { tasks_kernel: true }]);
       expect(subRow.getAttribute("data-subordinate-disabled")).toBeNull();
       expect(subRow.textContent).toContain(t("settings-labs.personal_todos_pending_restart"));
       expect(subSwitch.disabled).toBe(true);

@@ -609,6 +609,7 @@ export function outcome(
   const track = r.open_url ? extensionTrackRoute(r.open_url) : undefined;
   const source = !!item && !!r.open_url && inboxSourceItem(r.open_url) === item;
   const settings = r.open_url && extension ? extensionSettingsIntent(r.open_url, extension) : undefined;
+  const phone = !!r.open_url && isPhoneSettingsURL(r.open_url);
   const ask = extension === SUBSCRIPTIONS_UI && r.open_url ? askText(r.open_url) : undefined;
   const compose = r.open_url ? composeText(r.open_url) : undefined;
   const push = readPush(r.push);
@@ -618,7 +619,8 @@ export function outcome(
     ...(r.items?.length ? { items: r.items } : {}),
     // UI version 5: lines for a diff, or components in place, say enough
     reload: !r.view && !r.toast && !r.open_url && !push && !pop && !r.items?.length && !r.lines,
-    toast: r.toast || undefined,
+    // The web has no phone settings page: say where it is instead of the extension's own toast.
+    toast: phone ? phoneSettingsNote() : r.toast || undefined,
     url,
     ...(source ? { source: true as const } : {}),
     ...(settings ? { settings } : {}),
@@ -700,6 +702,19 @@ export function inboxSourceItem(url: string): string | undefined {
 }
 
 export type ExtensionSettingsIntent = { prefill?: string };
+
+/** The phone's own settings (extension.PhoneSettingsURL on the hub), matched exactly as the hub allows it. */
+export const PHONE_SETTINGS_URL = "persona://settings/connectors/phone";
+
+/** Whether an action's link is the phone's own settings. Any look-alike (a slash, query, other case) is not. */
+export function isPhoneSettingsURL(url: string): boolean {
+  return url === PHONE_SETTINGS_URL;
+}
+
+/** What the web says for that link: the page is on the Android phone, not here. */
+export function phoneSettingsNote(): string {
+  return t("lib-extension-ui.phone_settings_on_android");
+}
 
 /** The extension can propose values for its own settings. The workbench supplies its assistant and extension IDs. */
 export function extensionSettingsIntent(url: string, extension: string): ExtensionSettingsIntent | undefined {

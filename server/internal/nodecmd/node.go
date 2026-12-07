@@ -196,6 +196,8 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	}
 	node.SetResident(b.Program, b.Version)
 	logger := log.New(logOut, "", log.LstdFlags)
+	stopIdleSleepHold := node.StartIdleSleepHold(ctx, logger)
+	defer stopIdleSleepHold()
 	// Before anything is served: runners an earlier node process handed over are kept for the first connection to take
 	// over, and whatever else a crashed, killed or rolled-back node left is reclaimed, or it would hold its
 	// conversation (node/runner_handover.go AdoptOrReclaimRunners).
@@ -271,6 +273,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	<-workerDone
 	tstop()
 	<-stopped
+	stopIdleSleepHold()
 	select {
 	case ho := <-handover:
 		defer ho.files.Close()

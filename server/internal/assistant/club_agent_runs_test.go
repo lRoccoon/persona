@@ -287,7 +287,7 @@ func TestClubAgentTrackingIsOptional(t *testing.T) {
 		!strings.Contains(got, `"required":["account_id","text"]`) {
 		t.Fatalf("schema with to-dos on: %s", got)
 	}
-	setTodosV2Enabled(t, s, false)
+	setSettings(t, s, func(v *Settings) { v.TodosV2, v.TasksKernel.state = ptr(false), labsOff })
 	if got := schema(); strings.Contains(got, "todo_id") {
 		t.Fatalf("schema with to-dos off: %s", got)
 	}

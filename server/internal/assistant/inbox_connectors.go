@@ -399,6 +399,7 @@ func (b *inboxBook) settleThing(open *InboxItem, t connector.InboxThing, now tim
 	b.roundWrite(open)
 	if t.ThreadState != "" && open.Connector != nil {
 		open.Connector.ThreadState = t.ThreadState
+		open.Connector.HeadOID = t.HeadOID
 	}
 	if t.Done == connector.DoneReplied {
 		b.noteSelfReplied(open, now)
@@ -450,7 +451,7 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	if it.Connector != nil && it.Connector.ReleaseEntity.Key() != "" {
 		release = it.Connector.ReleaseEntity // a stable source thread cannot be reassigned to another release
 	}
-	it.Connector = &InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
+	it.Connector = &InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, HeadOID: t.HeadOID, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
 		PreviewMedia: t.PreviewMedia, Avatar: thingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
 	if ch, ok := t.Channel.Usable(); ok {
 		it.Connector.Channel = &ch

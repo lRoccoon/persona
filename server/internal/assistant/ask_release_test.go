@@ -25,7 +25,7 @@ func (e *askTodoEnv) askHeld(ctx context.Context) (proto.Interaction, chan strin
 		proto.Session{SessionID: "c1x1x1", Title: "Release chat", Assistant: true, Status: proto.StatusWorking})
 	done := make(chan string, 1)
 	go func() {
-		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterArgs, `"wait":false,`, "", 1)))
+		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterWithBody, `"wait":false,`, "", 1)))
 		if err != nil {
 			text = "error: " + err.Error()
 		}
@@ -61,7 +61,8 @@ func (e *askTodoEnv) send(ctx context.Context, text string) string {
 // comes to the conversation as one message, as for a question asked with wait false.
 func TestAWaitingQuestionLetsGoOfItsTurnForAMessageFromAnotherConversation(t *testing.T) {
 	releaseAfter(t, 0)
-	e := newAskTodoEnv(t, nil)
+	st := &memStore{}
+	e := newAskTodoEnv(t, st)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ix, done := e.askHeld(ctx)
@@ -83,8 +84,16 @@ func TestAWaitingQuestionLetsGoOfItsTurnForAMessageFromAnotherConversation(t *te
 	if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].AskedWithoutWaiting() || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) {
 		t.Fatalf("the card after letting go: %+v, want the same one, resumable", qs)
 	}
-	if !e.s.askLaterSpokeOrKept(ix.ID) {
-		t.Fatal("no record kept for the question: a restart would lose its answer")
+	var saved []askLater
+	if ok, err := st.Setting(ctx, askLaterKey, &saved); err != nil || !ok || len(saved) != 1 {
+		t.Fatalf("saved released questions = %+v, %v", saved, err)
+	}
+	card := saved[0].Interaction
+	if card.ID != ix.ID || !card.Resumable || len(card.Questions) != 1 {
+		t.Fatalf("saved released card = %+v", card)
+	}
+	if q := card.Questions[0]; q.Question != "Merge the release PR now?" || q.Body != askLaterBody || q.BodyFormat != "markdown" {
+		t.Fatalf("saved released question = %+v", q)
 	}
 	if got := e.told("c1x1x1"); len(got) != 0 {
 		t.Fatalf("told while the turn still runs: %q", got)

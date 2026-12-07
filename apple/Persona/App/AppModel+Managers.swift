@@ -301,6 +301,66 @@ extension AppModel {
         guard group == nil || group == (hub?.group ?? "") else { return nil }
         return ManagerRoster.reading(manager, roster: managerRoster)
     }
+
+    /// Fail-closed viewer role derived from the live Hub connection's authenticated `hello`.
+    /// - Demo links resolve to `"full"`.
+    /// - Real Hubs require BOTH an active `.connected` socket AND `surfaceCapabilitiesConfig == link.config`.
+    /// - `wsHello.read_only == true` resolves to `"read_only"`.
+    /// - Only `roleFull` credentials receive `"device_prefs_v1"` in `wsHello.features` (`server/internal/hub/hello.go`);
+    ///   `roleAnswer` and `roleScoped` omit it and fail closed as `nil`.
+    var inboxViewerRole: String? {
+        guard let link = hub else { return nil }
+        return Self.resolveInboxViewerRole(
+            isDemo: link.isDemo,
+            state: link.live.state,
+            surfaceCapabilitiesConfig: link.surfaceCapabilitiesConfig,
+            activeConfig: link.config,
+            hello: link.hello,
+            features: link.features
+        )
+    }
+
+    /// Pure projection from `HubLink` connection + hello state to fail-closed Inbox governance viewer role.
+    nonisolated static func resolveInboxViewerRole(
+        isDemo: Bool,
+        state: LiveConnection.State,
+        surfaceCapabilitiesConfig: ServerConfig?,
+        activeConfig: ServerConfig,
+        hello: HubHello,
+        features: Set<String>
+    ) -> String? {
+        let isConnected: Bool
+        if case .connected = state {
+            isConnected = true
+        } else {
+            isConnected = false
+        }
+        return InboxProjectionLogic.resolveViewerRole(
+            isDemo: isDemo,
+            isConnected: isConnected,
+            capabilitiesMatchConfig: surfaceCapabilitiesConfig == activeConfig,
+            readOnly: hello.readOnly,
+            helloFeatures: features
+        )
+    }
+
+    /// Builds the deterministic `PersonaWire` capability + role gate context for Inbox task-link governance on `manager`.
+    func inboxTaskGovernanceContext(for manager: String?) -> InboxTaskGovernanceContext {
+        let rosterEntries = (managerRoster?.installed ?? []).map { entry in
+            InboxManagerCapabilityEntry(
+                id: entry.id,
+                online: entry.online,
+                tasksInbox: entry.tasksInbox == true
+            )
+        }
+        return InboxTaskGovernanceContext(
+            helloFeatures: hub?.features ?? [],
+            roster: rosterEntries,
+            defaultManager: managerRoster?.defaultID,
+            targetManager: manager,
+            viewerRole: inboxViewerRole
+        )
+    }
 }
 
 /// Where each hub's current assistant is kept on this device (`AppModel.assistantPicks`: group → manager id): the

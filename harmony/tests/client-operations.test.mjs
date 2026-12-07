@@ -17,7 +17,7 @@ registerHooks({
     if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -35,7 +35,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/InboxWorkspace.ets') || context.parentURL?.endsWith('/TodoWorkspace.ets') || context.parentURL?.endsWith('/TodoHubView.ets') || context.parentURL?.endsWith('/TodoViewWire.ets') || context.parentURL?.endsWith('/TodoPhoneSections.ets') || context.parentURL?.endsWith('/PhoneTodoDetailEditor.ets') ||
       context.parentURL?.endsWith('/MessageImage.ets') || context.parentURL?.endsWith('/RemoteDocument.ets')) {
       if (specifier === '@kit.ArkTS' || specifier === '../platform/HubTransport') return {url:'client-boundary:'+specifier,shortCircuit:true};
-      if (specifier === '../core/ConnectorThread' || specifier === '../core/InboxActions' || specifier === '../core/InboxFolders' || specifier === '../core/OutboundSenders' || specifier === '../core/TodoScopeFilter' || specifier === '../core/TodoDueBuckets') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+      if (specifier === '../core/ConnectorThread' || specifier === '../core/InboxActions' || specifier === '../core/InboxFolders' || specifier === '../core/OutboundSenders' || specifier === '../core/TasksKernel' || specifier === '../core/TodoScopeFilter' || specifier === '../core/TodoDueBuckets') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
       if (specifier.startsWith('.')) return {url:new URL(specifier.endsWith('.ets') || specifier.endsWith('.ts') ? specifier : specifier + '.ets',context.parentURL).href,shortCircuit:true};
     }
     if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
@@ -55,7 +55,14 @@ registerHooks({
       export class KnowledgeRecording { static async forgetProfile(){} }
       export const dictationPreference = {choice:"auto",last:"",load(){},remember(){}};
       export const deviceLook = {async forgetHub(){}};
-      export class Pairing {static async reachable(primary,...args){return globalThis.clientPairingAddress ? globalThis.clientPairingAddress(primary,...args) : primary;}} export class PairingTarget {} export class MutationRecord {} export class MutationStore { static forgetHub() {} }
+      export class Pairing {
+        static async selectRoutes(candidates, _hubId, _manual, admit) {
+          const primary = candidates[0].url;
+          const url = globalThis.clientPairingAddress ? await globalThis.clientPairingAddress(primary) : primary;
+          if (!admit()) throw new Error('request_updated');
+          return { winner: candidates.find(candidate => candidate.url === url), attempts: [] };
+        }
+      } export class PairingTarget {} export class MutationRecord {} export class MutationStore { static forgetHub() {} }
       export class ChatAttachments { static allowHub() {} static async forgetHub() {} static suppressStoredSnapshot(...args) {globalThis.clientAttachmentSuppressed?.push(args);} static async commitStoredSnapshot(...args) {globalThis.clientAttachmentCommits?.push(args);if(globalThis.clientAttachmentCommitGate)await globalThis.clientAttachmentCommitGate();} }
       export function clearImagePreviews() {}
       export const common = {};
@@ -1505,8 +1512,40 @@ test('the local experience uses one mutable repository across chat, todo and Age
 test('application language uses the native API and serializes device preferences with appearance changes',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();globalThis.clientLanguageChanges=[];const put=model.local.put.bind(model.local);let first=true;model.local.put=async(key,value)=>{if(key==='preferences'&&first){first=false;entered.resolve();await gate.promise;}return put(key,value);};const appearance=model.setAppearance(2,'brief',false);await entered.promise;const language=model.setLanguage('ja-JP');assert.deepEqual(globalThis.clientLanguageChanges,[]);gate.resolve();await appearance;await language;const saved=JSON.parse(await model.local.get('preferences'));assert.equal(saved.appearance,2);assert.equal(saved.style,'brief');assert.equal(saved.alerts,false);assert.equal(saved.language,'ja-JP');assert.equal(model.language,'ja-JP');assert.deepEqual(globalThis.clientLanguageChanges,['ja-JP']);assert.equal(model.languageChanging,false);await model.setLanguage('not-supported');assert.deepEqual(globalThis.clientLanguageChanges,['ja-JP']);delete globalThis.clientLanguageChanges;});
 
 test('queued appearance, style and notification edits merge only their changed fields',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred(),put=model.local.put.bind(model.local);let first=true;model.local.put=async(key,value)=>{if(key==='preferences'&&first){first=false;entered.resolve();await gate.promise;}return put(key,value);};const mode=model.setAppearance(2);await entered.promise;const style=model.setStyle('brief'),alerts=model.setAlerts(false);gate.resolve();await Promise.all([mode,style,alerts]);const saved=JSON.parse(await model.local.get('preferences'));assert.equal(saved.appearance,2);assert.equal(saved.style,'brief');assert.equal(saved.alerts,false);});
-test('a fallback profiles write returning after owner change or background cannot send a bearer probe',async()=>{
- for(const cancel of ['owner','background']){const model=createClient(),profile=new HubProfile('fallback-hub','','https://primary.invalid/');profile.hubId=profile.id;profile.pin='A'.repeat(43);profile.manager='personal';profile.addresses=['https://secondary.invalid/'];model.profile=profile;model.profiles=[profile];model.foreground=true;model.vault={async get(){return'synthetic-device-token';}};const gate=deferred(),entered=deferred(),put=model.local.put.bind(model.local);let writes=0,requests=0;model.local.put=async(key,value)=>{if(key==='profiles'&&++writes===2){entered.resolve();await gate.promise;}return put(key,value);};globalThis.clientPairingAddress=async()=> 'https://secondary.invalid/';globalThis.clientTestRequest=async()=>{requests++;return'{}';};const connecting=model.selectProfile(profile,true);await entered.promise;if(cancel==='owner'){model.generation++;model.profile=new HubProfile('new-context');}else model.foreground=false;gate.resolve();await connecting;assert.equal(requests,0);delete globalThis.clientPairingAddress;}
+test('a health probe returning after owner change or background cannot send credentials', async () => {
+  for (const cancel of ['owner', 'background']) {
+    const model = createClient(), profile = new HubProfile('fallback-hub', '', 'https://primary.invalid/');
+    profile.hubId = profile.id;
+    profile.pin = 'A'.repeat(43);
+    profile.manager = 'personal';
+    profile.addresses = ['https://secondary.invalid/'];
+    model.profile = profile;
+    model.profiles = [profile];
+    model.foreground = true;
+    model.vault = { async get() { return 'synthetic-device-token'; } };
+    const gate = deferred(), entered = deferred();
+    let requests = 0;
+    globalThis.clientPairingAddress = async () => {
+      entered.resolve();
+      await gate.promise;
+      return profile.addresses[0];
+    };
+    globalThis.clientTestRequest = async () => { requests++; return '{}'; };
+    try {
+      const connecting = model.selectProfile(profile, true);
+      await entered.promise;
+      if (cancel === 'owner') {
+        model.generation++;
+        model.profile = new HubProfile('new-context');
+      } else model.foreground = false;
+      gate.resolve();
+      await connecting;
+      assert.equal(requests, 0);
+    } finally {
+      delete globalThis.clientPairingAddress;
+      delete globalThis.clientTestRequest;
+    }
+  }
 });
 test('pairing redemption cannot commit credentials after its initiating context is replaced',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();model.foreground=true;let puts=0,selected=0;model.vault={async get(){return null;},async put(){puts++;}};model.useEndpoint=async()=>{selected++;};const target={hubId:'paired-a',name:'A'},pairing={async redeem(_target,_name,admit){entered.resolve();await gate.promise;return{hubId:'paired-a',token:'synthetic-issued'};}};const old=model.pair(pairing,target);await entered.promise;model.generation++;model.profile=new HubProfile('chosen-c');gate.resolve();await assert.rejects(old,/request_updated/);assert.equal(puts,0);assert.equal(selected,0);assert.equal(model.profile.id,'chosen-c');});
 test('cancelled credential admission restores the earlier token without selecting the new Hub',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();let stored='previous-token',allowed=true,selected=0;model.vault={async get(){return stored;},async put(_id,value){stored=value;if(value==='new-token'){entered.resolve();await gate.promise;}},async remove(){stored=null;}};model.selectProfile=async()=>{selected++;};const saving=model.useEndpoint({hubId:'target-hub',token:'new-token',baseUrl:'https://target.invalid/',pin:'',managerId:''},'Target',()=>allowed);await entered.promise;allowed=false;gate.resolve();await assert.rejects(saving,/request_updated/);assert.equal(stored,'previous-token');assert.equal(selected,0);});
@@ -1591,7 +1630,7 @@ test('explicit SSH policies select the verified route in the configured order on
   model.ssh.configuration={enabled:true,routePolicy:policy};model.ssh.watchDirect=()=>calls.push('watch-direct');
   model.ssh.usingDirectAddress=()=>calls.push('using-direct');
   globalThis.clientSshAcquire=async()=>{calls.push('ssh');if(!ssh)throw Error('ssh_connect_failed');return{isCurrent:()=>true};};
-  globalThis.clientPairingAddress=async(address,...params)=>{calls.push('direct');assert.equal(params.at(-1),true);if(!direct)throw Error('unavailable');return address;};
+  globalThis.clientPairingAddress=async(address)=>{calls.push('direct');if(!direct)throw Error('unavailable');return address;};
   globalThis.clientTestRequest=async()=>{throw Error('end of routing probe');};
   try{await model.selectProfile(profile,true);assert.deepEqual(calls,expected);}
   finally{model.stopReconnect();delete globalThis.clientSshAcquire;delete globalThis.clientPairingAddress;delete globalThis.clientTestRequest;}
@@ -2655,10 +2694,10 @@ test('ClientModel.updateHubAddresses and selectProfile support LAN http:// alter
     assert.equal(transportConfigs.length >= 1, true);
     assert.equal(transportConfigs[0].baseUrl, 'http://studio.local:8080/');
     assert.equal(transportConfigs[0].pin, '', 'activePin must be stripped on plaintext LAN HTTP probe');
-    assert.equal(model.profile.baseUrl, 'http://studio.local:8080/');
+    assert.equal(model.profile.baseUrl, 'https://primary.example.com/');
     assert.equal(model.profile.pin, 'A'.repeat(43), 'profile.pin must stay intact for later HTTPS fallback');
     assert.deepEqual(model.profile.addresses, [
-      'https://primary.example.com/',
+      'http://studio.local:8080/',
       'https://backup.example.com/',
       lanUrl,
       'http://[fd12:3456:789a::1]:8080/'

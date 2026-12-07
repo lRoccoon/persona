@@ -14,6 +14,7 @@ export interface ShareMetadata {
 export interface Catalog {
   can_share: boolean; reason: string | null; can_include_future: boolean;
   can_claim?: boolean;
+  claim_kind?: "candidate" | "single_owner";
   snapshot_id?: string; snapshot_version?: string; expires_at?: string; complete?: boolean;
   total_messages?: number; omitted_messages?: number; omissions?: string[];
   omission_counts?: Record<string, number>;

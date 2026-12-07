@@ -4,15 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/localimage"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -709,122 +708,18 @@ func pathStrictlyUnderAny(cleanAbs string, allowedRoots []string) bool {
 	return false
 }
 
-// readContainedLocalImage reads an image strictly contained inside root using os.OpenRoot (which
-// prevents symlink TOCTOU escapes at the OS openat boundary), normalizes both relative paths and
-// macOS symlink-aliased absolute roots (e.g. /var vs /private/var), rejects non-regular files such
-// as FIFOs/directories before and after open (O_NONBLOCK on Unix), and enforces the 5 MiB byte cap
-// and PNG/JPEG/WebP/GIF magic bytes.
+// readContainedLocalImage reads an image strictly contained inside root (localimage.Read: os.OpenRoot, the root's real
+// path, regular files, the 5 MiB cap and PNG/JPEG/WebP/GIF magic bytes) and names it for an attachment.
 func readContainedLocalImage(root, relOrAbs string) (string, []byte, string, error) {
-	cleanRoot := filepath.Clean(root)
-	realRoot, err := filepath.EvalSymlinks(cleanRoot)
+	rel, data, code, err := localimage.Read(root, relOrAbs)
 	if err != nil {
-		return "", nil, "invalid_path", fmt.Errorf("artifact root unavailable: %w", err)
-	}
-	rel, ok := resolveRelUnderRoot(cleanRoot, realRoot, relOrAbs)
-	if !ok {
-		return "", nil, "invalid_path", errors.New("image path escapes artifact root")
-	}
-
-	dirRoot, err := os.OpenRoot(realRoot)
-	if err != nil {
-		return "", nil, "invalid_path", fmt.Errorf("artifact root unavailable: %w", err)
-	}
-	defer dirRoot.Close()
-
-	// Pre-open Stat inside os.Root resolves symlinks strictly within realRoot without opening
-	// FIFOs or device nodes; any symlink escaping realRoot is rejected by the kernel/stdlib.
-	fi, err := dirRoot.Stat(rel)
-	if err != nil {
-		if isRootEscapeError(err) {
-			return "", nil, "invalid_path", errors.New("symlink target escapes artifact root")
-		}
-		return "", nil, "read_failed", err
-	}
-	if !fi.Mode().IsRegular() {
-		return "", nil, "invalid_path", errors.New("image path is not a regular file")
-	}
-	if fi.Size() <= 0 {
-		return "", nil, "invalid_format", errors.New("image file is empty")
-	}
-	if fi.Size() > visualEvidenceMaxImageBytes {
-		return "", nil, "too_large", fmt.Errorf("image exceeds %d MiB limit", visualEvidenceMaxImageBytes>>20)
-	}
-
-	f, err := openVisualRootFile(dirRoot, rel)
-	if err != nil {
-		if isRootEscapeError(err) {
-			return "", nil, "invalid_path", errors.New("symlink target escapes artifact root")
-		}
-		return "", nil, "read_failed", err
-	}
-	defer f.Close()
-
-	// Post-open fstat eliminates TOCTOU swaps to FIFOs/devices or oversize files.
-	ofi, err := f.Stat()
-	if err != nil {
-		return "", nil, "read_failed", err
-	}
-	if !ofi.Mode().IsRegular() {
-		return "", nil, "invalid_path", errors.New("image path is not a regular file")
-	}
-	if ofi.Size() <= 0 {
-		return "", nil, "invalid_format", errors.New("image file is empty")
-	}
-	if ofi.Size() > visualEvidenceMaxImageBytes {
-		return "", nil, "too_large", fmt.Errorf("image exceeds %d MiB limit", visualEvidenceMaxImageBytes>>20)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, visualEvidenceMaxImageBytes+1))
-	if err != nil {
-		return "", nil, "read_failed", err
-	}
-	if len(data) == 0 {
-		return "", nil, "invalid_format", errors.New("image file is empty")
-	}
-	if len(data) > visualEvidenceMaxImageBytes {
-		return "", nil, "too_large", fmt.Errorf("image exceeds %d MiB limit", visualEvidenceMaxImageBytes>>20)
-	}
-	if _, _, ok := botcard.DetectImageMIME(data); !ok {
-		return "", nil, "invalid_format", errors.New("file bytes are not PNG, JPEG, WebP, or GIF")
+		return "", nil, code, err
 	}
 	name := sanitizeAttachmentName(filepath.Base(rel))
 	if name == "" {
 		name = "evidence.png"
 	}
 	return name, data, "", nil
-}
-
-func resolveRelUnderRoot(cleanRoot, realRoot, relOrAbs string) (string, bool) {
-	isStrictRel := func(rel string) bool {
-		return rel != "" && rel != "." && rel != ".." &&
-			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
-			!filepath.IsAbs(rel)
-	}
-	if !filepath.IsAbs(relOrAbs) {
-		rel := filepath.Clean(filepath.FromSlash(relOrAbs))
-		return rel, isStrictRel(rel)
-	}
-	cleaned := filepath.Clean(relOrAbs)
-	if rel, err := filepath.Rel(realRoot, cleaned); err == nil && isStrictRel(rel) {
-		return rel, true
-	}
-	if cleanRoot != realRoot {
-		if rel, err := filepath.Rel(cleanRoot, cleaned); err == nil && isStrictRel(rel) {
-			return rel, true
-		}
-	}
-	return "", false
-}
-
-func isRootEscapeError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, os.ErrInvalid) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "escapes from parent") || strings.Contains(msg, "path escapes")
 }
 
 // readTaskMachineImage reads a bounded image file from machine via Persona's node file.chunk RPC

@@ -4,7 +4,7 @@ Persona Link connects this Mac to your Persona hub so the hub can use Agents run
 
 The independent helper package also contains **Persona Screen**, which owns the Screen Recording permission for live-screen capture, and **Persona Input**, which owns the Accessibility permission for scrolling the live screen by the point ([computer-use.md](../extensions/computer-use.md) "Pixel scrolling (#7775)"). See [link.md](link.md) for connection modes and protocol, and its "Tray and menu bar App" for what the menu shows.
 
-Local builds via `./scripts/app/mac-link.sh install` default to ad-hoc signing without a Developer ID certificate. Release builds use `./scripts/app/mac-link.sh release <out-dir>` with Developer ID inside-out signing, `notarytool` notarization, stapling, and a Sparkle 2 EdDSA-signed `appcast.xml` / `appcast-beta.xml` feed when the release secrets are configured.
+Local installs reuse the configured or installed certificate, or select the only usable identity in the login keychain. An installation with no unambiguous signer can still use an ad-hoc build. Release builds use `./scripts/app/mac-link.sh release <out-dir>` with Developer ID inside-out signing, `notarytool` notarization, stapling, and a Sparkle 2 EdDSA-signed `appcast.xml` / `appcast-beta.xml` feed when the release secrets are configured.
 
 ## Prerequisites
 
@@ -49,7 +49,7 @@ Build without installing: `./scripts/app/mac-link.sh build`; output is `apple/Pe
 
 ### Keeping the helpers' permissions across updates
 
-Persona Screen (Screen Recording) and Persona Input (Accessibility) are signed ad hoc by default, and macOS keeps an ad-hoc program's permission only while its bytes stay the same. `mac-link.sh` keeps each helper by a hash of its own sources and the one narrow kit it is built from (`PersonaScreenCore`, `PersonaInputKit`). It reuses the same build for every later Persona Link build until those sources change, so most updates leave both permissions alone (#7927). A change to a helper's own code still means allowing its permission again once.
+When signed ad hoc, Persona Screen (Screen Recording) and Persona Input (Accessibility) keep their privacy grants only while their bytes stay the same. `mac-link.sh` keeps each helper by a hash of its own sources and the one narrow kit it is built from (`PersonaScreenCore`, `PersonaInputKit`). It reuses the same build for every later Persona Link build until those sources change, so most updates leave both permissions alone (#7927). A change to a helper's own code still means allowing its permission again once.
 
 To keep the permissions across any change, sign the helpers with a code signing certificate of your own, once per Mac:
 
@@ -111,6 +111,11 @@ Human-readable command output follows the terminal locale (`PERSONA_LANG`, then 
 | `persona-link plugin status\|install\|uninstall\|on\|off` | The Persona plugin for Claude Code, which the resident node keeps installed for this Mac's Claude Code and the desktop app's Code sessions ([link.md](link.md) "Claude Code plugin") |
 
 ## Upgrade and uninstall
+
+A local `mac-link.sh install` stages the new app beside the installed copy and verifies its helpers before replacing
+the bundle atomically. The app, connector, node, Screen and Input helpers share the configured signing identity.
+With no Link identity configured, installation uses the local node signing preference, the already installed
+certificate, or the sole available certificate, in that order. Subsequent builds must satisfy the installed certificate-backed requirements to replace them.
 
 Signed release installs of `Persona Link.app` embed Sparkle 2 (`apple/PersonaLink/App/Sources/PersonaLink/AppUpdater.swift`) with automatic background updates enabled by default (`SUAllowsAutomaticUpdates` and `SUAutomaticallyUpdate` in `apple/PersonaLink/App/Info.plist`) and an **Install Updates Automatically** menu opt-out toggle. Updates also trigger manually via **Check for Updates…** or `persona://check-updates?channel=stable|beta` from `persona-node`; `feedURLString(for:)` resolves only the rolling `/releases/latest/download/appcast.xml` or `/releases/download/beta-channel/appcast-beta.xml` feed within the signed GitHub repository. Before Sparkle swaps `/Applications/Persona Link.app`, the updater coordinates over `node.sock` (`bundle_update.prepare` with a 60 s park TTL), retrying with bounded backoff while active turns finish (zero `SIGKILL`, never dropping the install handler unless aborted). After launch, if a fresh handoff exists, `LinkModel` runs `reconcileAfterLaunch` before legacy `SMAppService` migration (`apple/PersonaLink/App/Sources/PersonaLink/LegacyMigration.swift`), retrying/re-parking if needed for `bundle_update.commit_exit` and verifying a new live PID plus matching `Contents/Helpers/persona-node version`. Legacy `SMAppService` migration itself excludes pre-migration live PIDs within a 20 s startup readiness window before rolling back. Existing pairing, `mac-service.json`, and TCC permissions tied to the Developer ID bundle identity are preserved across upgrades.
 

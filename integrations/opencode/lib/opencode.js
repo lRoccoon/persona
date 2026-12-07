@@ -122,6 +122,7 @@ export function createOpencodeHost(deps, options = {}) {
 
   const rt = createRuntime({
     listSessions,
+    listHistory,
     items,
     cursor: async (id) => {
       const v = await view(id)
@@ -452,6 +453,71 @@ export function createOpencodeHost(deps, options = {}) {
     const out = []
     for (const r of picked) out.push(await sessionRow(r))
     return out
+  }
+
+  // #24036 wave 2: windowed history over the full session_v2 catalog, including archived roots and without the
+  // live list's ROOTS / 7-day / 80-session bounds. The plugin host speaks the v2 schema only (the standalone
+  // companion covers 1.x session/message/part). rt.history applies since/until/cursor/limit; persisted epoch times
+  // are preserved. A database read failure degrades to the cached recent roots with complete:false.
+  function historyRowFromRoot(r) {
+    const directory = typeof r.directory === 'string' ? r.directory : ''
+    const updatedMs = Number.isFinite(Number(r.time_updated)) && Number(r.time_updated) > 0
+      ? Number(r.time_updated)
+      : (Number.isFinite(Number(r.time_created)) && Number(r.time_created) > 0 ? Number(r.time_created) : 0)
+    const createdMs = Number.isFinite(Number(r.time_created)) && Number(r.time_created) > 0 ? Number(r.time_created) : 0
+    const row = {
+      session_id: r.id,
+      title: (typeof r.title === 'string' && r.title.trim()) || basename(directory) || 'opencode',
+      cwd: directory,
+      status: 'offline',
+      rev: 0,
+      space_id: directory,
+      space_name: basename(directory),
+      space_kind: 'opencode',
+    }
+    if (updatedMs) row.updated_at = new Date(updatedMs).toISOString()
+    if (createdMs) row.started_at = new Date(createdMs).toISOString()
+    if (Number.isFinite(Number(r.time_archived)) && Number(r.time_archived) > 0) row.archived = true
+    const model = modelOf(r.model)
+    if (model) row.model = model
+    return row
+  }
+
+  async function listHistory(params) {
+    // The accumulator is named `out`: this host's read-only query helper is itself called rows(sql, ...), and a
+    // local `rows` would shadow it and make the catalog query call an array (wave-2 gate caught this).
+    const out = []
+    const seenIds = new Set()
+    let complete = true
+    try {
+      const catalog = await rows(
+        'select id, title, directory, model, time_created, time_updated, time_archived from session_v2 where parent_id is null order by time_updated desc',
+      )
+      if (!db) complete = false // the database could not be opened; rows() answered []
+      for (const r of catalog) {
+        if (!r?.id || seenIds.has(r.id)) continue
+        seenIds.add(r.id)
+        out.push(historyRowFromRoot(r))
+      }
+      // Newly started sessions not yet flushed into opencode.db are history-visible too.
+      for (const [id, c] of createdSessions) {
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        out.push(historyRowFromRoot({
+          id, title: c.title || null, directory: c.directory, model: c.model ? JSON.stringify({ id: c.model }) : null,
+          time_created: c.time_updated, time_updated: c.time_updated, time_archived: null,
+        }))
+      }
+    } catch (err) {
+      log(`persona: opencode list history: ${err.message}`)
+      complete = false
+      for (const r of listCache.rows) {
+        if (!r?.id || seenIds.has(r.id)) continue
+        seenIds.add(r.id)
+        out.push(historyRowFromRoot(r))
+      }
+    }
+    return rt.history(out, params, { complete })
   }
 
   // ---- the conversation ----

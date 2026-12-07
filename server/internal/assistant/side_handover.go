@@ -306,6 +306,14 @@ func (s *Service) handOverReview(ctx context.Context, t Todo, side, to string, n
 	}
 	s.logf("task %s: conversation %s left its review waiting for %s; the main conversation's follow-up takes it over",
 		t.ID, short(side), waited.Round(time.Minute))
+	if cur, ok := s.todoNow(t.ID); ok && cur.Supervision != nil {
+		s.supervise.routingMu.Lock()
+		terr := s.transferPendingAsks(ctx, cur)
+		s.supervise.routingMu.Unlock()
+		if terr != nil {
+			s.logf("task %s: transfer pending signals from %s to %s: %v", t.ID, short(side), short(to), terr)
+		}
+	}
 	detail := fmt.Sprintf("派出它的对话过了 %d 分钟没验收，转给你验收", int(waited.Minutes())) // i18n-ignore: the supervision message is the assistant's prompt
 	s.signalHandedOverReview(t.ID, to, reviewKey(&v), detail)
 }

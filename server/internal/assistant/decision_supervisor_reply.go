@@ -187,7 +187,9 @@ func (s *Service) settleSupervisorChoice(ctx context.Context, key [3]string, p s
 	if label == "" {
 		return
 	}
-	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants.
+	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants. This is an
+	// internal delivery outcome, not a fresh owner press: a failed transport keeps the card waiting as before.
+	ctx = withSupervisorDecisionSettlement(ctx)
 	if _, err := s.chooseOptionLocked(withoutCompositeOneShot(ctx), id, p.asked.UTC().Format(timeKeyLayout), label); err != nil {
 		s.logf("task %s: decision: deliver supervisor choice: %v", id, err)
 	}

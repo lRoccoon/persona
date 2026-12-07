@@ -669,6 +669,17 @@ applicable law or agreed to in writing, software distributed under the License i
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language
 governing permissions and limitations under the License.
 
+## OpenRouter
+
+The hub prices models its built-in catalog has no price for (the reply bar's cost estimate, the model panel's figures)
+from OpenRouter's public model list (`https://openrouter.ai/api/v1/models`, `server/internal/assistant/models/models_reference_prices.go`).
+Each hub reads that list itself, at most a few times a day, without a key or anything of the user's, and keeps the
+prices in its own database for its own use; this repository holds none of that data except a few entries in a test
+fixture (`server/internal/assistant/models/testdata/openrouter_models.json`). The prices are OpenRouter's and are subject
+to OpenRouter's terms (`https://openrouter.ai/terms`). Persona shows them as estimates at list prices, never as a bill:
+what a model costs depends on the provider, plan and prompt size that serve it (`docs/integrations/launchers.md`,
+"Reference prices").
+
 ## Orca and T3 Code
 
 The hosting-engine badge vector shapes derived from Orca (`github.com/stablyai/orca`) and T3 Code (`github.com/pingdotgg/t3code`) are used under the MIT License (same terms as "Lobe Icons" above). Paseo (`github.com/getpaseo/paseo`), herdr (`github.com/herdrdev/herdr`), Herdr App (`github.com/herdrdev/herdr-app`), and Cindy (`github.com/makecindy/cindy`) artwork are used under the Apache License, Version 2.0 (terms under "cindy" above). Tern (`stencil.so/tern`) artwork remains subject to Stencil's trademark terms.

@@ -530,7 +530,7 @@ func TestDialActiveTriesTheProxyAfterDirect(t *testing.T) {
 	ctx := context.Background()
 	try := func(c *Config, last string) (*link, error) {
 		t.Helper()
-		l, err := dialActive(ctx, c, "", last)
+		l, err := dialActive(ctx, c, "", last, nil)
 		if err == nil {
 			l.closeNow()
 		}

@@ -32,5 +32,7 @@
   "todo_all_day": "終日",
   "waiting_task": "タスク待ち：{target}",
   "waiting_external": "外部の進展待ち：{target}",
-  "waiting_fallback_check": " · {time}に予備確認"
+  "waiting_fallback_check": " · {time}に予備確認",
+  "thread_state_merged": "マージ済み",
+  "thread_state_closed": "クローズ済み"
 }

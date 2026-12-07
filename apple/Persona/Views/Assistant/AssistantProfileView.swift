@@ -206,7 +206,7 @@ struct AssistantProfileView: View {
                     }
                 }
                 NavigationLink(value: AssistantProfileRoute.runs) {
-                    row("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + Fmt.relative($0.at) })
+                    row("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + WhenText.text(of: $0.at) })
                 }
                 NavigationLink(value: AssistantProfileRoute.taskTrust) { row("Auto-Start Tasks", Theme.Icon.taskTrust, detail: nil) }
                 NavigationLink(value: AssistantProfileRoute.standing) {
@@ -393,7 +393,7 @@ struct AssistantProfileView: View {
                         }
                     }
                     NavigationLink(value: AssistantProfileRoute.runs) {
-                        buiRow("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + Fmt.relative($0.at) })
+                        buiRow("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + WhenText.text(of: $0.at) })
                     }
                     NavigationLink(value: AssistantProfileRoute.taskTrust) { buiRow("Auto-Start Tasks", Theme.Icon.taskTrust, detail: nil) }
                     NavigationLink(value: AssistantProfileRoute.standing) {

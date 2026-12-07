@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -112,8 +113,141 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		if json.Unmarshal(env.Event, &ev) == nil {
 			go h.botWelcome(ev.OperatorID.OpenID, ev.ChatID)
 		}
+	case botcard.EventMeetingInvited:
+		h.botMeetingInvited(api, env.Header.AppID, env.Header.EventID, payload)
+	case botcard.EventMeetingEnded:
+		h.botMeetingEnded(api, env.Header.AppID, env.Header.EventID, payload)
 	}
 	return nil, nil
+}
+
+// botMeetingInvited gates, deduplicates, authenticates, and hands off a vc.bot.meeting_invited_v1 event
+// without blocking the long-connection event handler.
+func (h *Manager) botMeetingInvited(api botport.Client, appID, headerEventID string, payload []byte) {
+	b := &h.bots
+	b.mu.Lock()
+	if !b.acceptBotEventLocked(api, appID) {
+		b.mu.Unlock()
+		return
+	}
+	if !b.set.Features.Meetings {
+		logOnce := !b.meetingOffLogged
+		b.meetingOffLogged = true
+		b.mu.Unlock()
+		if logOnce {
+			h.logf("bots: meeting invite ignored because features.meetings is off")
+		}
+		return
+	}
+	eventID := strings.TrimSpace(headerEventID)
+	if eventID != "" && !b.claimBotEventLocked(eventID) {
+		b.mu.Unlock()
+		return
+	}
+	owner := b.set.Owner
+	if owner == nil {
+		b.mu.Unlock()
+		return
+	}
+	ownerOpenID, ownerChatID := owner.OpenID, owner.ChatID
+	runCtx := h.meetingRunContextLocked()
+	b.mu.Unlock()
+
+	inv, ok := larkmeetingwire.DecodeInvite(payload)
+	if !ok {
+		h.logf("bots: ignoring undecodable meeting invite (shape=%s)", larkmeetingwire.PayloadShape(payload))
+		return
+	}
+	if inv.EventID == "" && eventID != "" {
+		inv.EventID = larkmeetingwire.EventID(eventID)
+	} else if eventID == "" && inv.EventID != "" {
+		b.mu.Lock()
+		claimed := b.claimBotEventLocked(string(inv.EventID))
+		b.mu.Unlock()
+		if !claimed {
+			return
+		}
+	}
+
+	if string(inv.InviterOpenID) != ownerOpenID {
+		go h.notifyMeetingInviteDeclined(runCtx, api, ownerChatID, inv)
+		return
+	}
+	svc := h.larkMeeting()
+	go svc.OnInvite(runCtx, inv)
+}
+
+// botMeetingEnded gates, deduplicates, and hands off a vc.bot.meeting_ended_v1 event asynchronously.
+func (h *Manager) botMeetingEnded(api botport.Client, appID, headerEventID string, payload []byte) {
+	b := &h.bots
+	b.mu.Lock()
+	if !b.acceptBotEventLocked(api, appID) || !b.set.Features.Meetings || b.set.Owner == nil {
+		b.mu.Unlock()
+		return
+	}
+	eventID := strings.TrimSpace(headerEventID)
+	if eventID != "" && !b.claimBotEventLocked(eventID) {
+		b.mu.Unlock()
+		return
+	}
+	runCtx := h.meetingRunContextLocked()
+	b.mu.Unlock()
+
+	ended, ok := larkmeetingwire.DecodeEnded(payload)
+	if !ok {
+		h.logf("bots: ignoring undecodable meeting ended event (shape=%s)", larkmeetingwire.PayloadShape(payload))
+		return
+	}
+	if ended.EventID == "" && eventID != "" {
+		ended.EventID = larkmeetingwire.EventID(eventID)
+	} else if eventID == "" && ended.EventID != "" {
+		b.mu.Lock()
+		claimed := b.claimBotEventLocked(string(ended.EventID))
+		b.mu.Unlock()
+		if !claimed {
+			return
+		}
+	}
+	svc := h.larkMeeting()
+	go svc.OnEnded(runCtx, ended)
+}
+
+func (h *Manager) notifyMeetingInviteDeclined(ctx context.Context, api botport.Client, ownerChatID string, inv larkmeetingwire.Invite) {
+	if api == nil || ownerChatID == "" {
+		return
+	}
+	lang := h.userLang()
+	who := h.resolveMeetingInviterName(ctx, api, inv, lang)
+	var note string
+	if topic := strings.TrimSpace(inv.Topic); topic != "" {
+		note = i18n.T(lang, "hub-bots_chat.meeting_invite_declined_topic", i18n.Args{"who": who, "topic": topic})
+	} else {
+		note = i18n.T(lang, "hub-bots_chat.meeting_invite_declined", i18n.Args{"who": who})
+	}
+	h.botSendNote(api, ownerChatID, note)
+	detail := map[string]any{}
+	if inv.MeetingID != "" {
+		detail["meeting_id"] = string(inv.MeetingID)
+	}
+	if inv.InviterOpenID != "" {
+		detail["inviter_open_id"] = string(inv.InviterOpenID)
+	}
+	h.auditBot(ctx, botRecord{action: auditBotMeetingInviteDeclined, detail: detail})
+}
+
+func (h *Manager) resolveMeetingInviterName(ctx context.Context, api botport.Client, inv larkmeetingwire.Invite, lang i18n.Lang) string {
+	if name := strings.TrimSpace(inv.InviterName); name != "" {
+		return name
+	}
+	if openID := string(inv.InviterOpenID); openID != "" {
+		nameCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		name, err := api.UserName(nameCtx, openID)
+		cancel()
+		if err == nil && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return i18n.T(lang, "hub-bots_chat.meeting_someone")
 }
 
 // botRecalled cancels a queued owner message locally, or tells the assistant
@@ -179,6 +313,22 @@ func (b *botHub) claimBotMessageLocked(ev botcard.MessageEvent) (*botQueuedMessa
 	}
 	b.rememberBotMessageLocked(id)
 	return b.queueMessageLocked(ev), true
+}
+
+// claimBotEventLocked deduplicates schema-2.0 event ids (for example, meeting invite and ended events)
+// in a bounded memory ring. Empty event ids are not rejected.
+func (b *botHub) claimBotEventLocked(eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	if slices.Contains(b.seenEvents, eventID) {
+		return false
+	}
+	b.seenEvents = append(b.seenEvents, eventID)
+	if len(b.seenEvents) > botSeenKeep {
+		b.seenEvents = b.seenEvents[len(b.seenEvents)-botSeenKeep:]
+	}
+	return true
 }
 
 // Refreshing a completed pending id gives immediate redelivery the same bounded

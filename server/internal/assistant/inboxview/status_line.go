@@ -165,3 +165,65 @@ func waitKindLabel(lang i18n.Lang, kind assistantwire.TaskWaitKind) string {
 		return i18n.T(lang, "assistant-inbox.task_phase_waiting")
 	}
 }
+
+// PrimaryConfirmedTaskStatusLine selects the most urgent confirmed linked task's StatusLine using a
+// deterministic 5-tier priority order aligned across Web, HarmonyOS, and Feishu surfaces:
+//  1. Ignore non-confirmed links (suggested or unknown; empty LinkState is treated as confirmed for
+//     N-1 compatibility) and blank StatusLine entries.
+//  2. Non-terminal phases beat terminal phases (done, cancelled).
+//  3. ProgressState urgency: waiting_on_you > stuck > done_for_review > working > other/empty.
+//  4. Following == true beats Following == false.
+//  5. Newer ProgressAt beats older (or zero) ProgressAt; ties keep the earlier element in tasks.
+func PrimaryConfirmedTaskStatusLine(tasks []assistantwire.InboxLinkedTask) string {
+	var best assistantwire.InboxLinkedTask
+	bestLine := ""
+	hasBest := false
+	for _, task := range tasks {
+		if !isConfirmedLinkedTask(task) {
+			continue
+		}
+		line := strings.TrimSpace(task.StatusLine)
+		if line == "" {
+			continue
+		}
+		if !hasBest || betterPrimaryConfirmedTask(task, best) {
+			best, bestLine, hasBest = task, line, true
+		}
+	}
+	return bestLine
+}
+
+func isConfirmedLinkedTask(task assistantwire.InboxLinkedTask) bool {
+	return task.LinkState == "" || task.LinkState == assistantwire.TaskLinkStateConfirmed
+}
+
+func betterPrimaryConfirmedTask(cand, cur assistantwire.InboxLinkedTask) bool {
+	if candOpen, curOpen := !isTerminalTaskPhase(cand.Phase), !isTerminalTaskPhase(cur.Phase); candOpen != curOpen {
+		return candOpen
+	}
+	if candRank, curRank := progressStateUrgency(cand.ProgressState), progressStateUrgency(cur.ProgressState); candRank != curRank {
+		return candRank > curRank
+	}
+	if cand.Following != cur.Following {
+		return cand.Following
+	}
+	if cand.ProgressAt.IsZero() != cur.ProgressAt.IsZero() {
+		return !cand.ProgressAt.IsZero()
+	}
+	return cand.ProgressAt.After(cur.ProgressAt)
+}
+
+func progressStateUrgency(state assistantwire.TaskProgressState) int {
+	switch state {
+	case assistantwire.TaskProgressWaitingOnYou:
+		return 4
+	case assistantwire.TaskProgressStuck:
+		return 3
+	case assistantwire.TaskProgressDoneForReview:
+		return 2
+	case assistantwire.TaskProgressWorking:
+		return 1
+	default:
+		return 0
+	}
+}

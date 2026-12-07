@@ -242,6 +242,11 @@ func (s *Store) SearchTurnReply(_ context.Context, _, _, item string, before, _ 
 	return t[0][max(0, len(t[0])-before):], t[1], nil
 }
 
+// SearchLaterTurns are Later[item].
+func (s *Store) SearchLaterTurns(_ context.Context, _, _, item string, _ int) ([]db.SearchItemRow, error) {
+	return s.Later[item], nil
+}
+
 // PruneTaskWords deletes the links and opened rows of tasks not in Tasks.
 func (s *Store) PruneTaskWords(context.Context) error {
 	s.mu.Lock()

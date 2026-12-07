@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -64,30 +65,31 @@ type sessionState struct {
 	Pane                   string   `json:"pane,omitempty"`
 	// PersonaTab reports that Pane was opened by Persona itself (not adopted via Run Agent Here), so a herdr restart
 	// that drops pane metadata tokens can safely restore persona_tab while the Agent is live there.
-	PersonaTab              bool            `json:"persona_tab,omitempty"`
-	Launcher                string          `json:"launcher"`
-	Model                   string          `json:"model,omitempty"`
-	ModelFingerprint        string          `json:"model_fingerprint,omitempty"`
-	ModelEffort             string          `json:"model_effort,omitempty"`
-	CodexStartTier          string          `json:"codex_start_tier,omitempty"`
-	ModelFromRecovery       bool            `json:"model_from_recovery,omitempty"` // Model came from automatic recovery, not an explicit pick (#15622)
-	TaskExecution           bool            `json:"task_execution,omitempty"`      // the last Assistant input used strict scheduled execution
-	RuntimeAssistant        bool            `json:"runtime_assistant,omitempty"`   // the node started or addressed it as an assistant conversation
-	Origin                  string          `json:"origin,omitempty"`              // manager-recorded conversation source, for model-call authorization
-	OriginKnown             bool            `json:"origin_known,omitempty"`        // manager explicitly decided origin; false on pre-upgrade records
-	ConfigDir               string          `json:"config_dir,omitempty"`
-	Cwd                     string          `json:"cwd"`
-	TaskID                  string          `json:"task_id,omitempty"`
-	WorkspaceID             string          `json:"workspace_id,omitempty"`
-	WorkspaceHost           string          `json:"workspace_host,omitempty"`
-	WorkspaceLabel          string          `json:"workspace_label,omitempty"`
-	IsMain                  bool            `json:"is_main,omitempty"`
-	SupervisionInstructions string          `json:"supervision_instructions,omitempty"`
-	StartedAt               time.Time       `json:"started_at"`
-	ExternalResume          bool            `json:"external_resume,omitempty"`
-	LaunchTranscript        string          `json:"launch_transcript,omitempty"`
-	StopCause               proto.StopCause `json:"stop_cause,omitempty"`
-	StopCauseAt             int64           `json:"stop_cause_at,omitempty"`
+	PersonaTab              bool                          `json:"persona_tab,omitempty"`
+	Launcher                string                        `json:"launcher"`
+	Model                   string                        `json:"model,omitempty"`
+	ModelFingerprint        string                        `json:"model_fingerprint,omitempty"`
+	ModelEffort             string                        `json:"model_effort,omitempty"`
+	CodexStartTier          string                        `json:"codex_start_tier,omitempty"`
+	ModelFromRecovery       bool                          `json:"model_from_recovery,omitempty"` // Model came from automatic recovery, not an explicit pick (#15622)
+	TaskExecution           bool                          `json:"task_execution,omitempty"`      // the last Assistant input used strict scheduled execution
+	RuntimeAssistant        bool                          `json:"runtime_assistant,omitempty"`   // the node started or addressed it as an assistant conversation
+	Origin                  string                        `json:"origin,omitempty"`              // manager-recorded conversation source, for model-call authorization
+	OriginKnown             bool                          `json:"origin_known,omitempty"`        // manager explicitly decided origin; false on pre-upgrade records
+	ConfigDir               string                        `json:"config_dir,omitempty"`
+	Cwd                     string                        `json:"cwd"`
+	TaskID                  string                        `json:"task_id,omitempty"`
+	WorkspaceID             string                        `json:"workspace_id,omitempty"`
+	WorkspaceHost           string                        `json:"workspace_host,omitempty"`
+	WorkspaceLabel          string                        `json:"workspace_label,omitempty"`
+	IsMain                  bool                          `json:"is_main,omitempty"`
+	SupervisionInstructions string                        `json:"supervision_instructions,omitempty"`
+	SupervisionRole         assistantwire.SupervisionRole `json:"supervision_role,omitempty"`
+	StartedAt               time.Time                     `json:"started_at"`
+	ExternalResume          bool                          `json:"external_resume,omitempty"`
+	LaunchTranscript        string                        `json:"launch_transcript,omitempty"`
+	StopCause               proto.StopCause               `json:"stop_cause,omitempty"`
+	StopCauseAt             int64                         `json:"stop_cause_at,omitempty"`
 
 	// OrcaTerminal records the original terminal receipt for a Persona-opened Agent tab.
 	OrcaTerminal *orcaTerminalOwner `json:"orca_terminal,omitempty"`

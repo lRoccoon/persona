@@ -74,6 +74,7 @@ func answerTaskMCPCard(ctx context.Context, s *Service, allow bool) <-chan error
 
 func TestCoreTaskMCPListMatchesTaskPages(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
 		attachTaskMCPNode(t, e.s, e.f)
 		ctx := t.Context()
 		call := func(args string) proto.ToolResult {
@@ -187,6 +188,7 @@ func TestCoreTaskMCPListMatchesTaskPages(t *testing.T) {
 
 func TestCoreTaskMCPWritesShareTheTodoLedger(t *testing.T) {
 	e, st := topologyPostgres(t)
+	setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
 	attachTaskMCPNode(t, e.s, e.f)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

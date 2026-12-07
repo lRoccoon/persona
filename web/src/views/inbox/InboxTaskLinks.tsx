@@ -131,8 +131,162 @@ type PendingLinkAction = {
   action: "confirm" | "unlink";
 };
 
-function isSuggestedTaskLink(task: InboxLinkedTask): boolean {
+export function isSuggestedTaskLink(task: InboxLinkedTask): boolean {
   return task.via !== "entity" && task.link_state === "suggested";
+}
+
+function isSafeRouteSegment(value: string | undefined): value is string {
+  if (!value || value === "." || value === "..") return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/** Session deep-link route for a task's Leader conversation, when both machine and session IDs are valid route segments. */
+export function taskLeaderRoute(task: InboxLinkedTask): Route | undefined {
+  const mid = task.leader_machine_id?.trim();
+  const sid = task.leader_session_id?.trim();
+  return isSafeRouteSegment(mid) && isSafeRouteSegment(sid) ? { name: "session", mid, sid } : undefined;
+}
+
+function progressUrgency(state?: InboxLinkedTask["progress_state"]): number {
+  switch (state) {
+    case "waiting_on_you":
+      return 4;
+    case "stuck":
+      return 3;
+    case "done_for_review":
+      return 2;
+    case "working":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function progressTimestamp(at?: string): number {
+  const raw = at?.trim();
+  if (!raw) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(raw);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function outranksConfirmedTask(candidate: InboxLinkedTask, current: InboxLinkedTask): boolean {
+  const candidateActive = candidate.phase !== "done" && candidate.phase !== "cancelled";
+  const currentActive = current.phase !== "done" && current.phase !== "cancelled";
+  if (candidateActive !== currentActive) return candidateActive;
+
+  const candidateUrgency = progressUrgency(candidate.progress_state);
+  const currentUrgency = progressUrgency(current.progress_state);
+  if (candidateUrgency !== currentUrgency) return candidateUrgency > currentUrgency;
+
+  const candidateFollowing = candidate.following === true;
+  const currentFollowing = current.following === true;
+  if (candidateFollowing !== currentFollowing) return candidateFollowing;
+
+  const candidateAt = progressTimestamp(candidate.progress_at);
+  const currentAt = progressTimestamp(current.progress_at);
+  if (candidateAt !== currentAt) return candidateAt > currentAt;
+
+  return false;
+}
+
+/** Selects the highest-priority confirmed linked task carrying a non-blank read-time `status_line` (never `suggested`). */
+export function primaryConfirmedTaskProgress(item: InboxItem): { task: InboxLinkedTask; statusLine: string } | undefined {
+  let best: { task: InboxLinkedTask; statusLine: string } | undefined;
+  for (const task of item.linked_tasks ?? []) {
+    if (isSuggestedTaskLink(task)) continue;
+    const statusLine = task.status_line?.trim();
+    if (!statusLine) continue;
+    if (!best || outranksConfirmedTask(task, best.task)) {
+      best = { task, statusLine };
+    }
+  }
+  return best;
+}
+
+export function taskProgressTone(state?: InboxLinkedTask["progress_state"], muted = false): string {
+  if (muted) return "text-ink-3";
+  switch (state) {
+    case "waiting_on_you":
+      return "text-status-needs-ink";
+    case "done_for_review":
+      return "text-green";
+    case "stuck":
+      return "text-red";
+    case "working":
+      return "text-ink-2";
+    default:
+      return "text-ink-3";
+  }
+}
+
+export function TaskProgressIcon({ state, muted = false }: { state?: InboxLinkedTask["progress_state"]; muted?: boolean }) {
+  switch (state) {
+    case "working":
+      return <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", muted ? "bg-ink-3" : "bg-orange")} />;
+    case "waiting_on_you":
+      return <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", muted ? "bg-ink-3" : "bg-status-needs")} />;
+    case "done_for_review":
+      return <Icon name="check" size={11} stroke={2.4} className={cx("shrink-0", muted ? "text-ink-3" : "text-green")} />;
+    case "stuck":
+      return <Icon name="warning" size={11} className={cx("shrink-0", muted ? "text-ink-3" : "text-red")} />;
+    default:
+      return <Icon name="todo" size={11} className="shrink-0 text-ink-3" />;
+  }
+}
+
+/** Leader badge for a linked task: clickable session deep-link when machine+session IDs exist, quiet badge otherwise. */
+export function TaskLeaderBadge({
+  task,
+  resolveHref,
+  onRouteClick,
+  surface = false,
+}: {
+  task: InboxLinkedTask;
+  resolveHref: (route: Route) => string;
+  onRouteClick: InboxRouteClick;
+  surface?: boolean;
+}) {
+  const leaderName = task.leader_name?.trim() || undefined;
+  const leaderRoute = taskLeaderRoute(task);
+  if (!leaderName && !leaderRoute) return null;
+  const displayName = leaderName ?? t("inbox-inboxdetail.leader_session");
+  const base = cx(
+    "inline-flex h-5 max-w-full shrink-0 items-center gap-1 rounded-full px-1.5 text-submeta font-medium text-ink-2 shadow-hairline",
+    surface ? "bg-surface" : "bg-inset",
+  );
+  if (leaderRoute) {
+    const ariaLabel = leaderName
+      ? t("inbox-inboxdetail.open_leader_session", { name: leaderName })
+      : t("inbox-inboxdetail.open_leader_session_unnamed");
+    return (
+      <a
+        href={resolveHref(leaderRoute)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRouteClick(e, leaderRoute);
+        }}
+        aria-label={ariaLabel}
+        title={leaderName ? ariaLabel : undefined}
+        className={cx(base, "transition-colors hover:bg-hover hover:text-ink focus-visible:rounded-full!")}
+        data-task-leader={displayName}
+        data-task-leader-link={task.id}
+      >
+        <Icon name="agent" size={11} className="shrink-0 text-ink-3" />
+        <span className="truncate">{displayName}</span>
+        <Icon name="chevronRight" size={10} stroke={2.4} className="shrink-0 opacity-70" />
+      </a>
+    );
+  }
+  return (
+    <span className={base} data-task-leader={displayName}>
+      <Icon name="agent" size={11} className="shrink-0 text-ink-3" />
+      <span className="truncate">{displayName}</span>
+    </span>
+  );
 }
 
 function InboxTaskLinksView({ item, todos, defaultManager, resolveHref, onRouteClick, scope, onRefresh, onRebind }: InboxTaskLinksViewProps) {
@@ -264,69 +418,83 @@ function InboxTaskLinksView({ item, todos, defaultManager, resolveHref, onRouteC
         const canUnlink = Boolean(canGovern && !isEntity);
         const confirming = isBusy && currentPending?.taskId === task?.id && currentPending.action === "confirm";
         const unlinking = isBusy && currentPending?.taskId === task?.id && currentPending.action === "unlink";
+        const statusLine = task?.status_line?.trim() || undefined;
         return <div key={`${kind}:${id}`} className="contents">
           <div
             role={kind === "task" ? "group" : undefined}
             aria-label={kind === "task" ? title : undefined}
             className={cx(
-              "flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+              "flex min-w-0 max-w-full flex-col items-start gap-1",
               suggested && "rounded-control border border-dashed border-line bg-inset px-2 py-1",
             )}
             data-inbox-task-link={kind === "task" ? id : undefined}
             data-link-state={task ? (suggested ? "suggested" : "confirmed") : undefined}
             data-link-via={task?.via}
           >
-            {suggested && <Pill tone="orange">{t("inbox-inboxdetail.suggested_task")}</Pill>}
-            {route
-              ? <a href={resolveHref(route)} onClick={(e) => onRouteClick(e, route)} className={suggested ? suggestedLink : link}>{content}</a>
-              : <span className={cx(layout, "text-ink-2")}>{content}</span>}
-            {!suggested && task?.following && <Pill>{t("inbox-inboxdetail.following_task")}</Pill>}
-            {canConfirm && task && (
-              <Button
-                size="sm"
-                tone="secondary"
-                busy={confirming}
-                disabled={isBusy}
-                data-task-action="confirm"
-                onClick={() => void confirmLink(task)}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              {suggested && <Pill tone="orange">{t("inbox-inboxdetail.suggested_task")}</Pill>}
+              {route
+                ? <a href={resolveHref(route)} onClick={(e) => onRouteClick(e, route)} className={suggested ? suggestedLink : link}>{content}</a>
+                : <span className={cx(layout, "text-ink-2")}>{content}</span>}
+              {!suggested && task?.following && <Pill>{t("inbox-inboxdetail.following_task")}</Pill>}
+              {task && <TaskLeaderBadge task={task} resolveHref={resolveHref} onRouteClick={onRouteClick} surface={suggested} />}
+              {canConfirm && task && (
+                <Button
+                  size="sm"
+                  tone="secondary"
+                  busy={confirming}
+                  disabled={isBusy}
+                  data-task-action="confirm"
+                  onClick={() => void confirmLink(task)}
+                >
+                  {t("inbox-inboxdetail.confirm_task_link")}
+                </Button>
+              )}
+              {canRebind && task && (
+                <Button
+                  size="sm"
+                  tone="quiet"
+                  disabled={isBusy}
+                  data-task-action="rebind"
+                  onClick={() => startRebind(task)}
+                >
+                  {t("inbox-inboxdetail.rebind_task_link")}
+                </Button>
+              )}
+              {canUnlink && task && (
+                <Button
+                  size="sm"
+                  tone="quiet"
+                  busy={unlinking}
+                  disabled={isBusy}
+                  data-task-action={suggested ? "dismiss" : "unlink"}
+                  onClick={() => void unlink(task)}
+                >
+                  {t(suggested ? "inbox-inboxdetail.dismiss_task_link" : "inbox-inboxdetail.unlink_task")}
+                </Button>
+              )}
+              {canStopFollowing && task && (
+                <Button
+                  size="sm"
+                  tone="quiet"
+                  busy={unlinking}
+                  disabled={isBusy}
+                  data-task-action="stop-following"
+                  onClick={() => void unlink(task)}
+                >
+                  {t("inbox-inboxdetail.stop_following")}
+                </Button>
+              )}
+            </div>
+            {task && statusLine && (
+              <p
+                className={cx("flex min-w-0 max-w-full items-center gap-1.5 text-submeta", taskProgressTone(task.progress_state, suggested))}
+                data-task-status-line={task.progress_state || "plain"}
+                title={statusLine}
               >
-                {t("inbox-inboxdetail.confirm_task_link")}
-              </Button>
-            )}
-            {canRebind && task && (
-              <Button
-                size="sm"
-                tone="quiet"
-                disabled={isBusy}
-                data-task-action="rebind"
-                onClick={() => startRebind(task)}
-              >
-                {t("inbox-inboxdetail.rebind_task_link")}
-              </Button>
-            )}
-            {canUnlink && task && (
-              <Button
-                size="sm"
-                tone="quiet"
-                busy={unlinking}
-                disabled={isBusy}
-                data-task-action={suggested ? "dismiss" : "unlink"}
-                onClick={() => void unlink(task)}
-              >
-                {t(suggested ? "inbox-inboxdetail.dismiss_task_link" : "inbox-inboxdetail.unlink_task")}
-              </Button>
-            )}
-            {canStopFollowing && task && (
-              <Button
-                size="sm"
-                tone="quiet"
-                busy={unlinking}
-                disabled={isBusy}
-                data-task-action="stop-following"
-                onClick={() => void unlink(task)}
-              >
-                {t("inbox-inboxdetail.stop_following")}
-              </Button>
+                <TaskProgressIcon state={task.progress_state} muted={suggested} />
+                <span className="min-w-0 truncate">{statusLine}</span>
+              </p>
             )}
           </div>
           {agents.map((agent) => {

@@ -1,9 +1,16 @@
 package persona.feature.inbox
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
+import persona.core.contracts.InboxLinkedTask
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
@@ -30,21 +37,27 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
     val res = LocalResources.current
     val clock = LocalInboxClock.current
     val zone = LocalInboxZone.current
-    val nowText = inboxNowForRow(record, res, currentLocale, now = clock(), zone = zone)
+    val effectiveDone = if (busy) done else inboxRecordIsDone(record, optimisticDone = done.takeIf { it })
+    val nowText = inboxNowForRow(record, res, currentLocale, now = clock(), zone = zone, done = effectiveDone)
+    val nowKey = record.event.now?.takeUnless { effectiveDone && it == "waiting" }
+        ?: if (effectiveDone && record.event.doneBy == "superseded") "done_superseded" else null
     val metaText = inboxRowThirdLine(record, res, translated?.preview?.ifBlank { null })
-    val oldMark = if (!done) eventMark(record) else null
-    val doneLabel = stringResource(if (done) R.string.inbox_move_back else R.string.inbox_done)
+    val oldMark = if (!effectiveDone) eventMark(record) else null
+    val taskProgress = inboxRowTaskProgress(record, effectiveDone, nowText)
+    val threadState = terminalThreadState(record.connector?.threadState)
+    val rowTags = listOfNotNull(threadState?.let { stringResource(inboxThreadStateLabelRes(it)) })
+    val doneLabel = stringResource(if (effectiveDone) R.string.inbox_move_back else R.string.inbox_done)
     val handOffLabel = stringResource(R.string.inbox_hand_to_ai)
     if (menu) JActionSheet(title = item.title, onDismiss = { menu = false }, actions = buildList {
-        add(JAction(doneLabel, doneIcon(done), enabled = !busy, onClick = onDone))
+        add(JAction(doneLabel, doneIcon(effectiveDone), enabled = !busy, onClick = onDone))
         if (!record.isAssistantRow) add(JAction(handOffLabel, PhIcons.Robot, onClick = onHandOff))
         // What the item can be muted by, the name with each (iOS `rowMenu`): its repository, chat or sender; then a rule for each.
         addAll(muteAndRuleActions(res, record, onMute, onRule))
     })
     val selecting = selection?.selecting == true
-    val rowStatus = when { done -> null; item.isWorking || record.agent?.state in setOf("running", "queued") -> Status.Working
+    val rowStatus = when { effectiveDone -> null; item.isWorking || record.agent?.state in setOf("running", "queued") -> Status.Working
         item.section == InboxTier.Action.wire -> Status.NeedsYou; else -> null }
-    JSwipeActions(end = inboxRowSwipe(doneLabel, done, busy, selecting, onDone)) {
+    JSwipeActions(end = inboxRowSwipe(doneLabel, effectiveDone, busy, selecting, onDone)) {
         MessageItem(sender = if (record.isAssistantRow) item.sender.orEmpty().ifBlank { record.sourceLabel }.ifBlank { item.title }
                 else item.sender.orEmpty().ifBlank { item.title }, title = if (groupEvent) record.groupName ?: stringResource(R.string.inbox_kind_group)
                 else translated?.subject?.ifBlank { null } ?: item.title,
@@ -73,11 +86,11 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
             time = item.updatedAt?.let { displayTime(it, currentLocale, res, zone, clock()) },
             // Every row keeps title / AI summary / source-specific latest line, with or without where.
             preview = summary,
-            meta = MessageItemMeta(metaText, nowText, inboxNowStatus(record.event.now), problem = record.event.now == "failed",
-                key = record.event.now),
+            meta = MessageItemMeta(metaText, nowText, inboxNowStatus(nowKey), problem = nowKey == "failed",
+                key = nowKey),
             status = rowStatus,
-            // The kind tag sits beside the title and a count above one is a badge; no separate source/count chip row.
-            tags = emptyList(),
+            // The kind tag sits beside the title and a count above one is a badge; terminal thread states surface compactly.
+            tags = rowTags,
             // An extension may draw the page of its connector's items (inbox_item); the rest open their own page.
             // An event (inbox phase 1) opens its own page; an item from an older hub its source, as always.
             checked = selection?.checked?.takeIf { selection.selectable }, dimmed = selecting && selection?.selectable == false,
@@ -87,8 +100,38 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
                     ?: record.localStatus?.let { InboxLocalStatus(it) }
                 // Meta carries a recognized shared state; without one, the old mark still has its own place below it.
                 if (nowText == null) oldMark?.let { EventRowMark(it) }
-                if (!done && LocalMailAccess.current.offersReply(record)) AgentDraftCard(record, composers, navigator, repository = repository)
+                taskProgress?.let { InboxRowTaskProgressLine(it) }
+                if (!effectiveDone && LocalMailAccess.current.offersReply(record)) AgentDraftCard(record, composers, navigator, repository = repository)
             })
+    }
+}
+
+@Composable
+private fun InboxRowTaskProgressLine(task: InboxLinkedTask) {
+    val line = task.statusLine?.trim().orEmpty()
+    if (line.isEmpty()) return
+    val status = taskProgressStatus(task.progressState, task.phase)
+    val palette = PersonaTheme.palette
+    val ink = when (status) {
+        Status.Error -> palette.danger.text
+        Status.NeedsYou -> palette.needsYou.text
+        Status.Unread -> palette.done.text
+        Status.Working -> palette.working.text
+        else -> palette.ink2
+    }
+    Row(
+        modifier = Modifier.padding(top = Tokens.Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        JStatusDot(status, size = JChipTokens.dotSize, breathes = false)
+        Text(
+            text = line,
+            style = PersonaTheme.type.caption,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

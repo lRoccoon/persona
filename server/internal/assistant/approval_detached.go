@@ -1,10 +1,12 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,14 +66,6 @@ func (s *Service) saveDetachedGrantsLocked(ctx context.Context, grants map[strin
 	return nil
 }
 
-func cloneDetachedGrants(grants map[string]detachedGrant) map[string]detachedGrant {
-	out := make(map[string]detachedGrant, len(grants))
-	for id, grant := range grants {
-		out[id] = grant
-	}
-	return out
-}
-
 // putDetachedGrant persists the grant before the approved result is journalled.
 // A repeated Apply of the same card is idempotent; a different grant under the
 // same card id is refused rather than replacing an unused owner decision.
@@ -108,7 +102,7 @@ func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r 
 		return errors.New("the approval already has a different continuation grant")
 	}
 	now := time.Now().UTC()
-	grants := cloneDetachedGrants(b.grants)
+	grants := maps.Clone(b.grants)
 	for id, grant := range grants {
 		if !grant.ExpiresAt.After(now) {
 			delete(grants, id)
@@ -153,16 +147,8 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
 		return proto.Resolution{}, false, err
 	}
-	ids := make([]string, 0, len(b.grants))
-	for id := range b.grants {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, c := b.grants[ids[i]].CreatedAt, b.grants[ids[j]].CreatedAt
-		if a.Equal(c) {
-			return ids[i] < ids[j]
-		}
-		return a.Before(c)
+	ids := slices.SortedFunc(maps.Keys(b.grants), func(i, j string) int {
+		return cmp.Or(b.grants[i].CreatedAt.Compare(b.grants[j].CreatedAt), cmp.Compare(i, j))
 	})
 	now := time.Now().UTC()
 	var (
@@ -205,12 +191,20 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 			return proto.Resolution{Dismiss: true, ApprovalID: id,
 				Message: "This approval did not complete with an approved outcome; its continuation cannot execute."}, true, nil
 		}
-		grants := cloneDetachedGrants(b.grants)
+		inline := ix.ContinueApprovalID != ""
+		if inline && journaled && !entry.Finalized {
+			// Recovery still needs this record to close the original interaction.
+			return proto.Resolution{Dismiss: true, ApprovalID: id}, true, nil
+		}
+		grants := maps.Clone(b.grants)
 		delete(grants, id)
 		if err := s.saveDetachedGrantsLocked(ctx, grants); err != nil {
 			return proto.Resolution{}, false, fmt.Errorf("consume detached approval grant: %w", err)
 		}
 		b.grants = grants
+		if inline {
+			s.retireInlineApprovalResult(ctx, ix.SessionID, id, grant, entry)
+		}
 		allow := true
 		res := proto.Resolution{
 			Allow:      &allow,
@@ -414,7 +408,7 @@ func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvalJournal
 		if err := s.loadDetachedGrantsLocked(ctx); err != nil {
 			return err
 		}
-		grants = cloneDetachedGrants(b.grants)
+		grants = maps.Clone(b.grants)
 	}
 	if grants == nil {
 		grants = map[string]detachedGrant{}
@@ -457,17 +451,15 @@ func (s *Service) detachedContinuationPendingLocked(ctx context.Context, id, dig
 		return false, err
 	}
 	grant, ok := s.approvals.detached.grants[id]
-	if !ok || !grant.ExpiresAt.After(time.Now()) {
-		return false, nil
-	}
+	return ok && grant.ExpiresAt.After(time.Now()) && grant.matchesContinuation(digest, cutoff), nil
+}
+
+func (grant detachedGrant) matchesContinuation(digest string, cutoff time.Time) bool {
 	if digest != "" {
 		candidate, ok := commandgate.StoredFingerprintDigest(grant.Fingerprint)
-		return ok && candidate == digest, nil
+		return ok && candidate == digest
 	}
-	if cutoff.IsZero() {
-		return false, nil
-	}
-	return !grant.CreatedAt.After(cutoff), nil
+	return !cutoff.IsZero() && !grant.CreatedAt.After(cutoff)
 }
 
 // A late release acknowledgement can arrive while the manager still has only

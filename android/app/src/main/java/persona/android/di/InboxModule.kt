@@ -94,10 +94,22 @@ class InboxDataOwner @Inject constructor(
                 override val current: StateFlow<InboxAssistantTransport?> = MutableStateFlow(transport)
             }
             val snapshots = ListSnapshotStore(File(data.noBackupDirectory, "lists"))
+            // Bind this repository to its own group's socket/hello so cross-group switches never leak lastHello/currentHello.
+            val groupConnection = object : HubConnection, OpenWindowReconciliationOwner {
+                override val openWindowReconciliation get() = data.openWindowReconciliation
+                override val state = stack.group.state
+                override val resumed get() = socket.resumed
+                override val lastHello get() = socket.lastHello
+                override val currentHello get() = socket.currentHello
+                override val latestCountsViews get() = socket.latestCountsViews
+                override val events = socket.events
+                override fun reconnect() = stack.group.reconnect()
+                override fun send(message: kotlinx.serialization.json.JsonObject) = socket.send(message)
+            }
             // Persona of this group, made below: "Hand to AI" of another manager's item goes to that manager's main conversation.
             var persona: AssistantConversations? = null
             val realInbox = RealInboxRepository(connection, data.inboxReplies, sessions, interactions, data.coroutineScope,
-                snapshots = snapshots, hubPreferences = preferences, hubConnection = runtime,
+                snapshots = snapshots, hubPreferences = preferences, hubConnection = groupConnection,
                 subscriptionsShownFlow = socket.serverFeatures.map { "source_subscriptions" in it }.distinctUntilChanged(),
                 inboxSourcesShownFlow = socket.serverFeatures.map { "inbox_sources" in it }.distinctUntilChanged(),
                 mainConversationSender = data.messages.inGroup(names, data.coroutineScope), actions = actions,
@@ -236,6 +248,8 @@ class InboxDataOwner @Inject constructor(
         override val snapshot = observe(InboxSnapshot()) { repositories ->
             if (repositories.names.plain) repositories.inbox.snapshot else repositories.inbox.snapshot.map { it.inGroup(repositories.names) }
         }
+        override val viewerRole = observe<String?>(null) { it.inbox.viewerRole }
+        override val taskLinkInFlight = observe(emptySet<InboxTaskLinkKey>()) { it.inbox.taskLinkInFlight }
         override val mailTransport = observe<MailTransport?>(null) { it.mail }
         override val personaOutbox = observe(emptyList<OutboxMessage>()) { it.inbox.personaOutbox }
         override val entries = observe(emptyList<InboxEntry>()) { it.inbox.entries }
@@ -259,6 +273,8 @@ class InboxDataOwner @Inject constructor(
         }
         override suspend fun refresh() = use { it.inbox.refresh() }
         override suspend fun refreshNow() = use { it.inbox.refreshNow() }
+        override suspend fun loadFolded() = use { it.inbox.loadFolded() }
+        override suspend fun loadFolded(source: LarkContentSource?) = use { it.inbox.loadFolded(source) }
         override fun conversation(feedId: String, startPosition: Long?) = current.flatMapLatest {
             if (it == null || runtime.scopedData.value !== it.data) flowOf(LarkConversation())
             else it.inbox.conversation(feedId, startPosition)
@@ -269,11 +285,18 @@ class InboxDataOwner @Inject constructor(
         override suspend fun latestConversation(feedId: String) = use { it.inbox.latestConversation(feedId) }
         override suspend fun markVisible(feedId: String, messages: List<LarkMessage>) = use { it.inbox.markVisible(feedId, messages) }
         override suspend fun setDone(itemId: String, done: Boolean) = use { it.inbox.setDone(itemId, done) }
-        override suspend fun item(itemId: String) = use { it.inbox.item(itemId) }
+        override suspend fun item(itemId: String) = use { repositories ->
+            repositories.inbox.item(itemId)?.inGroup(repositories.names)
+        }
         override suspend fun setDone(items: List<persona.core.contracts.api.InboxDoneTarget>, done: Boolean) = use { it.inbox.setDone(items, done) }
-        override suspend fun doneHistory(manager: String?, cursor: persona.core.inbox.InboxDoneCursor?) = use { it.inbox.doneHistory(manager, cursor) }
+        override suspend fun doneHistory(manager: String?, cursor: persona.core.inbox.InboxDoneCursor?) = use { repositories ->
+            val page = repositories.inbox.doneHistory(manager, cursor)
+            if (repositories.names.plain) page else page.copy(records = page.records.map { rec -> rec.inGroup(repositories.names) })
+        }
         override suspend fun doneDays(manager: String?, zone: java.time.ZoneId) = use { it.inbox.doneDays(manager, zone) }
         override suspend fun bulk(items: List<persona.core.contracts.api.InboxDoneTarget>, action: persona.core.contracts.api.InboxBulkAction) = use { it.inbox.bulk(items, action) }
+        override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction, source: LarkContentSource?) =
+            use { it.inbox.bulk(items, action, source) }
         override suspend fun readDraft(target: ReplyTarget) = use { it.inbox.readDraft(target) }
         override suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft) = use { it.inbox.saveDraft(target, draft) }
         override suspend fun reply(target: ReplyTarget, request: ReplyRequest) = use { it.inbox.reply(target, request) }
@@ -307,6 +330,12 @@ class InboxDataOwner @Inject constructor(
         override suspend fun inboxLine(item: InboxRecord) = use { it.inbox.inboxLine(item) }
         override suspend fun setInboxParent(item: InboxRecord, parent: persona.core.contracts.api.InboxParentRef?) =
             use { it.inbox.setInboxParent(item, parent) }
+        override suspend fun confirmTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+            use { it.inbox.confirmTaskLink(itemId, task) }
+        override suspend fun unlinkTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask) =
+            use { it.inbox.unlinkTaskLink(itemId, task) }
+        override suspend fun rebindTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask, toTaskId: String) =
+            use { it.inbox.rebindTaskLink(itemId, task, toTaskId) }
         override suspend fun handOff(request: InboxHandOffRequest): persona.core.contracts.SessionKey? = use { it.inbox.handOff(request) }
         override suspend fun momentsPost(postId: String, manager: String?) = use { it.inbox.momentsPost(postId, manager) }
         override suspend fun momentsComments(postId: String, manager: String?) = use { it.inbox.momentsComments(postId, manager) }
@@ -348,6 +377,8 @@ class InboxDataOwner @Inject constructor(
         override suspend fun startConversation() = use { it.assistant.startConversation() }
         override suspend fun startConversation(launcher: String) = use { it.assistant.startConversation(launcher) }
         override suspend fun startConversation(pick: persona.core.contracts.ModelPick) = use { it.assistant.startConversation(pick) }
+        override suspend fun startConversation(pick: persona.core.contracts.ModelPick, serviceTier: String?) =
+            use { it.assistant.startConversation(pick, serviceTier) }
         override suspend fun spaceConversations(space: String) = use { it.assistant.spaceConversations(space) }
         override suspend fun startConversationIn(space: String) = use { it.assistant.startConversationIn(space) }
     }

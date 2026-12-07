@@ -75,32 +75,6 @@ type CriterionArtifact struct {
 	VersionChangedAt string `json:"version_changed_at,omitempty"`
 }
 
-// CriterionAction is a closed set of values.
-// A value this side does not know keeps its raw string and is not Valid.
-type CriterionAction string
-
-const (
-	CriterionActionPass   CriterionAction = "pass"
-	CriterionActionReturn CriterionAction = "return"
-)
-
-// CriterionActions are the values of CriterionAction, in order.
-var CriterionActions = []CriterionAction{CriterionActionPass, CriterionActionReturn}
-
-// Valid reports whether v is one of CriterionActions.
-func (v CriterionAction) Valid() bool {
-	switch v {
-	case CriterionActionPass, CriterionActionReturn:
-		return true
-	}
-	return false
-}
-
-type CriterionReview struct {
-	Revision string            `json:"revision"`
-	Actions  []CriterionAction `json:"actions"`
-}
-
 // TodoDeliverables: read-only task products, with task-bound ended-turn sources to supplement missing file/image
 // registrations. Final words supply preview paths and links, never acceptance or live provider facts.
 type TodoDeliverables struct {
@@ -127,7 +101,6 @@ type TodoGoalReview struct {
 // criterionEvidenceDefs makes a value of each definition, for tests that read examples by definition name.
 var criterionEvidenceDefs = map[string]func() any{
 	"CriterionArtifact":   func() any { return new(CriterionArtifact) },
-	"CriterionReview":     func() any { return new(CriterionReview) },
 	"TodoDeliverables":    func() any { return new(TodoDeliverables) },
 	"TodoClosingProducts": func() any { return new(TodoClosingProducts) },
 	"TodoGoalReview":      func() any { return new(TodoGoalReview) },

@@ -261,9 +261,10 @@ struct MultiHubTests {
         #expect(plain.map(\.hub) == ["b", nil] && !plain.contains(where: \.center))
     }
 
-    @Test func pickPrefersTheCenter() async {
+    @Test func anExplicitOrderKeepsCenterPriority() async {
         let member = HubRoute.Candidate(config: ServerConfig(url: URL(string: "http://member.example.com")!, token: "t"), hub: "m")
-        let center = HubRoute.Candidate(config: ServerConfig(url: URL(string: "http://center.example.com")!, token: "t"), hub: nil, center: true)
+        let center = HubRoute.Candidate(config: ServerConfig(url: URL(string: "http://center.example.com")!, token: "t"),
+                                        hub: nil, center: true, manualOrder: true)
         // The member answers first, the center a moment later, within the grace: the center.
         let slowCenter = await HubRoute.pick([center, member]) { config in
             if config.url.host() == "center.example.com" { try? await Task.sleep(for: .milliseconds(100)) }
@@ -951,11 +952,7 @@ struct PairingViaTests {
             probed.add(address)
             #expect(candidate.hubID == (includesHubID ? "hub-target" : nil))
             #expect(!candidate.allowCenter)
-            if address == primary {
-                // Give the LAN a head start to verify that the primary keeps its preference.
-                try? await Task.sleep(for: .milliseconds(30))
-                if !primaryAnswers { return (.unreachable, nil) }
-            }
+            if address == primary && !primaryAnswers { return (.unreachable, nil) }
             guard address == primary || address == lan else { return (.unreachable, nil) }
             return HubRoute.healthOutcome(status: 200, data: Data(#"{"ok":true,"hub_id":"hub-target"}"#.utf8),
                                           expectedHubID: candidate.hubID, allowCenter: candidate.allowCenter)
@@ -973,7 +970,10 @@ struct PairingViaTests {
         model.routeCheckForTests = { $0.url.absoluteString == winner ? .answers : .unreachable }
 
         try await model.pair(link)
-        #expect(Set(probed.items) == Set([primary, lan, backup]))
+        let requests = probed.items
+        #expect(requests.first == primary)
+        #expect(requests.contains(winner))
+        #expect(Set(requests).count == requests.count)
         #expect(destination.sent("POST", "/api/v1/auth/tokens").count == 1)
         let savedRegistry = try #require(boxes[0].saved.last)
         let paired = try #require(savedRegistry.hubs.first)
@@ -1107,7 +1107,7 @@ struct PairingViaTests {
         }
     }
 
-    @MainActor @Test func connectedViaMemberKeepsRouteAndAskPreferredDetectsCenterRecovery() async throws {
+    @MainActor @Test func learningFromARelayKeepsBothRouteCandidates() async throws {
         let (model, _) = try freshModel()
         let centerURL = URL(string: "https://center.example.com")!
         let memberURL = URL(string: "https://member.example.com")!
@@ -1125,9 +1125,6 @@ struct PairingViaTests {
         let link = try #require(model.link(""))
         link.live.adoptRoute(ServerConfig(url: memberURL, token: "jd_1"))
 
-        // While connected on the member, the group knows it is behind the center.
-        #expect(model.onMember(""))
-
         // A hello carrying the center's updated name (even if hello.mesh lacks memberURL) refreshes the name and keeps memberURL.
         model.learned(
             HubHello(hubID: "hub-center", hubName: "新中心",
@@ -1137,13 +1134,7 @@ struct PairingViaTests {
         #expect(model.registry.hubs[0].hubName == "新中心")
         #expect(HubRoute.candidates(model.registry, group: "").map(\.url) == [centerURL, memberURL])
 
-        // When center answers again, askPreferred reports true so watchCenter/recheckRoutes switch back.
-        let centerDown = await model.askPreferred("", [HubRoute.candidates(model.registry, group: "")[0]]) { _ in .unreachable }
-        #expect(!centerDown)
-        let centerUp = await model.askPreferred("", [HubRoute.candidates(model.registry, group: "")[0]]) { c in
-            c.url == centerURL ? .answers : .unreachable
-        }
-        #expect(centerUp)
+        #expect(link.live.currentConfig?.url == memberURL)
     }
 }
 

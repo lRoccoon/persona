@@ -428,6 +428,8 @@ func NodeSendError(w http.ResponseWriter, err error) (int, map[string]any) {
 			case "busy", "conversation_busy":
 				if reason, _ := body["reason"].(string); reason == "switching" {
 					setLocalized(body, "assistant-conversation_segments.switching")
+				} else if reason == "background_tasks" && strings.TrimSpace(re.Message) != "" {
+					body["error"] = re.Message
 				} else {
 					setLocalized(body, "assistant-conversation_segments.busy")
 				}

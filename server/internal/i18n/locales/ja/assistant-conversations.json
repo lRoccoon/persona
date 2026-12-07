@@ -14,5 +14,9 @@
   "started_on": "実行構成は {run} です。",
   "pick_save_failed": "次のターンで使うモデル設定を保存できませんでした：{error}",
   "pin_requested": "最初のターンが終わると、この会話を固定するかどうかを Persona が確認します。",
-  "pin_save_failed": "この会話の固定リクエストを保存できませんでした。"
+  "pin_save_failed": "この会話の固定リクエストを保存できませんでした。",
+  "main_chat": "メインチャット",
+  "relay_setup_held_title": "メッセージを一時停止中：ランチャーを利用できません",
+  "relay_setup_held_launcher": "「{conversation}」宛てのメッセージは、ランチャー「{launcher}」が見つからないか利用できないため保留中です。ランチャーを修復するか、この会話に別のランチャーを選ぶと配信を再開します。",
+  "relay_setup_held_generic": "「{conversation}」宛てのメッセージは、コンピューターまたはランチャーの設定が修復されるまで保留中です。"
 }

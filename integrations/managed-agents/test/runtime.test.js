@@ -1004,3 +1004,124 @@ test('stop aborts interrupt settle-poll wait immediately without leaking its tim
   assert.equal(waitTimers[0].cleared, true, 'stop() must abort and clear interrupt settle-poll timer immediately')
 })
 
+// --- sessions.history (runtime coverage wave 2, B1) -------------------------------------------------------------
+
+const HISTORY_SINCE = '2019-01-01T00:00:00.000Z'
+const HISTORY_UNTIL = '2030-01-01T00:00:00.000Z'
+
+async function historyCall(node, params) {
+  return node.peer.call('sessions.history', { since: HISTORY_SINCE, until: HISTORY_UNTIL, limit: 200, ...params })
+}
+
+// Pins a fake session's persisted timestamps so history assertions never depend on the wall clock.
+function pinSession(ma, s, updatedAt, createdAt = updatedAt) {
+  s.updated_at = updatedAt
+  s.created_at = createdAt
+  return s
+}
+
+test('sessions.history declares caps.history and returns the full catalog with real timestamps', async (t) => {
+  const { ma, node } = await fixture(t)
+  assert.equal(node.hello.caps.history, true, 'the driver.listHistory method must declare caps.history')
+
+  const recent = ma.create({ title: 'Recent report' })
+  const oldA = pinSession(ma, ma.create({ title: 'Old plan' }), '2020-01-15T08:30:00.000Z', '2020-01-15T08:00:00.000Z')
+  const oldB = pinSession(ma, ma.create({ title: 'Older notes' }), '2021-06-02T10:15:00.000Z', '2021-06-02T09:00:00.000Z')
+
+  const res = await historyCall(node)
+  assert.equal(res.complete, true)
+  const ids = res.rows.map((r) => r.session_id).sort()
+  assert.deepEqual(ids, [`cloud.${oldA.id}`, `cloud.${oldB.id}`, `cloud.${recent.id}`].sort())
+
+  const byId = new Map(res.rows.map((r) => [r.session_id, r]))
+  const rowA = byId.get(`cloud.${oldA.id}`)
+  assert.equal(rowA.updated_at, '2020-01-15T08:30:00.000Z', 'history must keep the persisted update time, not replay now()')
+  assert.equal(rowA.active_at, '2020-01-15T08:30:00.000Z')
+  assert.equal(rowA.started_at, '2020-01-15T08:00:00.000Z')
+  assert.ok(Date.parse(rowA.active_at) < Date.now() - 30 * 24 * 3600 * 1000)
+  // Newest first by the persisted time.
+  assert.deepEqual(res.rows.map((r) => r.session_id), [`cloud.${recent.id}`, `cloud.${oldB.id}`, `cloud.${oldA.id}`])
+})
+
+test('sessions.history honors the since window and pages with the SDK cursor', async (t) => {
+  const { ma, node } = await fixture(t)
+  const stamps = ['2026-01-10T12:00:00.000Z', '2026-02-10T12:00:00.000Z', '2026-03-10T12:00:00.000Z',
+    '2026-04-10T12:00:00.000Z', '2026-05-10T12:00:00.000Z']
+  const sessions = stamps.map((stamp, i) => pinSession(ma, ma.create({ title: `Month ${i + 1}` }), stamp))
+  const expectedIds = sessions.map((s) => `cloud.${s.id}`)
+
+  // A window starting in June excludes the pinned January-May catalog rows deterministically.
+  const windowed = await historyCall(node, { since: '2026-06-01T00:00:00.000Z' })
+  assert.equal(windowed.rows.length, 0, 'fixed older catalog rows must fall outside the June window')
+
+  // Cursor paging at two rows per page walks the whole catalog exactly once, newest first.
+  const first = await historyCall(node, { limit: 2 })
+  assert.equal(first.rows.length, 2)
+  assert.ok(first.next_cursor, 'a full page must carry a cursor')
+  assert.deepEqual(first.rows.map((r) => r.session_id), [expectedIds[4], expectedIds[3]])
+
+  const second = await historyCall(node, { limit: 2, cursor: first.next_cursor })
+  assert.equal(second.rows.length, 2)
+  assert.deepEqual(second.rows.map((r) => r.session_id), [expectedIds[2], expectedIds[1]])
+  assert.ok(second.next_cursor)
+
+  const third = await historyCall(node, { limit: 2, cursor: second.next_cursor })
+  assert.equal(third.rows.length, 1)
+  assert.deepEqual(third.rows.map((r) => r.session_id), [expectedIds[0]])
+  assert.equal(third.next_cursor, '', 'the last page has no cursor')
+
+  const seen = [...first.rows, ...second.rows, ...third.rows].map((r) => r.session_id).sort()
+  assert.deepEqual(seen, [...expectedIds].sort())
+})
+
+test('sessions.history walks a paged upstream list and reports complete', async (t) => {
+  const { ma, node } = await fixture(t, { ma: { listPageSize: 2 } })
+  const stamps = ['2026-01-10T12:00:00.000Z', '2026-02-10T12:00:00.000Z', '2026-03-10T12:00:00.000Z',
+    '2026-04-10T12:00:00.000Z', '2026-05-10T12:00:00.000Z']
+  const sessions = stamps.map((stamp, i) => pinSession(ma, ma.create({ title: `Paged ${i + 1}` }), stamp))
+
+  const res = await historyCall(node, { limit: 200 })
+  assert.equal(res.complete, true, 'following next_page through the catalog is a complete enumeration')
+  assert.equal(res.rows.length, 5)
+  const listGets = ma.requests.filter((r) => r.method === 'GET' && r.path === '/api/v3/sessions')
+  assert.ok(listGets.length >= 3, `expected paged list requests, got ${listGets.length}`)
+  assert.ok(listGets.some((r) => r.query.page === '1'), 'the second list page must carry page=1')
+  assert.ok(listGets.some((r) => r.query.page === '2'), 'the third list page must carry page=2')
+  assert.deepEqual(res.rows.map((r) => r.session_id).sort(), sessions.map((s) => `cloud.${s.id}`).sort())
+})
+
+test('sessions.history falls back to the cached catalog and reports incomplete when the list route is absent', async (t) => {
+  const { ma, node, rt } = await fixture(t, { ma: { list: false } })
+  const s = ma.create({ title: 'Known only via cache' })
+  const oldAt = '2021-03-04T05:06:07.000Z'
+  rt.profiles.get('cloud').rows.set(s.id, {
+    id: s.id, title: 'Known only via cache', status: 'terminated', agentId: 'agent-a', agentName: 'Helper',
+    model: '', updatedAt: oldAt, createdAt: '2021-03-04T05:00:00.000Z', archived: false,
+  })
+
+  const res = await historyCall(node)
+  assert.equal(res.complete, false, 'an absent list route cannot prove the whole history was enumerated')
+  const row = res.rows.find((r) => r.session_id === `cloud.${s.id}`)
+  assert.ok(row, 'the maintained catalog row must still be served')
+  assert.equal(row.active_at, oldAt, 'fallback rows keep their persisted timestamp')
+  assert.equal(rt.profiles.get('cloud').listUnsupported, true, 'the 404 list route is remembered')
+  assert.ok(ma.requests.some((r) => r.method === 'GET' && r.path === '/api/v3/sessions'))
+})
+
+test('sessions.history keeps archived rows flagged and applies the configured agent allowlist', async (t) => {
+  const { ma, node } = await fixture(t, { profile: { agents: ['agent-a'] } })
+  const kept = pinSession(ma, ma.create({ title: 'Current agent', agent: 'agent-a' }), '2026-05-01T10:00:00.000Z')
+  const archived = pinSession(ma, ma.create({ title: 'Archived agent', agent: 'agent-a' }), '2026-04-01T10:00:00.000Z')
+  archived.archived_at = '2026-04-02T00:00:00.000Z'
+  const other = pinSession(ma, ma.create({ title: 'Other agent', agent: 'agent-b' }), '2026-03-01T10:00:00.000Z')
+
+  const res = await historyCall(node)
+  const ids = res.rows.map((r) => r.session_id)
+  assert.ok(ids.includes(`cloud.${kept.id}`))
+  assert.ok(ids.includes(`cloud.${archived.id}`), 'archived sessions stay in history (the live list hides them)')
+  assert.ok(!ids.includes(`cloud.${other.id}`), 'the configured agent allowlist still scopes history rows')
+  const archivedRow = res.rows.find((r) => r.session_id === `cloud.${archived.id}`)
+  assert.equal(archivedRow.archived, true)
+  assert.equal(archivedRow.active_at, '2026-04-01T10:00:00.000Z')
+})
+

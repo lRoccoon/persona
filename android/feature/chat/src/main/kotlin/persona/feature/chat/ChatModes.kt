@@ -185,7 +185,8 @@ object SessionModes {
     /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
     fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
         session.canChangeModes || session.canChangeEffortOnly || session.canSwitchListedModes ||
-            SessionSpeed.canSwitch(session) || (hasWorktrees && listsModels(session))
+            SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session) ||
+            (hasWorktrees && listsModels(session))
     )
 
     /** Allow Everything shown but not offered, saying why, where the agent cannot take it while it runs (iOS `bypassUnavailable`). */
@@ -434,7 +435,7 @@ internal fun ChatModeBar(
     val listsModels = session != null && creation != null && SessionModes.listsModels(session)
     // The two modes a provider lists (#8261): a switch of their own, beside its efforts and models.
     val listedModes = session?.canSwitchListedModes == true
-    val canSpeed = SessionSpeed.canSwitch(session)
+    val canSpeed = SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session)
     val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canSpeed)
     // The launcher's own models, read again each time the sheet opens, as Glass's pill reads them for its panel.
     val scope = rememberCoroutineScope()

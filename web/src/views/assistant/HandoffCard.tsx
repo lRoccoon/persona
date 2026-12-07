@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { handOffToMain, isDone, itemRoute, itemKey, getInbox, loadRoutedItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { handOffToMain, itemRoute, itemKey, getInbox, loadRoutedItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
 import { chainTime, suggestionButtons } from "../../lib/inbox-events";
-import { handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody, type HandoffCardState } from "../../lib/handoff-card";
+import { handoffCardBody, handoffCardState, wrapUpWait, type HandoffCardBody, type HandoffCardState } from "../../lib/handoff-card";
 import { later, useFeed, type FeedItem } from "../../lib/feed";
 import { navigate } from "../../lib/router";
 import { errorText } from "../../lib/api";
@@ -9,9 +9,11 @@ import { uuid } from "../../lib/format";
 import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CardBlock, CardHead, CardQuestion } from "../../ui/CardHead";
+import { ReplyDraftEditor } from "../../ui/ReplyDraftEditor";
 import { Disclosure } from "../../ui/Disclosure";
+import { TaskRowFrame, TaskRowLine } from "./TaskRowFrame";
 import { t } from "../../i18n";
-import { useScope, scoped } from "../../lib/current-assistant";
+import { useScope } from "../../lib/current-assistant";
 import { sameManager } from "../../lib/manager-choice";
 import { OutboundSenderPicker, useOutboundSenderSelection, useOutboundToneAdapt } from "../chat/outbound-sender";
 import { invalidateInboxSenders, isEligibleInboxSenderItem, isSenderInvalidationCode, useInboxSenders } from "../inbox/outbound-senders";
@@ -193,13 +195,13 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
         label={<><Icon name={icon} size={12} className={cx("shrink-0", ink)} /><span className={cx("min-w-0 truncate", ink)}>{st.state === "live" ? t(reply ? "assistant-handoffcard.reply_as_you" : "assistant-handoffcard.conclusion", { title: card.title }) : heading}</span></>}>
         {live && reply ? (
           <>
-            <textarea
+            <ReplyDraftEditor
               value={draft}
               onChange={(e) => setText(e.target.value)}
               readOnly={targetStale}
               aria-labelledby={headingId}
-              rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-              className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              editHint={t("assistant-task-actions.draft_editable")}
+              className="text-sm"
             />
             <BoundMentions text={draft} mentions={mentions} className="pt-1" />
           </>
@@ -256,17 +258,12 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
   );
 });
 
-/** Over the composer of a conversation items were handed to: "Wrap up: <title>" for each still open, which asks the
- *  conversation for the final summary and reply through the same hand-off (the item's id goes with it). A chip whose
- *  item has a suggestion waiting for the owner says so ("To send" / "To confirm"); one handled with nothing waiting is
- *  gone (wrapUpItems). */
-export const WrapUpChips = memo(function WrapUpChips({ conversation }: { conversation: string }) {
-  const scope = useScope();
-  const items = useInbox((s) => {
-    const routed = s.history.filter((it) => !isDone(it) && !s.items.some((row) => sameItem(row, it)));
-    const rows = scoped(routed.length ? [...s.items, ...routed] : s.items, scope);
-    return wrapUpItems(rows.filter((row, i) => rows.findIndex((other) => sameItem(other, row)) === i), conversation);
-  });
+/** The Wrap up tray's rows (#24989): one per Inbox item handed to this conversation that is still open, which asks the
+ *  conversation for the final summary and reply through the same hand-off (the item's id goes with it). A row whose
+ *  item has a suggestion waiting for the owner says so in its state column ("To send" / "To confirm"); one handled with
+ *  nothing waiting is gone (wrapUpItems). These were a second row of blue chips over the composer until the capsule
+ *  row took them in; the list itself is read in views/assistant/Tasks.tsx, so the entry can count without this chunk. */
+export const WrapUpRows = memo(function WrapUpRows({ items }: { items: readonly InboxItem[] }) {
   const [busy, setBusy] = useState<string | null>(null);
   if (!items.length) return null;
   const wrapUp = async (it: InboxItem) => {
@@ -287,41 +284,32 @@ export const WrapUpChips = memo(function WrapUpChips({ conversation }: { convers
     }
   };
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5 px-1">
+    <>
       {items.map((it) => {
         const matches = items.filter((other) => other.title === it.title);
         const source = [it.where, it.sender, it.account_name].find((label) => label && label !== it.title);
+        // what tells two items with one title apart, under the title as every tray row's line
+        const line = [matches.length > 1 ? `#${matches.indexOf(it) + 1}` : undefined, source].filter(Boolean).join(" · ");
+        const wait = wrapUpWait(it);
         return (
-          <button
+          <TaskRowFrame
             key={itemKey(it)}
-            type="button"
+            data-testid="wrap-up-row"
+            data-wrap-up-item={it.id}
             disabled={busy !== null}
             onClick={() => void wrapUp(it)}
-            data-testid="wrap-up-chip"
-            className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-accent-tint px-3 text-xs font-semibold text-accent hover:brightness-95 disabled:opacity-60"
-          >
-            <Icon name={busy === it.id ? "clock" : "inbox"} size={12} className="shrink-0" />
-            <span className="min-w-0 truncate whitespace-nowrap">{t("assistant-handoffcard.wrap_up", { title: it.title })}</span>
-            {matches.length > 1 && (
-              <span className="min-w-0 truncate text-submeta font-medium text-ink-2">
-                #{matches.indexOf(it) + 1}{source && ` · ${source}`}
-              </span>
-            )}
-            <WrapUpBadge it={it} />
-          </button>
+            mark={<Icon name={busy === it.id ? "clock" : "inbox"} size={13} className="text-ink-3" />}
+            title={it.title}
+            titleTooltip={it.title}
+            line={line ? <TaskRowLine title={line}>{line}</TaskRowLine> : undefined}
+            // the note the chip drew white-on-accent (under AA) is a word in the row's state column instead
+            state={wait ? t(wait === "send" ? "assistant-handoffcard.wrap_up_to_send" : "assistant-handoffcard.wrap_up_to_confirm") : undefined}
+            stateClass="text-ink-2"
+            stateAttrs={{ "data-testid": wait ? "wrap-up-wait" : undefined, "data-wrap-up-wait": wait }}
+          />
         );
       })}
-    </div>
+    </>
   );
 });
 
-/** A Wrap up chip's note of the item's suggestion waiting for the owner; nothing while none waits. */
-function WrapUpBadge({ it }: { it: InboxItem }) {
-  const wait = wrapUpWait(it);
-  if (!wait) return null;
-  return (
-    <span data-testid="wrap-up-wait" className="shrink-0 rounded-full bg-accent px-1.5 font-semibold whitespace-nowrap text-white">
-      {t(wait === "send" ? "assistant-handoffcard.wrap_up_to_send" : "assistant-handoffcard.wrap_up_to_confirm")}
-    </span>
-  );
-}

@@ -325,7 +325,9 @@ function Run({ items, sourceIndexes, embedded, compact, unified, bare, onPicked,
     sourceIndexes && phase === "out" ? null : entry.draw(presenceStyle(phase)),
   );
   return (
-      <div className={cx("overflow-hidden", compact || bare ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card", !!cols && "@container")}>
+      // #25169: overflow-clip rather than hidden: this Run box still clips rounded corners, but it must not become
+      // the scroll container a standalone code view's sticky head sticks to (compact tool-view cards included).
+      <div className={cx("overflow-clip", compact || bare ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card", !!cols && "@container")}>
         {cols ? <div className={COLS[cols]}>{drawn}</div> : drawn}
         {more && <MoreLine more={more} busy={rest.busy} onMore={rest.onMore!} onObserveMore={rest.onObserveMore} preserveObserver={!!rest.nodeHandlers} divided={bs.length > 0} />}
       </div>

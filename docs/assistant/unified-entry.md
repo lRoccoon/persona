@@ -200,9 +200,9 @@ rule below. Native clients keep their existing two-entry presentation until they
 - **In progress**: every other task the To-dos page counts open (#3331), and in the main chat each working Agent opened by
   hand. A task's agents are never rows of their own: the task's row carries their state and progress meter, and opens the
   task's details, which switch between its agents' chats. Shelved tasks fold under one uncounted line. An unaccepted
-  review still counts after Seen (#5732). The chip badge reads the row's `data-counts-open` flag, so counted to-dos across
-  Needs you, In progress, and on the web Parked and Persona reviewing equal the To-dos header's "Not done", for the same
-  scope. Live questions, owner decisions and active work outrank both types of wait; the supervisor's review keeps its
+  review still counts after Seen (#5732). On the web, the In progress badge and tray header count groups of related work
+  (see [the web tray](../web/web.md#assistant-task-rows-2878)). The To-dos header counts individual open tasks. Live
+  questions, owner decisions and active work outrank both types of wait. The supervisor's review keeps its
   own entry. Existing acceptance/deployed precedence, delivered-awaiting-review behavior and PR freshness stay unchanged.
 - Finished tasks (done, cancelled, accepted) are in neither. The ones the conversation handed out that finished in the
   last 24 hours are under **Finished** (next bullet); the board (**All**) has every finished task. An answered card moves its task
@@ -317,7 +317,9 @@ the legacy presentation and the retained detail actions; they do not require dup
 (its checklist's current step, what its session is running, what it last said), opens in place onto them, marked as the
 original, with Open task and the row's Agent; the folded row's second line says only the step count ("Step 2/4", once,
 the bar keeping no label of its own) until the hub sends a line in the owner's language for the Agent's step. Persona's
-own words (the report line, a wait, a limit, a stop reason) stay on the line as before. Steps: `buildRowSteps` in
+own words (the report line, a wait, a limit, a stop reason) stay on the line as before. A parent row says how many of its
+displayed subtasks are complete. Its open steps include nested subtasks and link to each task and its live worker.
+Steps: `buildRowSteps` in
 `web/src/lib/assistant-overview.ts`; the opened part: `web/src/views/assistant/RowSteps.tsx`.
 
 **A stopped task says why it is still open (#3180).** When a task's Agents all stop, the hub's completion check keeps its
@@ -385,14 +387,17 @@ interruption bookkeeping below and the trays' order still read them. How a task 
   Just Finished group under In Progress that kept only the unseen ones.
 - **Needs You** keeps a failed start's row with its reason, **Retry** and **Remove**, and an interrupted task's with its
   reason and **Continue** (`POST /api/v1/todos/{id}/retry`), which only the receipt card had; a usage limit nothing
-  continues by itself gets Continue on its In Progress row. A tap on the row opens the task's details, where a receipt's
-  **Look** went.
+  continues by itself gets Continue on its In Progress row. A tap on the row opened the task's details, where a receipt's
+  **Look** went; since #24685 (web) and #25010 (iOS) the row folds to its line instead, and opened it shows those buttons
+  and **Open Task**.
 - iOS (`ChatLines.drawnFeed`, `AssistantEntries.Result.finished`, `DispatchHandoffCard.interruption`,
   `StartFailureWords`) and the web (`drawnFeed` in `lib/feed.ts`, `finished` in `lib/assistant-entries.ts`,
   `lib/start-failure.ts`, `WaitingTaskRow`) since #8237; Android in #8312. Mock: `MOCK_TASKS=1 MOCK_TASKS_FINISHED=1` (three
   tasks for Finished: two nobody opened yet, one opened already), with `MOCK_TASK_CHECK=1` (a stopped task's reason), `MOCK_TASKS_CUT=1` (an interrupted one) and `MOCK_MANAGERS=1` (one
   manager, so the MacBook's Agents are the default page's), with `MOCK_TASKS_NO_ASKS=1` for a chat no question card
-  covers; `QuietReceiptsUITests` checks and shoots them.
+  covers; `QuietReceiptsUITests` checks and shoots the chat, In Progress and Finished. The main conversation's Needs You
+  lists only what asks the owner directly (#13167), so `NeedsYouTaskRowsUITests` checks the Needs You rows in another
+  conversation, with `MOCK_MAIN_OTHER=1` (the to-do conversation is not the main one).
 
 What follows is what the hub writes and how the clients drew receipts before #8237:
 
@@ -1804,7 +1809,8 @@ Hub-inserted chat entries do not enter Claude's transcript (that would trigger a
 | `message` | AI twin drafts a reply to an Inbox message related to a task | Inbox item ID; task, source, chat, sender, original message, draft |
 | `today` | First opening of this chat that day (App calls `POST …/today`) | Date; tasks completed overnight, waiting tasks, open supervised tasks awaiting review (`pending_review`, excluded from waiting / working / done), working count, remaining Lark meetings today, chats mentioning me, other unread counts, unsuccessful items since yesterday at 18:00 (failed-start tasks, failed / skipped scheduled tasks, #4124) |
 
-- The web Today card shows **Waiting for your review** when `pending_review` is nonempty (#4889): the task title for one item, or the count for several. **View** opens the first task, ordered by creation time like waiting tasks. The field is omitted when empty; older clients, including the unchanged iOS and Android Today cards, ignore it. Supervision state `needs_user` keeps its existing behavior.
+- The web Today card lists each task in `pending_review` (#4889) as a row under **Needs you**, after the waiting tasks, saying it waits for the owner's check; the row opens its task. The field is omitted when empty; older clients, including the unchanged iOS and Android Today cards, ignore it. Supervision state `needs_user` keeps its existing behavior.
+- The web Today card and a routine's brief share one digest look (the card audit's S16, the owner's decision of 2026-12-07; `views/assistant/Digest.tsx`): the head with the card's time by the one time rule, sections each headed by one line naming it and how many it holds (an empty section is that line alone, so a brief keeps the Lark card's fixed sections), and one compact row per thing (mark, what it is, one line under it, its time, and › when the whole row opens it). The Today card's sections are **Needs you**, **Since last night**, **Today** and **Messages**, three rows each and "N more" past them; only actions that are not opening keep a button (**Prepare**, **Go through**, a brief's **Handled**), and "N tasks in progress" opens the In progress tray over the composer. The data stay the hub's two items (`today`, `brief`); iOS follows in its own change.
 - `GET /api/v1/assistant/conversations/{id}/feed?since=`; WebSocket `assistant_feed` pushes new entries. The App merges them with the transcript by time.
 - Live plan-card / task-card state is not stored in the feed. Cards read current plan / to-do / session state by `ref`, updating in place.
 

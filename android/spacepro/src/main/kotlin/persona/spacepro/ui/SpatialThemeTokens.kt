@@ -102,6 +102,7 @@ object SpatialTokens {
     val WindowContentInset = 24.dp
     val OrbSlot = 180.dp
     val OrbStage = 160.dp
+    val SummaryBadgeMaxWidth = 180.dp
     val PhotoTileMaxWidth = 560.dp
 }
 
