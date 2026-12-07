@@ -1590,7 +1590,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 				g.Kind, g.Key, g.Minutes = sigNeedsYou, c.SessionID+"@"+since.UTC().Format(time.RFC3339), int(wait.Minutes())
 				out = append(out, g)
 			}
-		case c.Assistant && c.State != proto.StateWorking:
+		case c.Assistant && (c.State != proto.StateWorking || c.BackgroundWorking):
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
 			if cleanlyStoppedAgent(c) || taskprojection.AliveBackgroundWork(c, now) {

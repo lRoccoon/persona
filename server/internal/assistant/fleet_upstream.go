@@ -67,7 +67,8 @@ func gatewayOrUpstreamTurnFailure(c proto.Session) (string, bool) {
 	}
 	switch turnErrorCode(text) {
 	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorRateLimited,
-		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge:
+		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorContextTooLong:
 		return "", false
 	}
 	if !modelretry.GatewayOrUpstreamFailure(text) {

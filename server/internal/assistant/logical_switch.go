@@ -864,9 +864,10 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 		method := "assistant.segment.receipt"
 		var policy string
+		var wireRole assistantwire.SupervisionRole
 		if !claimed {
 			var policyErr error
-			policy, policyErr = s.supervisionInstructions(ctx, c.MachineID, c.SessionID)
+			policy, wireRole, policyErr = s.supervisionInstructionsWithRole(ctx, c.MachineID, c.SessionID)
 			var preparedPolicy string
 			if s.isLeader(ctx, c.SessionID) {
 				preparedPolicy = policy
@@ -910,6 +911,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			// A policy change on the first send would recycle a prepared Codex thread before it has a resumable turn.
 			if policy != "" {
 				params["supervision_instructions"] = policy
+			}
+			if wireRole != assistantwire.SupervisionRoleNone {
+				params["supervision_role"] = string(wireRole)
 			}
 		}
 		// The durable claim allows one start. A saved positive receipt survives

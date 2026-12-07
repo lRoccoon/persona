@@ -6,6 +6,11 @@ import { Button, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import type { MenuItem } from "../../../ui/menu-model";
 
+/** The bar's height as one row: its `py-2.5`, the `h-7.5` controls and its 1 px border. The detail sets it as
+ *  `--sticky-top`, so a long code block's head in the detail sticks under the bar instead of behind it (#25133); a bar
+ *  that wraps to a second row in a narrow column still covers the head's top. */
+export const TODO_DETAIL_BAR_ROW = "calc(3.125rem + 1px)";
+
 export function TodoDetailActions({
   overviewItems,
   instead,

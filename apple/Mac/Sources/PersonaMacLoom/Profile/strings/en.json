@@ -69,6 +69,8 @@
   "Error.unreachable": "Can't reach the hub.",
   "Filter.All": "All",
   "Home.Empty": "Nothing needs you right now.",
+  "Home.ShowFull": "Show full",
+  "Home.ShowLess": "Show less",
   "Home.Waiting": "{0} waiting",
   "Inbox.Done": "Done",
   "Inbox.Empty": "Your inbox is clear.",

@@ -63,9 +63,9 @@
       "outSha256": "a1326cffd9334afe347bcb14e8904dfa2f7b2dcde350be747e731d2c5fabda4f"
     },
     "src/summary-db.ts": {
-      "srcSha256": "34fdbc2f820870827cae344f98733d3ce700393fad29fd6cc8b748ed924122b8",
+      "srcSha256": "3f7373e65485e24a3c45caf84528f3efca5e88010203416f1dc85291f17dac52",
       "out": "lib/summary-db.js",
-      "outSha256": "c042ab82b811159ef560d1a622310e30252cd8d6cca3aafcf0fa125275dab9df"
+      "outSha256": "f154a9769f7ddbd7e0e1b2ce9bfe7a1485f4912415869c292ad861d0adc2c338"
     },
     "src/usage.ts": {
       "srcSha256": "8f08eb3df90d7af3417d88a1158e5cc607da50ab56a4e1f6035593d470ab5cb7",

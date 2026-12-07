@@ -21,13 +21,13 @@ func UsageLimitText(text string) bool {
 	return usageLimitLine().MatchString(strings.TrimSpace(text)) || GatewayQuotaText(text) || AgyQuotaText(text)
 }
 
-// AgyQuotaText matches Antigravity CLI's quota-exhaustion line (only at the start of the answer, never a quotation).
+var agyQuotaLine = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^(?:⚠\x{FE0F}?[ \t]*)?(?:RESOURCE_EXHAUSTED(?: \(code 429\))?:[ \t]*)?(?:Individual|Third-party) quota reached\b`)
+})
+
+// AgyQuotaText matches Antigravity's quota message at the start of the answer, with or without its warning and status.
 func AgyQuotaText(text string) bool {
-	t := strings.TrimSpace(text)
-	t = strings.TrimPrefix(t, "\u26a0\ufe0f")
-	t = strings.TrimPrefix(t, "\u26a0")
-	t = strings.TrimSpace(t)
-	return strings.HasPrefix(t, "Individual quota reached")
+	return agyQuotaLine().MatchString(strings.TrimSpace(text))
 }
 
 // GatewayQuotaText matches the gateway's own quota error, never a quotation in a normal answer.

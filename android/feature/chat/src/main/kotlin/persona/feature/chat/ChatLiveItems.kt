@@ -29,6 +29,7 @@ internal class ChatLiveItems(
         val structural: Boolean,
         val structureGeneration: Long,
         val lastItemId: String?,
+        val streamingItemIds: Set<String>,
     ) {
         /** A lazy, immutable overlay: later revisions cannot change what an in-flight consumer reads. */
         val items: List<Item> by lazy {
@@ -55,11 +56,10 @@ internal class ChatLiveItems(
     }
 
     private var byId = base.associateBy { it.id }
-    private var streamingItemIds = streamingItemIds
     private var textUpdates = emptyMap<String, ChatTextUpdate>()
     private var holders = emptyMap<String, StateFlow<String>>()
     private val mutableRevisions = MutableStateFlow(Revision(base, emptyMap(), changedItemId = null,
-        structural = true, structureGeneration = 0L, lastItemId = base.lastOrNull()?.id))
+        structural = true, structureGeneration = 0L, lastItemId = base.lastOrNull()?.id, streamingItemIds = streamingItemIds))
 
     val revisions: StateFlow<Revision> = mutableRevisions
     val generation: Long get() = mutableRevisions.value.structureGeneration
@@ -80,7 +80,8 @@ internal class ChatLiveItems(
         if (textUpdates[id] != update) textUpdates = textUpdates + (id to update)
         if (oldText == update.text) return
         mutableRevisions.value = Revision(previous.base, previous.values + (id to update.text), changedItemId = id,
-            structural = false, structureGeneration = previous.structureGeneration, lastItemId = previous.lastItemId)
+            structural = false, structureGeneration = previous.structureGeneration, lastItemId = previous.lastItemId,
+            streamingItemIds = previous.streamingItemIds)
     }
 
     /** User actions own a complete, frozen list; explicit host updates win without mutating the streaming holders. */
@@ -102,13 +103,13 @@ internal class ChatLiveItems(
     }
 
     internal fun reset(items: List<Item>, streamingItemIds: Set<String>, liveText: Map<String, StateFlow<String>>) {
-        if (structuralItems === items && this.streamingItemIds == streamingItemIds && holders == liveText) return
+        if (structuralItems === items && mutableRevisions.value.streamingItemIds == streamingItemIds && holders == liveText) return
         byId = items.associateBy { it.id }
-        this.streamingItemIds = streamingItemIds
         holders = liveText
         textUpdates = emptyMap()
         mutableRevisions.value = Revision(items, emptyMap(), changedItemId = null,
-            structural = true, structureGeneration = generation + 1, lastItemId = items.lastOrNull()?.id)
+            structural = true, structureGeneration = generation + 1, lastItemId = items.lastOrNull()?.id,
+            streamingItemIds = streamingItemIds)
     }
 
     /** Ignore a cancelled collector from an older holder for the same row. */

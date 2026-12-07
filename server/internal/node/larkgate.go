@@ -145,6 +145,11 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	if n.assistantLarkInvalid() {
 		effectivePolicy = proto.CommandGatePolicy{}
 	}
+	// autoApprove: the opt-in full_access_auto_approve policy (#25228). In an owner's local, non-Inbox Full access
+	// Assistant conversation (bypass already excludes spaces, remote runtimes and guests) nothing asks: what would raise
+	// a card is let through, with bypass grants for parsed proxied calls. Refusals stay: deny rules, secret and
+	// credential denials, Inbox limits, and requests the gate cannot bind (proxied writes inside scripts, unknown queries).
+	autoApprove := bypass && origin != originInbox && effectivePolicy.FullAccessAutoApprove
 	downloadOpts := larkDownloadOpts{
 		remote:      remote,
 		relaxedPath: effectivePolicy.AllowLocalDownloadPaths && !remote && !inSpace && origin != originInbox && !guest,
@@ -216,7 +221,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 				reason:     gv.humanReason,
 				reasonCode: gv.reasonCode,
 			}, nil
-		case gv.tier == tier2OwnerApproval:
+		case gv.tier == tier2OwnerApproval && !autoApprove:
 			gatewayTier2 = &gv
 		}
 	}
@@ -318,6 +323,10 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if gatewayTier2 != nil && (len(v.calls) > 0 || len(v.unread) > 0 || textMentionsGateOrCLI(cfg.Gates, analysisCommand)) {
 			needsCard = true
 		}
+		if needsCard && autoApprove {
+			n.grantGateCalls(cfg, session, v.calls, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
+			return larkCheckOutcome{decision: "allow", reason: "Full access auto-approve policy allows this command."}, nil
+		}
 		if needsCard && gatewayTier2 == nil && canRelaxNonGatedBypassScript(effectivePolicy, cfg, v, command, analysisCommand, bypass, origin, write, boundary) {
 			return larkCheckOutcome{}, nil
 		}
@@ -362,7 +371,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	for _, c := range v.calls {
 		decision := larkDecision(cfg, c)
 		if bypass && decision != "allow" {
-			if canBypass(c) {
+			if canBypass(c) || autoApprove {
 				bypassed = append(bypassed, c)
 				continue
 			}

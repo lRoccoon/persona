@@ -964,9 +964,9 @@ class InboxRepositoryTest {
 
             val targets = repository.snapshot.value.records.map { InboxDoneTarget(it.item.id, "v${it.hubItemId}") }
             val result = repository.bulk(targets, InboxBulkAction.Done)
-            // named on the request itself, by the hub's ids ("" the default's: no manager, whatever a list noted)
-            assertEquals(setOf(listOf("a", "c") to "", listOf("b", "d") to "m-3"), transport.bulkManagers.toSet())
-            assertEquals(2, transport.bulkManagers.size)
+            // Preserve explicit stamps, including the default's, across a delayed confirmation or a manager change.
+            assertEquals(setOf(listOf("a") to "", listOf("c") to "assistant", listOf("b", "d") to "m-3"), transport.bulkManagers.toSet())
+            assertEquals(3, transport.bulkManagers.size)
             assertEquals(targets.map { it.id }.toSet(), result.changed.toSet())
             assertTrue(repository.snapshot.value.records.all { it.item.isDone })
             // they keep their stamps and ids: their groups, and where Undo goes

@@ -93,4 +93,18 @@ describe("Today tasks awaiting review", () => {
     act(() => row("review")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: first.id });
   });
+
+  // each row says when (#25119): the hub's `at` in the row's time column, by the one time rule; a card written by a hub
+  // before it has none, and its rows show no time
+  it("says when each row's task was done or began to wait, and nothing for a card without it", () => {
+    const at = new Date(Date.now() - 30 * 60_000).toISOString();
+    draw({ waiting: [{ id: "waiting", title: "Choose a format", at }], pending_review: [{ ...first, at }], done: [{ id: "done", title: "Finished work", at }] });
+    for (const kind of ["waiting", "review", "done"]) {
+      expect(row(kind)?.querySelector("time")?.getAttribute("dateTime"), kind).toBe(at);
+    }
+    draw({ waiting: [{ id: "waiting", title: "Choose a format" }], pending_review: [first], done: [{ id: "done", title: "Finished work" }] });
+    for (const kind of ["waiting", "review", "done"]) {
+      expect(row(kind)?.querySelector("time"), kind).toBeNull();
+    }
+  });
 });

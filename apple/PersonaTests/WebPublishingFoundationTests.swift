@@ -235,7 +235,68 @@ struct WebPublishingFoundationTests {
         }
         #expect(APIError(status: 400, message: "", fields: ["code": "draft_changed"]).webPublishingConflict == nil)
         #expect(APIError(status: 409, message: "", fields: ["code": "revision_conflict"]).webPublishingConflict == .revisionConflict)
+        #expect(APIError(status: 409, message: "", fields: ["code": "not_revoked"]).webPublishingConflict == .notRevoked)
         #expect(APIError(status: 409, message: "", fields: ["code": "disabled"]).webPublishingConflict == .disabled)
+        #expect(APIError(status: 404, message: "", fields: ["code": "not_found"]).isWebPublishingNotFound)
+        #expect(!APIError(status: 404, message: "Not Found").isWebPublishingNotFound)
+        #expect(!APIError(status: 409, message: "", fields: ["code": "not_found"]).isWebPublishingNotFound)
+    }
+
+    @Test func encodesPermanentDeleteRequestAndDecodesResultAndErrors() async throws {
+        let hub = FakeHub()
+        let encodedPath = "/api/v1/artifacts/art%2Fid%3F%25/permanent-delete"
+        hub.on("POST", encodedPath, json: #"{"artifact_id":"art/id?%","deleted":true,"audit_id":"42"}"#)
+
+        let id = WebPublishing.ArtifactID("art/id?%")
+        let result = try await hub.client.permanentDeleteArtifact(id, expectedRevision: 4_294_967_320)
+        #expect(result == WebPublishing.PermanentDeleteResult(artifactID: id, deleted: true, auditID: "42"))
+        #expect(try body(hub, "POST", encodedPath) == ["expected_revision": .number(4_294_967_320)])
+
+        let api = httpClient(host: "second.example.com")
+        defer { api.session.invalidateAndCancel() }
+        for (artifactID, expectedStatus, expectedConflict, expectedNotFound) in [
+            ("conflict_rev", 409, WebPublishing.Conflict.revisionConflict, false),
+            ("conflict_live", 409, WebPublishing.Conflict.notRevoked, false),
+            ("gone_page", 404, nil, true),
+        ] as [(String, Int, WebPublishing.Conflict?, Bool)] {
+            do {
+                _ = try await api.permanentDeleteArtifact(.init(artifactID), expectedRevision: 3)
+                Issue.record("Expected Hub error for \(artifactID)")
+            } catch let refusal as APIError {
+                #expect(refusal.status == expectedStatus)
+                #expect(refusal.webPublishingConflict == expectedConflict)
+                #expect(refusal.isWebPublishingNotFound == expectedNotFound)
+                #expect(refusal.requestPath == "/api/v1/artifacts/\(artifactID)/permanent-delete")
+            }
+        }
+    }
+
+    @Test func permanentDeleteVisibilityRuleAllowsOnlyRevokedPages() throws {
+        let active = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(Fixture.artifact.utf8))
+        #expect(active.effectiveStatus == .active)
+        #expect(!active.canPermanentDelete)
+
+        let expiredJSON = Fixture.artifact.replacingOccurrences(of: #""expired":false"#, with: #""expired":true"#)
+        let expired = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(expiredJSON.utf8))
+        #expect(expired.effectiveStatus == .expired)
+        #expect(!expired.canPermanentDelete)
+
+        let revokedAdmin = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(Fixture.revokedArtifact.utf8))
+        #expect(revokedAdmin.effectiveStatus == .revoked)
+        #expect(revokedAdmin.canPermanentDelete)
+
+        let revokedOwnerJSON = Fixture.revokedArtifact.replacingOccurrences(of: #""revoked_by_kind":"admin""#, with: #""revoked_by_kind":"owner""#)
+        let revokedOwner = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(revokedOwnerJSON.utf8))
+        #expect(revokedOwner.canPermanentDelete)
+
+        let revokedAssistantJSON = Fixture.revokedArtifact.replacingOccurrences(of: #""revoked_by_kind":"admin""#, with: #""revoked_by_kind":"assistant""#)
+        let revokedAssistant = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(revokedAssistantJSON.utf8))
+        #expect(revokedAssistant.canPermanentDelete)
+
+        let unknownStatusJSON = Fixture.revokedArtifact.replacingOccurrences(of: #""status":"revoked""#, with: #""status":"archived""#)
+        let unknownStatus = try JSON.decoder.decode(WebPublishing.Artifact.self, from: Data(unknownStatusJSON.utf8))
+        #expect(unknownStatus.status == .unknown)
+        #expect(!unknownStatus.canPermanentDelete)
     }
 
     @Test func wireLifetimePresetsAndUnknownValues() throws {
@@ -382,6 +443,12 @@ private nonisolated final class PublishingHTTPFixture: URLProtocol, @unchecked S
             (status, body) = (409, #"{"code":"draft_changed","error":"Draft changed"}"#)
         case ("second.example.com", "GET", "/api/v1/artifact-drafts/missing"):
             (status, body) = (404, #"{"code":"not_found","error":"Draft not found"}"#)
+        case ("second.example.com", "POST", "/api/v1/artifacts/conflict_rev/permanent-delete"):
+            (status, body) = (409, #"{"code":"revision_conflict","error":"This page changed elsewhere. Refresh and try again."}"#)
+        case ("second.example.com", "POST", "/api/v1/artifacts/conflict_live/permanent-delete"):
+            (status, body) = (409, #"{"code":"not_revoked","error":"Take this published page offline before deleting it permanently."}"#)
+        case ("second.example.com", "POST", "/api/v1/artifacts/gone_page/permanent-delete"):
+            (status, body) = (404, #"{"code":"not_found","error":"This published page or draft was not found."}"#)
         default:
             (status, body) = (403, #"{"code":"human_owner_required","error":"Owner required"}"#)
         }

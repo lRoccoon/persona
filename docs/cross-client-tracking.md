@@ -41,7 +41,7 @@
 | [main-accept-all-verifications](#main-accept-all-verifications) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `shipped` |
 | [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [file-archive-preview](#file-archive-preview) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
-| [home-terminal-space](#home-terminal-space) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [home-terminal-space](#home-terminal-space) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [withdrawn-messages](#withdrawn-messages) | `P1` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [card-reply-plan-b](#card-reply-plan-b) | `P2` | `feature` | `n/a` | `shipped` | `shipped` | `shipped` | `gap` |
 | [sent-quote-bar](#sent-quote-bar) | `P2` | `feature` | `n/a` | `shipped` | `shipped` | `shipped` | `gap` |
@@ -515,13 +515,13 @@
 4. **Client status**:
    - **Server** (`shipped`): The node's `panes.home` (the home space labelled `Persona ~/`), the listing's role and ability, sessions' `space_role`, the catalog's space role, and the hub's `home` request (#24420).
    - **Web** (`shipped`): `/shell` (`ShellPage.tsx`, `home-terminal.ts`): the sidebar row, Mod+Alt+`, ⌘K places and commands, the computer switcher, the My terminals strip, a phone bottom bar, and the sidebar shell listing's My terminals group (#24421); each tab's menu renames and closes it, and saved commands with a shell's defaults (browser-local) sit in the header or key bar (`ShellTabs.tsx`, `home-tabs.ts`, #24422); Put in terminal on chats' shell code blocks (`PutInTerminal.tsx`, `put-in-terminal.ts`, #24423).
-   - **iOS** (`gap`): No Terminal page or My terminals yet; the native follow-up is
+   - **iOS** (`shipped`): Native Terminal entry and My terminals UI (`HomeTerminal.swift`, `HomeTerminalView.swift`, `MyTerminalsStrip`, `TerminalsView.swift`, `NodeActions.swift`, #25055, Refs #24425): `pane_home_space` / `abilities.home_space`-gated entries in Sidebar, More tab, Agents menu, and Machine detail; reopen-by-default via `HomeTerminalRecents` (`reuse: true`) and `+` new shell (`reuse: false`); localized My terminals workspace/session naming and dedicated strip while keeping ordinary `~` workspaces intact; clear localized status for older hubs/nodes, offline computers, and unsupported engines.
    - **Android** (`gap`): No Terminal page or My terminals yet; the native follow-up is
    - **Harmony** (`gap`): No Terminal page or My terminals yet; the native follow-up is
 5. **Exit bar**: Every client opens and comes back to a shell in the home space against the hub's `pane_home_space`, shows it as My terminals, and handles an older hub or node without asking it for a shell.
 6. **Evidence**:
    - Issues: [#24419](https://github.com/nwverse/persona/issues/24419), [#24420](https://github.com/nwverse/persona/issues/24420), [#24421](https://github.com/nwverse/persona/issues/24421), [#24422](https://github.com/nwverse/persona/issues/24422), [#24423](https://github.com/nwverse/persona/issues/24423), [#24425](https://github.com/nwverse/persona/issues/24425)
-   - Paths: `web/src/lib/home-terminal.ts`, `web/src/lib/home-tabs.ts`, `web/src/views/terminal/ShellPage.tsx`, `web/src/views/terminal/ShellTabs.tsx`, `web/e2e/home-terminal.mjs`, `web/e2e/shell-tabs.mjs`, `scripts/mock/home_terminal_mock.py`, `web/src/lib/put-in-terminal.ts`, `web/src/views/chat/PutInTerminal.tsx`, `web/e2e/put-in-terminal.mjs`, `scripts/mock/put_in_terminal_mock.py`, `docs/integrations/terminal.md`, `docs/web/web.md`
+   - Paths: `web/src/lib/home-terminal.ts`, `web/src/lib/home-tabs.ts`, `web/src/views/terminal/ShellPage.tsx`, `web/src/views/terminal/ShellTabs.tsx`, `web/e2e/home-terminal.mjs`, `web/e2e/shell-tabs.mjs`, `scripts/mock/home_terminal_mock.py`, `web/src/lib/put-in-terminal.ts`, `web/src/views/chat/PutInTerminal.tsx`, `web/e2e/put-in-terminal.mjs`, `scripts/mock/put_in_terminal_mock.py`, `apple/Persona/App/HomeTerminal.swift`, `apple/Persona/Views/Chats/HomeTerminalView.swift`, `apple/Persona/Views/Chats/TerminalsView.swift`, `apple/Persona/Views/Chats/NodeActions.swift`, `apple/PersonaTests/HomeTerminalTests.swift`, `docs/integrations/terminal.md`, `docs/web/web.md`
 
 ### withdrawn-messages
 

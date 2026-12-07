@@ -28,6 +28,7 @@ import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { Button, cx, Shimmer, Spinner, Switch, toast } from "../../ui/atoms";
 import { BrandMark } from "../../ui/BrandMark";
+import { ReplyDraftEditor } from "../../ui/ReplyDraftEditor";
 import { BoundMentions, ReplyRichText } from "./ReplyBody";
 import { Icon, type IconName } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
@@ -859,14 +860,13 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
       {targetStale && <p role="status" className="mt-2 text-meta text-ink-2">{t("inbox-inboxevent.reply_target_changed")}</p>}
       {editing ? (
         <div className="mt-2 flex flex-col gap-2">
-          <textarea
+          <ReplyDraftEditor
             value={text}
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
-            readOnly={targetStale}
+            readOnly={targetStale || replyReadOnly}
             aria-label={t(targetStale ? "lib-inbox-events.kind_reply" : "inbox-inboxevent.edit_text")}
-            rows={Math.min(8, Math.max(3, text.split("\n").length + 1))}
-            className="w-full resize-y rounded-control bg-field px-2.5 py-2 text-meta leading-relaxed text-ink outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+            className="text-meta leading-relaxed"
             data-suggestion-editor
           />
           <BoundMentions text={text} mentions={s.mentions} />

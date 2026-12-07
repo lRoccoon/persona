@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -129,6 +130,8 @@ func (rh *RuntimeHost) runOrcaBridge(ctx context.Context, c *orcart.Client) erro
 	b := newOrcaBridge(c, bridgeEnd, rh.logger.Printf)
 	b.onBotHomes = rh.setOrcaBotHomes
 	defer rh.setOrcaBotHomes(nil) // the bridge's connection ended: nothing folds until it reads the bots again
+	b.onChats = rh.setOrcaChats
+	defer rh.setOrcaChats(nil) // and no worker folds under a chat until it lists them again
 	rh.orca.mu.Lock()
 	rh.orca.instance = b.instance
 	rh.orca.mu.Unlock()
@@ -183,6 +186,9 @@ type orcaBridge struct {
 	// onBotHomes hears of a fold that changed (nil: nobody listens).
 	bots       orcaBotsState
 	onBotHomes func(*orcaBotHomes)
+	// onChats hears of the chats listed, Orca session id → Persona session id, after every refresh: the workers they
+	// dispatched fold under them (orcaworkers.go). nil: nobody listens.
+	onChats func(map[string]string)
 }
 
 // orcaHead is what the bridge knows of one Orca session beyond its worktree.ps row.
@@ -322,6 +328,16 @@ func (b *orcaBridge) refresh(ctx context.Context) {
 		closed[e.Persona] = true
 	}
 	b.book.flush(now, false)
+	b.mu.Lock()
+	changed := !maps.Equal(b.orcaOf, orcaOf)
+	b.mu.Unlock()
+	if changed && b.onChats != nil {
+		chats := make(map[string]string, len(orcaOf))
+		for persona, orca := range orcaOf {
+			chats[orca] = persona
+		}
+		b.onChats(chats)
+	}
 	b.mu.Lock()
 	b.orcaOf, b.closed = orcaOf, closed
 	if b.repush {

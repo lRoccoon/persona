@@ -48,7 +48,10 @@ func dryStore() *ownerwordstest.Store {
 			Project: "web", UpdatedAt: day.Add(-time.Hour), Sessions: []db.TriageTaskSession{{MachineID: "mac-1",
 				SessionID: "agent-9", Title: "login fix", Dir: "/work/web"}}}},
 		Turns: map[string][2][]db.SearchItemRow{"item-Is t": {{{Role: "assistant", Body: "I asked an Agent to look at the login page."}},
-			{{Role: "assistant", Body: "It is being fixed."}}}},
+			{{Role: "assistant", Body: "It is being fixed."}, {Role: "user", Body: "Tell me when it is out."}}}},
+		// how that conversation went on after its next message (#25154): shown because the owner wrote on
+		Later: map[string][]db.SearchItemRow{"item-Is t": {{Role: "assistant", Body: "The fix is merged and deployed."},
+			{Role: "user", Body: "Thanks."}, {Role: "assistant", Body: "You're welcome."}}},
 	}
 }
 
@@ -74,12 +77,12 @@ func TestDryRunSortsAWindowWritingNothing(t *testing.T) {
 	}
 	text := out.String()
 	for _, want := range []string{
-		"triage of 4 lines (dry run: read-only, nothing written; prompt version 3; one batch after another)",
+		"triage of 4 lines (dry run: read-only, nothing written; prompt version 5; one batch after another)",
 		"attached  opened  not a task  not sure  of those, answer did not hold  left unsorted\n2         1       0           1         0                              0",
 		"model calls: 1, input tokens 1000 (cache read 0), output tokens 100",
 		`"triage":"task:todo_login","title":"Fix the login page"`,
 		`"triage":"unsure"`,
-		`"title":"Write the release notes","project":"web","lane":true`,
+		`"triage":"suggest:Write the release notes","title":"Write the release notes"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the output lacks %q:\n%s", want, text)
@@ -89,15 +92,15 @@ func TestDryRunSortsAWindowWritingNothing(t *testing.T) {
 	for _, l := range strings.Split(text, "\n") {
 		var r struct{ Line, Triage, Title string }
 		if json.Unmarshal([]byte(l), &r) == nil && r.Line == "m3" {
-			joined = strings.HasPrefix(r.Triage, "task:todo_") && r.Title == "Write the release notes"
+			joined = r.Triage == "joins:2" && r.Title == "Write the release notes"
 		}
 	}
 	if !joined {
-		t.Errorf("the joining line is not on the new task:\n%s", text)
+		t.Errorf("the joining line does not join the suggested task:\n%s", text)
 	}
 }
 
-// Later batches are offered the task an earlier batch would open, and see where a session's lines went.
+// Later batches are offered the tasks an earlier batch would suggest.
 func TestDryRunOffersLaterBatchesWhatEarlierOnesOpened(t *testing.T) {
 	model, client := newModel(t, func(in prompts.OwnerWordsTriageInput) string {
 		var out []string
@@ -119,13 +122,13 @@ func TestDryRunOffersLaterBatchesWhatEarlierOnesOpened(t *testing.T) {
 	if len(calls) != 2 || len(calls[1].in.Lines) != 1 {
 		t.Fatalf("%d calls, want batches of 20 and 1", len(calls))
 	}
+	// the 20 tasks the first batch suggested (#25296), beside the database's one; a suggestion has no line on it yet,
+	// so no session hint points at one
 	second := calls[1].in
-	hint := second.Lines[0].SessionHint
-	if len(second.Tasks) != 21 || hint == nil || !slices.ContainsFunc(second.Tasks, func(x prompts.OwnerWordsTriageTask) bool {
-		return x.ID == hint.Task && x.Title == "Work m20"
-	}) || hint.Lines != 1 {
-		t.Errorf("the second batch saw %d tasks and hint %+v, want the 20 opened before and the session's latest one",
-			len(second.Tasks), hint)
+	if len(second.Tasks) != 21 || !slices.ContainsFunc(second.Tasks, func(x prompts.OwnerWordsTriageTask) bool {
+		return x.Suggested && x.Title == "Work m20"
+	}) {
+		t.Errorf("the second batch saw %d tasks, want the 20 suggested before and the database's", len(second.Tasks))
 	}
 }
 
@@ -160,7 +163,7 @@ func TestDryRunConcurrentBatchesSeeOnlyTheDatabase(t *testing.T) {
 	}
 	text := out.String()
 	if !strings.Contains(text, "3 batches at once: later batches do not see the tasks earlier ones would open") ||
-		!strings.Contains(text, "model calls: 3,") || strings.Count(text, `"triage":"new:todo_`) != 45 ||
+		!strings.Contains(text, "model calls: 3,") || strings.Count(text, `"triage":"suggest:Work`) != 45 ||
 		strings.Index(text, `"line":"m1"`) > strings.Index(text, `"line":"m45"`) {
 		t.Errorf("the output:\n%s", text)
 	}
@@ -310,9 +313,9 @@ func TestDryRunReadsAJoinHoweverItIsSpelled(t *testing.T) {
 			got[r.Line] = r.Triage + " " + r.Title
 		}
 	}
-	opened := strings.TrimPrefix(strings.Fields(got["m1"])[0], "new:")
-	if !strings.HasPrefix(got["m1"], "new:todo_") || got["m2"] != "task:"+opened+" Write the release notes" ||
-		got["m3"] != got["m2"] || got["m4"] != "task:todo_login Fix the login page" {
+	// m1 suggests the task (#25296); the lines that join it keep m1's id
+	if got["m1"] != "suggest:Write the release notes Write the release notes" || !strings.HasPrefix(got["m2"], "joins:") ||
+		!strings.HasSuffix(got["m2"], " Write the release notes") || got["m3"] != got["m2"] || got["m4"] != "task:todo_login Fix the login page" {
 		t.Fatalf("rows: %q\n%s", got, out.String())
 	}
 }

@@ -28,6 +28,11 @@ extension XCUIApplication {
 
     /// The task rows of the open tray.
     var trayTasks: XCUIElementQuery { buttons.matching(identifier: "action-tray.task") }
+    /// Every row of the open tray: a task's that opens it, and one that folds open in place (Needs You's, as the web's
+    /// since #24685, folded or open).
+    var trayRows: XCUIElementQuery {
+        buttons.matching(NSPredicate(format: "identifier IN %@", ["action-tray.task", "action-tray.row", "action-tray.row.open"]))
+    }
     /// The agent rows of the open tray.
     var trayAgents: XCUIElementQuery { buttons.matching(identifier: "action-tray.agent") }
 

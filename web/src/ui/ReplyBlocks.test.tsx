@@ -34,6 +34,12 @@ describe("reply blocks (#2984)", () => {
     await act(async () => root.render(createElement(Markdown, { text, streaming })));
   }
 
+  function quoteCopy(quote = host.querySelector("[data-reply-quote]")): HTMLButtonElement {
+    const button = quote?.querySelector<HTMLButtonElement>(":scope > [data-quote-copy]");
+    expect(button).toBeInstanceOf(HTMLButtonElement);
+    return button!;
+  }
+
   it("a code block has its language and Copy in a bar on top; Copy takes the whole block", async () => {
     await draw("```ts\nconst a = 1\nreturn a\n```\n\n```\nrm -rf .cache\n```");
     const bars = host.querySelectorAll("[data-code-bar]");
@@ -78,7 +84,7 @@ describe("reply blocks (#2984)", () => {
     const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(400);
     try {
       await draw("> 短的引用");
-      expect(host.querySelector("[data-reply-quote] svg")).not.toBeNull();
+      expect(host.querySelector("[data-reply-quote] > svg")).not.toBeNull();
       await draw("> 很长的引用\n\n正文");
       const body = host.querySelector("[data-reply-quote] > div") as HTMLElement;
       expect(body.style.maxHeight).toBe("104px");
@@ -92,6 +98,98 @@ describe("reply blocks (#2984)", () => {
       // a reply still being written does not fold its quotes
       await draw("> 很长的引用\n\n正文", true);
       expect(host.querySelector("[data-quote-fold]")).toBeNull();
+    } finally {
+      tall.mockRestore();
+    }
+  });
+
+  it("copies the words of a short quote without the surrounding reply", async () => {
+    await draw("Before\n\n> Please **send** the draft.\n\nAfter");
+    await act(async () => quoteCopy().click());
+    expect(copied).toHaveBeenCalledExactlyOnceWith("Please send the draft.");
+  });
+
+  it("keeps Chinese paragraph breaks, hard breaks, and list items on their own lines", async () => {
+    await draw([
+      "> 第一段",
+      ">",
+      "> 第二段  ",
+      "> 换一行",
+      ">",
+      "> 1. 第一项",
+      ">    - 子项",
+      ">",
+      "> 2. 第二项",
+    ].join("\n"));
+    await act(async () => quoteCopy().click());
+    expect(copied).toHaveBeenCalledExactlyOnceWith("第一段\n\n第二段\n换一行\n\n第一项\n子项\n第二项");
+  });
+
+  it("copies all of a folded quote and keeps folded parent quotes closed", async () => {
+    const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(400);
+    try {
+      await draw("> Outer quote\n>\n> > First paragraph\n> >\n> > Last paragraph below the fold");
+      const [outer, inner] = host.querySelectorAll("[data-reply-quote]");
+      await act(async () => quoteCopy(inner).click());
+      expect(copied).toHaveBeenCalledExactlyOnceWith("First paragraph\n\nLast paragraph below the fold");
+      for (const quote of [outer, inner]) {
+        expect(quote.querySelector(":scope > [data-quote-fold]")?.getAttribute("aria-expanded")).toBe("false");
+      }
+    } finally {
+      tall.mockRestore();
+    }
+  });
+
+  it("keeps nested quote and code text while excluding the code toolbar and notice", async () => {
+    await draw("> Before `inline` code\n>\n> > Nested quote\n>\n> ```ts\n> export function example() {\n>   return 1;\n> }\n> ```\n>\n> After the code");
+    const notice = document.createElement("div");
+    notice.setAttribute("data-code-notice", "");
+    notice.textContent = "Sent to terminal";
+    host.querySelector("[data-code-head]")!.append(notice);
+    await act(async () => quoteCopy().click());
+    expect(copied).toHaveBeenCalledExactlyOnceWith(
+      "Before inline code\n\nNested quote\n\nexport function example() {\n  return 1;\n}\n\nAfter the code",
+    );
+  });
+
+  it("gives keyboard users a focusable button with a localized name", async () => {
+    await draw("> A short quote");
+    const button = quoteCopy();
+    expect(button.type).toBe("button");
+    expect(button.tabIndex).toBe(0);
+    expect(button.getAttribute("aria-label")).toBe("复制引用");
+    button.focus();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("shows copied feedback for 1500 ms after a successful write", async () => {
+    await draw("> A short quote");
+    vi.useFakeTimers();
+    try {
+      const button = quoteCopy();
+      expect(button.hasAttribute("data-copied")).toBe(false);
+      copied.mockResolvedValueOnce(false);
+      await act(async () => button.click());
+      expect(button.hasAttribute("data-copied")).toBe(false);
+      await act(async () => button.click());
+      expect(button.hasAttribute("data-copied")).toBe(true);
+      act(() => vi.advanceTimersByTime(1499));
+      expect(button.hasAttribute("data-copied")).toBe(true);
+      act(() => vi.advanceTimersByTime(1));
+      expect(button.hasAttribute("data-copied")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("copies a quote in extension Markdown and keeps it fully open", async () => {
+    const { ViewMarkdown } = await import("../views/extensions/ViewMarkdown");
+    const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(400);
+    try {
+      await act(async () => root.render(createElement(ViewMarkdown, { text: "> First\n>\n> Last" })));
+      expect(host.querySelector("[data-quote-fold]")).toBeNull();
+      await act(async () => quoteCopy().click());
+      expect(copied).toHaveBeenCalledExactlyOnceWith("First\n\nLast");
     } finally {
       tall.mockRestore();
     }

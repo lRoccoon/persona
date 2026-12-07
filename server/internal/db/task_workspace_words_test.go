@@ -205,6 +205,19 @@ func TestSearchTurnReply(t *testing.T) {
 		!slices.Equal(bodies(after), []string{"assistant:found three", "assistant:the answer", "user:thanks"}) {
 		t.Fatalf("before %v after %v (%v)", bodies(before), bodies(after), err)
 	}
+	// How it went on after the reply's next message (#25154): the reply to "thanks", then the owner's next message
+	// with the assistant's last item after it, at most exchanges of the owner's messages.
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-the line", 2); err != nil ||
+		!slices.Equal(bodies(later), []string{"assistant:later", "user:last"}) {
+		t.Fatalf("later turns: %v (%v)", bodies(later), err)
+	}
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-the line", 0); err != nil ||
+		!slices.Equal(bodies(later), []string{"assistant:later"}) {
+		t.Fatalf("later turns with no more exchanges: %v (%v)", bodies(later), err)
+	}
+	if later, err := d.SearchLaterTurns(ctx, "mac-1", "chat-1", "item-thanks", 2); err != nil || len(later) != 0 {
+		t.Fatalf("nothing after the next message: %v (%v)", bodies(later), err)
+	}
 	if _, after, err := d.SearchTurnReply(ctx, "mac-1", "chat-1", "item-last", 1, 2); err != nil || len(after) != 0 {
 		t.Fatalf("the conversation's last line: %v (%v)", bodies(after), err)
 	}

@@ -11,6 +11,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -19,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionhost"
 )
 
 // Package-level drain durations overridden by legacy drain tests.
@@ -401,13 +404,15 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var lastConfirmErr error
 	for {
 		m.mu.Lock()
 		peer, online, info := m.peer, m.online, m.info
 		m.mu.Unlock()
 		// Reattachment may finish after the replacement connects. Refresh its evidence
 		// instead of waiting on the initial handshake snapshot until the watchdog fires.
-		if record.HotUpdate && online && peer != nil && info.Version == record.Target && !hotUpdateReady(info, record) {
+		if (record.HotUpdate || nodeHas(info, nodeproto.SessionHost)) && online && peer != nil &&
+			info.Version == record.Target && legacyReplacementProblem(info, record, commitPeer, peer, preVersion) != nil {
 			query, qcancel := context.WithTimeout(deadline, 10*time.Second)
 			refreshed, err := buswire.Call(query, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{})
 			qcancel()
@@ -422,19 +427,29 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 				m.d.changed()
 			}
 		}
+		if online && peer != nil && info.Version == record.Target && !samePreviousInstance(info, *record) {
+			if err := terminalLegacyHandoverFailure(info, record); err != nil {
+				return err
+			}
+		}
 		if online && peer != nil && replacementProcessReady(info, record, commitPeer, peer, preVersion) {
 			if err := m.d.CheckDevelopmentTarget(ctx, record.Development); err != nil {
 				return err
 			}
 			if err := confirmNodeUpdate(deadline, peer, record.Target); err == nil {
 				return nil
+			} else {
+				lastConfirmErr = err
 			}
-		} else if allowDrainFallback && watch != nil && online && peer != nil && matchesDrainingInfo(*record, info) {
-			cancel()
-			if err := m.deploymentPhase(ctx, record, "draining"); err != nil {
-				return err
+		} else {
+			lastConfirmErr = nil
+			if allowDrainFallback && watch != nil && online && peer != nil && matchesDrainingInfo(*record, info) {
+				cancel()
+				if err := m.deploymentPhase(ctx, record, "draining"); err != nil {
+					return err
+				}
+				return m.waitNodeDrain(ctx, record, watch, peer, preVersion)
 			}
-			return m.waitNodeDrain(ctx, record, watch, peer, preVersion)
 		}
 		timer := time.NewTimer(poll)
 		select {
@@ -446,48 +461,236 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return i18n.Err("devices-deploy.not_confirmed")
+			m.mu.Lock()
+			finalPeer, finalOnline, finalInfo := m.peer, m.online, m.info
+			m.mu.Unlock()
+			return legacyConfirmTimeoutError(finalInfo, finalOnline, record, commitPeer, finalPeer, preVersion, lastConfirmErr)
 		case <-timer.C:
 		}
 	}
 }
 
 func legacyReplacementProcessReady(info proto.NodeInfo, record *nodeDeployRecord, commitPeer, peer *rpc.Peer, preVersion string) bool {
-	if !hotUpdateReady(info, record) {
-		return false
+	return legacyReplacementProblem(info, record, commitPeer, peer, preVersion) == nil
+}
+
+// legacyReplacementProblem returns nil when info on peer proves a healthy replacement process running
+// record.Target for a deploy that started on a pre-session_host_v1 predecessor, or a localized reason why
+// confirmation must still be withheld.
+func legacyReplacementProblem(info proto.NodeInfo, record *nodeDeployRecord, commitPeer, peer *rpc.Peer, preVersion string) error {
+	if record == nil || record.Target == "" {
+		return i18n.Err("devices-deploy.not_confirmed")
+	}
+	if info.Version == "" {
+		return i18n.Err("devices-deploy.not_confirmed_version_empty", i18n.Args{"target": record.Target})
+	}
+	if info.Version != record.Target {
+		return i18n.Err("devices-deploy.not_confirmed_version", i18n.Args{"version": info.Version, "target": record.Target})
 	}
 	if record.PreviousInstance != "" {
 		if info.Instance.Valid() {
 			if info.Instance.ID == record.PreviousInstance {
-				return false
+				return i18n.Err("devices-deploy.not_confirmed_instance_unchanged")
 			}
-		} else if record.HotUpdate || nodeHas(info, nodeproto.NodeInstance) || (commitPeer != nil && peer == commitPeer) || (preVersion != "" && info.Version == preVersion) {
-			return false
+		} else if record.HotUpdate || nodeHas(info, nodeproto.NodeHotUpdate) || nodeHas(info, nodeproto.SessionHost) || nodeHas(info, nodeproto.NodeInstance) {
+			return i18n.Err("devices-deploy.not_confirmed_instance_missing")
+		} else if commitPeer != nil && peer == commitPeer {
+			return i18n.Err("devices-deploy.not_confirmed_same_connection")
+		} else if preVersion != "" && info.Version == preVersion {
+			return i18n.Err("devices-deploy.not_confirmed_instance_missing")
 		}
 	} else if preVersion != "" && preVersion == record.Target {
-		if (commitPeer != nil && peer == commitPeer) || !info.Instance.Valid() {
-			return false
+		if !info.Instance.Valid() {
+			return i18n.Err("devices-deploy.not_confirmed_instance_missing")
+		}
+		if commitPeer != nil && peer == commitPeer {
+			return i18n.Err("devices-deploy.not_confirmed_same_connection")
 		}
 	}
-	return true
+	return hotUpdateProblem(info, record)
 }
 
-// Legacy Claude-only hot-update check: no confirmation is sent on missing, partial or
-// mismatched runner-counter evidence, leaving the watchdog armed to restore the old binary.
+// Legacy hot-update and legacy-to-session-host bridge check: no confirmation is sent on
+// missing, partial, or mismatched runner-counter or handover evidence, leaving the watchdog
+// armed to restore the old binary. When a pre-session_host_v1 predecessor upgrades to a
+// session_host_v1 successor (which no longer announces node_hot_update_v1), session_host_v1
+// satisfies the capability check and a nil handover report is allowed because the legacy
+// predecessor wrote no v2 handover snapshot.
 func hotUpdateReady(info proto.NodeInfo, record *nodeDeployRecord) bool {
+	return hotUpdateProblem(info, record) == nil
+}
+
+func hotUpdateProblem(info proto.NodeInfo, record *nodeDeployRecord) error {
 	hot := nodeHas(info, nodeproto.NodeHotUpdate) || record != nil && record.HotUpdate
-	if !hot {
-		return true
+	if hot {
+		if !nodeHas(info, nodeproto.NodeHotUpdate) && !nodeHas(info, nodeproto.SessionHost) {
+			return i18n.Err("devices-deploy.not_confirmed_capability_missing", i18n.Args{"capability": nodeproto.NodeHotUpdate + " / " + nodeproto.SessionHost})
+		}
+		if !info.Instance.Valid() {
+			return i18n.Err("devices-deploy.not_confirmed_instance_missing")
+		}
+		if record != nil && record.HotUpdate {
+			if record.PreviousInstance == "" {
+				return i18n.Err("devices-deploy.not_confirmed_instance_missing")
+			}
+			if info.Instance.ID == record.PreviousInstance {
+				return i18n.Err("devices-deploy.not_confirmed_instance_unchanged")
+			}
+		}
+		if info.Handover != nil {
+			if verr := verifySessionHostHandover(info, record); verr != nil {
+				return i18n.Err("devices-deploy.not_confirmed_handover_failed", i18n.Args{"err": describeHandoverFailure(verr)})
+			}
+		}
+		if info.RunnersBefore == nil || info.RunnersReattached == nil {
+			return i18n.Err("devices-deploy.not_confirmed_runners_missing")
+		}
+		before, attached := *info.RunnersBefore, *info.RunnersReattached
+		if before < 0 || before != attached {
+			return i18n.Err("devices-deploy.not_confirmed_runners_mismatch", i18n.Args{"before": before, "reattached": attached})
+		}
+		if record != nil && record.HotUpdate && before < record.RunnersBefore {
+			return i18n.Err("devices-deploy.not_confirmed_runners_dropped", i18n.Args{"before": before, "expected": record.RunnersBefore})
+		}
+		return nil
 	}
-	if !nodeHas(info, nodeproto.NodeHotUpdate) || !info.Instance.Valid() || info.RunnersBefore == nil || info.RunnersReattached == nil {
-		return false
+	if nodeHas(info, nodeproto.SessionHost) {
+		if !info.Instance.Valid() {
+			return i18n.Err("devices-deploy.not_confirmed_instance_missing")
+		}
+		if info.Handover != nil {
+			if err := legacySessionHostHandoverProblem(info.Handover); err != nil {
+				return err
+			}
+		}
+		if info.RunnersBefore != nil || info.RunnersReattached != nil {
+			if info.RunnersBefore == nil || info.RunnersReattached == nil {
+				return i18n.Err("devices-deploy.not_confirmed_runners_missing")
+			}
+			before, attached := *info.RunnersBefore, *info.RunnersReattached
+			if before < 0 || before != attached {
+				return i18n.Err("devices-deploy.not_confirmed_runners_mismatch", i18n.Args{"before": before, "reattached": attached})
+			}
+		}
+		return nil
 	}
-	before, attached := *info.RunnersBefore, *info.RunnersReattached
-	if before < 0 || before != attached {
-		return false
+	return nil
+}
+
+// legacySessionHostHandoverProblem validates an optional node.info.handover reported by a
+// session_host_v1 successor replacing a legacy predecessor that had neither session_host_v1
+// nor node_hot_update_v1. A nil report is expected (the predecessor wrote no v2 snapshot),
+// while any reported failure, missing/unexpected entry, or digest/count mismatch still
+// withholds confirmation.
+func legacySessionHostHandoverProblem(rep *sessionhost.Report) error {
+	if rep == nil {
+		return nil
+	}
+	fail := func(code, fallback string) error {
+		r := *rep
+		if r.Cause == "" {
+			r.Cause = fallback
+		}
+		return i18n.Err("devices-deploy.not_confirmed_handover_failed", i18n.Args{
+			"err": describeHandoverFailure(&handoverDeployError{code: code, report: r, hasReport: true}),
+		})
+	}
+	switch rep.Outcome {
+	case sessionhost.OutcomeCommitted:
+	case sessionhost.OutcomeRolledBack:
+		if rep.FailedStage != "" {
+			return fail("outcome_not_committed", fmt.Sprintf("handover rolled back at %s", rep.FailedStage))
+		}
+	default:
+		return fail("outcome_not_committed", fmt.Sprintf("handover outcome %q is not committed", rep.Outcome))
+	}
+	if rep.DigestBefore != "" || rep.DigestAfter != "" {
+		if !validHandoverDigest(rep.DigestBefore) || !validHandoverDigest(rep.DigestAfter) {
+			return fail("digest_invalid", "handover digest must use sha256:<64 hex>")
+		}
+		if rep.DigestBefore != rep.DigestAfter {
+			return fail("digest_mismatch", fmt.Sprintf("handover digest mismatch: before %s != after %s", rep.DigestBefore, rep.DigestAfter))
+		}
+	}
+	if len(rep.Missing) > 0 {
+		return fail("sessions_missing", fmt.Sprintf("handover missing %d session(s)", len(rep.Missing)))
+	}
+	if len(rep.Unexpected) > 0 {
+		return fail("sessions_unexpected", fmt.Sprintf("handover reported %d unexpected session(s)", len(rep.Unexpected)))
+	}
+	if rep.Before < 0 || rep.Reattached < 0 || rep.Finished < 0 || rep.Before != rep.Reattached+rep.Finished {
+		return fail("count_mismatch", fmt.Sprintf("handover count mismatch: before=%d reattached=%d finished=%d", rep.Before, rep.Reattached, rep.Finished))
+	}
+	return nil
+}
+
+func terminalLegacyHandoverFailure(info proto.NodeInfo, record *nodeDeployRecord) error {
+	if info.Handover == nil || info.Handover.Outcome == "" {
+		return nil
 	}
 	if record != nil && record.HotUpdate {
-		return record.PreviousInstance != "" && info.Instance.ID != record.PreviousInstance && before >= record.RunnersBefore
+		if verr := verifySessionHostHandover(info, record); verr != nil && verr.terminal {
+			reason := i18n.Err("devices-deploy.not_confirmed_handover_failed", i18n.Args{"err": describeHandoverFailure(verr)})
+			return i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{"why": reason})
+		}
+		return nil
 	}
-	return true
+	if nodeHas(info, nodeproto.SessionHost) {
+		if reason := legacySessionHostHandoverProblem(info.Handover); reason != nil {
+			return i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{"why": reason})
+		}
+	}
+	return nil
+}
+
+func describeHandoverFailure(verr *handoverDeployError) string {
+	var parts []string
+	if verr.code != "" {
+		parts = append(parts, verr.code)
+	}
+	rep := verr.report
+	if verr.hasReport {
+		if rep.Before > 0 || rep.Reattached > 0 || rep.Finished > 0 || verr.code == "count_mismatch" {
+			parts = append(parts, fmt.Sprintf("before=%d reattached=%d finished=%d", rep.Before, rep.Reattached, rep.Finished))
+		}
+		if len(rep.Missing) > 0 {
+			parts = append(parts, fmt.Sprintf("missing=%d", len(rep.Missing)))
+		}
+		if len(rep.Unexpected) > 0 {
+			parts = append(parts, fmt.Sprintf("unexpected=%d", len(rep.Unexpected)))
+		}
+		if rep.Cause != "" {
+			parts = append(parts, strings.TrimRight(strings.TrimSpace(rep.Cause), ".;"))
+		}
+	}
+	if len(parts) == 0 {
+		return "handover verification failed"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func legacyConfirmTimeoutError(info proto.NodeInfo, online bool, record *nodeDeployRecord, commitPeer, peer *rpc.Peer, preVersion string, lastConfirmErr error) error {
+	if record == nil || record.Target == "" {
+		return i18n.Err("devices-deploy.not_confirmed")
+	}
+	peerDead := peer == nil
+	if peer != nil {
+		select {
+		case <-peer.Done():
+			peerDead = true
+		default:
+		}
+	}
+	var reason error
+	if !online || peerDead {
+		reason = i18n.Err("devices-deploy.not_confirmed_offline")
+	} else if problem := legacyReplacementProblem(info, record, commitPeer, peer, preVersion); problem != nil {
+		reason = problem
+	} else if lastConfirmErr != nil {
+		reason = i18n.Err("devices-deploy.not_confirmed_confirm_failed", i18n.Args{"err": lastConfirmErr.Error()})
+	}
+	if reason == nil {
+		return i18n.Err("devices-deploy.not_confirmed")
+	}
+	return i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{"why": reason})
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { CONTEXT_TOO_LONG_CODE } from "./api-errors";
 import { PERSONA_SERVERS } from "./compatibility";
-import { chatLines, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
+import { chatLines, foldAPIErrors, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
 import type { Item, Session } from "./types";
 
 const u = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
@@ -783,5 +784,92 @@ describe("withSessionTurnError", () => {
     const noOut = withSessionTurnError(base, { turn_error: "This turn had no output", turn_error_kind: "no_output" });
     expect(noOut[1].kind === "apiError" && noOut[1].info.transient).toBe(true);
     expect(noOut[1].kind === "apiError" && noOut[1].info.reason).toBe("This turn had no output");
+  });
+});
+
+// Historical turns from older hubs carry Claude Code's bare "Prompt is too long" line (or its
+// "· automatic compaction failed" suffix) as the answer/notice text without an "API Error:" prefix; the turn
+// folding pipeline must turn those into context_too_long error cards, while prose discussing the phrase stays a
+// normal bubble (#24951).
+describe("foldAPIErrors with the bare context-too-long line", () => {
+  it("folds a bare assistant answer and the compaction-failed notice into context_too_long cards", () => {
+    const answerLines = foldAPIErrors(chatLines([u(1, "整理这段长对话"), a(2, "Prompt is too long")]));
+    const answerCard = answerLines.find((l) => l.kind === "apiError");
+    expect(answerCard).toBeDefined();
+    if (answerCard?.kind === "apiError") {
+      expect(answerCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(answerCard.info.transient).toBe(false);
+      expect(answerCard.item.text).toBe("Prompt is too long");
+    }
+
+    const suffix = "Prompt is too long · automatic compaction failed";
+    const noticeLines = foldAPIErrors(chatLines([
+      u(1, "继续"),
+      { id: "n1#0", seq: 2, role: "assistant", kind: "notice", text: suffix } as Item,
+    ]));
+    const noticeCard = noticeLines.find((l) => l.kind === "apiError");
+    expect(noticeCard).toBeDefined();
+    if (noticeCard?.kind === "apiError") {
+      expect(noticeCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(noticeCard.item.text).toBe(suffix);
+    }
+  });
+
+  it("leaves ordinary prose discussing the marker as a normal segment", () => {
+    const prose = 'I saw a "Prompt is too long" error and compacted the chat.';
+    const lines = foldAPIErrors(chatLines([u(1, "what happened?"), a(2, prose)]));
+    expect(lines.some((l) => l.kind === "apiError")).toBe(false);
+    const segment = lines.find((l) => l.kind === "segment");
+    expect(segment?.kind === "segment" && segment.seg.answer?.text).toBe(prose);
+  });
+
+  it("folds the full historical compaction-failed suffix with its reason into a context_too_long card", () => {
+    const fullSuffix =
+      "Prompt is too long · automatic compaction failed: no assistant message in summarization response";
+    const answerLines = foldAPIErrors(chatLines([u(1, "继续"), a(2, fullSuffix)]));
+    const card = answerLines.find((l) => l.kind === "apiError");
+    expect(card).toBeDefined();
+    if (card?.kind === "apiError") {
+      expect(card.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(card.info.transient).toBe(false);
+      expect(card.item.text).toBe(fullSuffix);
+    }
+
+    const noticeLines = foldAPIErrors(chatLines([
+      u(1, "继续"),
+      { id: "n2#0", seq: 2, role: "assistant", kind: "notice", text: fullSuffix } as Item,
+    ]));
+    const noticeCard = noticeLines.find((l) => l.kind === "apiError");
+    expect(noticeCard).toBeDefined();
+    if (noticeCard?.kind === "apiError") {
+      expect(noticeCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+    }
+  });
+
+  it("does not add an error card for the explanatory sentence that starts with the marker words", () => {
+    // The exact #24951 final-tuning regression sentence: a normal one-line English reply must stay a bubble even
+    // though it begins with the canonical marker's words.
+    const prose = "Prompt is too long means your request exceeds the model window.";
+    const lines = foldAPIErrors(chatLines([u(1, "what does that error mean?"), a(2, prose)]));
+    expect(lines.some((l) => l.kind === "apiError")).toBe(false);
+    const segment = lines.find((l) => l.kind === "segment");
+    expect(segment?.kind === "segment" && segment.seg.answer?.text).toBe(prose);
+  });
+
+  it("appends a context_too_long card from session.turn_error carrying the canonical line or full suffix", () => {
+    const base = chatLines([u(1, "整理这段长对话")]);
+    for (const turnError of [
+      "Prompt is too long",
+      "Prompt is too long · automatic compaction failed",
+      "Prompt is too long · automatic compaction failed: no assistant message in summarization response",
+    ]) {
+      const out = withSessionTurnError(base, { turn_error: turnError, turn_error_kind: "user" });
+      const card = out.find((l) => l.kind === "apiError");
+      expect(card).toBeDefined();
+      if (card?.kind === "apiError") {
+        expect(card.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+        expect(card.info.transient).toBe(false);
+      }
+    }
   });
 });

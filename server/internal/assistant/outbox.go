@@ -175,7 +175,7 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 	err := bus.ErrOffline
 	if peer := b.client.Peer(); peer != nil {
 		var send bool // p is this call's copy: a refused notice is dropped with it
-		if p.Notification, send = p.Notification.ForContextViewHub(b.helloNow(), time.Now(), b.service().pendingIx, i18n.PrivateCardReminder); !send {
+		if p.Notification, send = p.Notification.ForQuestionPreviewHub(b.helloNow(), time.Now(), b.service().pendingIx, i18n.PrivateCardReminder); !send {
 			return NotifyResult{}, errNotPending
 		}
 		res, err = buswire.Call(ctx, peer, assistantwire.NotifyMethod, p)
@@ -315,7 +315,7 @@ func (b *BusHub) handOver(ctx context.Context) error {
 						continue
 					}
 				}
-				n, deliver := n.ForContextViewHub(b.helloNow(), now, b.service().pendingIx, i18n.PrivateCardReminder)
+				n, deliver := n.ForQuestionPreviewHub(b.helloNow(), now, b.service().pendingIx, i18n.PrivateCardReminder)
 				if !deliver {
 					stale = append(stale, it.ID)
 					continue

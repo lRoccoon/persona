@@ -66,10 +66,11 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
   }
   function up(e: PointerEvent) {
     if (e.pointerId !== down.pointerId) return;
-    const to = lifted && !cancelled ? over?.dataset.arrangeRow : undefined;
+    const to = lifted && !cancelled && over && list.contains(over) ? over.dataset.arrangeRow : undefined;
     if (lifted) swallowClick();
     end();
-    if (to && to !== id) void moveConversation(rows(), id!, to);
+    // A sidebar update can move the source out of its group or make it temporary while the pointer is held.
+    if (to && to !== id && row.isConnected && list.contains(row) && row.dataset.arrangeRow === id) void moveConversation(rows(), id!, to);
   }
   function cancel(e: PointerEvent) {
     if (e.pointerId === down.pointerId) end();

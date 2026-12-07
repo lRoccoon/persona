@@ -637,6 +637,13 @@ func (v Settings) todosV2On() bool     { return v.TodosV2 == nil || *v.TodosV2 }
 func (v Settings) tasksKernelOn() bool { return v.TasksKernel.enabled() }
 func (v Settings) settingsV2On() bool  { return v.SettingsV2.state != labsOff }
 
+func (v Settings) hasTaskWorkspaceSettings() bool {
+	return len(v.Leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
+		v.todosV2PendingReviewSLAHours() != todosV2DefaultPendingReviewSLAHours ||
+		v.todosV2CanWaitSLAHours() != todosV2DefaultCanWaitSLAHours ||
+		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
+}
+
 func (v Settings) promptContextDedupOn() bool {
 	return v.PromptContextDedup != nil && *v.PromptContextDedup
 }

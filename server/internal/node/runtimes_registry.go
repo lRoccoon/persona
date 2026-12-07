@@ -224,7 +224,7 @@ func (b *runtimeRegistry) withShell(runtime, shell []proto.Launcher) []proto.Lau
 			agyAssistant = true
 		}
 		if i, exists := names[l.Name]; exists {
-			if shell[i].RuntimeFallback {
+			if shell[i].RuntimeFallback || pathWrapperOf(shell[i], l) {
 				out[i] = l
 				continue
 			}
@@ -244,6 +244,15 @@ func (b *runtimeRegistry) withShell(runtime, shell []proto.Launcher) []proto.Lau
 		}
 	}
 	return out
+}
+
+// pathWrapperOf: shell is a wrapper script found on PATH (pathlaunchers.go) for the same agent as the runtime's launcher
+// of that name. The runtime was told that name (a companion's --launcher), while the script was only discovered: the
+// hub lists a discovered launcher only once it is allowed in Settings, so letting the script keep the name would
+// leave neither in the list, and a conversation on the runtime's launcher could no longer send (#25149). The
+// script still runs from a terminal as before.
+func pathWrapperOf(shell, runtime proto.Launcher) bool {
+	return shell.Source == "path" && shell.Agent != "" && shell.Agent == runtime.Agent
 }
 
 // shellLauncherNames are explicit shell launchers, excluding discovered CLI fallbacks that connected runtimes may

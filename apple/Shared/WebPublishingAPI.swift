@@ -51,13 +51,23 @@ nonisolated extension APIClient {
     /// Pass the draft whose preview the owner reviewed, so the ID, revision, and digest stay bound together.
     func publishArtifactDraft(_ reviewedDraft: WebPublishing.Draft, lifetime: WebPublishing.Lifetime? = nil,
                               autoUpdate: Bool) async throws -> WebPublishing.Artifact {
-        let payload = PublishArtifactRequest(expectedRevision: reviewedDraft.revision, contentSHA256: reviewedDraft.contentSHA256,
+        try await publishArtifactDraft(id: reviewedDraft.id, expectedRevision: reviewedDraft.revision,
+                                       contentSHA256: reviewedDraft.contentSHA256, lifetime: lifetime, autoUpdate: autoUpdate)
+    }
+
+    func publishArtifactDraft(id: WebPublishing.DraftID, expectedRevision: Int64, contentSHA256: String,
+                              lifetime: WebPublishing.Lifetime? = nil, autoUpdate: Bool) async throws -> WebPublishing.Artifact {
+        let payload = PublishArtifactRequest(expectedRevision: expectedRevision, contentSHA256: contentSHA256,
                                              expiresInDays: lifetime, autoUpdate: autoUpdate)
-        return try await post(Self.artifactDraftPath(reviewedDraft.id) + "/publish", body: payload, as: ArtifactResponse.self).artifact
+        return try await post(Self.artifactDraftPath(id) + "/publish", body: payload, as: ArtifactResponse.self).artifact
     }
 
     func declineArtifactDraft(_ draft: WebPublishing.Draft) async throws -> WebPublishing.Draft {
-        try await post(Self.artifactDraftPath(draft.id) + "/decline", body: ArtifactRevisionRequest(expectedRevision: draft.revision),
+        try await declineArtifactDraft(id: draft.id, expectedRevision: draft.revision)
+    }
+
+    func declineArtifactDraft(id: WebPublishing.DraftID, expectedRevision: Int64) async throws -> WebPublishing.Draft {
+        try await post(Self.artifactDraftPath(id) + "/decline", body: ArtifactRevisionRequest(expectedRevision: expectedRevision),
                        as: ArtifactDraftResponse.self).draft
     }
 
@@ -79,6 +89,14 @@ nonisolated extension APIClient {
         // The Hub accepts the revision in the query. This also works through intermediaries that drop DELETE bodies.
         let data = try await request("DELETE", Self.artifactPath(id), query: ["expected_revision": String(expectedRevision)])
         return try JSON.decoder.decode(ArtifactResponse.self, from: data).artifact
+    }
+
+    func permanentDeleteArtifact(_ id: WebPublishing.ArtifactID, expectedRevision: Int64) async throws -> WebPublishing.PermanentDeleteResult {
+        try await post(
+            Self.artifactPath(id) + "/permanent-delete",
+            body: ArtifactRevisionRequest(expectedRevision: expectedRevision),
+            as: WebPublishing.PermanentDeleteResult.self
+        )
     }
 
     func republishArtifact(_ id: WebPublishing.ArtifactID, expectedRevision: Int64,
@@ -148,10 +166,12 @@ nonisolated extension WebPublishing {
         }
     }
 
-    enum Conflict: Sendable {
+    enum Conflict: Equatable, Sendable {
         case draftChanged
         case revisionConflict
+        case notRevoked
         case disabled
+        case linkKeyUnavailable
     }
 }
 
@@ -162,9 +182,15 @@ nonisolated extension APIError {
         switch code {
         case "draft_changed": return .draftChanged
         case "revision_conflict": return .revisionConflict
+        case "not_revoked": return .notRevoked
         case "disabled": return .disabled
+        case "link_key_unavailable": return .linkKeyUnavailable
         default: return nil
         }
+    }
+
+    var isWebPublishingNotFound: Bool {
+        status == 404 && code == "not_found"
     }
 }
 

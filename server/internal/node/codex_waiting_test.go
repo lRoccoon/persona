@@ -670,9 +670,9 @@ func clearRolloutCache(home string) {
 	rolloutCaches.Lock()
 	for h, c := range rolloutCaches.byHome {
 		if h == home || strings.HasPrefix(h, home) || strings.HasPrefix(home, h) {
-			c.mu.Lock()
+			c.lock("test-expire-waiting-rollouts")
 			c.at = time.Time{}
-			c.mu.Unlock()
+			c.unlock()
 		}
 	}
 	rolloutCaches.Unlock()

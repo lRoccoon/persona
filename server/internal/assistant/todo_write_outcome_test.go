@@ -193,7 +193,7 @@ func writeScene(t *testing.T, route, what string, answer json.RawMessage) *httpt
 	// or neither.
 	nowSends, nowStarts := calls()
 	start := what == "start_in_doubt" || what == "start_refused" || what == "start_then_not_kept"
-	neither := slices.Contains([]string{"no_agent", "not_this_conversation", "round_over", "no_such_todo"}, what)
+	neither := slices.Contains([]string{"no_agent", "not_this_conversation", "round_over", "no_such_todo", "typed_then_gone"}, what)
 	want := [2]bool{!start && !neither, start}
 	if got := [2]bool{nowSends > sends, nowStarts > starts}; got != want {
 		t.Fatalf("%s: sent %v, started %v; want sent %v, started %v: %d %s", what, got[0], got[1], want[0], want[1], rec.Code, rec.Body)
@@ -330,8 +330,8 @@ func TestWriteDeliveredReadsEachKind(t *testing.T) {
 	}
 }
 
-// The conversation route answering a decision (asked_at) words its doubt as an answer's: the Agent took the words and
-// the decision could not be recorded, so the question may still show and need not be answered again.
+// The conversation route answering a decision (asked_at) records the decision before sending (#24952), so a decision
+// insert failure sends nothing; an in-doubt write error on that route still words its doubt as an answer's.
 func TestConversationRouteAnswerInDoubtSaysAnAnswer(t *testing.T) {
 	st := &writeFailStore{DB: todoTestDB(t)}
 	s, f, todo := newDecisionAnswerServiceOn(t, st)
@@ -339,16 +339,23 @@ func TestConversationRouteAnswerInDoubtSaysAnAnswer(t *testing.T) {
 	if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
 		t.Fatal(err)
 	}
-	round := viewRound(t, s, todo.ID, askDecisionPrefix)
+	round, sent := viewRound(t, s, todo.ID, askDecisionPrefix), len(sentToAgent(f))
 	st.failDecision.Store(true)
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/assistant/conversations/conv1/route",
 		strings.NewReader(`{"todo_id":"`+todo.ID+`","text":"Ryokan Hanami, please","asked_at":"`+round+`"}`)))
 	s.waitWorkEvents()
 	var reply map[string]any
-	if json.Unmarshal(rec.Body.Bytes(), &reply) != nil || rec.Code != http.StatusConflict || reply["code"] != codeSendInDoubt ||
+	if json.Unmarshal(rec.Body.Bytes(), &reply) != nil || rec.Code != http.StatusConflict || reply["code"] != "conflict" ||
+		reply["delivered"] != "none" || len(sentToAgent(f)) != sent {
+		t.Fatalf("failed decision record sent or returned wrong status: %d %s (sends=%d)", rec.Code, rec.Body, len(sentToAgent(f))-sent)
+	}
+	inDoubt := httptest.NewRecorder()
+	writeRouteError(inDoubt, wordsSent{db.ErrTodoNotFound}, answerInDoubtKeys)
+	reply = nil
+	if json.Unmarshal(inDoubt.Body.Bytes(), &reply) != nil || inDoubt.Code != http.StatusConflict || reply["code"] != codeSendInDoubt ||
 		reply["delivered"] != "yes" || reply["error"] != i18n.T(i18n.En, answerInDoubtKeys["yes"]) {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
+		t.Fatalf("answer doubt wording: %d %s", inDoubt.Code, inDoubt.Body)
 	}
 }
 

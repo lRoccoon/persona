@@ -304,4 +304,75 @@ describe("Admin PublishedPages", () => {
     });
     expect(host.textContent).toContain("Leaked internal report");
   });
+
+  it("permanently deletes a revoked page only with a non-empty reason and expected_revision", async () => {
+    const calls: RecordedCall[] = [];
+    let state = structuredClone(SAMPLE_LIST);
+
+    setTransport((url, init) => {
+      const method = (init.method ?? "GET").toUpperCase();
+      const body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      calls.push({ method, path: url, body, csrf: headers["X-Persona-CSRF"] });
+
+      if (url === "/api/v1/admin/artifacts" && method === "GET") return jsonResponse(state);
+      if (url === "/api/v1/admin/artifacts/art_3/permanent-delete" && method === "POST") {
+        const reason = String(body?.reason ?? "");
+        state = {
+          ...state,
+          artifacts: state.artifacts.filter((a) => a.artifact_id !== "art_3"),
+        };
+        return jsonResponse({
+          artifact_id: "art_3",
+          deleted: true,
+          reason,
+          audit_id: "99",
+          notified_credentials: 1,
+        });
+      }
+      return jsonResponse({});
+    });
+
+    act(() => root.render(<PublishedPages />));
+    await flush();
+
+    // Permanent delete is shown ONLY on already-revoked art_3, never on active art_1 or art_2.
+    expect(host.querySelector('[data-action="permanent-delete"][data-artifact-id="art_1"]')).toBeNull();
+    expect(host.querySelector('[data-action="permanent-delete"][data-artifact-id="art_2"]')).toBeNull();
+    const deleteBtn = host.querySelector<HTMLButtonElement>('[data-action="permanent-delete"][data-artifact-id="art_3"]');
+    expect(deleteBtn).not.toBeNull();
+
+    act(() => deleteBtn!.click());
+    await flush();
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Revoked Draft Demo");
+    expect(dialog?.textContent).toContain("Alice");
+
+    // Confirm button stays disabled until a non-empty reason is entered.
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-permanent-delete"]')!;
+    expect(confirmBtn.disabled).toBe(true);
+
+    const reasonInput = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>('[role="dialog"] input, [role="dialog"] textarea')!;
+    act(() => {
+      const proto = reasonInput instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(reasonInput, "Retention cleanup");
+      reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+
+    expect(confirmBtn.disabled).toBe(false);
+    act(() => confirmBtn.click());
+    await flush();
+
+    const deleteCall = calls.find((c) => c.path === "/api/v1/admin/artifacts/art_3/permanent-delete");
+    expect(deleteCall).toEqual({
+      method: "POST",
+      path: "/api/v1/admin/artifacts/art_3/permanent-delete",
+      body: { expected_revision: 3, reason: "Retention cleanup" },
+      csrf: "csrf-admin-1",
+    });
+    expect(host.textContent).not.toContain("Revoked Draft Demo");
+    expect(host.textContent).toContain("Q2 Status Board");
+  });
 });

@@ -206,8 +206,12 @@ func TestLinkedDeployRejectsUnreplacedInstanceAndConfirmsReplacement(t *testing.
 		defer cancel()
 		err := m.performRPCDeployment(ctx, bin, &record)
 		var msg *i18n.Message
-		if !errors.As(err, &msg) || msg.Key != "devices-deploy.not_confirmed" {
-			t.Fatalf("err = %v, want devices-deploy.not_confirmed", err)
+		if !errors.As(err, &msg) || msg.Key != "devices-deploy.not_confirmed_why" {
+			t.Fatalf("err = %v, want devices-deploy.not_confirmed_why", err)
+		}
+		var why *i18n.Message
+		if whyErr, ok := msg.Args["why"].(error); !ok || !errors.As(whyErr, &why) || why.Key != "devices-deploy.not_confirmed_instance_unchanged" {
+			t.Fatalf("why = %v, want devices-deploy.not_confirmed_instance_unchanged", msg.Args["why"])
 		}
 		if record.PreviousInstance != "inst-old" {
 			t.Fatalf("PreviousInstance = %q, want inst-old", record.PreviousInstance)
@@ -300,8 +304,12 @@ func TestLinkedDeployFreshDeployDoesNotShortCircuitOnMatchingVersion(t *testing.
 	defer cancel()
 	err = m.waitDeploy(ctx, run)
 	var msg *i18n.Message
-	if !errors.As(err, &msg) || msg.Key != "devices-deploy.not_confirmed" {
-		t.Fatalf("waitDeploy err = %v, want devices-deploy.not_confirmed", err)
+	if !errors.As(err, &msg) || msg.Key != "devices-deploy.not_confirmed_why" {
+		t.Fatalf("waitDeploy err = %v, want devices-deploy.not_confirmed_why", err)
+	}
+	var why *i18n.Message
+	if whyErr, ok := msg.Args["why"].(error); !ok || !errors.As(whyErr, &why) || why.Key != "devices-deploy.not_confirmed_instance_unchanged" {
+		t.Fatalf("waitDeploy why = %v, want devices-deploy.not_confirmed_instance_unchanged", msg.Args["why"])
 	}
 	n.mu.Lock()
 	begins, commits, confirms := n.begin, n.commits, n.confirms

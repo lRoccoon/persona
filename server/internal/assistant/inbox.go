@@ -100,10 +100,8 @@ type InboxItem struct {
 	// TriagedBy says who sorted an event (inbox_group.go): "model" (its title, summary and tier are the model's) or
 	// "rules" (the connector grouped it and its rule tier stands, "By rule").
 	TriagedBy string `json:"triaged_by,omitempty"`
-	// Where is where the matter happens, for people: a group's name, the other person of a direct chat, a repository
-	// ("" for mail). TitleBy says who wrote Title (TitleBy* in inbox_follow.go): once the assistant or the user did,
-	// grouping leaves the title and the summary alone; kept, not listed. Follow is what the matter waits on, its next
-	// step and when to look at it again; Now is its state key, listed only (docs/assistant/inbox.md "Following up").
+	// Where names the chat or repository. TitleBy records who wrote the title and stays internal.
+	// Follow tracks the next step and check time. Now is the state key clients see (docs/assistant/inbox.md "Following up").
 	Where   string       `json:"where,omitempty"`
 	TitleBy string       `json:"title_by,omitempty"`
 	Follow  *InboxFollow `json:"follow,omitempty"`
@@ -185,10 +183,9 @@ type InboxItem struct {
 	RejectedReplyDrafts  []string         `json:"rejected_reply_drafts,omitempty"`
 	replyClassifySerial  uint64
 	receivedInCollection bool
-	// RuleOf is Last when the item's tier came from the rules because the model failed on it (an error or too slow,
-	// not a held connection or no model): TriagedAt stays behind, and later passes ask the model again, a few at a
-	// time and less often while it keeps failing, until it answers (inbox_triage.go retryRuled, #8298).
-	RuleOf string `json:"rule_of,omitempty"`
+	// RuleOf is Last when a rule tier stands while later passes retry the model (inbox_triage.go, #8298).
+	RuleOf              string `json:"rule_of,omitempty"`
+	GroupSummaryPending bool   `json:"group_summary_pending,omitempty"` // RuleOf is from a fallback append that kept the old summary
 	// SettledOf is the evidence the manager filed the item on as handled elsewhere (inbox_settle.go): the newest source
 	// position it read for a conversation, "mail:<uid>" for an answered mail, "todo:<id>" for a finished to-do. Reopened
 	// by hand, the same evidence never files it again.
@@ -302,6 +299,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.SuggestionAttempts = listedSuggestionAttempts(it.SuggestionAttempts)
 	c.Context, c.Last, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", ""
 	c.TriageRev, c.SettledOf, c.TaskEventMarks, c.RuleOf, c.RepliedOf = 0, "", nil, "", ""
+	c.GroupSummaryPending = false
 	c.OwnerResponse = nil
 	c.ReplyContentSources, c.ReplyContextTruncated = nil, false
 	c.VisibilityContentRefs = nil

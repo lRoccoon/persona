@@ -15,7 +15,7 @@ func quotaProfileScope(agent, dir string) string {
 }
 
 func runtimeQuotaScope(runtime, launcher string) string {
-	return "runtime:" + codexUsageKey(runtime+"\x00"+launcher)
+	return proto.RuntimeQuotaScope(runtime, launcher)
 }
 
 // Fill only configuration known to select a profile. A dynamic shell wrapper

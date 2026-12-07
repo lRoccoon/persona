@@ -119,6 +119,7 @@ type Hub struct {
 
 	todoOwnersMu sync.RWMutex
 	todoOwners   map[string]string // todo id -> manager id
+	todoAnswers  todoAnswers       // manager-tagged to-do lists, revalidated on each read
 
 	inboxForms   inboxForms   // the inbox lists' items as localized lately (inbox_forms.go)
 	inboxAnswers inboxAnswers // the merged inbox answer, reused while no manager's inbox moved (inbox_answers.go)

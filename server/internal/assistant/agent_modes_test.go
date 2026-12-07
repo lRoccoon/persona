@@ -374,10 +374,8 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 		ext.StartedByPersona = false
 
 		safety := runningAgentSession("s4abcdef01")
-		safety.ModelFallback = &proto.ModelRefusal{
-			Category:    proto.ModelRecoveryReasonSafeguards,
-			Explanation: "safety policy blocked",
-		}
+		safety.ModelFallback = &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards, Explanation: "safety policy blocked"}
+		safety.TurnError = "API Error: 503 Service Unavailable"
 
 		noModes := runningAgentSession("s5abcdef01")
 		noModes.Capabilities = &proto.SessionCapabilities{
@@ -414,7 +412,6 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 			{"assistant conversation", map[string]any{"machine": "mac", "session_id": asst.SessionID, "model": "opus"}, "assistant conversation"},
 			{"stopped session", map[string]any{"machine": "mac", "session_id": stopped.SessionID, "model": "opus"}, "stopped or is offline"},
 			{"unmanaged external runtime", map[string]any{"machine": "mac", "session_id": ext.SessionID, "model": "opus"}, "external runtime session"},
-			{"provider safety refusal", map[string]any{"machine": "mac", "session_id": safety.SessionID, "model": "opus"}, "safety refusal"},
 			{"modes=false forbids permission_mode", map[string]any{"machine": "mac", "session_id": noModes.SessionID, "permission_mode": "plan"}, "desktop app"},
 			{"model=false forbids model", map[string]any{"machine": "mac", "session_id": noModes.SessionID, "model": "opus"}, "does not support changing model"},
 			{"modes=false no efforts forbids effort", map[string]any{"machine": "mac", "session_id": noModes.SessionID, "effort": "high"}, "does not support changing effort"},
@@ -433,6 +430,11 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 			t.Fatalf("refused cases called node: %+v", nodeCalls(ft.f))
 		}
 
+		// Provider safety refusal (with or without a later 503 TurnError) does not block explicit model switching.
+		ft.f.nodes = map[string]nodeAnswer{DeviceSessionModes: func(string, json.RawMessage) (any, error) { return map[string]any{"ok": true, "changed": true}, nil }}
+		if res, err := runAgentModes(t, ft, "conv1", map[string]any{"machine": "mac", "session_id": safety.SessionID, "model": "opus"}); err != nil || !strings.Contains(res, "model=opus") {
+			t.Fatalf("safety refusal model change = %q err=%v", res, err)
+		}
 		// Older node with nil Capabilities passes through and surfaces node's modes_on_computer refusal verbatim.
 		ft.f.nodes = map[string]nodeAnswer{
 			DeviceSessionModes: func(string, json.RawMessage) (any, error) {

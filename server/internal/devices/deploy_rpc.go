@@ -570,7 +570,7 @@ func (m *Machine) performRPCDeploymentWith(ctx context.Context, bin string, reco
 		return i18n.Err("devices-deploy.not_confirmed")
 	}
 	m.mu.Lock()
-	sessionHost := nodeHas(m.info, nodeproto.SessionHost) || record.SessionHost
+	sessionHost := record.SessionHost || (!isPostCommitPhase(record.Phase) && nodeHas(m.info, nodeproto.SessionHost))
 	m.mu.Unlock()
 	if !sessionHost {
 		return m.legacyNodeUpdate(ctx, bin, record, resuming)
@@ -805,6 +805,7 @@ func (m *Machine) confirmSessionHostDeployment(
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var lastConfirmErr error
 	for {
 		m.mu.Lock()
 		peer, online, info := m.peer, m.online, m.info
@@ -841,7 +842,11 @@ func (m *Machine) confirmSessionHostDeployment(
 			}
 			if err := confirmNodeUpdate(deadline, peer, record.Target); err == nil {
 				return nil
+			} else {
+				lastConfirmErr = err
 			}
+		} else {
+			lastConfirmErr = nil
 		}
 		timer := time.NewTimer(poll)
 		select {
@@ -856,7 +861,7 @@ func (m *Machine) confirmSessionHostDeployment(
 			m.mu.Lock()
 			finalInfo, finalOnline := m.info, m.online
 			m.mu.Unlock()
-			return sessionHostTimeoutError(finalInfo, finalOnline, record)
+			return sessionHostTimeoutError(finalInfo, finalOnline, record, lastConfirmErr)
 		case <-timer.C:
 		}
 	}
@@ -1127,20 +1132,23 @@ func (d *Devices) TriggerBundleUpdate(ctx context.Context, id, channel string) (
 }
 
 // replacementProcessReady reports whether info on peer proves a new node process is running record.Target.
-// For session_host_v1 nodes, readiness requires strict verification of node.info.handover (counts, manifest
-// digests, identifier sets and generation + 1) instead of legacy runner counting.
+// For deploys that began on a session_host_v1 predecessor (record.SessionHost), readiness requires strict
+// verification of node.info.handover (counts, manifest digests, identifier sets and generation + 1).
+// For deploys that began on a pre-session_host_v1 predecessor (!record.SessionHost), readiness routes through
+// legacyReplacementProcessReady, which bridges upgrades to a session_host_v1 successor without requiring a
+// handover snapshot the predecessor never wrote.
 func replacementProcessReady(info proto.NodeInfo, record *nodeDeployRecord, commitPeer, peer *rpc.Peer, preVersion string) bool {
 	if record == nil || record.Target == "" || info.Version == "" || info.Version != record.Target {
 		return false
 	}
-	if isSessionHostDeploy(info, record) {
+	if isSessionHostDeploy(record) {
 		return verifySessionHostHandover(info, record) == nil
 	}
 	return legacyReplacementProcessReady(info, record, commitPeer, peer, preVersion)
 }
 
-func isSessionHostDeploy(info proto.NodeInfo, record *nodeDeployRecord) bool {
-	return nodeHas(info, nodeproto.SessionHost) || (record != nil && record.SessionHost)
+func isSessionHostDeploy(record *nodeDeployRecord) bool {
+	return record != nil && record.SessionHost
 }
 
 // observedHandoverGeneration derives the strict +1 generation expectation only when a prior
@@ -1352,7 +1360,7 @@ func verifySessionHostHandover(info proto.NodeInfo, record *nodeDeployRecord) *h
 	return nil
 }
 
-func sessionHostTimeoutError(info proto.NodeInfo, online bool, record *nodeDeployRecord) error {
+func sessionHostTimeoutError(info proto.NodeInfo, online bool, record *nodeDeployRecord, lastConfirmErr error) error {
 	expectedGen := expectedHandoverGeneration(record)
 	var rep sessionhost.Report
 	hasReport := info.Handover != nil
@@ -1390,7 +1398,11 @@ func sessionHostTimeoutError(info proto.NodeInfo, online bool, record *nodeDeplo
 		return verr
 	}
 	if rep.Cause == "" {
-		rep.Cause = "node.update.confirm did not succeed before confirmation timed out"
+		if lastConfirmErr != nil {
+			rep.Cause = fmt.Sprintf("node.update.confirm failed before confirmation timed out: %v", lastConfirmErr)
+		} else {
+			rep.Cause = "node.update.confirm did not succeed before confirmation timed out"
+		}
 	}
 	return &handoverDeployError{
 		code:               "confirm_timeout",

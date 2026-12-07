@@ -39,6 +39,7 @@ type OwnerWordsTriageLine struct {
 	Text         string                 `json:"text"`
 	Before       []OwnerWordsTriageTurn `json:"before,omitempty"`
 	After        []OwnerWordsTriageTurn `json:"after,omitempty"`
+	Later        []OwnerWordsTriageTurn `json:"later,omitempty"` // how the conversation went on after "after" (#25154)
 	Lane         string                 `json:"lane,omitempty"`
 	SessionHint  *OwnerWordsTriageHint  `json:"session_hint,omitempty"`
 }
@@ -58,12 +59,14 @@ type OwnerWordsTriageHint struct {
 // OwnerWordsTriageTask is one of the owner's open tasks: its id, title, notes (cut short), project, the owner's latest
 // messages already on it (newest first) and the Agents' sessions working on it.
 type OwnerWordsTriageTask struct {
-	ID       string                    `json:"id"`
-	Title    string                    `json:"title"`
-	Notes    string                    `json:"notes,omitempty"`
-	Project  string                    `json:"project,omitempty"`
-	Latest   []string                  `json:"latest,omitempty"`
-	Sessions []OwnerWordsTriageSession `json:"sessions,omitempty"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Notes   string   `json:"notes,omitempty"`
+	Project string   `json:"project,omitempty"`
+	Latest  []string `json:"latest,omitempty"`
+	// Suggested: an earlier sort suggested this task and the owner has not confirmed it yet; it is not on their list.
+	Suggested bool                      `json:"suggested,omitempty"`
+	Sessions  []OwnerWordsTriageSession `json:"sessions,omitempty"`
 }
 
 // OwnerWordsTriageSession is an Agent's session working on a task: its title and directory.

@@ -2,7 +2,6 @@ import type { PairingSshRoute } from '../models/PairingSsh';
 import type { TransportProxy } from './HubTransport';
 import { HubAccess } from '../core/HubAccess';
 import {
-  CENTER_GRACE_MS,
   HEALTH_PROBE_TIMEOUT_MS,
   PAIRING_ALLOWED_KEYS,
   buildMeshRouteCandidates,
@@ -12,14 +11,22 @@ import {
   isPrivateOrLanHost,
   parseAltCandidates,
   parseViaCandidates,
-  rankReachableCandidate,
   resolveHelloHubIdentity,
   verifyMemberOrPrimaryHealth
 } from '../core/MeshPairing';
 import type { MeshRouteCandidate, RankReachableResult, RankedProbeAttempt } from '../core/MeshPairing';
+import { measureHubRoutes, raceHubRoutes } from '../core/HubRouteSelection';
+import type { RouteClock, RouteMeasurement, RouteProbe, RouteSelection } from '../core/HubRouteSelection';
 import { isPairingScheme } from '../core/WireCompatibility';
 import { url } from '@kit.ArkTS';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { EndpointConfig, HubTransport, hubCredentialOrigin, normalizeBaseUrl } from './HubTransport';
+
+const routeClock: RouteClock = {
+  now: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
+  setTimer: (callback: () => void, delayMs: number): number => setTimeout(callback, delayMs),
+  clearTimer: (timer: number): void => clearTimeout(timer)
+};
 
 export class PairingTarget {
   readonly baseUrl: string;
@@ -157,16 +164,22 @@ export class Pairing {
     access?: HubAccess,
     proxy?: TransportProxy,
     deadline: number = 0,
-    isVia: boolean = false
+    isVia: boolean = false,
+    registerCancel?: (cancel: () => void) => void
   ): Promise<PairingTarget> {
     const effectivePin = candidateTlsPin(pin, isVia, address);
     const anonymous = new HubTransport(new EndpointConfig(address, expectedHubId, '', effectivePin, '', [], proxy, access));
     let timer = -1;
     try {
-      const request = anonymous.request('/api/v1/health');
-      const raw = deadline > 0 ? await Promise.race([request, new Promise<never>((_resolve, reject) => {
-        timer = setTimeout((): void => { reject(new Error('hub_unavailable')); anonymous.close(); }, deadline);
-      })]) : await request;
+      const raw = deadline > 0 ? await Promise.race([anonymous.request('/api/v1/health'), new Promise<never>((_resolve, reject) => {
+        const cancel = (): void => {
+          if (timer !== -1) clearTimeout(timer);
+          reject(new Error('hub_unavailable'));
+          anonymous.close();
+        };
+        timer = setTimeout(cancel, deadline);
+        registerCancel?.(cancel);
+      })]) : await anonymous.request('/api/v1/health');
       const verdict = verifyMemberOrPrimaryHealth(raw, expectedHubId, isVia);
       if (!verdict.accepted) throw new Error(verdict.reason);
       return new PairingTarget(address, verdict.hubId, verdict.hubName, effectivePin, isVia);
@@ -224,38 +237,43 @@ export class Pairing {
     admit: () => boolean = (): boolean => true,
     access?: HubAccess,
     requireCheck: boolean = false,
-    graceMs: number = CENTER_GRACE_MS
+    manual: boolean = false
   ): Promise<ReachableRoute> {
-    if (!via.length && !requireCheck) {
-      const url = await Pairing.reachable(primary, alternatives, hubId, pin, admit, access, false);
-      return { url: url, isVia: false, pin: candidateTlsPin(pin, false, url) };
-    }
     if (!admit()) throw new Error('request_updated');
     const cleanHubId = (hubId || '').trim();
-    const candidates = buildMeshRouteCandidates(primary, alternatives, cleanHubId ? via : [], pin);
-    if (!candidates.length) throw new Error('hub_unavailable');
-    const result = await rankReachableCandidate<PairingTarget>(
-      candidates,
-      (candidate: MeshRouteCandidate): Promise<PairingTarget> =>
-        Pairing.verifyAddress(
-          candidate.url,
-          cleanHubId,
-          candidate.pin,
-          access,
-          undefined,
-          HEALTH_PROBE_TIMEOUT_MS,
-          candidate.isVia
-        ),
-      { graceMs: graceMs, admit: admit }
-    );
-    if (result.winner && result.value) {
-      return {
-        url: result.winner.url,
-        isVia: result.winner.isVia,
-        pin: result.winner.pin
-      };
+    const candidates = buildMeshRouteCandidates(primary, cleanHubId ? alternatives : [], cleanHubId ? via : [], pin, manual);
+    if (candidates.length === 1 && !requireCheck) return candidates[0];
+    const result = await Pairing.selectRoutes(candidates, cleanHubId, manual, admit, access);
+    if (result.winner) return result.winner;
+    throw new Error('hub_unavailable');
+  }
+
+  private static routeProbe(hubId: string, access?: HubAccess): RouteProbe<PairingTarget> {
+    return (candidate: MeshRouteCandidate, registerCancel: (cancel: () => void) => void): Promise<PairingTarget> =>
+      Pairing.verifyAddress(candidate.url, hubId, candidate.pin, access, undefined,
+        HEALTH_PROBE_TIMEOUT_MS, candidate.isVia, registerCancel);
+  }
+
+  static async selectRoutes(candidates: readonly MeshRouteCandidate[], hubId: string, manual: boolean,
+    admit: () => boolean, access?: HubAccess, runtimeReconnect: boolean = true): Promise<RouteSelection<PairingTarget>> {
+    if (!manual) {
+      const result = await raceHubRoutes(candidates, Pairing.routeProbe(hubId, access), admit, routeClock);
+      if (!result.winner) throw Pairing.selectProbeFailure(result, runtimeReconnect);
+      return result;
     }
-    throw Pairing.selectProbeFailure(result, true);
+    const attempts: RouteMeasurement<PairingTarget>[] = [];
+    for (const candidate of candidates) {
+      const samples = await measureHubRoutes([candidate], Pairing.routeProbe(hubId, access), admit, routeClock);
+      const attempt = samples[0];
+      if (attempt.ok) return { winner: candidate, value: attempt.value, attempts: attempts.concat(attempt) };
+      attempts.push(attempt);
+    }
+    throw Pairing.selectProbeFailure<PairingTarget>({ attempts: attempts }, runtimeReconnect);
+  }
+
+  static measureRoutes(candidates: readonly MeshRouteCandidate[], hubId: string,
+    admit: () => boolean, access?: HubAccess): Promise<RouteMeasurement<PairingTarget>[]> {
+    return measureHubRoutes(candidates, Pairing.routeProbe(hubId, access), admit, routeClock);
   }
 
   private routeCurrent(): boolean {
@@ -268,22 +286,9 @@ export class Pairing {
     let accessFailure: Error | undefined;
     const access = this.access, route = this.route;
     // The native forward is restricted to its selected logical Hub. Never send this pairing to an alternate directly.
-    if (!route && this.usesViaPairing) {
+    if (!route && this.expectedHubId && (this.usesViaPairing || this.addresses.length > 1)) {
       const candidates = buildMeshRouteCandidates(this.baseUrl, this.addresses.slice(1), this.viaUrls, this.pin);
-      const result = await rankReachableCandidate<PairingTarget>(
-        candidates,
-        (candidate: MeshRouteCandidate): Promise<PairingTarget> =>
-          Pairing.verifyAddress(
-            candidate.url,
-            this.expectedHubId,
-            candidate.pin,
-            access,
-            undefined,
-            HEALTH_PROBE_TIMEOUT_MS,
-            candidate.isVia
-          ),
-        { graceMs: CENTER_GRACE_MS }
-      );
+      const result = await Pairing.selectRoutes(candidates, this.expectedHubId, false, (): boolean => access === this.access, access, false);
       if (result.winner && result.value) {
         if (access !== this.access) throw new Error('pairing_target_changed');
         this.selectedUrl = result.winner.url;

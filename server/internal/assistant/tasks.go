@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -505,6 +506,8 @@ type tasksState struct {
 	taking map[string]*taskStart
 	// outcomes: the completions whose outcome was recorded (todo_outcome.go, outcomeKey).
 	outcomes map[string]time.Time
+	// outcomeAsk: tests replace the model pullOutcome asks (nil: the kb.project model).
+	outcomeAsk func(context.Context, prompts.TodoOutcomeInput) (taskOutcome, error)
 	// reusing holds taken-over todos and newly created Inbox tasks until their first Agent is linked or failed.
 	// Another plan cannot take a task while its source binding or first start is still being admitted.
 	reusing map[string]bool

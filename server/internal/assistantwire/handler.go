@@ -314,6 +314,10 @@ type MessageCard struct {
 // assistant's scheduled runs and tasks act on it. "Not logged in · Please run /login" is what Claude Code answers when
 // it has no credentials (a model of its own, "<synthetic>"): the turn did not run, the user must sign in
 // (docs/assistant/onboarding.md 4.4). Its separator is in the marker, so a reply that talks about being logged out is a reply.
+// The bare "Prompt is too long" line is deliberately NOT a prefix marker here: a normal English reply may start with
+// those words while explaining the error ("Prompt is too long means your request exceeds the model window."). It is
+// recognized as a whole canonical line by ContextTooLongCanonicalLine in CutOff, with the same strict shape the web
+// parser uses (#24951).
 var APIErrorMarkers = []string{"API Error:", "There's an issue with the selected model", "Failed to authenticate",
 	"OAuth token has expired", "Invalid API key", "Not logged in ·", "Request too large"}
 
@@ -329,7 +333,8 @@ var refusalMarkers = []string{"Please run /login", "Login expired ·", "OAuth to
 const InterruptedSummary = "模型服务出错，中断了"
 
 // CutOff: an agent's answer is the model API error that ended its turn (it starts with one, APIErrorMarkers or
-// refusalMarkers, or is Claude Code's usage-limit line).
+// refusalMarkers, is Claude Code's usage-limit line, or is the anchored canonical "Prompt is too long" line with
+// its optional compaction-failed suffix).
 func CutOff(answer string) bool {
 	answer = strings.TrimSpace(answer)
 	const sealedPrefix = "this conversation was compacted natively by "
@@ -337,7 +342,8 @@ func CutOff(answer string) bool {
 		proto.UnrecoverableTurnErrorCode(answer) != "" {
 		return true
 	}
-	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) || UsageLimitText(answer)
+	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) ||
+		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer)
 }
 
 func startsWithAny(s string, prefixes []string) bool {

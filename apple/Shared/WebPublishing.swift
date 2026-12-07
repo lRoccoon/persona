@@ -1,8 +1,12 @@
 import Foundation
 import Network
+import PersonaWire
 
 /// Owner REST contract in server/internal/hub/artifacts_http.go.
 nonisolated enum WebPublishing {
+    /// Assistant drafting tool name carried on confirmation interactions (`assistantwire.ArtifactToolName`).
+    static let toolName = "web_publish"
+
     struct ArtifactID: Decodable, Hashable, Sendable {
         let rawValue: String
 
@@ -77,7 +81,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Config: Decodable, Sendable {
+    struct Config: Decodable, Equatable, Sendable {
         let enabled: Bool
         let publicOrigin: String
         let mode: Mode
@@ -97,7 +101,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Limits: Decodable, Sendable {
+    struct Limits: Decodable, Equatable, Sendable {
         let maxSiteBytes: Int64?
         let maxFileBytes: Int64?
         let maxFilesPerSite: Int?
@@ -121,7 +125,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct FileEntry: Decodable, Sendable {
+    struct FileEntry: Decodable, Equatable, Sendable {
         let path: String
         let sha256: String
         let sizeBytes: Int64
@@ -134,7 +138,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Warning: Decodable, Sendable {
+    struct Warning: Decodable, Equatable, Sendable {
         enum Kind: String, Decodable, Sendable {
             case secretSuspected = "secret_suspected"
             case absoluteAssetPath = "absolute_asset_path"
@@ -153,7 +157,11 @@ nonisolated enum WebPublishing {
         let message: String?
     }
 
-    struct Artifact: Decodable, Identifiable, Sendable {
+    struct Artifact: Decodable, Equatable, Identifiable, Sendable {
+        enum EffectiveStatus: String, CaseIterable, Sendable, Equatable {
+            case active, expired, revoked
+        }
+
         enum Status: String, Decodable, Sendable {
             case active, revoked, unknown
 
@@ -199,6 +207,23 @@ nonisolated enum WebPublishing {
         let createdAt: Date
         let updatedAt: Date
 
+        var effectiveStatus: EffectiveStatus {
+            if status == .revoked { return .revoked }
+            if expired { return .expired }
+            return .active
+        }
+
+        /// Permanent deletion is allowed only after the page has already been taken down (`status == .revoked`).
+        /// Live pages and expired-but-unrevoked pages do not expose permanent deletion.
+        var canPermanentDelete: Bool {
+            status == .revoked
+        }
+
+        func validatedURL(config: Config, appURL: URL) -> URL? {
+            guard let url else { return nil }
+            return WebPublishing.validatedPublishedURL(url, config: config, appURL: appURL)
+        }
+
         enum CodingKeys: String, CodingKey {
             case title, summary, status, expired, revision, url, files
             case id = "artifact_id"
@@ -225,7 +250,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct ArtifactList: Decodable, Sendable {
+    struct ArtifactList: Decodable, Equatable, Sendable {
         let artifacts: [Artifact]
         let globallyPaused: Bool
 
@@ -235,7 +260,19 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Draft: Decodable, Identifiable, Sendable {
+    struct PermanentDeleteResult: Decodable, Equatable, Sendable {
+        let artifactID: ArtifactID
+        let deleted: Bool
+        let auditID: String
+
+        enum CodingKeys: String, CodingKey {
+            case deleted
+            case artifactID = "artifact_id"
+            case auditID = "audit_id"
+        }
+    }
+
+    struct Draft: Decodable, Equatable, Identifiable, Sendable {
         enum Status: String, Decodable, Sendable {
             case pending, published, declined, withdrawn, expired, unknown
 
@@ -267,7 +304,18 @@ nonisolated enum WebPublishing {
             case unknown
 
             init(from decoder: Decoder) throws {
-                self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+                self = Self.parse(try decoder.singleValueContainer().decode(String.self))
+            }
+
+            static func parse(_ raw: String) -> Self {
+                if let exact = Self(rawValue: raw) { return exact }
+                switch raw {
+                case "auto_update_off": return .autoUpdateDisabled
+                case "network_widened": return .networkEscalated
+                case "downloads_enabled": return .downloadsEscalated
+                case "secret_suspected": return .secretWarning
+                default: return .unknown
+                }
             }
         }
 
@@ -321,7 +369,8 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct DraftPreview: Decodable, Sendable {
+    struct DraftPreview: Decodable, Equatable, Identifiable, Sendable {
+        var id: DraftID { draft.id }
         let draft: Draft
         // The Hub returns the capability token inside the URL. A settled draft can have an empty URL.
         private let previewURL: String
@@ -331,13 +380,134 @@ nonisolated enum WebPublishing {
             case previewURL = "preview_url"
         }
 
+        var hasRawPreviewURL: Bool {
+            !previewURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var confirmCardPayload: ConfirmCardPayload {
+            ConfirmCardPayload(draft: draft, previewURL: previewURL)
+        }
+
         func validatedURL(config: Config, appURL: URL) -> URL? {
             guard draft.status == .pending else { return nil }
             return WebPublishing.validatedPreviewURL(previewURL, config: config, appURL: appURL)
         }
     }
 
-    struct PreviewToken: Decodable, Sendable {
+    /// Confirmation metadata carried in `Interaction.toolInput` (`assistantwire.ArtifactConfirmCardPayload`)
+    /// or constructed from a reloaded `DraftPreview`. The raw preview URL stays encapsulated so callers
+    /// can only obtain a validated publishing-origin URL.
+    struct ConfirmCardPayload: Equatable, Sendable {
+        let draftID: DraftID
+        let revision: Int64
+        let contentSHA256: String
+        private let rawPreviewURL: String
+        let title: String
+        let summary: String?
+        let targetArtifactID: ArtifactID?
+        let networkLevel: NetworkLevel
+        let allowDownloads: Bool
+        let suggestedExpiryDays: Lifetime
+        let allowAutoUpdateOptIn: Bool
+        let fileCount: Int
+        let totalBytes: Int64
+        let fallbackReason: Draft.FallbackReason?
+        let warnings: [Warning]
+
+        var hasRawPreviewURL: Bool {
+            !rawPreviewURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var normalizedLifetime: Lifetime {
+            Lifetime.presets.contains(suggestedExpiryDays) ? suggestedExpiryDays : .sevenDays
+        }
+
+        func validatedPreviewURL(config: Config, appURL: URL) -> URL? {
+            WebPublishing.validatedPreviewURL(rawPreviewURL, config: config, appURL: appURL)
+        }
+
+        fileprivate init(draft: Draft, previewURL: String) {
+            self.draftID = draft.id
+            self.revision = draft.revision
+            self.contentSHA256 = draft.contentSHA256
+            self.rawPreviewURL = previewURL
+            self.title = draft.title
+            self.summary = draft.summary
+            self.targetArtifactID = draft.targetArtifactID
+            self.networkLevel = draft.networkLevel
+            self.allowDownloads = draft.allowDownloads
+            self.suggestedExpiryDays = draft.suggestedExpiryDays
+            self.allowAutoUpdateOptIn = draft.allowAutoUpdateOptIn
+            self.fileCount = draft.fileCount
+            self.totalBytes = draft.totalBytes
+            self.fallbackReason = draft.fallbackReason
+            self.warnings = draft.warnings
+        }
+
+        init?(toolInput: JSONValue?) {
+            func rawString(_ value: JSONValue?) -> String? {
+                if case .string(let text) = value { return text }
+                return nil
+            }
+            guard case .object(let obj) = toolInput,
+                  let draftID = rawString(obj["draft_id"]), !draftID.isEmpty,
+                  let revisionDouble = obj["revision"]?.double, revisionDouble.isFinite,
+                  let revision = Int64(exactly: revisionDouble.rounded(.towardZero)), revision > 0,
+                  let contentSHA256 = rawString(obj["content_sha256"]), !contentSHA256.isEmpty,
+                  let title = rawString(obj["title"])
+            else { return nil }
+
+            let rawPreview = rawString(obj["preview_url"]) ?? ""
+            let summaryText = rawString(obj["summary"])
+            let summary = summaryText.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let targetID = rawString(obj["target_artifact_id"]).flatMap { $0.isEmpty ? nil : ArtifactID($0) }
+            let network = rawString(obj["network_level"]).flatMap(NetworkLevel.init(rawValue:)) ?? .standard
+            let suggested: Lifetime
+            if let days = obj["suggested_expiry_days"]?.int, let parsed = Lifetime(rawValue: days), Lifetime.presets.contains(parsed) {
+                suggested = parsed
+            } else {
+                suggested = .sevenDays
+            }
+            let fileCount = max(obj["file_count"]?.int ?? 1, 0)
+            let totalBytes: Int64
+            if let bytesDouble = obj["total_bytes"]?.double, bytesDouble.isFinite,
+               let parsedBytes = Int64(exactly: bytesDouble.rounded(.towardZero)), parsedBytes >= 0 {
+                totalBytes = parsedBytes
+            } else {
+                totalBytes = 0
+            }
+            let fallback = rawString(obj["fallback_reason"]).flatMap { $0.isEmpty ? nil : Draft.FallbackReason.parse($0) }
+            let warnings: [Warning] = (obj["warnings"]?.array ?? []).compactMap { entry in
+                guard case .object(let w) = entry, let rawKind = rawString(w["kind"]) else { return nil }
+                return Warning(
+                    kind: Warning.Kind(rawValue: rawKind) ?? .unknown,
+                    rule: rawString(w["rule"]),
+                    file: rawString(w["file"]),
+                    line: w["line"]?.int,
+                    snippet: rawString(w["snippet"]),
+                    message: rawString(w["message"])
+                )
+            }
+
+            self.draftID = DraftID(draftID)
+            self.revision = revision
+            self.contentSHA256 = contentSHA256
+            self.rawPreviewURL = rawPreview
+            self.title = title
+            self.summary = summary
+            self.targetArtifactID = targetID
+            self.networkLevel = network
+            self.allowDownloads = obj["allow_downloads"]?.bool == true
+            self.suggestedExpiryDays = suggested
+            self.allowAutoUpdateOptIn = obj["allow_auto_update_opt_in"]?.bool == true
+            self.fileCount = fileCount
+            self.totalBytes = totalBytes
+            self.fallbackReason = fallback
+            self.warnings = warnings
+        }
+    }
+
+    struct PreviewToken: Decodable, Equatable, Sendable {
         private let previewURL: String
         let expiresAt: Date
 
@@ -351,7 +521,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Version: Decodable, Identifiable, Sendable {
+    struct Version: Decodable, Equatable, Identifiable, Sendable {
         enum Kind: String, Decodable, Sendable {
             case owner, restore, unknown
             case assistantConfirmed = "assistant_confirmed"
@@ -388,8 +558,17 @@ nonisolated enum WebPublishing {
         }
     }
 
-    /// Checks the initial entry URL. Comparisons use the Hub's configured scheme, host, and effective port.
+    /// Checks the initial preview entry URL (`/p/<token>/`). Comparisons use the Hub's configured scheme, host, and effective port.
     static func validatedPreviewURL(_ rawURL: String, config: Config, appURL: URL) -> URL? {
+        validatedOriginURL(rawURL, pathPrefix: "p", config: config, appURL: appURL)
+    }
+
+    /// Checks a live published site URL (`/s/<token>/`) against the Hub's configured publishing origin, rejecting the App origin.
+    static func validatedPublishedURL(_ rawURL: String, config: Config, appURL: URL) -> URL? {
+        validatedOriginURL(rawURL, pathPrefix: "s", config: config, appURL: appURL)
+    }
+
+    private static func validatedOriginURL(_ rawURL: String, pathPrefix: Substring, config: Config, appURL: URL) -> URL? {
         guard config.enabled,
               let origin = URL(string: config.publicOrigin, encodingInvalidCharacters: false),
               let originParts = URLComponents(url: origin, resolvingAgainstBaseURL: false),
@@ -404,7 +583,7 @@ nonisolated enum WebPublishing {
 
         let path = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
         let tokenCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-        guard path.count == 4, path[0].isEmpty, path[1] == "p", !path[2].isEmpty, path[3].isEmpty,
+        guard path.count == 4, path[0].isEmpty, path[1] == pathPrefix, !path[2].isEmpty, path[3].isEmpty,
               path[2].unicodeScalars.allSatisfy(tokenCharacters.contains) else { return nil }
         return url
     }

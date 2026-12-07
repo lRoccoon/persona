@@ -67,6 +67,7 @@ import persona.core.contracts.api.HubExtension
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.hubCodedFailure
+import persona.core.contracts.api.InboxFolded
 import persona.core.contracts.api.MessageRequest
 import persona.core.contracts.api.MessageTransport
 import persona.core.contracts.api.MessageTransportResult
@@ -3388,7 +3389,7 @@ class SpatialAppController(
             coroutineScope {
                 val inboxDeferred = async {
                     if (inbox == null) null
-                    else runCatching { parseInboxItems(inbox.inbox()) }.getOrNull()
+                    else runCatching { parseInboxItems(inbox.inbox("0", InboxFolded.Include)) }.getOrNull()
                 }
                 val todosDeferred = async {
                     if (tasks == null) null

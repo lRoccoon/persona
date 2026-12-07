@@ -70,10 +70,24 @@ function safeRoute(route: string): boolean {
   } catch { return false; }
 }
 
+/** The pages whose message box a link's `text` fills (docs/protocol/deep-links.md, "Prefilled text"): Persona's main
+ *  conversation, a new one and one by id. The web app applies it (bounded, never sent); elsewhere it is dropped. */
+const PREFILL_PAGE = /^\/persona(?:\/[^/]+)?$/;
+
+/** A ceiling on what is handed on at all; the web app's own limit (LINK_TEXT_MAX) is lower and says when it is passed. */
+export const LINK_TEXT_CARRY_MAX = 8192;
+
+function linkText(path: string, value: string): boolean {
+  return PREFILL_PAGE.test(path) && value.length <= LINK_TEXT_CARRY_MAX;
+}
+
 /** The path with only the query keys a page reads, or undefined when it is no route to hand on. */
 function pageRoute(path: string, query: URLSearchParams): string | undefined {
   const kept = new URLSearchParams();
-  for (const [key, value] of query) if (ROUTE_KEYS.has(key) && value) kept.append(key, value);
+  for (const [key, value] of query) {
+    if (!value) continue;
+    if (ROUTE_KEYS.has(key) || (key === "text" && !kept.has("text") && linkText(path, value))) kept.append(key, value);
+  }
   const route = path + (kept.size ? `?${kept}` : "");
   return safeRoute(route) ? route : undefined;
 }

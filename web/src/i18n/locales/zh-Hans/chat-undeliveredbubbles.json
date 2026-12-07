@@ -19,5 +19,10 @@
   "banner_expired_other": "{count} 条消息超时未收到确认，已自动移出发送队列，后续消息正常发送。它们可能已经送达，请先看一下对话，再逐条选择重新发送或忽略。",
   "banner_expired_more_one": "另有 {count} 条，见上方消息。",
   "banner_expired_more_other": "另有 {count} 条，见上方消息。",
-  "queued_default": "已排队，等待发送"
+  "queued_default": "已排队，等待发送",
+  "background_tasks_fallback_one": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_fallback_other": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_fallback_no_desc_one": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "background_tasks_fallback_no_desc_other": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "stop_background_and_send": "停止后台任务并发送"
 }

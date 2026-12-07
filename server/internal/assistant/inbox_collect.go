@@ -295,7 +295,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 		for _, move := range moves {
 			b.mu.Lock()
 			it := b.items[move.id]
-			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handled() &&
+			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handlesNewMessages() &&
 				it.TriagedAt != it.Last && it.Context != ""
 			b.mu.Unlock()
 			if needsTriage {
@@ -306,7 +306,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 			b.mu.Lock()
 			it = b.items[move.id]
 			// Legacy queued records also need a saved model or rule tier before the start pass can take them.
-			if it != nil && it.Last == move.last && it.open() && (it.handled() || it.tiered()) {
+			if it != nil && it.Last == move.last && it.open() && (it.handlesNewMessages() || it.tiered()) {
 				ready = append(ready, move)
 			}
 			b.mu.Unlock()

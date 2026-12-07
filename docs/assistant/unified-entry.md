@@ -200,9 +200,9 @@ rule below. Native clients keep their existing two-entry presentation until they
 - **In progress**: every other task the To-dos page counts open (#3331), and in the main chat each working Agent opened by
   hand. A task's agents are never rows of their own: the task's row carries their state and progress meter, and opens the
   task's details, which switch between its agents' chats. Shelved tasks fold under one uncounted line. An unaccepted
-  review still counts after Seen (#5732). The chip badge reads the row's `data-counts-open` flag, so counted to-dos across
-  Needs you, In progress, and on the web Parked and Persona reviewing equal the To-dos header's "Not done", for the same
-  scope. Live questions, owner decisions and active work outrank both types of wait; the supervisor's review keeps its
+  review still counts after Seen (#5732). On the web, the In progress badge and tray header count groups of related work
+  (see [the web tray](../web/web.md#assistant-task-rows-2878)). The To-dos header counts individual open tasks. Live
+  questions, owner decisions and active work outrank both types of wait. The supervisor's review keeps its
   own entry. Existing acceptance/deployed precedence, delivered-awaiting-review behavior and PR freshness stay unchanged.
 - Finished tasks (done, cancelled, accepted) are in neither. The ones the conversation handed out that finished in the
   last 24 hours are under **Finished** (next bullet); the board (**All**) has every finished task. An answered card moves its task
@@ -317,7 +317,9 @@ the legacy presentation and the retained detail actions; they do not require dup
 (its checklist's current step, what its session is running, what it last said), opens in place onto them, marked as the
 original, with Open task and the row's Agent; the folded row's second line says only the step count ("Step 2/4", once,
 the bar keeping no label of its own) until the hub sends a line in the owner's language for the Agent's step. Persona's
-own words (the report line, a wait, a limit, a stop reason) stay on the line as before. Steps: `buildRowSteps` in
+own words (the report line, a wait, a limit, a stop reason) stay on the line as before. A parent row says how many of its
+displayed subtasks are complete. Its open steps include nested subtasks and link to each task and its live worker.
+Steps: `buildRowSteps` in
 `web/src/lib/assistant-overview.ts`; the opened part: `web/src/views/assistant/RowSteps.tsx`.
 
 **A stopped task says why it is still open (#3180).** When a task's Agents all stop, the hub's completion check keeps its
@@ -385,14 +387,17 @@ interruption bookkeeping below and the trays' order still read them. How a task 
   Just Finished group under In Progress that kept only the unseen ones.
 - **Needs You** keeps a failed start's row with its reason, **Retry** and **Remove**, and an interrupted task's with its
   reason and **Continue** (`POST /api/v1/todos/{id}/retry`), which only the receipt card had; a usage limit nothing
-  continues by itself gets Continue on its In Progress row. A tap on the row opens the task's details, where a receipt's
-  **Look** went.
+  continues by itself gets Continue on its In Progress row. A tap on the row opened the task's details, where a receipt's
+  **Look** went; since #24685 (web) and #25010 (iOS) the row folds to its line instead, and opened it shows those buttons
+  and **Open Task**.
 - iOS (`ChatLines.drawnFeed`, `AssistantEntries.Result.finished`, `DispatchHandoffCard.interruption`,
   `StartFailureWords`) and the web (`drawnFeed` in `lib/feed.ts`, `finished` in `lib/assistant-entries.ts`,
   `lib/start-failure.ts`, `WaitingTaskRow`) since #8237; Android in #8312. Mock: `MOCK_TASKS=1 MOCK_TASKS_FINISHED=1` (three
   tasks for Finished: two nobody opened yet, one opened already), with `MOCK_TASK_CHECK=1` (a stopped task's reason), `MOCK_TASKS_CUT=1` (an interrupted one) and `MOCK_MANAGERS=1` (one
   manager, so the MacBook's Agents are the default page's), with `MOCK_TASKS_NO_ASKS=1` for a chat no question card
-  covers; `QuietReceiptsUITests` checks and shoots them.
+  covers; `QuietReceiptsUITests` checks and shoots the chat, In Progress and Finished. The main conversation's Needs You
+  lists only what asks the owner directly (#13167), so `NeedsYouTaskRowsUITests` checks the Needs You rows in another
+  conversation, with `MOCK_MAIN_OTHER=1` (the to-do conversation is not the main one).
 
 What follows is what the hub writes and how the clients drew receipts before #8237:
 

@@ -14,7 +14,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -145,6 +148,163 @@ func TestAssistantSnapshotIsKeptAndShown(t *testing.T) {
 	snap.Seq = 11
 	if _, err := link.Snapshot(ctx, snap); err != nil || pushes() != 0 {
 		t.Fatalf("nothing changed, nothing pushed: %v", err)
+	}
+}
+
+func TestAssistantPartialSnapshotPreservesExtensionMode(t *testing.T) {
+	h := &Hub{}
+	link := assistantLink{h}
+	c := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}
+	send := func(s assistantwire.Snapshot) {
+		t.Helper()
+		s.Epoch = "test-epoch"
+		if got, err := link.keepSnapshot(c, s); err != nil || !got.OK || got.Seq != s.Seq {
+			t.Fatalf("snapshot %d: got %+v, %v", s.Seq, got, err)
+		}
+	}
+	p := principal{Extension: "calendar", Manager: assistantwire.AssistantID, Scopes: []string{extwire.ScopeAgentsPermissionMode}}
+	checkMode := func(sid, want string) {
+		t.Helper()
+		if got := h.extensionModeRefused(p, "server", sid, map[string]any{"permission_mode": "default"}); got != want {
+			t.Fatalf("permission mode for %s: got refusal %q, want %q", sid, got, want)
+		}
+	}
+	opened := assistantwire.SessionView{SessionID: "opened", MachineID: "server", OpenedBy: p.Extension}
+	main := assistantwire.SessionView{SessionID: "main", MachineID: "server", OpenedBy: p.Extension}
+	send(assistantwire.Snapshot{Seq: 1, Partial: true, Sessions: []assistantwire.SessionView{opened}})
+	checkMode(opened.SessionID, "")
+	send(assistantwire.Snapshot{Seq: 2, Sessions: []assistantwire.SessionView{opened, main}})
+	send(assistantwire.Snapshot{Seq: 3, Partial: true,
+		Sessions: []assistantwire.SessionView{{SessionID: opened.SessionID, MachineID: "server"}},
+		Profile:  &assistantwire.Profile{Main: main.SessionID, MachineID: "server"},
+	})
+	checkMode(opened.SessionID, "")
+	checkMode(main.SessionID, modeRefusedNotOpened)
+	if _, err := link.keepSnapshot(c, assistantwire.Snapshot{Epoch: "test-epoch", Seq: 2}); !errors.Is(err, assistantwire.ErrStaleSnapshot) {
+		t.Fatalf("stale snapshot: %v", err)
+	}
+	checkMode(opened.SessionID, "")
+	send(assistantwire.Snapshot{Seq: 4, Partial: true,
+		Profile: &assistantwire.Profile{Main: opened.SessionID, MachineID: "server"},
+	})
+	if !h.mainOf("server", opened.SessionID) || h.mainOf("server", main.SessionID) {
+		t.Fatal("the partial snapshot did not switch main conversations")
+	}
+	checkMode(main.SessionID, modeRefusedNotOpened)
+	checkMode(opened.SessionID, modeRefusedNotOpened)
+	send(assistantwire.Snapshot{Seq: 5})
+	checkMode(opened.SessionID, modeRefusedNotOpened)
+}
+
+func TestAssistantPartialSnapshotRevokesPreviouslyRestoredMain(t *testing.T) {
+	store := &settingsStore{vals: map[string][]byte{}}
+	h := &Hub{store: store}
+	link := assistantLink{h}
+	c := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}
+	p := principal{Extension: "calendar", Manager: assistantwire.AssistantID, Scopes: []string{extwire.ScopeAgentsPermissionMode}}
+	if _, err := link.keepSnapshot(c, assistantwire.Snapshot{Epoch: "test-epoch", Seq: 1,
+		Sessions: []assistantwire.SessionView{{SessionID: "prior-main", MachineID: "server", OpenedBy: p.Extension}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := store.PutSetting(ctx, assistantProfileKey, assistantwire.Profile{Main: "prior-main", MachineID: "server"}); err != nil {
+		t.Fatal(err)
+	}
+	h.loadAssistantProfile(ctx)
+	if !h.mainOf("server", "prior-main") {
+		t.Fatal("the stored profile did not restore the prior main conversation")
+	}
+	if _, err := link.keepSnapshot(c, assistantwire.Snapshot{Epoch: "test-epoch", Seq: 2, Partial: true,
+		Profile: &assistantwire.Profile{Main: "new-main", MachineID: "server"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.extensionModeRefused(p, "server", "prior-main", map[string]any{"permission_mode": "default"}); got != modeRefusedNotOpened {
+		t.Fatalf("permission mode for prior main: got refusal %q, want %q", got, modeRefusedNotOpened)
+	}
+}
+
+func TestAssistantDelayedSnapshotKeepsNewerTodoLinksAndProfile(t *testing.T) {
+	for _, newer := range []struct {
+		name  string
+		epoch string
+		seq   uint64
+	}{
+		{name: "higher sequence", epoch: "first-run", seq: 11},
+		{name: "new epoch", epoch: "next-run", seq: 1},
+	} {
+		t.Run(newer.name, func(t *testing.T) {
+			store := &settingsStore{vals: map[string][]byte{}}
+			h := &Hub{store: store}
+			link := assistantLink{h}
+			c := &busConn{
+				ident: db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager},
+				presence: busPresence{Capabilities: []string{
+					assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes,
+				}},
+			}
+			h.bus.current = map[string]*busConn{assistantwire.AssistantID: c}
+			apply := func(epoch string, seq uint64, main, todo string) <-chan error {
+				done := make(chan error, 1)
+				go func() {
+					s := assistantwire.Snapshot{Epoch: epoch, Seq: seq, TasksKernel: true,
+						Profile: &assistantwire.Profile{Main: main, MachineID: "server"},
+						Todos: &assistantwire.TodoReport{Links: []assistantwire.TodoLink{
+							{MachineID: "server", SessionID: "agent", TodoID: todo},
+						}},
+					}
+					got, err := link.keepSnapshot(c, s)
+					if err == nil && (!got.OK || got.Seq != seq) {
+						err = fmt.Errorf("unexpected snapshot response: %+v", got)
+					}
+					done <- err
+				}()
+				return done
+			}
+			await := func(done <-chan error) {
+				t.Helper()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("snapshot did not finish")
+				}
+			}
+
+			oldDone := func() <-chan error {
+				// The first snapshot changes the roster and waits to notify clients after releasing the snapshot lock.
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				done := apply("first-run", 10, "old-main", "old-todo")
+				waitFor(t, "first snapshot to be accepted", func() bool {
+					a := &h.assistant
+					if !a.mu.TryRLock() {
+						return false
+					}
+					defer a.mu.RUnlock()
+					return a.seq == 10
+				})
+				await(apply(newer.epoch, newer.seq, "new-main", "new-todo"))
+				select {
+				case err := <-done:
+					t.Fatalf("first snapshot finished before the roster notification was released: %v", err)
+				default:
+				}
+				return done
+			}()
+			await(oldDone)
+
+			if l, ok := h.todoLinkOf("server", "agent"); !ok || l.TodoID != "new-todo" {
+				t.Errorf("todo link = %+v (ok=%v), want new-todo", l, ok)
+			}
+			var p assistantwire.Profile
+			if ok, err := store.Setting(t.Context(), assistantProfileKey, &p); err != nil || !ok || p.Main != "new-main" {
+				t.Errorf("stored main = %q (ok=%v err=%v), want new-main", p.Main, ok, err)
+			}
+		})
 	}
 }
 

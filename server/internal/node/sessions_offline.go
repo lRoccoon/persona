@@ -339,6 +339,7 @@ func (n *Node) scanOffline() []proto.Session {
 		if m.agentIntroduced {
 			s.SetAgentIntroduced(true)
 		}
+		n.orcaHeads.note(id, m.first, c.path) // a worker Orca dispatched (orcaworkers.go)
 		n.decorateClaudeDesktop(&s, desktop, desktopProjects)
 		out = append(out, s)
 		shown[id] = true

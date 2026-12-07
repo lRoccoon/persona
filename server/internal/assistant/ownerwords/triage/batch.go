@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -32,7 +30,10 @@ const (
 	// turnsBefore is how many turns before a line the model is shown; replyItems how many of the assistant's last items
 	// of its reply, before the owner's next message (db.SearchTurnReply).
 	turnsBefore = 1
-	replyItems  = 2
+	// laterExchanges is how many more of the owner's messages, each with the assistant's last reply, the model is
+	// shown after a line's reply (db.SearchLaterTurns, #25154).
+	laterExchanges = 2
+	replyItems     = 2
 	// hintSince is how far back a session's lines count for its hint.
 	hintSince = 24 * time.Hour
 	// How much of each text the model is shown, in characters.
@@ -66,9 +67,11 @@ type ground interface {
 	hints(ctx context.Context, since time.Time) ([]db.SessionTaskWords, error)
 	corrections(ctx context.Context) ([]db.OwnerUtteranceRow, error)
 	around(ctx context.Context, machine, session, item string) (before, after []db.SearchItemRow, err error)
-	taskExists(ctx context.Context, id string) (bool, error)
-	createTask(ctx context.Context, id, title, notes, project string) error
+	// later is how the conversation went on after the line's reply (db.SearchLaterTurns, #25154).
+	later(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, error)
 	sorted(ctx context.Context, s db.OwnerUtteranceSorting) error
+	// suggestions are the lines that suggest a new task the owner has not settled yet (triage suggest:<title>).
+	suggestions(ctx context.Context) ([]db.OwnerUtteranceRow, error)
 	logf(format string, args ...any)
 }
 
@@ -187,6 +190,22 @@ func newBatch(ctx context.Context, g ground, lines []db.OwnerUtteranceRow) (*bat
 			b.in.Projects = append(b.in.Projects, t.Project)
 		}
 	}
+	// The tasks suggested and not settled yet: a line about the same matter joins one instead of suggesting it again.
+	suggested, err := g.suggestions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range suggested {
+		title, ok := strings.CutPrefix(r.Triage, storedSuggest)
+		if !ok {
+			continue
+		}
+		short := taskIDPrefix + strconv.Itoa(len(b.in.Tasks)+1)
+		b.tasks[short] = storedSuggest + strconv.FormatInt(r.ID, 10)
+		b.in.Tasks = append(b.in.Tasks, prompts.OwnerWordsTriageTask{ID: short, Title: textfmt.OneLine(title), Suggested: true,
+			Latest: []string{textfmt.Clip(textfmt.OneLine(r.Text), latestMax)}})
+		b.offer.Task(short)
+	}
 	slices.Sort(b.in.Projects)
 	for _, p := range b.in.Projects {
 		b.offer.Project(p)
@@ -228,6 +247,13 @@ func (b *batch) line(ctx context.Context, g ground, r db.OwnerUtteranceRow, hint
 			g.logf("assistant: owner words triage: turns around a line on %s: %v", r.MachineID, err)
 		}
 		line.Before, line.After = turns(before, false), turns(after, true)
+		if len(after) > 0 && after[len(after)-1].Role == "user" { // the owner wrote on: how it went from there
+			later, err := g.later(ctx, r.MachineID, r.SessionID, r.ItemID)
+			if err != nil {
+				g.logf("assistant: owner words triage: later turns of a line on %s: %v", r.MachineID, err)
+			}
+			line.Later = turns(later, true)
+		}
 	}
 	if r.Channel == db.UtteranceChannelTerminal || rule == ruleOwnerInput {
 		key := r.MachineID + "\x00" + r.SessionID
@@ -281,8 +307,12 @@ func (b *batch) write(ctx context.Context, g ground, j judge, sorted []sortingad
 			task := b.tasks[rec.Task]
 			if rec.Opener != "" {
 				if task, ok = opened[rec.Opener]; !ok {
-					continue // its new task was not created: both stay pending
+					continue // its new task was not suggested: both stay pending
 				}
+			}
+			if line, ok := strings.CutPrefix(task, storedSuggest); ok { // joins a suggestion: on no list yet
+				s.Triage.Triage = storedJoins + line
+				break
 			}
 			s.Triage.Triage = "task:" + task
 			s.Link = &db.TaskWordsLink{UtteranceID: r.ID, TaskID: task, By: db.TaskWordsByTriage, At: now}
@@ -291,19 +321,13 @@ func (b *batch) write(ctx context.Context, g ground, j judge, sorted []sortingad
 				j.limit.reached = true
 				return // a window run opens no more: this line and the rest of the batch stay pending
 			}
-			task := taskIDFor(r.ID)
-			if err := b.open(ctx, g, task, rec, r); err != nil {
-				g.logf("assistant: owner words triage: open a task for a line on %s: %v", r.MachineID, err)
-				continue
-			}
+			// A suggestion, not a task: the owner confirms it on the progress card, where it is created (#25296). A wrong
+			// task is one more thing on their list to clear; a wrong suggestion is one row they dismiss.
 			if j.limit != nil {
 				j.limit.left--
 			}
-			opened[rec.Line] = task
-			lane := b.lanes[rec.Lane]
-			s.Triage.Triage = "new:" + task
-			s.Link = &db.TaskWordsLink{UtteranceID: r.ID, TaskID: task, By: db.TaskWordsByTriage, Opened: true, At: now}
-			s.Opened = &db.TaskWordsOpened{TaskID: task, At: now, LaneMachine: lane[0], LaneSession: lane[1]}
+			opened[rec.Line] = storedSuggest + strconv.FormatInt(r.ID, 10)
+			s.Triage.Triage = storedSuggest + rec.Title
 		case modapi.OwnerUtteranceVerdictNotTask:
 			s.Triage.Triage = "not_task"
 		default:
@@ -322,16 +346,14 @@ func (b *batch) write(ctx context.Context, g ground, j judge, sorted []sortingad
 	}
 }
 
-// open creates the task a line opens, unless an earlier try did (its id comes from the line).
-func (b *batch) open(ctx context.Context, g ground, task string, rec sortingadapt.Record, r db.OwnerUtteranceRow) error {
-	exists, err := g.taskExists(ctx, task)
-	if err != nil || exists {
-		return err
-	}
-	return g.createTask(ctx, task, rec.Title, r.Text, rec.Project)
-}
-
 // count adds what a line became to a report.
+// How a suggestion is stored (owner_utterances.triage): the line that suggests a new task, with its title, and a line
+// that joins it, with the suggesting line's id.
+const (
+	storedSuggest = "suggest:"
+	storedJoins   = "joins:"
+)
+
 func count(r *modapi.OwnerUtteranceTriageReport, rec sortingadapt.Record) {
 	switch rec.Verdict {
 	case modapi.OwnerUtteranceVerdictTask:
@@ -346,13 +368,6 @@ func count(r *modapi.OwnerUtteranceTriageReport, rec sortingadapt.Record) {
 			r.Invalid++
 		}
 	}
-}
-
-// taskIDFor is the id of the task the line id opens: the same every time, so a round that stopped after creating it
-// finds it instead of making another.
-func taskIDFor(id int64) string {
-	sum := sha256.Sum256([]byte("owner_utterance:" + strconv.FormatInt(id, 10)))
-	return "todo_" + hex.EncodeToString(sum[:8])
 }
 
 // ask asks j's model once (twice when the answer is cut off) and is the JSON object it answered ("" for none) and the
@@ -551,6 +566,12 @@ func verdictOf(stored string) (string, string) {
 	if task, ok := strings.CutPrefix(stored, "new:"); ok {
 		return "new", task
 	}
+	if strings.HasPrefix(stored, storedSuggest) {
+		return "new", "" // a suggested task, not created yet
+	}
+	if strings.HasPrefix(stored, storedJoins) {
+		return "attach", "" // on a suggested task
+	}
 	return stored, ""
 }
 
@@ -615,24 +636,36 @@ func (g liveGround) corrections(ctx context.Context) ([]db.OwnerUtteranceRow, er
 	})
 }
 
+// suggestionsSince is how far back a suggestion the owner has not settled is still offered to the triage (as the
+// progress card's confirm page offers unsure lines), and suggestionsMost how many.
+const (
+	suggestionsSince = 7 * 24 * time.Hour
+	suggestionsMost  = 40
+)
+
+func (g liveGround) suggestions(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
+	rows, err := withTimeout(ctx, func(ctx context.Context) ([]db.OwnerUtteranceRow, error) {
+		return g.st.SuggestedOwnerUtterances(ctx, time.Now().Add(-suggestionsSince), 4*suggestionsMost)
+	})
+	return openers(rows), err
+}
+
+// openers are the rows that suggest a task (not the ones that join one), the latest suggestionsMost.
+func openers(rows []db.OwnerUtteranceRow) []db.OwnerUtteranceRow {
+	out := slices.DeleteFunc(slices.Clone(rows), func(r db.OwnerUtteranceRow) bool { return !strings.HasPrefix(r.Triage, storedSuggest) })
+	return out[max(0, len(out)-suggestionsMost):]
+}
+
+func (g liveGround) later(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	return g.st.SearchLaterTurns(ctx, machine, session, item, laterExchanges)
+}
+
 func (g liveGround) around(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, []db.SearchItemRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	return g.st.SearchTurnReply(ctx, machine, session, item, turnsBefore, replyItems)
-}
-
-func (g liveGround) taskExists(ctx context.Context, id string) (bool, error) {
-	_, err := withTimeout(ctx, func(ctx context.Context) (*db.TodoRow, error) { return g.st.GetTodo(ctx, id) })
-	if errors.Is(err, db.ErrTodoNotFound) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-func (g liveGround) createTask(ctx context.Context, id, title, notes, project string) error {
-	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
-	return g.host.CreateTask(ctx, id, title, notes, project)
 }
 
 func (g liveGround) sorted(ctx context.Context, s db.OwnerUtteranceSorting) error {

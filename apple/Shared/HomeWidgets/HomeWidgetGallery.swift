@@ -240,7 +240,9 @@ struct HomeGalleryOverlay: View {
             let entry = HomeEntry(date: .now, snapshot: Self.sample)
             ScrollView([.vertical, .horizontal]) {
                 HomeGallerySheet(title: "Persona", note: nil) {
-                    if shown.hasPrefix("health:") {
+                    if shown.hasPrefix("attention") {
+                        HomeAttentionGallery(page: shown.split(separator: ":").dropFirst().first.map(String.init) ?? "default", entry: entry)
+                    } else if shown.hasPrefix("health:") {
                         HomeHealthGallery(page: shown.split(separator: ":").dropFirst().first.map(String.init) ?? "default", entry: entry)
                     } else if shown.hasPrefix("calendar") {
                         HomeCalendarGallery(page: shown.split(separator: ":").dropFirst().first.map(String.init) ?? "medium", entry: entry)
@@ -251,7 +253,7 @@ struct HomeGalleryOverlay: View {
                         }
                     } else {
                         let only = shown.hasPrefix("home:") ? shown.split(separator: ":").dropFirst().first.map { $0.split(separator: ",").map(String.init) } : nil
-                        ForEach(HomeKind.allCases.filter { only?.contains($0.rawValue) ?? true }, id: \.self) { kind in
+                        ForEach(HomeKind.allCases.filter { !$0.families.isEmpty && (only?.contains($0.rawValue) ?? true) }, id: \.self) { kind in
                             ForEach(kind.families.filter { [.systemSmall, .systemMedium, .systemLarge].contains($0) }, id: \.self) { family in
                                 HomeGalleryRow(title: "\(kind.rawValue) · \(family)", kind: kind, family: family, looks: [.light, .dark], entry: entry)
                             }
@@ -313,6 +315,56 @@ struct HomeHealthGallery: View {
     private func row(_ family: WidgetFamily, looks: [HomeGallery.Look]) -> some View {
         HomeGalleryRow(title: "today's health · \(page) · \(family)", kind: .healthToday, family: family, looks: looks, entry: sample)
             .environment(\.dynamicTypeSize, page == "largest" ? HomeWidgetTokens.healthLargestTypeSize : .large)
+    }
+}
+
+/// `-showHomeWidgets attention:<page>`: Attention Overview across busy (L0), calm (L1), quiet (L2), monochrome,
+/// Lock Screen, and Edit Widget scoped / bound-target states.
+struct HomeAttentionGallery: View {
+    var page: String
+    var entry: HomeEntry
+
+    private var zh: Bool { LanguageStore.shared.launched.hasPrefix("zh") }
+
+    var body: some View {
+        switch page {
+        case "calm":
+            let calm = HomeEntry(date: entry.date, snapshot: HomeSamples.calm(zh: zh, now: entry.date))
+            sizes("calm", entry: calm, looks: [.light, .dark])
+        case "quiet":
+            let quiet = HomeEntry(date: entry.date, snapshot: HomeSamples.quiet(zh: zh, now: entry.date))
+            sizes("quiet", entry: quiet, looks: [.light, .dark])
+        case "mono":
+            sizes("busy", entry: entry, looks: [.tinted, .clear])
+        case "lock":
+            let calm = HomeEntry(date: entry.date, snapshot: HomeSamples.calm(zh: zh, now: entry.date))
+            let quiet = HomeEntry(date: entry.date, snapshot: HomeSamples.quiet(zh: zh, now: entry.date))
+            HomeGalleryLockRow(kind: .attention, entry: entry)
+            HomeGalleryLockRow(kind: .attention, entry: calm)
+            HomeGalleryLockRow(kind: .attention, entry: quiet)
+            HomeGalleryCell(kind: .attention, family: .accessoryRectangular, look: .lock, entry: entry, locked: true)
+        case "scoped":
+            let work = scopedEntry(scope: .work, targetID: "travel")
+            let personal = scopedEntry(scope: .personal)
+            HomeGalleryRow(title: "attention · work + target · medium", kind: .attention, family: .systemMedium, looks: [.light, .dark], entry: work)
+            HomeGalleryRow(title: "attention · work + target · large", kind: .attention, family: .systemLarge, looks: [.light, .dark], entry: work)
+            HomeGalleryRow(title: "attention · personal · medium", kind: .attention, family: .systemMedium, looks: [.light, .dark], entry: personal)
+        default:
+            sizes("busy", entry: entry, looks: [.light, .dark])
+        }
+    }
+
+    private func scopedEntry(scope: HomeAttentionScope, targetID: String? = nil) -> HomeEntry {
+        var copy = entry
+        copy.attentionScope = scope
+        copy.messageTargetID = targetID
+        return copy
+    }
+
+    @ViewBuilder private func sizes(_ label: String, entry: HomeEntry, looks: [HomeGallery.Look]) -> some View {
+        HomeGalleryRow(title: "attention · \(label) · small", kind: .attention, family: .systemSmall, looks: looks, entry: entry)
+        HomeGalleryRow(title: "attention · \(label) · medium", kind: .attention, family: .systemMedium, looks: looks, entry: entry)
+        HomeGalleryRow(title: "attention · \(label) · large", kind: .attention, family: .systemLarge, looks: looks, entry: entry)
     }
 }
 #endif

@@ -116,14 +116,15 @@ func TestAWindowRunSortsOnlyItsWindowOldestFirst(t *testing.T) {
 		calls[1].in.Lines[4].ID != fmt.Sprintf("m%d", in[23]) {
 		t.Errorf("the batches are not the window's lines oldest first")
 	}
-	opened := w.host.Created()
-	if len(opened) != 1 || len(calls[1].in.Tasks) != 1 || calls[1].in.Tasks[0].Title != opened[0].Title || calls[1].in.Tasks[0].ID != "t1" {
-		t.Fatalf("the second batch was not offered the task the first opened: %+v", calls[1].in.Tasks)
+	// The first batch suggests a task and creates none (#25296); the second is offered the suggestion and joins it.
+	if c := w.host.Created(); len(c) != 0 {
+		t.Fatalf("a window run created tasks: %+v", c)
 	}
-	if h := calls[1].in.Lines[0].SessionHint; h == nil || h.Task != calls[1].in.Tasks[0].ID || h.Lines != 1 {
-		t.Errorf("the second batch's hint = %+v, want the task its session's line of the day before opened", h)
+	if len(calls[1].in.Tasks) != 1 || calls[1].in.Tasks[0].Title != "Plan the coast trip" || !calls[1].in.Tasks[0].Suggested ||
+		calls[1].in.Tasks[0].ID != "t1" {
+		t.Fatalf("the second batch was not offered the task the first suggested: %+v", calls[1].in.Tasks)
 	}
-	if w.row(in[19]).Triage != "task:"+opened[0].ID || w.row(first).Triage != "new:"+opened[0].ID {
+	if w.row(in[19]).Triage != "joins:"+lineID(first) || w.row(first).Triage != "suggest:Plan the coast trip" {
 		t.Errorf("lines %q and %q", w.row(first).Triage, w.row(in[19]).Triage)
 	}
 	for name, id := range map[string]int64{"before": before, "at the end": atEnd, "today": recent, "corrected": corrected} {
@@ -134,7 +135,7 @@ func TestAWindowRunSortsOnlyItsWindowOldestFirst(t *testing.T) {
 	if r := w.row(sorted); r.Triage != "not_task" || r.TriageReason != "earlier" {
 		t.Errorf("a sorted line was sorted again: %+v", r)
 	}
-	if len(run.Opened) != 1 || string(run.Opened[0].Task) != opened[0].ID || run.Opened[0].Title != "Plan the coast trip" {
+	if len(run.Opened) != 1 || run.Opened[0].Task != "" || run.Opened[0].Title != "Plan the coast trip" {
 		t.Errorf("opened = %+v", run.Opened)
 	}
 	if run.Calls != 2 || run.InputTokens != 2000 || run.OutputTokens != 200 {
@@ -145,7 +146,7 @@ func TestAWindowRunSortsOnlyItsWindowOldestFirst(t *testing.T) {
 	}
 	r0 := run.Rows[0]
 	if r0.Line != modapi.OwnerUtteranceID(lineID(first)) || !r0.At.Equal(since) || r0.Verdict != modapi.OwnerUtteranceVerdictNewTask ||
-		string(r0.Task) != opened[0].ID || r0.Title != "Plan the coast trip" || r0.Rule != modapi.OwnerUtteranceRuleChatSearch ||
+		r0.Task != "" || r0.Title != "Plan the coast trip" || r0.Rule != modapi.OwnerUtteranceRuleChatSearch ||
 		r0.Channel != modapi.OwnerUtteranceChannelPersona || r0.Reason != "New work." || len([]rune(r0.Text)) != 301 || !strings.HasSuffix(r0.Text, "x…") ||
 		!strings.HasPrefix(r0.Text, "Plan a trip to the coast.") {
 		t.Errorf("the first row = %+v", r0)
@@ -183,8 +184,8 @@ func TestAWindowRunIsIdempotent(t *testing.T) {
 	if n := len(w.model.calls()); n != 1 {
 		t.Errorf("%d model calls, want 1", n)
 	}
-	if n := len(w.host.Created()); n != 3 {
-		t.Errorf("%d tasks created, want 3", n)
+	if n := len(w.host.Created()); n != 0 {
+		t.Errorf("%d tasks created, want none: they are suggestions", n)
 	}
 }
 
@@ -206,8 +207,8 @@ func TestAWindowRunStopsBeforeOneTaskTooMany(t *testing.T) {
 	if run.State != modapi.OwnerUtteranceWindowMaxNew || run.Report.Opened != 2 || run.Report.NotTask != 2 || run.Batches != 1 {
 		t.Fatalf("run = %+v, want stopped at the third task after one batch", run)
 	}
-	if n := len(w.host.Created()); n != 2 {
-		t.Fatalf("%d tasks created, want 2", n)
+	if n := len(w.host.Created()); n != 0 {
+		t.Fatalf("%d tasks created, want none: the two are suggestions", n)
 	}
 	for i, id := range ids {
 		if want := i < 4; (w.row(id).TriageState == db.UtteranceStateSorted) != want {

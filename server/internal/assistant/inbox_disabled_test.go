@@ -502,6 +502,7 @@ func TestInboxDisabledNewMessagesRetriage(t *testing.T) {
 	h.in.setModel(client)
 	h.Service.inbox.mu.Lock()
 	it.Last, it.Context = "2", "The request has already been resolved"
+	it.TitleBy, it.Summary = TitleByAssistant, "Waiting for an answer"
 	h.Service.inbox.mu.Unlock()
 	h.Service.triageInbox(context.Background())
 	// triageInbox takes this lock before returning and releases it after saving the result.
@@ -513,4 +514,28 @@ func TestInboxDisabledNewMessagesRetriage(t *testing.T) {
 		t.Fatalf("new messages did not retriage after release: calls=%d item=%+v", len(model.asked()), it)
 	}
 	checkNoTwinWork(t, h)
+}
+
+func TestInboxOrphanedSuggestionRetriagesNewMessages(t *testing.T) {
+	model, client := newTriageModel(t, "ok", `{"tier":"fyi","summary":"The date is confirmed","reason":"Informational update"}`)
+	h := agentHub(t)
+	h.in.setModel(client)
+	it := actionItem("lark:f1:12", time.Now())
+	draft := &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "When is the review?", SourceOf: suggestionReplyTarget(it)}
+	it.Suggestion, it.SuggestSeq, it.Summary = draft, draft.Version, "Ask for the date"
+	it.Last, it.Context = "13", "The review is set for Tuesday"
+	h.Service.inbox.items[it.ID] = it
+
+	h.Service.triageInbox(context.Background())
+	waitTriage(h)
+	calls := model.asked()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
+	if len(calls) != 1 || !strings.Contains(calls[0].User, it.Context) || it.TriagedAt != it.Last ||
+		it.Tier != TierFYI || it.Summary != "The date is confirmed" || it.Reason != "Informational update" || !h.st.saved(it.ID) {
+		t.Fatalf("new activity was not triaged: calls=%d item=%+v", len(calls), it)
+	}
+	if it.Suggestion != draft || !replySuggestionTargetChanged(it, draft) {
+		t.Fatalf("triage changed the old draft or its reply binding: %+v", it.Suggestion)
+	}
 }

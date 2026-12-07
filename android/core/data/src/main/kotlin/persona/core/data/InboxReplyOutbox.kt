@@ -30,6 +30,8 @@ internal data class InboxPendingReply(
     val error: String? = null,
     /** The server's copy has been seen in a chat window: the entry stays only as the receipt for dedupe (#4687). */
     val seen: Boolean = false,
+    /** The item's manager captured when it was queued. Older entries may lack a stamp. */
+    val manager: String? = null,
 ) {
     // A mail target change is a definite refusal: nothing was sent and it needs a new identifier.
     val outboxState: OutboxState get() = if (state == "waiting") OutboxState.WaitingForNetwork
@@ -78,7 +80,8 @@ internal data class InboxReplyDocument(
     /** Both reply entry points share one durable, ordered queue and immutable request identity. */
     fun enqueue(reply: InboxPendingReply): InboxReplyDocument {
         val previous = outbox.firstOrNull { it.request.clientId == reply.request.clientId }
-        require(previous == null || previous.request == reply.request && previous.target == reply.target) {
+        require(previous == null || previous.request == reply.request && previous.target == reply.target &&
+            (previous.manager == null || previous.manager == reply.manager)) {
             "Reply identifier is already in use"
         }
         if (previous?.state == "sent") return this

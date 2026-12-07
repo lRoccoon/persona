@@ -372,6 +372,7 @@ export class HeadlessHubService {
       const profile = new HubProfile(Wire.text(item, 'id'), Wire.text(item, 'name'), Wire.text(item, 'baseUrl'));
       profile.addresses = Wire.strings(item, 'addresses');
       profile.viaAddresses = Wire.strings(item, 'viaAddresses');
+      profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder');
       profile.hubId = Wire.text(item, 'hubId');
       profile.pin = Wire.text(item, 'pin');
       profile.manager = Wire.text(item, 'manager');
@@ -523,7 +524,8 @@ export class HeadlessHubService {
           profile.pin,
           (): boolean => true,
           access,
-          true
+          true,
+          profile.manualAddressOrder
         );
         activeUrl = route.url;
         activePin = route.pin;

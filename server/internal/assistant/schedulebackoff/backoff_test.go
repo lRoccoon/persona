@@ -45,6 +45,7 @@ func TestIsCode(t *testing.T) {
 		proto.TurnErrorUpstreamUnavailable,
 		proto.TurnErrorUsageLimit,
 		proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorContextTooLong,
 		proto.TurnErrorRuntimeStepDesync,
 		"",
 		"some_other_error",

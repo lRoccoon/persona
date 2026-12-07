@@ -15,14 +15,15 @@ const WebPublishToolName = assistantwire.ArtifactToolName
 type WebPublishAction string
 
 const (
-	WebPublishActionPublish  WebPublishAction = "publish"
-	WebPublishActionList     WebPublishAction = "list"
-	WebPublishActionWithdraw WebPublishAction = "withdraw"
+	WebPublishActionPublish   WebPublishAction = "publish"
+	WebPublishActionList      WebPublishAction = "list"
+	WebPublishActionWithdraw  WebPublishAction = "withdraw"
+	WebPublishActionUnpublish WebPublishAction = "unpublish"
 )
 
 // Valid reports whether a is a valid web_publish action.
 func (a WebPublishAction) Valid() bool {
-	return a == "" || a == WebPublishActionPublish || a == WebPublishActionList || a == WebPublishActionWithdraw
+	return a == "" || a == WebPublishActionPublish || a == WebPublishActionList || a == WebPublishActionWithdraw || a == WebPublishActionUnpublish
 }
 
 // WebPublishNetwork selects the network policy requested on a draft.
@@ -49,6 +50,7 @@ const (
 	WebPublishOutcomeDeclined    WebPublishOutcomeStatus = "declined"
 	WebPublishOutcomeCancelled   WebPublishOutcomeStatus = "cancelled"
 	WebPublishOutcomeWithdrawn   WebPublishOutcomeStatus = "withdrawn"
+	WebPublishOutcomeUnpublished WebPublishOutcomeStatus = "unpublished"
 	WebPublishOutcomeListed      WebPublishOutcomeStatus = "listed"
 )
 
@@ -56,7 +58,7 @@ const (
 func (s WebPublishOutcomeStatus) Valid() bool {
 	switch s {
 	case WebPublishOutcomePublished, WebPublishOutcomeAutoUpdated, WebPublishOutcomeDeclined,
-		WebPublishOutcomeCancelled, WebPublishOutcomeWithdrawn, WebPublishOutcomeListed:
+		WebPublishOutcomeCancelled, WebPublishOutcomeWithdrawn, WebPublishOutcomeUnpublished, WebPublishOutcomeListed:
 		return true
 	default:
 		return false
@@ -72,7 +74,7 @@ type WebPublishFromView struct {
 	Version int64            `json:"version"`
 }
 
-// WebPublishCaller identifies the assistant conversation invoking web_publish.
+// WebPublishCaller identifies the assistant conversation or Agent session invoking web_publish.
 type WebPublishCaller struct {
 	MachineID wireids.MachineID
 	SessionID wireids.SessionID
@@ -116,6 +118,7 @@ type WebPublishResult struct {
 // WebPublishPort is the narrow core port backing the web-publishing built-in module.
 type WebPublishPort interface {
 	Available(ctx context.Context) bool
+	CanDraft(ctx context.Context, caller WebPublishCaller) bool
 	Execute(ctx context.Context, caller WebPublishCaller, req WebPublishRequest) (WebPublishResult, error)
 	OnDraftSettled(ev assistantwire.ArtifactDraftSettledEvent)
 }

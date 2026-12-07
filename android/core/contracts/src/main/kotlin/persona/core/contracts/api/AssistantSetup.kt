@@ -186,9 +186,32 @@ data class AssistantConfig(
     @SerialName("todos_v2_digest_window_minutes") val todosV2DigestWindowMinutes: Int? = null,
     /** Follow-up behavior while replying (`interject_background`, #3278, #23266): false = queue (default), true = send immediately; null on older hubs. */
     @SerialName("interject_background") val interjectBackground: Boolean? = null,
+    // High-frequency governance settings (all nullable: omitted by older hubs, hidden when null).
+    @SerialName("readonly_mode") val readonlyMode: String? = null,
+    @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
+    @SerialName("delivery_gate") val deliveryGate: String? = null,
+    @SerialName("done_needs_delivery") val doneNeedsDelivery: Boolean? = null,
+    @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
+    @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
+    @SerialName("agent_auto_naming_interval_hours") val agentAutoNamingIntervalHours: Int? = null,
+    @SerialName("cache_keepalive") val cacheKeepalive: Boolean? = null,
+    @SerialName("cache_keepalive_minutes") val cacheKeepaliveMinutes: Int? = null,
+    @SerialName("cache_keepalive_max") val cacheKeepaliveMax: Int? = null,
+    @SerialName("task_workspace_preference") val taskWorkspacePreference: String? = null,
+    @SerialName("fold_routine_relay_replies") val foldRoutineRelayReplies: Boolean? = null,
+    @SerialName("agent_tasks") val agentTasks: Boolean? = null,
+    @SerialName("inbox_signals") val inboxSignals: Boolean? = null,
+    @SerialName("inbox_todo_forward") val inboxTodoForward: Boolean? = null,
+    @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
+    @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
+    @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
 ) {
     /** Whether the main conversation folds its background rounds: on unless turned off, also on a hub that omits it. */
     val backgroundFolded: Boolean get() = mainBackgroundFolded ?: true
+
+    /** Delivery gate ("off", "merged", "live"), falling back to legacy `done_needs_delivery` when present. */
+    val effectiveDeliveryGate: String?
+        get() = deliveryGate?.takeIf(String::isNotBlank) ?: doneNeedsDelivery?.let { if (it) "live" else "off" }
 
     /** Whether background knowledge-point topic curation is enabled: on unless turned off, also when omitted. */
     val topicsCurationEnabled: Boolean get() = kbTopics ?: true
@@ -354,6 +377,24 @@ data class AssistantConfigUpdate(
     @SerialName("todos_v2_digest_window_minutes") val todosV2DigestWindowMinutes: Int? = null,
     /** Follow-up behavior while replying (`interject_background`, #3278, #23266); null leaves unchanged. */
     @SerialName("interject_background") val interjectBackground: Boolean? = null,
+    @SerialName("readonly_mode") val readonlyMode: String? = null,
+    @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
+    @SerialName("delivery_gate") val deliveryGate: String? = null,
+    @SerialName("task_lessons") val taskLessons: Boolean? = null,
+    @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
+    @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
+    @SerialName("agent_auto_naming_interval_hours") val agentAutoNamingIntervalHours: Int? = null,
+    @SerialName("cache_keepalive") val cacheKeepalive: Boolean? = null,
+    @SerialName("cache_keepalive_minutes") val cacheKeepaliveMinutes: Int? = null,
+    @SerialName("cache_keepalive_max") val cacheKeepaliveMax: Int? = null,
+    @SerialName("task_workspace_preference") val taskWorkspacePreference: String? = null,
+    @SerialName("fold_routine_relay_replies") val foldRoutineRelayReplies: Boolean? = null,
+    @SerialName("agent_tasks") val agentTasks: Boolean? = null,
+    @SerialName("inbox_signals") val inboxSignals: Boolean? = null,
+    @SerialName("inbox_todo_forward") val inboxTodoForward: Boolean? = null,
+    @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
+    @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
+    @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
 ) {
     companion object {
         const val CLEAR_MAIN = "-"

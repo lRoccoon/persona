@@ -6,13 +6,14 @@ import PersonaWire
 
 /// Persona's widgets: one widget, one job (docs/apple/home-widgets.md).
 enum HomeKind: String, CaseIterable, Codable, Sendable {
-    case agents, today, todos, usage, computers, record, health, inbox, water, protein, healthToday
+    case attention, agents, today, todos, usage, computers, record, health, inbox, water, protein, healthToday
 
     /// The kind's name in WidgetKit (its configurations and reloads); never change one.
     var widgetKind: String { "persona.home.\(rawValue)" }
 
     var title: LocalizedStringKey {
         switch self {
+        case .attention: "Persona"
         case .agents: "Agents [Home Widgets]"
         case .today: "Calendar [Home Widgets]"
         case .todos: "To-Dos [Home Widgets]"
@@ -30,6 +31,7 @@ enum HomeKind: String, CaseIterable, Codable, Sendable {
     /// What the widget gallery says about it.
     var summary: LocalizedStringKey {
         switch self {
+        case .attention: "What needs you now, what is coming up, and one tap to message or open Inbox. [Home Widgets]"
         case .agents: "How many agents need you, and the one waiting longest. [Home Widgets]"
         case .today: "Today, this week or this month on your calendar. [Home Widgets]"
         case .todos: "Today's to-dos. Tick them off right on the widget. [Home Widgets]"
@@ -56,7 +58,7 @@ enum HomeKind: String, CaseIterable, Codable, Sendable {
     }
 
     /// Inbox messages and health numbers are the user's own: the system blurs them while the phone is locked.
-    var isPrivate: Bool { self == .inbox || self == .health || self == .healthToday }
+    var isPrivate: Bool { self == .inbox || self == .health || self == .healthToday || self == .attention }
 }
 
 /// What a widget draws at one moment: the snapshot, the persona's pictures, and the settings from Edit Widget.
@@ -64,6 +66,10 @@ struct HomeEntry: TimelineEntry {
     var date: Date
     var snapshot: HomeSnapshot
     var pictures: HomeFacePictures?
+    /// Edit Widget › Attention Scope (Persona): All, Work, or Personal.
+    var attentionScope: HomeAttentionScope = .all
+    /// Edit Widget › Message Target (Persona): nil, the Main conversation.
+    var messageTargetID: String?
     /// Edit Widget › Show (Agents): nil, all of them.
     var agentKind: HomeSnapshot.AgentKind?
     /// Edit Widget › Computer (Agents, Computers): nil, every computer.
@@ -79,7 +85,8 @@ struct HomeEntry: TimelineEntry {
     var relevance: TimelineEntryRelevance?
 
     var context: HomeContext {
-        HomeContext(snapshot: snapshot, date: date, agentKind: agentKind, machine: machine, account: account,
+        HomeContext(snapshot: snapshot, date: date, attentionScope: attentionScope, messageTargetID: messageTargetID,
+                    agentKind: agentKind, machine: machine, account: account,
                     calendarView: calendarView, calendarSlot: calendarSlot, calendarKey: calendarKey, healthItems: healthItems)
     }
 }
@@ -88,6 +95,8 @@ struct HomeEntry: TimelineEntry {
 struct HomeContext {
     var snapshot: HomeSnapshot
     var date: Date
+    var attentionScope: HomeAttentionScope = .all
+    var messageTargetID: String?
     var agentKind: HomeSnapshot.AgentKind?
     var machine: String?
     var account: String?
@@ -98,6 +107,10 @@ struct HomeContext {
 
     var stale: Bool { snapshot.isStale(at: date) }
     var now: Double { date.timeIntervalSince1970 }
+
+    var attention: HomeAttention { HomeAttention.build(snapshot, scope: attentionScope, now: date) }
+    var attentionMessageTarget: HomeSnapshot.Conversation? { HomeAttention.messageTarget(in: snapshot, selectedID: messageTargetID) }
+    var attentionMessageAction: HomeQuickAction { HomeAttention.messageAction(in: snapshot, selectedID: messageTargetID) }
 
     var agentRows: [HomeSnapshot.AgentRow] {
         snapshot.agents.rows.filter { (agentKind == nil || $0.kind == agentKind) && (machine == nil || $0.machine == machine) }
@@ -198,24 +211,29 @@ struct HomeContext {
         case .water, .protein:
             let value = kind == .water ? intake?.water : intake?.protein
             return value.map { $0.goal > 0 && $0.today >= $0.goal ? .done : .idle } ?? .idle
+        case .attention:
+            let a = attention
+            if a.l0Count > 0 { return .needsYou }
+            if a.l1.contains(where: { if case .agent = $0 { return true }; return false }) { return .done }
+            return .idle
         case .healthToday: return .idle
         }
     }
 }
 
 /// Where a tap goes: the page the widget comes from, the most urgent agent's chat.
-enum HomeLink {
-    static func url(_ kind: HomeKind, _ c: HomeContext) -> URL? {
-        if kind == .agents, let top = c.agentRows.first { return session(top) }
-        return URL(string: "persona://widget/\(kind.rawValue)")
-    }
-
-    static func session(_ row: HomeSnapshot.AgentRow) -> URL? {
-        let parts = row.id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-        var u = URLComponents(string: "persona://open")
-        u?.queryItems = [URLQueryItem(name: "machine", value: parts[0]), URLQueryItem(name: "session", value: parts[1])]
-        return u?.url
+extension HomeLink {
+    static func url(_ kind: HomeKind, _ c: HomeContext, family: WidgetFamily) -> URL {
+        if kind == .attention {
+            guard c.snapshot.paired else { return widget(kind.rawValue) }
+            if family == .systemSmall || family == .accessoryCircular || family == .accessoryRectangular || family == .accessoryInline {
+                let a = c.attention
+                return a.l0.first?.url ?? a.l1.first?.url ?? c.attentionMessageAction.url
+            }
+            return c.attentionMessageAction.url
+        }
+        if kind == .agents, family != .systemSmall, let top = c.agentRows.first, let url = session(top) { return url }
+        return widget(kind.rawValue)
     }
 }
 
@@ -255,7 +273,7 @@ struct HomeWidgetView: View {
             }
         }
         .privacySensitive(kind.isPrivate)
-        .widgetURL(HomeLink.url(kind, c))
+        .widgetURL(HomeLink.url(kind, c, family: family))
         #if WIDGET_EXTENSION
         .environment(\.locale, LanguageStore.drawingLocale) // the app's interface language (docs/apple/ios.md「Interface language」)
         #endif
@@ -265,7 +283,7 @@ struct HomeWidgetView: View {
     /// The color of the widget's name.
     private var color: Color {
         switch kind {
-        case .agents: HomeWidgetTokens.needsYou.dot
+        case .attention, .agents: HomeWidgetTokens.needsYou.dot
         case .today: HomeWidgetTokens.today
         case .todos: HomeWidgetTokens.todos
         case .usage: HomeWidgetTokens.usageCalm
@@ -282,6 +300,7 @@ struct HomeWidgetView: View {
     @ViewBuilder private func home(_ c: HomeContext) -> some View {
         let p = entry.pictures
         switch kind {
+        case .attention: HomeAttentionWidget(c: c, family: family, pictures: p)
         case .agents: HomeAgentsWidget(c: c, family: family, pictures: p)
         case .today: HomeTodayWidget(c: c, family: family, pictures: p)
         case .todos: HomeTodosWidget(c: c, family: family, pictures: p)
@@ -333,11 +352,26 @@ private struct HomeAgentsWidget: View {
                     Spacer(minLength: 0)
                     count(lead)
                 case .systemMedium:
-                    Spacer(minLength: 0)
-                    HStack(alignment: .bottom, spacing: HomeWidgetTokens.halves) {
-                        count(lead).frame(maxWidth: .infinity, alignment: .leading)
-                        if let top = c.agentRows.first { focus(top).frame(maxWidth: .infinity, alignment: .leading) }
+                    HStack(alignment: .top, spacing: HomeWidgetTokens.halves) {
+                        VStack(alignment: .leading, spacing: HomeWidgetTokens.flush) {
+                            Spacer(minLength: HomeWidgetTokens.flush)
+                            count(lead)
+                        }
+                        .frame(width: HomeWidgetTokens.agentsMediumSummary, alignment: .bottomLeading)
+                        .frame(maxHeight: .infinity, alignment: .bottomLeading)
+                        if c.agentRows.count == 1, let top = c.agentRows.first {
+                            focus(top)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        } else if !c.agentRows.isEmpty {
+                            ViewThatFits(in: .vertical) {
+                                mediumRows(3)
+                                mediumRows(2)
+                                mediumRows(1)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
                     }
+                    .padding(.top, HomeWidgetTokens.gap)
                 default:
                     Spacer().frame(height: HomeWidgetTokens.row)
                     stats
@@ -355,6 +389,13 @@ private struct HomeAgentsWidget: View {
         }
     }
 
+    private func mediumRows(_ limit: Int) -> some View {
+        VStack(alignment: .leading, spacing: HomeWidgetTokens.gap) {
+            ForEach(c.agentRows.prefix(limit)) { HomeAgentRowView(row: $0, now: c.date, compact: true) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func count(_ lead: (n: Int, words: String, color: Color)) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HomeHero(text: "\(lead.n)", color: lead.color)
@@ -365,7 +406,7 @@ private struct HomeAgentsWidget: View {
         }
     }
 
-    /// The one agent waiting longest (or working longest), as the system's Up Next.
+    /// The longest-waiting agent, or the most recent working or finished agent.
     private func focus(_ row: HomeSnapshot.AgentRow) -> some View {
         VStack(alignment: .leading, spacing: HomeWidgetTokens.hair) {
             if let words = row.ask ?? row.detail {
@@ -399,6 +440,7 @@ private struct HomeAgentsWidget: View {
 private struct HomeAgentRowView: View {
     var row: HomeSnapshot.AgentRow
     var now: Date
+    var compact = false
 
     static func color(_ s: HomeSnapshot.AgentState) -> Color {
         switch s {
@@ -412,15 +454,15 @@ private struct HomeAgentRowView: View {
         Link(destination: HomeLink.session(row) ?? URL(string: "persona://widget/agents")!) {
             HStack(alignment: .firstTextBaseline, spacing: HomeWidgetTokens.gap) {
                 HomeDot(color: Self.color(row.state))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: row.title).font(HomeWidgetTokens.headline).lineLimit(1).homeInk(.primary)
+                VStack(alignment: .leading, spacing: HomeWidgetTokens.flush) {
+                    Text(verbatim: row.title).font(compact ? HomeWidgetTokens.lineTitle : HomeWidgetTokens.headline).lineLimit(1).homeInk(.primary)
                     if let words = row.ask ?? row.detail {
-                        Text(verbatim: words).font(HomeWidgetTokens.body).lineLimit(1).homeInk(.secondary)
+                        Text(verbatim: words).font(compact ? HomeWidgetTokens.caption : HomeWidgetTokens.body).lineLimit(1).homeInk(.secondary)
                     }
                 }
-                Spacer(minLength: HomeWidgetTokens.gap)
+                Spacer(minLength: HomeWidgetTokens.tight)
                 if let since = row.since {
-                    Text(verbatim: homeAgo(since, now: now)).font(HomeWidgetTokens.caption).homeInk(.tertiary)
+                    Text(verbatim: homeAgo(since, now: now)).font(HomeWidgetTokens.caption).lineLimit(1).homeInk(.tertiary)
                 }
             }
         }
@@ -1466,6 +1508,8 @@ struct HomeLockView: View {
         Group {
             if !c.snapshot.paired {
                 unpaired
+            } else if kind == .attention {
+                HomeAttentionLock(c: c, family: family, pictures: entry.pictures)
             } else if kind == .water || kind == .protein {
                 HomeIntakeLock(kind: kind, c: c, family: family)
             } else {
@@ -1502,6 +1546,7 @@ struct HomeLockView: View {
 
     private var symbol: String {
         switch kind {
+        case .attention: HomeWidgetTokens.attentionSymbol
         case .agents: HomeWidgetTokens.agentsSymbol
         case .today: HomeWidgetTokens.todaySymbol
         case .todos: HomeWidgetTokens.todoSymbol
@@ -1631,7 +1676,7 @@ struct HomeLockView: View {
             return interfaceText("\(c.snapshot.health?.steps ?? 0) steps [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
         case .inbox:
             return interfaceText("\(c.snapshot.inbox?.needsYou ?? 0) messages need you [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
-        case .water, .protein, .healthToday: return ""
+        case .water, .protein, .healthToday, .attention: return ""
         }
     }
 
@@ -1656,7 +1701,7 @@ struct HomeLockView: View {
             return [Duration.seconds(hrs * 3600).formatted(.units(allowed: [.hours, .minutes], width: .narrow)) + " " + interfaceText("Asleep [Home Widgets]")] // perf-ok: drawn once per timeline entry, in the widget extension
         case .inbox:
             return c.snapshot.inbox?.latest.prefix(1).map { $0.sender + ": " + $0.summary } ?? []
-        case .water, .protein, .healthToday: return []
+        case .water, .protein, .healthToday, .attention: return []
         }
     }
 

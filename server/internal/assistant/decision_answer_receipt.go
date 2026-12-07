@@ -14,31 +14,30 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// decisionAnswerDelivery is the owner-visible transport state of an answer already recorded for one ask round.
-type decisionAnswerDelivery string
-
+// The owner-visible transport states of an answer already recorded for one ask round (decisionAnswerReceipt.Delivery).
+// They are plain strings: application code adds no named primitive types (TestDomainLayers, app-named-primitive).
 const (
-	decisionAnswerPending decisionAnswerDelivery = "pending"
-	decisionAnswerSent    decisionAnswerDelivery = "sent"
-	decisionAnswerNone    decisionAnswerDelivery = "none"
-	decisionAnswerBlocked decisionAnswerDelivery = "blocked"
+	decisionAnswerPending = "pending"
+	decisionAnswerSent    = "sent"
+	decisionAnswerNone    = "none"
+	decisionAnswerBlocked = "blocked"
 )
 
 // decisionAnswerReceipt is the durable outbox entry embedded in the answered ask. The ask round is its idempotency
 // key. RelayText and Answer are kept so a manager restart retries exactly the words the owner approved, not a newly
 // localized rendering of them.
 type decisionAnswerReceipt struct {
-	Choice        string                 `json:"choice"`
-	Response      string                 `json:"response,omitempty"`
-	RelayText     string                 `json:"relay_text"`
-	Answer        string                 `json:"answer"`
-	SourceReason  string                 `json:"source_reason,omitempty"`
-	SourceMessage string                 `json:"source_message,omitempty"`
-	SourceMachine string                 `json:"source_machine,omitempty"`
-	SourceSession string                 `json:"source_session,omitempty"`
-	FeedItemID    string                 `json:"feed_item_id,omitempty"`
-	Delivery      decisionAnswerDelivery `json:"delivery"`
-	LastError     string                 `json:"last_error,omitempty"`
+	Choice        string `json:"choice"`
+	Response      string `json:"response,omitempty"`
+	RelayText     string `json:"relay_text"`
+	Answer        string `json:"answer"`
+	SourceReason  string `json:"source_reason,omitempty"`
+	SourceMessage string `json:"source_message,omitempty"`
+	SourceMachine string `json:"source_machine,omitempty"`
+	SourceSession string `json:"source_session,omitempty"`
+	FeedItemID    string `json:"feed_item_id,omitempty"`
+	Delivery      string `json:"delivery"`
+	LastError     string `json:"last_error,omitempty"`
 	// NeedsReconcile means the previous transport outcome may have reached the Agent. Replays must ask echo_status
 	// before sending again; an unknown echo result leaves the answer pending rather than risking duplicate input.
 	NeedsReconcile bool      `json:"needs_reconcile,omitempty"`
@@ -224,11 +223,8 @@ func supervisorDecisionSettlement(ctx context.Context) bool {
 }
 
 func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t Todo, a *acceptAsk, row db.TodoDecisionRow, relayText, answer string) (acceptResult, string, error) {
-	// The send used to perform this guard before any durable write. Re-read the todo now: the owner may have closed or
-	// reopened it while the session lookup was in flight, after the caller's earlier snapshot.
-	// Perform the potentially slow Agent lookup before committing, then re-read the round. The relay repeats its own
-	// guard immediately before typing; this preflight closes the usual close/reopen-during-lookup window so a stale
-	// answer is not inserted and only then refused.
+	// Perform the potentially slow Agent lookup before committing, then re-read the round: the owner may have closed
+	// or reopened the to-do while the lookup was in flight, so a stale answer is not inserted and only then refused.
 	s.taskAgents(ctx, t)
 	cur, ok := s.todoNow(id)
 	if !ok {
@@ -314,13 +310,15 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 			return cur.DoneAt == nil && !acceptAskStale(a, cur)
 		})
 	}
-	if sendErr == nil {
-		receipt.Delivery, receipt.LastError, receipt.FeedItemID = decisionAnswerSent, "", item.ID
+	if sendErr == nil || writeDelivered(sendErr) == "yes" {
+		if sendErr != nil {
+			s.logf("task %s: conclusion to agent after recorded answer: %v", id, sendErr)
+		}
+		receipt.Delivery, receipt.NeedsReconcile, receipt.LastError, receipt.FeedItemID = decisionAnswerSent, false, "", item.ID
 		if err := s.updateDecisionAnswerDelivery(ctx, id, askedAt, receipt); err != nil {
 			return acceptResult{}, err
 		}
-		result := acceptSucceeded()
-		return result, nil
+		return acceptSucceeded(), nil
 	}
 	s.logf("task %s: conclusion to agent after recorded answer: %v", id, sendErr)
 	if decisionWaitsForSupervisor(sendErr) {

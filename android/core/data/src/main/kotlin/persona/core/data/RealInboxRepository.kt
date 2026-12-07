@@ -22,10 +22,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import java.time.Instant
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import persona.core.inbox.*
 
 enum class LarkWindowSyncState { Cached, Syncing, Complete, Incomplete, Failed }
@@ -42,6 +47,9 @@ private const val WINDOW_SNAPSHOT_ENVELOPE_BYTES = 4L * 1024
 
 /** With a hub, polling only backs up its invalidation events. */
 private const val HUB_INBOX_POLL_MILLIS = 300_000L
+private val BAD_INBOX_RESPONSE_COOLDOWN = 1.minutes
+/** Maximum explicit targets accepted by the hub in one bulk or legacy done request. */
+private const val INBOX_BULK_BATCH_SIZE = 1_000
 private const val SENDERS_TTL_MS = 30_000L
 private const val MAX_SENDERS_CACHE_ENTRIES = 100
 
@@ -92,13 +100,14 @@ class RealInboxRepository(
     override val connectionState: Flow<ConnectionState> = hubConnection?.state ?: connection.current.map {
         if (it == null) ConnectionState.Connecting else ConnectionState.Online
     }
-    private val current = MutableStateFlow(InboxSnapshot())
+    private val current = MutableStateFlow(InboxSnapshot(folded = InboxFoldedState.Omitted))
     override val snapshot = current.asStateFlow()
     private val _viewerRole = MutableStateFlow<String?>(null)
     override val viewerRole: StateFlow<String?> = _viewerRole.asStateFlow()
     private val viewerRoleRetry = MutableStateFlow(0L)
     private val probingViewerRole = java.util.concurrent.atomic.AtomicBoolean(false)
     private val taskLinkInFlightLock = Any()
+    private var taskLinkOwner: InboxAssistantTransport? = null
     private val taskLinkInFlightTokens = mutableMapOf<InboxTaskLinkKey, Any>()
     private val _taskLinkInFlight = MutableStateFlow<Set<InboxTaskLinkKey>>(emptySet())
     override val taskLinkInFlight: StateFlow<Set<InboxTaskLinkKey>> = _taskLinkInFlight.asStateFlow()
@@ -116,8 +125,12 @@ class RealInboxRepository(
     private val groupNames = InboxGroupNames()
     // The items last written to the list snapshot, so an unchanged list is not written again.
     private var savedItems: Pair<String, JsonArray>? = null
+    /** The transport whose list, completion overlays and Folded coverage are held. Under [refreshLock]. */
+    private var listOwner: InboxAssistantTransport? = null
     /** The hub's list as it last answered it, before local marks, and the cursor naming it; under [refreshLock]. */
     private var heldList: HeldInboxList? = null
+    /** After a rejected payload, rapid Inbox pushes wait for the cooldown. Explicit reads and polling still retry. */
+    private var badListResponseAt: TimeMark? = null
     /**
      * Moves on when the managers changed: the merged delta asks only the managers connected now, so it never removes a
      * departed one's items, and only a whole list does.
@@ -150,16 +163,36 @@ class RealInboxRepository(
 
     private suspend fun restore(transport: InboxAssistantTransport) {
         if (restoredScope == transport.scope) return
-        quietly { snapshots.restore<JsonObject>("${transport.scope}:inbox")?.let { data ->
-            savedItems = transport.scope to JsonArray(data.array("items"))
+        quietly { snapshots?.readInbox("${transport.scope}:inbox")?.let { data ->
+            val items = data.array("items").map { it.jsonObject }
+            savedItems = transport.scope to JsonArray(items)
             val storedSources = storedSourcesOf(data)
             savedStoredSources = transport.scope to storedSources
-            val records = listed(data.array("items").map { it.jsonObject }, transport)
-            if (owns(transport)) completions.publish(records, data.array("items").map { it.jsonObject }, completions.epoch()) { state, restored ->
+            val records = listed(items, transport)
+            if (owns(transport)) completions.publish(records, items, completions.epoch()) { state, restored ->
                 state.copy(records = restored, loading = false, storedSources = storedSources)
             }
         } }
         restoredScope = transport.scope
+    }
+
+    /** An Online read may win the lock before the connection flow reports its transport. Prepare the list only once. */
+    private fun prepareListOwner(transport: InboxAssistantTransport?) {
+        if (listOwner === transport) return
+        listOwner = transport
+        completions.reset()
+        heldList = null
+        badListResponseAt = null
+        current.update { it.copy(records = emptyList(), loading = false, error = null, triage = null, storedSources = null,
+            folded = InboxFoldedState.Omitted,
+            contentSource = transport?.let(::LarkContentSource),
+            mutes = hubPreferences?.preferences?.value?.mutes?.let { m -> AgentPreferences(m.spaces, m.sessions, m.allowed) }
+                ?: AgentPreferences()) }
+        outbox.value = emptyList()
+        sync.value = emptyMap()
+        synchronized(windowsLock) { windows.entries.removeAll { it.value.transport !== transport } }
+        versions.clear()
+        restoredScope = null
     }
     private val windowsLock = Any()
 
@@ -192,23 +225,17 @@ class RealInboxRepository(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             AuthoritativeMessageDeliveries.events.collect { delivery -> agentHandOffDelivered(delivery) }
         }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.current.collect { transport ->
+                synchronized(taskLinkInFlightLock) {
+                    if (connection.current.value === transport) prepareTaskLinkOwner(transport)
+                }
+            }
+        }
         scope.launch {
             connection.current.collectLatest { transport ->
                 refreshLock.withLock {
-                    completions.reset()
-                    current.update { it.copy(records = emptyList(), loading = false, error = null, storedSources = null,
-                        contentSource = transport?.let(::LarkContentSource),
-                        mutes = hubPreferences?.preferences?.value?.mutes?.let { m -> AgentPreferences(m.spaces, m.sessions, m.allowed) }
-                            ?: AgentPreferences()) }
-                    outbox.value = emptyList()
-                    sync.value = emptyMap()
-                    synchronized(taskLinkInFlightLock) {
-                        taskLinkInFlightTokens.clear()
-                        _taskLinkInFlight.value = emptySet()
-                    }
-                    synchronized(windowsLock) { windows.entries.removeAll { it.value.transport !== transport } }
-                    versions.clear()
-                    restoredScope = null
+                    prepareListOwner(transport)
                     if (transport != null) restore(transport)
                 }
                 if (transport != null) {
@@ -369,7 +396,7 @@ class RealInboxRepository(
             for (request in reconciliation) {
                 delay(refreshWindowMillis)
                 reconciliation.tryReceive()
-                quietly { refresh() }
+                quietly { refresh(afterInvalidation = true) }
             }
         }
         // Polling is the fallback for missed or absent invalidation events. Snapshot subscribers include the shell and
@@ -389,54 +416,97 @@ class RealInboxRepository(
         }
     }
 
-    override suspend fun refresh() = refreshLock.withLock {
+    override suspend fun refresh() = refresh(afterInvalidation = false)
+
+    private suspend fun refresh(afterInvalidation: Boolean) = refreshLock.withLock {
         val transport = requireTransport()
+        prepareListOwner(transport)
         if (!online()) return@withLock
+        if (afterInvalidation && badListResponseAt?.let { it.elapsedNow() < BAD_INBOX_RESPONSE_COOLDOWN } == true) return@withLock
         restore(transport)
         // Only an empty list shows that it is loading: a background refresh of a shown list must not change its layout.
         current.update { if (it.records.isEmpty()) it.copy(loading = true, error = null) else it }
         try {
-            val started = completions.epoch()
-            // Only what changed since the list held (docs/protocol/protocol.md "Inbox delta"): the whole list was megabytes
-            // on a busy hub, read and decoded again on every inbox event.
-            val verified = verifyManagers(transport)
-            val epoch = heldListEpoch.get()
-            val held = heldList?.takeIf { it.scope == transport.scope && it.epoch == epoch }
-            // Who a whole list asks, to tell a later managers push that changed nothing from one that did.
-            val managers = if (held != null) held.managers else verified ?: managersOf(transport)
-            val body = transport.inbox(held?.cursor ?: "0")
-            val data = inboxList(body, held?.items)
-            // A list read across a change of managers is not kept: the next read is whole.
-            heldList = body.optional("cursor")?.takeIf { heldListEpoch.get() == epoch }
-                ?.let { HeldInboxList(transport.scope, it, data, epoch, managers) }
-            // New items waiting for triage (#1773); an older hub sends no `triage`.
-            val triage = InboxTriage.decode(body["triage"])
-            val storedSources = storedSourcesOf(body)
-            val mute = if (hubPreferences == null) transport.mutes() else null
-            if (!owns(transport)) return@withLock
-            groupNames.refresh(data, transport)
-            if (!owns(transport)) return@withLock
-            val records = listed(data, transport)
-            val newVersions = records.zip(data).associate { (record, item) -> record.item.id to (item.obj("agent")?.toString().orEmpty()) }
-            val saved = journal.update(transport.scope) { document ->
-                document.copy(drafts = document.drafts.filter { (key, draft) ->
-                    !key.startsWith("inbox:") || draft.version == null || newVersions[key.removePrefix("inbox:")] == draft.version
-                })
-            }
-            if (!owns(transport)) return@withLock
-            versions.clear(); versions.putAll(newVersions)
-            outbox.value = saved.outbox
-            completions.publish(records.map { item -> withLocalStatus(item, saved) }, data, started) { it, merged -> it.copy(records = merged,
-                mutes = mute?.let { m -> AgentPreferences(m.strings("spaces"), m.strings("sessions"), m.strings("allowed").toSet()) } ?: it.mutes,
-                loading = false, error = null, triage = triage, storedSources = storedSources, refreshes = it.refreshes + 1) }
-            persistInbox(transport)
-            if (_viewerRole.value == null && actions != null && !probingViewerRole.get() && owns(transport) && online()) {
-                viewerRoleRetry.update { it + 1 }
-            }
+            val folded = if (current.value.folded == InboxFoldedState.Loaded) InboxFolded.Include else InboxFolded.Omit
+            refreshList(transport, folded)
+            badListResponseAt = null
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (owns(transport)) current.update { it.copy(loading = false, error = DataText.of(Key.InboxRefreshFailed)) }
+            if (owns(transport)) {
+                val code = hubCodedFailure(e)?.code
+                if (e is SerializationException || code == "response_too_large" || code == "invalid_inbox_response") {
+                    badListResponseAt = TimeSource.Monotonic.markNow()
+                }
+                current.update { it.copy(loading = false, error = DataText.of(Key.InboxRefreshFailed)) }
+            }
             throw e
+        }
+    }
+
+    override suspend fun loadFolded() = refreshLock.withLock {
+        val transport = requireTransport()
+        prepareListOwner(transport)
+        val previous = current.value.folded
+        if (previous == InboxFoldedState.Loaded) return@withLock
+        current.update { it.copy(folded = InboxFoldedState.Loading) }
+        try {
+            check(online()) { "Inbox is offline" }
+            restore(transport)
+            refreshList(transport, InboxFolded.Include)
+            badListResponseAt = null
+        } catch (e: CancellationException) {
+            if (owns(transport)) current.update { if (it.folded == InboxFoldedState.Loading) it.copy(folded = previous) else it }
+            throw e
+        } catch (e: Exception) {
+            if (owns(transport)) current.update { if (it.folded == InboxFoldedState.Loading) it.copy(folded = InboxFoldedState.Failed) else it }
+            throw e
+        }
+    }
+
+    /** Under [refreshLock]. Each projection starts with its own whole list, then follows only that list's cursor. */
+    private suspend fun refreshList(transport: InboxAssistantTransport, folded: InboxFolded) {
+        val started = completions.epoch()
+        val verified = verifyManagers(transport)
+        val epoch = heldListEpoch.get()
+        val held = heldList?.takeIf { it.transport === transport && it.epoch == epoch && it.folded == folded }
+        // Who a whole list asks, to tell a later managers push that changed nothing from one that did.
+        val managers = if (held != null) held.managers else verified ?: managersOf(transport)
+        val since = held?.cursor ?: "0"
+        val body = when (folded) {
+            InboxFolded.Omit -> transport.inbox(since)
+            InboxFolded.Include -> transport.inbox(since, folded)
+        }
+        if (held == null && body.flag("delta")) throw SerializationException("Inbox delta has no matching list")
+        val data = inboxList(body, held?.items)
+        val triage = InboxTriage.decode(body["triage"])
+        val storedSources = storedSourcesOf(body)
+        val mute = if (hubPreferences == null) transport.mutes() else null
+        if (!owns(transport)) return
+        groupNames.refresh(data, transport)
+        if (!owns(transport)) return
+        val records = listed(data, transport)
+        val newVersions = records.zip(data).associate { (record, item) -> record.item.id to (item.obj("agent")?.toString().orEmpty()) }
+        val saved = journal.update(transport.scope) { document ->
+            document.copy(drafts = document.drafts.filter { (key, draft) ->
+                if (!key.startsWith("inbox:") || draft.version == null) return@filter true
+                val newVersion = newVersions[key.removePrefix("inbox:")]
+                // The omit projection cannot distinguish an absent draft's item from one that moved into Folded.
+                newVersion == draft.version || (newVersion == null && folded == InboxFolded.Omit)
+            })
+        }
+        if (!owns(transport)) return
+        versions.clear(); versions.putAll(newVersions)
+        outbox.value = saved.outbox
+        // Commit the cursor only after the list can be published. A read across a roster change still needs a whole list next.
+        heldList = body.optional("cursor")?.takeIf { heldListEpoch.get() == epoch }
+            ?.let { HeldInboxList(transport, folded, it, data, epoch, managers) }
+        completions.publish(records.map { item -> withLocalStatus(item, saved) }, data, started) { it, merged -> it.copy(records = merged,
+            mutes = mute?.let { m -> AgentPreferences(m.strings("spaces"), m.strings("sessions"), m.strings("allowed").toSet()) } ?: it.mutes,
+            folded = if (folded == InboxFolded.Include) InboxFoldedState.Loaded else it.folded,
+            loading = false, error = null, triage = triage, storedSources = storedSources, refreshes = it.refreshes + 1) }
+        persistInbox(transport)
+        if (_viewerRole.value == null && actions != null && !probingViewerRole.get() && owns(transport) && online()) {
+            viewerRoleRetry.update { it + 1 }
         }
     }
 
@@ -447,7 +517,7 @@ class RealInboxRepository(
     private suspend fun verifyManagers(transport: InboxAssistantTransport): List<String>? {
         // Without a held list the read is whole anyway, and notes who it asked.
         if (!managersUnverified.getAndSet(false)) return null
-        val held = heldList?.takeIf { it.scope == transport.scope && it.epoch == heldListEpoch.get() } ?: return null
+        val held = heldList?.takeIf { it.transport === transport && it.epoch == heldListEpoch.get() } ?: return null
         val managers = try { managersOf(transport) }
         catch (cancelled: CancellationException) { managersUnverified.set(true); throw cancelled }
         if (managers == null || managers != held.managers) { val _ = heldListEpoch.incrementAndGet() }
@@ -517,12 +587,13 @@ class RealInboxRepository(
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private suspend fun persistInbox(transport: InboxAssistantTransport) = cacheLock.withLock {
         if (!owns(transport)) return@withLock
         val items = completions.cachedItems()
         val storedSources = current.value.storedSources
         if (savedItems != transport.scope to items || savedStoredSources != transport.scope to storedSources) {
-            snapshots.save("${transport.scope}:inbox", buildJsonObject {
+            val cached = buildJsonObject {
                 put("items", items)
                 storedSources?.let { sources ->
                     put("stored_sources", buildJsonObject {
@@ -530,7 +601,12 @@ class RealInboxRepository(
                         put("mail", sources.mail)
                     })
                 }
-            })
+            }
+            quietly {
+                snapshots?.writeStreamBounded("${transport.scope}:inbox", INBOX_SNAPSHOT_MAX_BYTES) {
+                    JsonCodec.encodeToStream(JsonObject.serializer(), cached, it)
+                }
+            }
             if (owns(transport)) {
                 savedItems = transport.scope to items
                 savedStoredSources = transport.scope to storedSources
@@ -555,7 +631,7 @@ class RealInboxRepository(
         }
         try { asItem(record) { transport.muteInbox(record.hubItemId, option.tag) } }
         catch (e: Exception) {
-            if (owns(transport)) refreshLock.withLock { covered.forEach(::replaceRecord) }
+            if (owns(transport)) refreshLock.withLock { covered.forEach { replaceRecord(it) } }
             throw e
         }
         quietly { refresh() }
@@ -719,10 +795,9 @@ class RealInboxRepository(
     private class BulkOutcome(val result: InboxBulkResult, val changed: List<Pair<InboxRecord, JsonObject>>)
 
     /**
-     * Each manager files its own items (the merged list stamps them; the hub sends `/inbox/bulk` to the manager the
-     * request names, docs/protocol/protocol.md "Per-manager routing"): one request per manager, naming it on the request, the
-     * answers put together. A manager that fails (offline) leaves the others' done: its own items are `failed`, put
-     * back and said so; only when every manager fails does the whole action fail.
+     * Each manager files its own items, in batches that fit the hub's request limit. The merged list stamps the manager
+     * and each request names it (docs/protocol/protocol.md "Per-manager routing"). Failed batches stay open for retry.
+     * The action fails as a whole when every batch fails.
      */
     private suspend fun bulkByManager(
         transport: InboxAssistantTransport, items: List<InboxDoneTarget>, action: InboxBulkAction, old: List<InboxRecord>,
@@ -730,25 +805,30 @@ class RealInboxRepository(
         val byId = old.associateBy { it.item.id }
         // an item paged back into Done is in no list: its own record from the history page (#2974)
         fun known(id: String) = byId[id] ?: pagedBackRecord(id)
-        val default = AssistantManagerChoice.current.value.defaultId
-        val groups = items.groupBy { known(it.id)?.manager?.takeIf { m -> m.isNotBlank() && m != default } }
+        // A row can leave the list after confirmation is offered (or before Undo). Its app id still owns the manager.
+        val groups = items.groupBy { it.manager ?: InboxItemKey.managerOf(it.id) ?: known(it.id)?.manager }
         val answers = mutableListOf<InboxBulkResult>()
         val changed = mutableListOf<Pair<InboxRecord, JsonObject>>()
         val failed = mutableListOf<String>()
         var problem: Exception? = null
-        for ((manager, list) in groups) {
+        val batches = groups.asSequence().flatMap { (manager, targets) ->
+            targets.asSequence().chunked(INBOX_BULK_BATCH_SIZE).map { manager to it }
+        }
+        for ((manager, list) in batches) {
             // within one manager each hub id is one item: the app's id back from it
             val keyOf = list.associate { InboxItemKey.hubId(it.id) to it.id }
-            val key = { id: String -> keyOf[id] ?: id }
             try {
                 val data = withContext(persona.core.contracts.api.RequestManager(manager.orEmpty())) {
-                    transport.bulk(list.map { it.copy(id = InboxItemKey.hubId(it.id)) }, action)
+                    transport.bulk(list.map { it.copy(id = InboxItemKey.hubId(it.id), manager = null) }, action)
                 }
                 val r = InboxBulkResult.from(data)
-                answers += InboxBulkResult(r.changed.map(key), r.unchanged.map(key), r.changedSince.map(key), r.missing.map(key), r.failed.map(key))
+                answers += InboxBulkResult(r.changed.mapNotNull(keyOf::get), r.unchanged.mapNotNull(keyOf::get),
+                    r.changedSince.mapNotNull(keyOf::get), r.missing.mapNotNull(keyOf::get), r.failed.mapNotNull(keyOf::get))
                 data.array("changed").forEach { e ->
                     (e as? JsonObject)?.let { obj ->
-                        val next = record(obj, transport, known(key(obj.string("id"))))
+                        val appId = keyOf[obj.string("id")] ?: return@let
+                        val row = record(obj, transport, known(appId))
+                        val next = row.copy(item = row.item.copy(id = appId), manager = manager ?: row.manager)
                         val raw = next.manager?.let { JsonObject(obj + ("manager" to JsonPrimitive(it))) } ?: obj
                         changed += next to raw
                     }
@@ -1147,6 +1227,14 @@ class RealInboxRepository(
         (old?.manager ?: InboxItemKey.managerOf(itemId) ?: AssistantManagerChoice.itemManager(listOf("inbox", hubItemId)))
             ?.trim()?.takeIf { it.isNotEmpty() }
 
+    /** Under [taskLinkInFlightLock]. A transport switch releases its tokens even while list or journal IO is pending. */
+    private fun prepareTaskLinkOwner(transport: InboxAssistantTransport?) {
+        if (taskLinkOwner === transport) return
+        taskLinkOwner = transport
+        taskLinkInFlightTokens.clear()
+        _taskLinkInFlight.value = emptySet()
+    }
+
     private suspend fun runTaskLinkGovernance(
         itemId: String,
         task: InboxLinkedTask,
@@ -1163,6 +1251,8 @@ class RealInboxRepository(
         val key = InboxTaskLinkKey(appItemId, taskId)
         val token = Any()
         val acquired = synchronized(taskLinkInFlightLock) {
+            if (!owns(transport)) throw CancellationException("Pairing changed")
+            prepareTaskLinkOwner(transport)
             if (key in taskLinkInFlightTokens) false
             else {
                 taskLinkInFlightTokens[key] = token
@@ -1475,9 +1565,20 @@ class RealInboxRepository(
             target is ReplyTarget.Lark && previous.feedId == target.feedId)) { "reply id already used" }
         val actualTarget = previous?.target ?: target
         if (previous?.state == "sent") return@withLock
+        val inboxAppId = (actualTarget as? ReplyTarget.Inbox)?.itemId
+        val requestedManager = if (previous == null && inboxAppId != null) {
+            val context = currentCoroutineContext()
+            val path = listOf("inbox", InboxItemKey.hubId(inboxAppId), "reply")
+            (context[RequestManager]?.id ?: context[ManagerPins]?.manager(path))
+                ?.ifEmpty { AssistantManagerChoice.current.value.defaultId }
+        } else null
+        val pinnedManager = previous?.manager ?: inboxAppId?.let(InboxItemKey::managerOf) ?: requestedManager
+        val inboxItem = inboxAppId?.let(::exactInboxRecord)?.takeIf { it.belongsToReplyManager(pinnedManager) }
+        val inboxManager = pinnedManager ?: inboxItem?.manager
+        if (previous != null && ambiguousLegacyInboxReply(actualTarget, inboxManager)) throw ReplyUnconfirmed()
         val feed = previous?.feedId ?: when (actualTarget) {
             is ReplyTarget.Lark -> actualTarget.feedId.takeUnless { it.startsWith("thread:") }
-            is ReplyTarget.Inbox -> recordOf(actualTarget.itemId)?.feedId
+            is ReplyTarget.Inbox -> inboxItem?.feedId
         }
         // Reconcile before retrying, under the same lock as sending. Text is never evidence of delivery.
         if (previous != null && online()) {
@@ -1485,7 +1586,7 @@ class RealInboxRepository(
                 val linked = journal.update(transport.scope) { it.enqueue(previous.copy(feedId = feed)) }
                 if (owns(transport)) publishLocal(linked)
             }
-            reconcileReplyEchoes(transport, feed)
+            reconcileReplyEchoes(transport, feed, inboxManager)
             if (journal.read(transport.scope).outbox.any { it.request.clientId == request.clientId && it.state == "sent" })
                 return@withLock
         }
@@ -1495,7 +1596,7 @@ class RealInboxRepository(
             throw ReplyUnconfirmed()
         }
         val pending = InboxPendingReply(actualTarget, request, feed, state = if (online()) "sending" else "waitingForNetwork",
-            serverId = previous?.serverId)
+            serverId = previous?.serverId, manager = inboxManager)
         val saved = journal.update(transport.scope) {
             it.enqueue(pending)
         }
@@ -1508,12 +1609,17 @@ class RealInboxRepository(
             // the item replied to; a chat's send, the one record of that chat. Two managers' copies of one chat, or a
             // thread: the sending page's pins name its copy; without them (the outbox's retry), the manager it is open as here.
             val replied = when (actualTarget) {
-                is ReplyTarget.Inbox -> recordOf(actualTarget.itemId)
+                is ReplyTarget.Inbox -> inboxItem
                 is ReplyTarget.Lark -> current.value.records.filter { it.feedId == actualTarget.feedId }.singleOrNull()
             }
             val paged = (actualTarget as? ReplyTarget.Lark)?.let { currentCoroutineContext()[ManagerPins]?.manager(sendPath(it.feedId)) } != null
             val opened = (actualTarget as? ReplyTarget.Lark)?.takeIf { replied == null && !paged }?.let { openedManager(it.feedId) }
-            suspend fun <T> named(block: suspend () -> T): T = if (opened != null) asManager(opened, block) else asItem(replied, block)
+            suspend fun <T> named(block: suspend () -> T): T = when {
+                // A queued reply can outlive the list that showed the row. The app id keeps its owner.
+                inboxManager != null -> asStamped(inboxManager, block)
+                opened != null -> asManager(opened, block)
+                else -> asItem(replied, block)
+            }
             val selectedSender = request.selectedSender?.takeIf { it.isNotBlank() }
             val response = if (actualTarget is ReplyTarget.Lark && selectedSender != null) {
                 val outboundSource = request.outboundSource?.takeIf { it.isNotBlank() } ?: "lark"
@@ -1540,10 +1646,10 @@ class RealInboxRepository(
                 }
             } else if (actualTarget is ReplyTarget.Lark && actualTarget.feedId.startsWith("thread:"))
                 named { checkNotNull(sendThread)(actualTarget.feedId.removePrefix("thread:"), request) }
-            else if (mailTarget != null && actualTarget is ReplyTarget.Inbox)
-                asItem(replied) { transport.replyMail(InboxItemKey.hubId(actualTarget.itemId), request.text, request.clientId, mailTarget) }
+            else if (mailTarget != null && inboxAppId != null)
+                named { transport.replyMail(InboxItemKey.hubId(inboxAppId), request.text, request.clientId, mailTarget) }
             else named {
-                val itemId = (actualTarget as? ReplyTarget.Inbox)?.itemId?.let(InboxItemKey::hubId)
+                val itemId = inboxAppId?.let(InboxItemKey::hubId)
                 val feedId = (actualTarget as? ReplyTarget.Lark)?.feedId
                 if (selectedSender.isNullOrBlank()) {
                     transport.reply(itemId, feedId, request.text, request.clientId, request.mentions)
@@ -1562,11 +1668,16 @@ class RealInboxRepository(
                 if (feed != null) result.optional("message_id") ?: result.optional("message_ref") ?: result.optional("id") else null) }
             if (owns(transport)) {
                 publishLocal(accepted)
-                if (actualTarget is ReplyTarget.Inbox) {
+                if (inboxAppId != null) {
                     val item = response.obj("item") ?: response
-                    if (item.optional("id") != null) replaceRecord(record(item, transport, replied))
-                    else current.update { it.copy(records = it.records.map { record ->
-                        if (record.item.id == (replied?.item?.id ?: actualTarget.itemId)) record.copy(item = record.item.copy(doneAt = Instant.now().toString())) else record
+                    val appId = replied?.item?.id ?: inboxAppId
+                    val id = item.optional("id")
+                    if (id == InboxItemKey.hubId(inboxAppId)) {
+                        val next = record(item, transport, replied)
+                        replaceRecord(next.copy(item = next.item.copy(id = appId), manager = inboxManager ?: next.manager), inboxManager)
+                    } else if (id == null) current.update { it.copy(records = it.records.map { record ->
+                        if (record.item.id == appId && record.belongsToReplyManager(inboxManager))
+                            record.copy(item = record.item.copy(doneAt = Instant.now().toString())) else record
                     }) }
                 }
             }
@@ -1762,9 +1873,12 @@ class RealInboxRepository(
         if (pending.state == "sent" || !owns(transport)) return
         val id = pending.request.clientId
         if (pending.outboxState !in uncertainReplyStates) return
+        val inboxId = (pending.target as? ReplyTarget.Inbox)?.itemId
+        val manager = pending.manager ?: inboxId?.let(InboxItemKey::managerOf) ?: inboxId?.let(::exactInboxRecord)?.manager
+        if (ambiguousLegacyInboxReply(pending.target, manager)) return
         publishLocal(journal.update(transport.scope) { it.transition(id, OutboxState.Verifying.wire) })
         try {
-            val receipt = lookupReply(pending.target, id)
+            val receipt = asStamped(manager) { lookupReply(pending.target, id) }
             if (!owns(transport)) throw CancellationException("Pairing changed")
             if (receipt?.state == OutboxState.Sent) {
                 publishLocal(journal.update(transport.scope) { it.confirm(id, receipt.serverId) })
@@ -1774,7 +1888,7 @@ class RealInboxRepository(
                 publishLocal(journal.update(transport.scope) { it.transition(id, receipt.state.wire, receipt.error) })
                 return
             }
-            reconcileReplyEchoes(transport, pending.feedId)
+            reconcileReplyEchoes(transport, pending.feedId, manager)
         } finally {
             withContext(NonCancellable) {
                 if (owns(transport)) publishLocal(journal.update(transport.scope) { document ->
@@ -1800,10 +1914,15 @@ class RealInboxRepository(
         }
     }
 
-    private suspend fun reconcileReplyEchoes(transport: InboxAssistantTransport, feed: String?) {
+    private fun ambiguousLegacyInboxReply(target: ReplyTarget, manager: String?): Boolean =
+        target is ReplyTarget.Inbox && manager == null &&
+            AssistantManagerChoice.current.value.defaultId != ManagerRoster.ASSISTANT_MANAGER
+
+    private suspend fun reconcileReplyEchoes(transport: InboxAssistantTransport, feed: String?, manager: String?) {
         if (feed == null) return
-        val window = synchronized(windowsLock) { windows[feed] } ?: Window(transport, feed, null)
-        var page = asManager(window.manager) { transport.messages(feed) }
+        val window = synchronized(windowsLock) { windows[feed]?.takeIf { manager == null || it.manager == manager } }
+            ?: Window(transport, feed, null, manager)
+        var page = asStamped(window.manager) { transport.messages(feed) }
         val seen = mutableSetOf<String>()
         var before: String? = null
         repeat(100) {
@@ -1812,7 +1931,7 @@ class RealInboxRepository(
             if (!complete(page)) throw IncompleteWindow()
             if (!page.flag("has_older") || journal.read(transport.scope).outbox.none { it.feedId == feed && it.state != "sent" }) return
             before = checkedCursor(page, true, before, seen)
-            page = asManager(window.manager) { transport.messages(feed, before = before) }
+            page = asStamped(window.manager) { transport.messages(feed, before = before) }
         }
         throw IncompleteWindow()
     }
@@ -1953,9 +2072,11 @@ class RealInboxRepository(
     }
 
     private suspend fun reconcileReplies(window: Window, raw: List<JsonObject>) {
+        val manager = window.manager ?: AssistantManagerChoice.current.value.defaultId
+        fun inWindow(reply: InboxPendingReply) = reply.feedId == window.feedId && (reply.manager == null || reply.manager == manager)
         val saved = journal.update(window.transport.scope) { document ->
             var confirmed = document
-            for (local in document.outbox.filter { it.feedId == window.feedId }) {
+            for (local in document.outbox.filter(::inWindow)) {
                 val remote = raw.firstOrNull { it.optional("client_id") == local.request.clientId ||
                     it.optional("clientId") == local.request.clientId || local.serverId != null && it.string("id") == local.serverId }
                 if (remote != null && delivered(remote))
@@ -1965,11 +2086,11 @@ class RealInboxRepository(
         }
         if (owns(window.transport)) publishLocal(saved)
         // A window opened past the reply never holds its copy: ask the hub for it by id, as iOS verifyAcknowledged does.
-        for (local in saved.outbox.filter { it.feedId == window.feedId && it.state == "sent" && !it.seen && it.serverId != null }) {
+        for (local in saved.outbox.filter { inWindow(it) && it.state == "sent" && !it.seen && it.serverId != null }) {
             if (!owns(window.transport)) return
             val id = local.serverId!!
             quietly {
-                val copy = asManager(window.manager) { window.transport.larkMessage(id) }.obj("message")
+                val copy = asStamped(window.manager) { window.transport.larkMessage(id) }.obj("message")
                 if (copy != null && copy.string("id") == id && delivered(copy)) publishLocal(journal.update(window.transport.scope) {
                     if (it.outbox.any { reply -> reply.request.clientId == local.request.clientId && reply.state == "sent" })
                         it.confirm(local.request.clientId, id, seen = true) else it
@@ -2055,8 +2176,13 @@ class RealInboxRepository(
     }
     private fun requireTransport() = requireNotNull(connection.current.value) { CoreText.of(Key.PairHubFirst).shown }
     private fun owns(transport: InboxAssistantTransport) = connection.current.value === transport
-    private fun replaceRecord(record: InboxRecord) {
-        current.update { it.copy(records = it.records.map { old -> if (old.item.id == record.item.id) record else old }) }
+    private fun InboxRecord.belongsToReplyManager(owner: String?): Boolean =
+        owner == null || owner == (manager ?: AssistantManagerChoice.current.value.defaultId)
+
+    private fun replaceRecord(record: InboxRecord, requiredManager: String? = null) {
+        current.update { it.copy(records = it.records.map { old ->
+            if (old.item.id == record.item.id && old.belongsToReplyManager(requiredManager)) record else old
+        }) }
     }
     private fun publishLocal(saved: InboxReplyDocument) {
         outbox.value = saved.outbox
@@ -2065,7 +2191,8 @@ class RealInboxRepository(
     private fun withLocalStatus(record: InboxRecord, saved: InboxReplyDocument): InboxRecord {
         val target = ReplyTarget.Inbox(record.item.id)
         val pending = saved.outbox.lastOrNull {
-            (it.target == target || record.feedId != null && it.feedId == record.feedId) && it.state !in setOf("sent", "target_changed")
+            record.belongsToReplyManager(it.manager) &&
+                (it.target == target || record.feedId != null && it.feedId == record.feedId) && it.state !in setOf("sent", "target_changed")
         }
         val draft = saved.drafts[target.storageKey()]?.takeIf { it.text.isNotBlank() }
         val status = when {
@@ -2098,6 +2225,10 @@ class RealInboxRepository(
      * history paged back into Done ([pagedBackRecord]).
      */
     private fun recordOf(itemId: String): InboxRecord? = current.value.records.inboxRecord(itemId) ?: pagedBackRecord(itemId)
+
+    /** A durable reply's app id must never resolve to a different manager's copy of the same hub id. */
+    private fun exactInboxRecord(itemId: String): InboxRecord? =
+        current.value.records.firstOrNull { it.item.id == itemId } ?: pagedBackRecord(itemId)
 
     /**
      * The records the done history handed out ([doneHistory], #2576), by pairing and the app's id: none of them is in the
@@ -2276,8 +2407,10 @@ class RealInboxRepository(
 private fun JsonObject.strings(key: String): List<String> = array(key).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
 
 /** [managers]: whom the merged list asked when it was whole ([InboxAssistantTransport.inboxManagers]), null if unknown. */
-private class HeldInboxList(val scope: String, val cursor: String, val items: List<JsonObject>, val epoch: Long,
-    val managers: List<String>?)
+private class HeldInboxList(
+    val transport: InboxAssistantTransport, val folded: InboxFolded, val cursor: String, val items: List<JsonObject>,
+    val epoch: Long, val managers: List<String>?,
+)
 
 /**
  * The hub's whole list from an answer asked with `since` (docs/protocol/protocol.md "Inbox delta"): a delta applied by

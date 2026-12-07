@@ -6,14 +6,14 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 // modules and tests import this file: Tasks.tsx must not, or all of it comes back to the first screen.
 import { memo, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { sanitizeOneLine, type RowSteps } from "../../lib/assistant-overview";
+import { sanitizeOneLine, type QueuedRunningTask, type RowSteps } from "../../lib/assistant-overview";
 import { taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isCancelled, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoStatus, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
+import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
 import { errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { openAgent, openTask, taskChatAgents } from "../../lib/handoff";
@@ -115,7 +115,7 @@ export function AssistantReviewRow({ item: { card, todo, countsOpen }, waitingFo
  *  `buildRowSteps`) and the Agent's own words, which its folded line leaves out; without it a click opens the task.
  *  `endSlotTaken`: the caller draws its own control over the row's end slot (the Finished rows' ×, #24596), so the row
  *  leaves the slot's room but no mark of its own. */
-export function ProgressTaskRow({ card, conversation, activity, countsOpen, subtasks, supervisorReview, inFinished, fresh = false, onOpen, steps, endSlotTaken = false }: { card: TaskCardMetadata; conversation: string; activity?: BackgroundWork; countsOpen: boolean; subtasks?: readonly Todo[]; supervisorReview?: boolean; inFinished?: boolean; fresh?: boolean; onOpen?: () => void; steps?: RowSteps; endSlotTaken?: boolean }) {
+export function ProgressTaskRow({ card, conversation, activity, countsOpen, supervisorReview, inFinished, fresh = false, onOpen, steps, queued, endSlotTaken = false }: { card: TaskCardMetadata; conversation: string; activity?: BackgroundWork; countsOpen: boolean; supervisorReview?: boolean; inFinished?: boolean; fresh?: boolean; onOpen?: () => void; steps?: RowSteps; queued?: QueuedRunningTask; endSlotTaken?: boolean }) {
   const [open, setOpen] = useState(false);
   const stepsId = useId();
   const opened = useRef<HTMLDivElement>(null);
@@ -148,19 +148,20 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, subt
   else if (todo?.done_at && todo.supervision?.state === "cancelled") state = "cancelled";
   else if (reporting) state = "waiting";
   else if (!todo && card.plan_id && plans[card.plan_id]?.state === "dismissed") state = "cancelled";
+  if (queued) state = "queued";
   const placementWait = !todo?.done_at ? taskPlacementWait(planned) : undefined;
   if (placementWait && state === "not_started") state = "waiting";
   const finished = state === "done" || state === "accepted";
   const clock = useNow(30_000, state === "usage_limit"); // the limit's grace running out
   const blocked = ["needs_you", "interrupted", "usage_limit", "failed"].includes(state) || (!finished && todo?.supervision?.progress?.kind === "blocked");
-  const meter = taskMeter(todo, task?.lead) ?? (todo && subtasks ? taskSubtaskMeter(todo, subtasks) : undefined);
-  const activeSubtask = useStore((s) => {
-    if (!todo || state !== "working" || meter?.source !== "children") return undefined;
-    const lookup = answeredLookup(taskSessionLookup(s), s.interactions, s.answered);
-    const child = subtasks?.find((subtask) => !isCancelled(subtask) && todoStatus(subtask, lookup) === "working");
-    return sanitizeOneLine(child?.title ?? (todo.view?.phase === "working" ? todo.view.line?.args?.step : undefined));
-  });
-  const subtaskLine = activeSubtask ? t("assistant-tasks.overview_active_step", { title: activeSubtask }) : undefined;
+  const childSteps = steps?.steps;
+  const ownMeter = taskMeter(todo, task?.lead);
+  const meter: TaskMeter | undefined = childSteps?.length
+    ? { source: "children", value: childSteps.filter((step) => step.state === "done").length, total: childSteps.length }
+    : ownMeter ?? (todo && steps ? taskSubtaskMeter(todo, []) : undefined);
+  const activeSubtask = sanitizeOneLine(childSteps?.find((step) => step.state === "working")?.title ??
+    (meter?.source === "children" && todo?.view?.phase === "working" ? todo.view.line?.args?.step : undefined));
+  const subtaskLine = activeSubtask && !ownMeter ? t("assistant-tasks.overview_active_step", { title: activeSubtask }) : undefined;
   const rawReport = feed.find((it) => it.id === card.report_id && it.kind === "report");
   const report = rawReport && !(field(rawReport, "kind") === "progress" && isLegacyCodexRouteNotice(field(rawReport, "text"))) ? rawReport : undefined;
   const receipt = feed.find((it) => it.id === card.receipt_id);
@@ -227,14 +228,15 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, subt
   // the count alone, as before, and a row that opens keeps the Agent's words for its opened part.
   const summary = settled ? undefined : task?.lead?.activity_summary?.trim() || undefined;
   const original = steps && todo ? (task?.lead?.activity_original?.trim() || (summary ? undefined : agentWords)) : undefined;
-  const detail = state === "cancelled" ? review?.note ?? todo?.done_reason ?? (receipt && field(receipt, "summary"))
+  const detail = queued ? queued.waitingAfter ?? sanitizeOneLine(todo?.notes_preview ?? todo?.notes)
+    : state === "cancelled" ? review?.note ?? todo?.done_reason ?? (receipt && field(receipt, "summary"))
     : todoFinished ? finishedDetail
     : said ?? summary ?? (steps && todo ? undefined : agentWords) ?? (report && field(report, "text"));
   const shownMeter = !finished && state !== "cancelled" ? meter : undefined;
   // the count is said once, on this line (#24551): a report that already leads with its step ("Step 2/4 · …",
   // lib/supervision reportLine) keeps its own; otherwise the count leads what the line says
   const meterLabel = shownMeter ? taskMeterLabel(shownMeter.source, shownMeter.value, shownMeter.total) : undefined;
-  const lineHasCount = !!shownMeter && detail === progressText && !!progress?.step && !!progress?.steps;
+  const lineHasCount = shownMeter?.source === "steps" && detail === progressText && !!progress?.step && !!progress?.steps;
   const line = meterLabel && !lineHasCount ? [meterLabel, detail].filter(Boolean).join(" · ") : detail;
   const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
   const subtitle = !reporting && (todo?.wait == null || liveWork || activeSubtask) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={line} pr={prNumber ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
@@ -244,8 +246,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, subt
       (placementWait && agentKey === "waiting" ? stateName("waiting") : agentKey === "not_started" && todo ? todoLook(todo, "not_started", task?.wait).label : agentRowLabel(agentKey, task?.wait));
   const usageLimitMark = !rowIsFinished && state === "usage_limit";
   // the In progress tray's row opens in place where it has steps or keeps the Agent's words for its opened part
-  // (#24551); a usage limit's row keeps its ⓘ end and opens the task, where the limit is explained
-  const opens = !!steps && !!todo && !usageLimitMark && (steps.steps.length > 0 || (steps.planItems?.length ?? 0) > 0 || !!original);
+  // (#24551). A usage limit keeps its info link unless the row also owns folded subtasks.
+  const opens = !!todo && !!steps && (steps.steps.length > 0 || (!usageLimitMark && ((steps.planItems?.length ?? 0) > 0 || !!original)));
   const row = (
     <TaskRowFrame
       data-task-slot={card.id}
@@ -283,8 +285,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, subt
       /* the row's end: › where it opens something (turning down once a row that opens in place is open), ⓘ for a
          usage limit (#5569), and nothing of its own where the list draws its × over the slot (#24596) */
       end={endSlotTaken ? <Icon name="chevronRight" className={cx("text-ink-3", ROW_END_HIDDEN)} />
-        : usageLimitMark ? <Icon name="info" className="text-orange" />
         : opens ? <DisclosureChevron open={open} size={15} className="text-ink-3" />
+        : usageLimitMark ? <Icon name="info" className="text-orange" />
         : undefined}
     />
   );

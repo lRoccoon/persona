@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TodoDirectionPicker } from "../../../components/TodoDirectionPicker";
 import { TodoParentPicker } from "../../../components/TodoParentPicker";
 import { t } from "../../../i18n";
@@ -74,7 +74,7 @@ import { DecisionsSection } from "./DecisionsSection";
 import { HeldForBriefing } from "./HeldForBriefing";
 import { TodoCategoryEditor } from "../categories/TodoCategoryEditor";
 import type { TodoCategoryCatalog } from "../categories/useTodoCategorySettings";
-import { TodoDetailActions } from "./TodoDetailActions";
+import { TODO_DETAIL_BAR_ROW, TodoDetailActions } from "./TodoDetailActions";
 import { TodoDetailAgentList } from "./TodoDetailAgentList";
 import { TodoDetailNotes } from "./TodoDetailNotes";
 import { DetailAuditDisclosure, ResponsibleSection, ThreadSection } from "./TodoDetailAudit";
@@ -1592,6 +1592,7 @@ export function TodoDetail({
     return (
       <div
         className="@container mx-auto flex min-h-full w-full max-w-[880px] flex-col"
+        style={{ "--sticky-top": TODO_DETAIL_BAR_ROW } as CSSProperties}
         data-testid="todo-detail"
         data-detail-template={template}
       >

@@ -436,14 +436,6 @@ func TestFleetConversationCarriesItsPick(t *testing.T) {
 			t.Fatalf("another assistant conversation's pick: %+v", sess.ModelPick)
 		}
 	}
-	old := map[string]SessionView{"conv": {MachineID: "mac", SessionID: "conv"}}
-	now := map[string]SessionView{"conv": {MachineID: "mac", SessionID: "conv", ModelPick: &proto.ModelPick{Launcher: "claude"}}}
-	if got := changedMachines(old, now); !slices.Equal(got, []string{"mac"}) {
-		t.Fatalf("a new pick changes nothing: %v", got)
-	}
-	if got := changedMachines(now, now); len(got) != 0 {
-		t.Fatalf("the same pick changed: %v", got)
-	}
 }
 
 // The book keeps at most maxModelPicks picks, dropping the oldest.

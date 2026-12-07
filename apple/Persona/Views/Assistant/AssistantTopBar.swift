@@ -797,6 +797,7 @@ extension AppModel {
         guard let key, let session = session(key) else { return .idle }
         if session.state == .needsYou || !interactions(for: key).isEmpty { return .needsYou }
         guard session.state == .working else { return .idle }
+        if session.isBackgroundWorking { return .working }
         let last = chats[key]?.items.last
         return last == nil || last?.role == "user" || last?.kind == .thinking ? .thinking : .working
     }

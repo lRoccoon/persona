@@ -279,6 +279,11 @@ type KeepUndeliveredParams struct {
 	// nothing was typed, so the message is simply sent again. The original start, not when the connection ended,
 	// covers a slow first attempt.
 	TriedAt time.Time `json:"tried_at,omitempty"`
+	// Blocker, BackgroundTasks and BackgroundTasksCount carry structured detail when CodeConversationBusy refused a
+	// message solely because background tasks or monitors remain running after the turn ended.
+	Blocker              proto.UndeliveredBlocker       `json:"blocker,omitempty"`
+	BackgroundTasks      []proto.BlockingBackgroundTask `json:"background_tasks,omitempty"`
+	BackgroundTasksCount int                            `json:"background_tasks_count,omitempty"`
 }
 
 // KeepUndeliveredResult carries the message kept for later delivery.

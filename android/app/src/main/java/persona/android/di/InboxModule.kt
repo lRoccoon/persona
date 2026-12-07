@@ -273,6 +273,8 @@ class InboxDataOwner @Inject constructor(
         }
         override suspend fun refresh() = use { it.inbox.refresh() }
         override suspend fun refreshNow() = use { it.inbox.refreshNow() }
+        override suspend fun loadFolded() = use { it.inbox.loadFolded() }
+        override suspend fun loadFolded(source: LarkContentSource?) = use { it.inbox.loadFolded(source) }
         override fun conversation(feedId: String, startPosition: Long?) = current.flatMapLatest {
             if (it == null || runtime.scopedData.value !== it.data) flowOf(LarkConversation())
             else it.inbox.conversation(feedId, startPosition)
@@ -293,6 +295,8 @@ class InboxDataOwner @Inject constructor(
         }
         override suspend fun doneDays(manager: String?, zone: java.time.ZoneId) = use { it.inbox.doneDays(manager, zone) }
         override suspend fun bulk(items: List<persona.core.contracts.api.InboxDoneTarget>, action: persona.core.contracts.api.InboxBulkAction) = use { it.inbox.bulk(items, action) }
+        override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction, source: LarkContentSource?) =
+            use { it.inbox.bulk(items, action, source) }
         override suspend fun readDraft(target: ReplyTarget) = use { it.inbox.readDraft(target) }
         override suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft) = use { it.inbox.saveDraft(target, draft) }
         override suspend fun reply(target: ReplyTarget, request: ReplyRequest) = use { it.inbox.reply(target, request) }

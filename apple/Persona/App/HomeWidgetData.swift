@@ -101,15 +101,15 @@ final class HomeWidgetData {
 
     /// Reads what is due. A widget wake forces intake alone; the existing kinds keep their intervals.
     func refresh(force: Bool = false, forceIntake: Bool = false, now: Date = .now) {
-        func due(_ kind: HomeKind, also: HomeKind? = nil) -> Bool {
-            let shown = installed.map { $0.contains(kind) || also.map($0.contains) == true } ?? true
+        func due(_ kind: HomeKind, also: Set<HomeKind> = []) -> Bool {
+            let shown = installed.map { $0.contains(kind) || !$0.isDisjoint(with: also) } ?? true
             return shown && (force || now.timeIntervalSince(readAt[kind] ?? .distantPast) >= Self.every[kind] ?? 600)
         }
-        if due(.today, also: .record) {
+        if due(.today, also: [.record, .attention]) {
             readAt[.today] = now
             Task { await readEvents() }
         }
-        if due(.health, also: .healthToday) {
+        if due(.health, also: [.healthToday]) {
             readAt[.health] = now
             Task { await readHealth() }
         }

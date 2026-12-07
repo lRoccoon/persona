@@ -122,11 +122,16 @@ describe("the hand-off card", () => {
     expect(host.textContent).toContain("示例客户要报价，已定周五");
     const area = host.querySelector("textarea")!;
     expect(area.value).toBe("周五上午给你");
+    expect(area.classList).toContain("bg-field");
+    expect(area.classList).toContain("resize-y");
+    expect(document.getElementById(area.getAttribute("aria-describedby")!)?.textContent).toBe("可编辑");
+    vi.spyOn(area, "scrollHeight", "get").mockReturnValue(188);
     const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     act(() => {
       set.call(area, "周五上午发你报价");
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    expect(area.style.getPropertyValue("--reply-draft-height")).toBe("188px");
     const send = host.querySelector<HTMLButtonElement>('[data-testid="handoff-card-confirm"]')!;
     expect(send.textContent).toContain("发送");
     await act(async () => send.click());
@@ -154,6 +159,7 @@ describe("the hand-off card", () => {
     expect(host.querySelector('[data-testid="handoff-card"]')?.getAttribute("data-state")).toBe("sent");
     expect(host.textContent).toContain("已以你的名义回复");
     expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).not.toContain("可编辑");
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
   });
 
@@ -161,8 +167,12 @@ describe("the hand-off card", () => {
     const item = open();
     box.items = [{ ...item, suggestion: { ...item.suggestion, target_stale: true } }];
     draw(<><HandoffCard item={feed} /><WrapUpTray conversation="m1" /></>);
-    expect(host.querySelector("textarea")?.value).toBe(item.suggestion.text);
-    expect(host.querySelector("textarea")?.readOnly).toBe(true);
+    const area = host.querySelector("textarea")!;
+    expect(area.value).toBe(item.suggestion.text);
+    expect(area.readOnly).toBe(true);
+    expect(area.classList).not.toContain("bg-field");
+    expect(area.classList).not.toContain("resize-y");
+    expect(host.textContent).not.toContain("可编辑");
     expect(host.querySelector('[role="status"]')?.textContent).toContain("原回复建议已过期");
     expect(host.querySelector('[data-testid="handoff-card-confirm"]')).toBeNull();
     expect(host.querySelector('[data-testid="wrap-up-wait"]')).toBeNull();

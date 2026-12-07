@@ -200,11 +200,12 @@ fun TodosScreen(
     var listGrouping by remember(listPrefs) { mutableStateOf(listPrefs.grouping) }
     val setGrouping = { g: TodoListGrouping -> listGrouping = g; listPrefs.grouping = g }
     val grouping = if (directions == null) TodoListGrouping.Status else listGrouping
+    val history = todoHistoryControls(tasks, assistant)
     val boardController = rememberTodoBoardController(
         context = context,
         view = view,
         tasks = tasks,
-        todos = todos,
+        todoWindow = tasks?.todoWindow?.collectAsState()?.value ?: todos,
         requestManager = assistant?.choice?.manager,
         shownManagerId = assistant?.id,
     )
@@ -261,6 +262,11 @@ fun TodosScreen(
         zone = zone,
     )
     val projection = projected.projection
+    val showsWholeList = assistant == null || assistant.roster?.installed?.singleOrNull()?.id == assistant.id
+    // Aggregate counts are only meaningful when the list has no manager, search, or date filtering.
+    val unfilteredDoneCount = if (projection.useView && showsWholeList && query.isBlank() && listFilter == TodoListFilter.All) {
+        tasks?.todoListMetadata?.collectAsState()?.value?.counts?.sections?.done
+    } else null
     val triaged = projection.legacy
     val activeParentIds = projected.activeParentIds
     val hidden = projected.hiddenWaiting
@@ -274,6 +280,7 @@ fun TodosScreen(
         directions = directions,
         projection = projection,
     )
+    val listHistory = history.takeUnless { b1.bulk.selecting }
     // On the legacy list, Shelved, Done and Cancelled start folded (#5707, #5732).
     var toggled by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -427,6 +434,9 @@ fun TodosScreen(
         if (view == TodosView.Calendar) {
             Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding() + Tokens.Space.s)) {
                 viewBar(Modifier.padding(horizontal = Tokens.Space.l))
+                if (showDone && history != null) {
+                    TodoHistoryAction(history, Modifier.padding(horizontal = Tokens.Space.l).testTag("todo-history-calendar"))
+                }
                 TodoCalendar(
                     mode = calendarMode,
                     onMode = setCalendarMode,
@@ -453,6 +463,7 @@ fun TodosScreen(
                 seenOn = seenOn, canWrite = tasks != null, query = query, onQuery = { query = it },
                 assistant = assistant, b1 = b1, listState = listState, padding = padding,
                 viewBar = viewBar, onOpenTodo = onOpenTodo, onDone = setDone, onSeen = gotIt,
+                history = history,
             )
             return@JPage
         }
@@ -493,7 +504,7 @@ fun TodosScreen(
                     )
                 }
             }
-            if (filtered.isEmpty() && searched.isNotEmpty() && listFilter != TodoListFilter.All) {
+            if (listHistory == null && filtered.isEmpty() && searched.isNotEmpty() && listFilter != TodoListFilter.All) {
                 item(key = "empty-filter") {
                     JEmptyState(
                         title = listFilter.emptyTitle,
@@ -502,7 +513,7 @@ fun TodosScreen(
                         action = { JButton(stringResource(R.string.agents_todos_filter_show_all), { setFilter(TodoListFilter.All) }) },
                     )
                 }
-            } else if (filtered.isEmpty()) {
+            } else if (listHistory == null && filtered.isEmpty()) {
                 // The hub's list leaves out an assistant that is offline: its to-dos are out of reach, not none (a search that
                 // finds nothing among kept ones is "no match").
                 if (assistant?.offline != null && todos.isEmpty()) item(key = "offline") { JAssistantOffline(assistant) }
@@ -540,6 +551,8 @@ fun TodosScreen(
                     onRestore = { id -> restored = restores.restore(id, System.currentTimeMillis()) },
                     onSeen = gotIt,
                     bulk = b1.bulk,
+                    history = listHistory,
+                    unfilteredDoneCount = unfilteredDoneCount,
                 )
             } else {
                 todoLegacyListSections(
@@ -564,6 +577,7 @@ fun TodosScreen(
                     onRestore = { id -> restored = restores.restore(id, System.currentTimeMillis()) },
                     onSeen = { todo, after -> gotIt(todo, after, false) },
                     bulk = b1.bulk,
+                    history = listHistory,
                 )
             }
         }
@@ -593,6 +607,7 @@ private fun LazyListScope.todoLegacyListSections(
     onRestore: (String) -> Unit,
     onSeen: (Todo, Long) -> Unit,
     bulk: TodoBulkState? = null,
+    history: TodoHistoryControls? = null,
 ) {
     val directionRows = if (tree == null) emptyList() else {
         val placed = triaged.sections.values.flatten()
@@ -653,7 +668,8 @@ private fun LazyListScope.todoLegacyListSections(
     // No "N open · N shelved · N done" line: each section title carries its count (#3712).
     for (section in TriageSection.entries) {
         val rows = sortedRows(rest.rows(section), listSort, zone)
-        if (rows.isEmpty()) continue
+        val closedHistory = history.takeIf { section == TriageSection.Done || section == TriageSection.Cancelled }
+        if (rows.isEmpty() && closedHistory == null) continue
         val folded = section.folded != (section.name in toggled)
         val awaitingOnly = section == TriageSection.JustDone && rows.all { row ->
             row.members.all { row.triage.getValue(it.id).rule == TriageRule.FinishedUnseen }
@@ -663,10 +679,14 @@ private fun LazyListScope.todoLegacyListSections(
             val sectionTitle = section.label(awaitingOnly)
             JSectionHeader(
                 sectionTitle,
+                Modifier.testTag("todos-legacy-section-${section.name}"),
                 count = rest.listed(section),
                 status = section.status,
                 countTone = section.status ?: Status.Idle,
-                onClick = { onToggleSection(section.name) },
+                onClick = {
+                    onToggleSection(section.name)
+                    if (folded) closedHistory?.loadOnOpen()
+                },
                 sub = false,
                 open = !folded,
                 action = {
@@ -709,6 +729,7 @@ private fun LazyListScope.todoLegacyListSections(
                 }
             }
         }
+        todoHistoryFooter(section.name, closedHistory)
     }
 }
 

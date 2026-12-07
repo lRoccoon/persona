@@ -660,6 +660,7 @@ todos.write          PATCH /api/v1/tasks/{id}
 todos.write          PATCH /api/v1/todos/{id}
 -                    PATCH /api/v1/todos/{id}/decisions/{did}
 -                    POST /api/v1/a2a/{mid}/{sid}/rpc
+-                    POST /api/v1/admin/artifacts/{id}/permanent-delete
 -                    POST /api/v1/admin/artifacts/{id}/revoke
 -                    POST /api/v1/admin/devices/pair
 -                    POST /api/v1/admin/doctor
@@ -699,6 +700,7 @@ agents.control       POST /api/v1/agents/sessions/{id}/read
 -                    POST /api/v1/artifact-drafts
 -                    POST /api/v1/artifact-drafts/{draft_id}/decline
 -                    POST /api/v1/artifact-drafts/{draft_id}/publish
+-                    POST /api/v1/artifacts/{id}/permanent-delete
 -                    POST /api/v1/artifacts/{id}/preview-token
 -                    POST /api/v1/artifacts/{id}/republish
 -                    POST /api/v1/artifacts/{id}/restore
@@ -726,6 +728,7 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/assistant/conversations/{id}/topics/refresh
 -                    POST /api/v1/assistant/conversations/{id}/unarchive
 -                    POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry
+-                    POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/stop-background-and-send
 -                    POST /api/v1/assistant/conversations/{id}/views/{key}/actions
 -                    POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions
 leaders.write        POST /api/v1/assistant/directions

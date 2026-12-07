@@ -660,16 +660,19 @@ struct PendingBubble: View {
 
 /// One of your messages the assistant keeps after it could not go in (`Session.undelivered`, #10194): your bubble as a
 /// failed one looks (`PendingBubble`), with a line under it. Waiting: why, and that it goes by itself; its mark's menu
-/// offers Delete. Given up: why, with Retry and Delete. Shown on every device, from the chat's row.
+/// offers Delete. When blocked only by running background tasks (#25101), it shows the running tasks and offers the
+/// explicit owner action to stop them and send. Given up: why, with Retry and Delete. Shown on every device, from the chat's row.
 struct UndeliveredBubble: View {
     var message: UndeliveredMessage
     var canManage: Bool
     var retryDisabled = false
+    var stoppingBackground = false
     /// Rows inside the flipped chat `LazyVStack` omit row-level transitions so SwiftUI does not destabilize adjacent
     /// lazy row layout during scrolling.
     var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
+    var stopBackgroundAndSend: (() -> Void)? = nil
     @State private var confirmingDelete = false
     @Environment(\.rowMemoScope) private var memoScope
     @Environment(\.chatPin) private var pin
@@ -685,6 +688,8 @@ struct UndeliveredBubble: View {
         let quotes = ContextRef.quotes(parsed.refs) ?? []
         let heldStatus = message.heldStatus
         let reason = message.error ?? String(localized: "The assistant could not start")
+        let backgroundBlocked = message.isBackgroundBlocked
+        let canStopBackground = backgroundBlocked && canManage && stopBackgroundAndSend != nil
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
             if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "undelivered-" + message.id) }
             let files = AttachedFile.parse(cardSource?.text ?? message.text).files
@@ -699,6 +704,12 @@ struct UndeliveredBubble: View {
                         UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
                     }
                 Menu {
+                    if canStopBackground {
+                        Button(action: { stopBackgroundAndSend?() }) {
+                            Label("Stop background tasks and send", systemImage: Theme.Icon.interrupt)
+                        }
+                        .disabled(stoppingBackground)
+                    }
                     if message.canRetry {
                         Button(action: retry) { Label("Retry", systemImage: Theme.Icon.retry) }
                             .disabled(retryDisabled)
@@ -708,6 +719,9 @@ struct UndeliveredBubble: View {
                     Group {
                         if message.gaveUp {
                             ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
+                        } else if backgroundBlocked {
+                            ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
+                                .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
                         } else if message.isQueued {
                             ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(.secondary)
                                 .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
@@ -722,11 +736,15 @@ struct UndeliveredBubble: View {
                 }
                 .disabled(!canManage)
                 .accessibilityLabel(heldStatus != nil || message.deleteOnly == true ? Text(verbatim: heldStatus ?? reason) :
+                    backgroundBlocked ? Text(verbatim: message.backgroundBlockerLine()) :
                     message.isQueued ? Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes")) :
                     message.gaveUp ? Text("Not delivered. Retry or delete.") : Text("Not delivered yet. It will be sent automatically."))
                 // The menu's items as actions too (VoiceOver's Actions rotor, the Runtime CLI), as on PendingBubble.
                 .accessibilityActions {
                     if canManage {
+                        if canStopBackground && !stoppingBackground {
+                            Button("Stop background tasks and send") { stopBackgroundAndSend?() }
+                        }
                         if message.canRetry && !retryDisabled { Button("Retry", action: retry) }
                         Button("Delete", action: requestDelete)
                     }
@@ -737,6 +755,8 @@ struct UndeliveredBubble: View {
                     Text(verbatim: heldStatus).foregroundStyle(message.gaveUp ? Theme.danger : Theme.cautionText)
                 } else if message.deleteOnly == true {
                     Text(verbatim: reason).foregroundStyle(Theme.danger)
+                } else if backgroundBlocked {
+                    UndeliveredBackgroundStatus(message: message)
                 } else if message.isQueued {
                     Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes"))
                         .foregroundStyle(.secondary)
@@ -748,6 +768,29 @@ struct UndeliveredBubble: View {
             }
             .font(Theme.Font.label)
             .multilineTextAlignment(.trailing)
+            if canStopBackground {
+                Button {
+                    Haptics.tap()
+                    stopBackgroundAndSend?()
+                } label: {
+                    HStack(spacing: Theme.Space.xs) {
+                        if stoppingBackground {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            ThemedIcon(Theme.Icon.interrupt)
+                                .font(Theme.Font.captionStrong)
+                        }
+                        Text("Stop background tasks and send")
+                            .font(Theme.Font.captionStrong)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .tapTargetHeight()
+                }
+                .themedButton()
+                .disabled(stoppingBackground)
+                .accessibilityIdentifier("chat.undelivered.stop-background.\(message.id)")
+            }
             if let n = message.images, n > 0 {
                 Text("Pictures: \(n)").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -765,6 +808,156 @@ struct UndeliveredBubble: View {
             Button("Cancel", role: .cancel) {}
         }
         .transition(animatesTransition ? .opacity : .identity)
+    }
+}
+
+/// Live-updating caution status text under a queued bubble blocked by running background tasks (#25101).
+private struct UndeliveredBackgroundStatus: View {
+    var message: UndeliveredMessage
+
+    var body: some View {
+        if message.hasBlockingTaskStartTimes {
+            VisibleTimelineView(interval: 60) { now in
+                Text(verbatim: message.backgroundBlockerLine(now: now))
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(verbatim: message.backgroundBlockerLine())
+                .foregroundStyle(Theme.cautionText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Composer banner shown when a queued assistant message is waiting on running background tasks (#25101).
+/// Reads only `model.session(key)` unless a background-blocked kept message is present (P5).
+struct BackgroundTasksBlockerBanner: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+
+    private var blockedMessage: UndeliveredMessage? {
+        guard let list = model.session(key)?.undelivered, list.contains(where: \.isBackgroundBlocked) else { return nil }
+        let chat = model.existingChat(key)
+        let landed: [String] = chat?.items.compactMap(\.clientMsgID) ?? []
+        let pendingIDs: [String] = (chat?.pending ?? []).map(\.id.uuidString)
+        let arrivingIDs: [String] = (chat?.arriving ?? []).map(\.id.uuidString)
+        let shown = UndeliveredMessage.shown(list, landed: landed, drawn: pendingIDs + arrivingIDs)
+        return UndeliveredMessage.backgroundBlockedMessage(in: shown)
+    }
+
+    var body: some View {
+        if let blocked = blockedMessage {
+            BackgroundTasksBlockerCard(
+                message: blocked,
+                stopping: model.isStoppingBackgroundUndelivered(key),
+                refusal: model.stopBackgroundUndeliveredError(key)
+            ) {
+                Task { await model.stopBackgroundTasksAndSend(key, blocked.id) }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// Presentation card for a background-task-blocked queued message above the composer (#25101).
+struct BackgroundTasksBlockerCard: View {
+    var message: UndeliveredMessage
+    var stopping: Bool = false
+    var refusal: String? = nil
+    var onStopAndSend: () -> Void
+
+    var body: some View {
+        if message.hasBlockingTaskStartTimes {
+            VisibleTimelineView(interval: 60) { now in
+                card(now: now)
+            }
+        } else {
+            card(now: .now)
+        }
+    }
+
+    private func card(now: Date) -> some View {
+        let items = message.backgroundTaskDisplayItems(now: now)
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                ThemedIcon(Theme.Icon.backgroundTask)
+                    .font(Theme.Font.captionStrong)
+                    .foregroundStyle(Theme.cautionText)
+                    .accessibilityHidden(true)
+                Text(verbatim: message.backgroundBlockerHeadline())
+                    .font(Theme.Font.captionStrong)
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            if !items.rows.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    ForEach(Array(items.rows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                            Text(verbatim: row.title)
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Theme.Space.s)
+                            if let running = row.runningText {
+                                Text(verbatim: running)
+                                    .font(Theme.Font.label.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                    if items.overflowCount > 0 {
+                        Text(verbatim: UndeliveredMessage.backgroundTasksOverflowText(items.overflowCount))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let footer = message.backgroundBlockerFooter() {
+                Text(verbatim: footer)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let refusal, !refusal.isEmpty {
+                Text(verbatim: refusal)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.delivery.background-tasks.error")
+            }
+            Button {
+                Haptics.tap()
+                onStopAndSend()
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    if stopping {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        ThemedIcon(Theme.Icon.interrupt)
+                            .font(Theme.Font.captionStrong)
+                    }
+                    Text("Stop background tasks and send")
+                        .font(Theme.Font.captionStrong)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .tapTargetHeight()
+            }
+            .themedButton()
+            .disabled(stopping)
+            .accessibilityIdentifier("chat.delivery.stop-background.\(message.id)")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(tint: Theme.softTint(Theme.caution), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.delivery.background-tasks")
     }
 }
 

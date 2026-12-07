@@ -1387,9 +1387,10 @@ function pauseToasts(on: boolean) {
 
 const gate = new FeedbackGate();
 
-/** The least a toast with a button (Undo) stays (#18014, HIG-005): long enough to reach it with a keyboard or a screen
- *  reader. A caller's `durationMs` can lengthen it, never shorten it. Pointer or focus on it holds it (pauseToasts). */
-export const UNDO_TOAST_MS = 8000;
+/** The least a toast with a button (Undo) stays (HIG-005): five seconds, long enough to see it and press it without a
+ *  stack lingering after a run of removals. Keyboard and screen-reader users get more time from the hold: pointer or
+ *  focus on it stops the clock (pauseToasts). A caller's `durationMs` can lengthen it, never shorten it. */
+export const UNDO_TOAST_MS = 5000;
 
 /** Shows a line at the bottom. While the hub is out of reach an error that is about it (lib/feedback.ts
  *  isOfflineError) is one calm "didn't go through" at most every few seconds; any other error keeps its words. The

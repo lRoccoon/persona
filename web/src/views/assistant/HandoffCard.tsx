@@ -9,6 +9,7 @@ import { uuid } from "../../lib/format";
 import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CardBlock, CardHead, CardQuestion } from "../../ui/CardHead";
+import { ReplyDraftEditor } from "../../ui/ReplyDraftEditor";
 import { Disclosure } from "../../ui/Disclosure";
 import { TaskRowFrame, TaskRowLine } from "./TaskRowFrame";
 import { t } from "../../i18n";
@@ -194,13 +195,13 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
         label={<><Icon name={icon} size={12} className={cx("shrink-0", ink)} /><span className={cx("min-w-0 truncate", ink)}>{st.state === "live" ? t(reply ? "assistant-handoffcard.reply_as_you" : "assistant-handoffcard.conclusion", { title: card.title }) : heading}</span></>}>
         {live && reply ? (
           <>
-            <textarea
+            <ReplyDraftEditor
               value={draft}
               onChange={(e) => setText(e.target.value)}
               readOnly={targetStale}
               aria-labelledby={headingId}
-              rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-              className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              editHint={t("assistant-task-actions.draft_editable")}
+              className="text-sm"
             />
             <BoundMentions text={draft} mentions={mentions} className="pt-1" />
           </>

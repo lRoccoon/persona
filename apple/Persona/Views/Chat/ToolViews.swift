@@ -919,13 +919,17 @@ nonisolated enum AskUserAnswers {
         var question: String
         var options: [String]
         var multiSelect: Bool
+        var body: String? = nil
+        var bodyFormat: String? = nil
     }
 
     static func questions(_ input: JSONValue) -> [Question] {
         (input["questions"]?.array ?? []).map { q in
             Question(question: q["question"]?.string ?? "",
                      options: (q["options"]?.array ?? []).compactMap { $0["label"]?.string },
-                     multiSelect: q["multiSelect"]?.bool ?? false)
+                     multiSelect: q["multiSelect"]?.bool ?? false,
+                     body: q["body"]?.string,
+                     bodyFormat: q["body_format"]?.string)
         }
     }
 
@@ -991,6 +995,9 @@ struct AskUserDetail: View {
                 let answer = answers[q.question]
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text(q.question).font(Theme.Font.captionMedium)
+                    if Question.hasBody(q.body) {
+                        QuestionBodyPreview(text: q.body, format: q.bodyFormat)
+                    }
                     ForEach(Array(q.options.enumerated()), id: \.offset) { _, label in
                         Self.choice(label, picked: AskUserAnswers.picked(label, answer: answer, multiSelect: q.multiSelect))
                     }

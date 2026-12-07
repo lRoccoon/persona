@@ -955,8 +955,8 @@ items:
         status: shipped
         note: "`/shell` (`ShellPage.tsx`, `home-terminal.ts`): the sidebar row, Mod+Alt+`, ⌘K places and commands, the computer switcher, the My terminals strip, a phone bottom bar, and the sidebar shell listing's My terminals group (#24421); each tab's menu renames and closes it, and saved commands with a shell's defaults (browser-local) sit in the header or key bar (`ShellTabs.tsx`, `home-tabs.ts`, #24422); Put in terminal on chats' shell code blocks (`PutInTerminal.tsx`, `put-in-terminal.ts`, #24423)."
       ios:
-        status: gap
-        note: No Terminal page or My terminals yet; the native follow-up is #24425.
+        status: shipped
+        note: "Native Terminal entry and My terminals UI (`HomeTerminal.swift`, `HomeTerminalView.swift`, `MyTerminalsStrip`, `TerminalsView.swift`, `NodeActions.swift`, #25055, Refs #24425): `pane_home_space` / `abilities.home_space`-gated entries in Sidebar, More tab, Agents menu, and Machine detail; reopen-by-default via `HomeTerminalRecents` (`reuse: true`) and `+` new shell (`reuse: false`); localized My terminals workspace/session naming and dedicated strip while keeping ordinary `~` workspaces intact; clear localized status for older hubs/nodes, offline computers, and unsupported engines."
       android:
         status: gap
         note: No Terminal page or My terminals yet; the native follow-up is #24425.
@@ -978,6 +978,11 @@ items:
         - web/src/views/chat/PutInTerminal.tsx
         - web/e2e/put-in-terminal.mjs
         - scripts/mock/put_in_terminal_mock.py
+        - apple/Persona/App/HomeTerminal.swift
+        - apple/Persona/Views/Chats/HomeTerminalView.swift
+        - apple/Persona/Views/Chats/TerminalsView.swift
+        - apple/Persona/Views/Chats/NodeActions.swift
+        - apple/PersonaTests/HomeTerminalTests.swift
         - docs/integrations/terminal.md
         - docs/web/web.md
 

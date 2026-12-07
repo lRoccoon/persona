@@ -381,6 +381,44 @@ func (d *DB) SearchTurnReply(ctx context.Context, machine, session, item string,
 	return prev, append(reply, next...), nil
 }
 
+// laterRowsRead is the most rows SearchLaterTurns reads after a line's next message.
+const laterRowsRead = 400
+
+// SearchLaterTurns is how the conversation machine/session went on after item's reply (#25154): after the owner's
+// next message, the assistant's reply to it (its last item before the owner's message after), then up to exchanges
+// more messages of the owner, each followed by the assistant's last reply to it, in order. None when the owner wrote
+// nothing after item, or the index does not have it.
+func (d *DB) SearchLaterTurns(ctx context.Context, machine, session, item string, exchanges int) ([]SearchItemRow, error) {
+	rows, err := d.searchTurns(ctx, `WITH line AS (SELECT min(seq) AS seq FROM assistant_search_items
+			WHERE machine_id = $1 AND session_id = $2 AND item_id = $3),
+		next AS (SELECT min(x.seq) AS seq FROM assistant_search_items x, line
+			WHERE x.machine_id = $1 AND x.session_id = $2 AND x.seq > line.seq AND x.role = 'user')
+		SELECT x.seq, x.item_id, x.role, x.ts, x.body FROM assistant_search_items x, next
+		WHERE x.machine_id = $1 AND x.session_id = $2 AND x.seq > next.seq ORDER BY x.seq, x.item_id LIMIT $4`,
+		machine, session, item, laterRowsRead)
+	if err != nil {
+		return nil, err
+	}
+	var out []SearchItemRow
+	asked := 0
+	for _, r := range rows {
+		if r.Role == "user" {
+			if asked == exchanges {
+				break
+			}
+			asked++
+			out = append(out, r)
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].Role == "assistant" {
+			out[n-1] = r // only the last item of a reply
+		} else {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (d *DB) searchTurns(ctx context.Context, query string, args ...any) ([]SearchItemRow, error) {
 	rows, err := d.pool.Query(ctx, query, args...)
 	if err != nil {

@@ -329,9 +329,15 @@ extension AppModel {
         hello: HubHello,
         features: Set<String>
     ) -> String? {
-        InboxProjectionLogic.resolveViewerRole(
+        let isConnected: Bool
+        if case .connected = state {
+            isConnected = true
+        } else {
+            isConnected = false
+        }
+        return InboxProjectionLogic.resolveViewerRole(
             isDemo: isDemo,
-            isConnected: state == .connected,
+            isConnected: isConnected,
             capabilitiesMatchConfig: surfaceCapabilitiesConfig == activeConfig,
             readOnly: hello.readOnly,
             helloFeatures: features

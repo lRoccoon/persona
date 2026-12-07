@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { externalBrowserURL, allowHubPermission, hubRoute, inHub, parseDeepLink, parseHubAddress } from "../src/urls.js";
+import { externalBrowserURL, allowHubPermission, hubRoute, inHub, LINK_TEXT_CARRY_MAX, parseDeepLink, parseHubAddress } from "../src/urls.js";
 
 test("hub session permissions scope media and local-fonts to the configured hub main document", () => {
   const rootHub = parseHubAddress("https://hub.example/");
@@ -79,6 +79,24 @@ test("the route table's app links (spec/fixtures/deep-links): the route handed t
   assert.deepEqual(parseDeepLink("persona://open/inbox/i-1?manager=m2&token=x#y"), undefined); // a fragment: not a page link
   assert.equal(parseDeepLink("persona://open/settings?tab=extensions&extension=gh&add=1")?.route, "/settings?tab=extensions&extension=gh");
   assert.equal(parseDeepLink("persona://open/s/m/%2F%2Fevil")?.route, "/s/m/%2F%2Fevil"); // escaped: still a path of the hub
+});
+
+test("a link's prefilled text goes on only to a Persona conversation's page, bounded (docs/protocol/deep-links.md, \"Prefilled text\")", () => {
+  assert.equal(parseDeepLink("persona://open/persona?text=Plan%20a%20weekend%0Ain%20Kyoto")?.route, "/persona?text=Plan+a+weekend%0Ain+Kyoto");
+  assert.equal(parseDeepLink("persona://open/persona/new?text=hi")?.route, "/persona/new?text=hi");
+  assert.equal(parseDeepLink("persona://open/persona/c-7f3a?at=msg-1&text=a%2Bb%26c%3Dd&token=x")?.route, "/persona/c-7f3a?at=msg-1&text=a%2Bb%26c%3Dd");
+  assert.equal(parseDeepLink("persona://open?route=%2Fpersona%3Ftext%3Dhi")?.route, "/persona?text=hi");
+  // the web app reads one text; a second one is not handed on
+  assert.equal(parseDeepLink("persona://open/persona?text=one&text=two")?.route, "/persona?text=one");
+  // any other page: dropped, as every key no row lists
+  assert.equal(parseDeepLink("persona://open/settings?tab=models&text=hi")?.route, "/settings?tab=models");
+  assert.equal(parseDeepLink("persona://open/s/mac-1/0b5c7e2a?text=hi")?.route, "/s/mac-1/0b5c7e2a");
+  assert.equal(parseDeepLink("persona://open/persona/c-1/x?text=hi")?.route, "/persona/c-1/x");
+  // past the ceiling: the page opens without it
+  assert.equal(parseDeepLink(`persona://open/persona?text=${"x".repeat(LINK_TEXT_CARRY_MAX)}`)?.route, `/persona?text=${"x".repeat(LINK_TEXT_CARRY_MAX)}`);
+  assert.equal(parseDeepLink(`persona://open/persona?text=${"x".repeat(LINK_TEXT_CARRY_MAX + 1)}`)?.route, "/persona");
+  // a raw space or line break is no link: the text is percent-encoded
+  assert.equal(parseDeepLink("persona://open/persona?text=two words"), undefined);
 });
 
 test("hubRoute preserves query strings, parseDeepLink handles slash/query open forms, and inHub rejects credentials", () => {

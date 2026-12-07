@@ -8,6 +8,9 @@
 // A group takes exactly its own modules (includeDependenciesRecursively: false): a module the entries load stays
 // with them, so main.tsx, the admin page and the service worker load nothing more than before, and a group's chunk
 // imports only from chunks already loaded before it.
+// The plan names its roots as the bundler's module ids, which use forward slashes on every platform. A root the graph
+// does not hold stops the build: on Windows, a path with backslashes once matched nothing, so App's group came out
+// empty and the idle pages' groups took App's code, which put the idle pages on the first screen (#25293).
 // Build time only.
 
 /** The module graph as Rolldown's chunking context shows it. */
@@ -42,8 +45,13 @@ export interface ChunkPlan {
   standalone: ReadonlySet<string>;
 }
 
-/** Each module's group under `plan` in one graph: "app-first", "idle-<n>", "modules-standalone" or none. */
+/** Each module's group under `plan` in one graph: "app-first", "idle-<n>", "modules-standalone" or none. Throws when
+ *  one of the plan's roots is not a module of the graph. */
 export function groupOf(plan: ChunkPlan, graph: ModuleGraph): Map<string, string> {
+  const missing = [...plan.entries, ...plan.app, ...plan.idle, ...plan.standalone].filter((id) => !graph.getModuleInfo(id));
+  if (missing.length) {
+    throw new Error(`chunk-groups: ${missing.join(", ")} ${missing.length === 1 ? "is not a module" : "are not modules"} of this build; name a root by its module id, with forward slashes on every platform (vite.config.ts src(), normalizePath)`);
+  }
   const out = new Map<string, string>();
   for (const id of plan.standalone) out.set(id, "modules-standalone");
   const loaded = new Set([...closure(graph, plan.entries), ...plan.standalone]);

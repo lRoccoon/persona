@@ -466,4 +466,251 @@ struct UndeliveredTests {
             #expect(restored.computer == "Laptop" && restored.heldStatus == line)
         }
     }
+
+    // MARK: - Background-task blocker (#25101)
+
+    @Test func backgroundBlockerFieldsDecodeLenientlyAndRoundTrip() throws {
+        let json = #"""
+        {
+          "id": "bg1",
+          "text": "Run the report",
+          "at": "2026-12-07T10:00:00Z",
+          "state": "waiting",
+          "queued": true,
+          "error": "Waiting for 2 background tasks: Build project, running 12 min; Watch logs — will send when they end",
+          "blocker": "background_tasks",
+          "background_tasks": [
+            {"description": "Build project", "started_at": "2026-12-07T09:48:00Z"},
+            {"description": "Watch logs"},
+            {"description": "Zero timestamp", "started_at": "0001-01-01T00:00:00Z"},
+            null
+          ],
+          "background_tasks_count": 4
+        }
+        """#
+        let decoded = try JSON.decoder.decode(UndeliveredMessage.self, from: Data(json.utf8))
+        #expect(decoded.isBackgroundBlocked)
+        #expect(decoded.isQueued)
+        #expect(decoded.blocker == UndeliveredMessage.backgroundTasksBlocker)
+        #expect(decoded.backgroundTasksCount == 4)
+        #expect(decoded.blockingBackgroundTaskCount == 4)
+        #expect(decoded.backgroundTasks?.count == 3, "malformed null element is skipped without dropping the message")
+        #expect(decoded.backgroundTasks?[0].description == "Build project")
+        #expect(decoded.backgroundTasks?[0].startedAt == ISO8601DateFormatter().date(from: "2026-12-07T09:48:00Z"))
+        #expect(decoded.backgroundTasks?[1].startedAt == nil)
+        #expect(decoded.backgroundTasks?[2].startedAt == nil, "Go zero time is treated as absent")
+        #expect(decoded.hasBlockingTaskStartTimes)
+
+        let encoded = try JSON.encoder.encode(decoded)
+        let dict = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        #expect(dict?["blocker"] as? String == "background_tasks")
+        #expect(dict?["background_tasks_count"] as? Int == 4)
+        #expect(dict?["background_tasks"] != nil && dict?["backgroundTasks"] == nil && dict?["backgroundTasksCount"] == nil)
+        let restored = try JSON.decoder.decode(UndeliveredMessage.self, from: encoded)
+        #expect(restored == decoded)
+
+        // Malformed background_tasks list or unknown future blocker never breaks decoding.
+        let lenientJSON = #"{"id":"bg2","text":"hi","at":"2026-12-07T10:00:00Z","state":"waiting","queued":true,"blocker":"future_blocker","background_tasks":"not-an-array","error":"Hub fallback line"}"#
+        let lenient = try JSON.decoder.decode(UndeliveredMessage.self, from: Data(lenientJSON.utf8))
+        #expect(!lenient.isBackgroundBlocked)
+        #expect(lenient.backgroundTasks == nil)
+        #expect(lenient.error == "Hub fallback line")
+    }
+
+    @Test func backgroundBlockerVisibilityRulesExcludeFailedHeldLogicalAndLandedMessages() throws {
+        let base = try JSON.decoder.decode(UndeliveredMessage.self, from: Data(#"""
+        {"id":"bg1","text":"hi","at":"2026-12-07T10:00:00Z","state":"waiting","queued":true,"blocker":"background_tasks","background_tasks":[{"description":"Run tests"}],"background_tasks_count":1}
+        """#.utf8))
+        #expect(base.isBackgroundBlocked)
+        #expect(UndeliveredMessage.backgroundBlockedMessage(in: [base])?.id == "bg1")
+
+        // Failed message is not background-blocked.
+        var failed = base
+        failed.state = "failed"
+        #expect(!failed.isBackgroundBlocked)
+
+        // Computer-held Agent message is not an assistant background-task blocker.
+        var held = base
+        held.computer = "Laptop"
+        #expect(!held.isBackgroundBlocked)
+
+        // Logical delivery queue entry with `reason` set is kept separate from `blocker`.
+        var logical = base
+        logical.reason = "awaiting_receipt"
+        #expect(!logical.isBackgroundBlocked)
+
+        // Older hub without `blocker`: stays plain queued with its `error` text.
+        var olderHub = base
+        olderHub.blocker = nil
+        olderHub.backgroundTasks = nil
+        olderHub.backgroundTasksCount = nil
+        olderHub.error = "Waiting for 1 background task: Run tests, running 5 min — will send when it ends"
+        #expect(!olderHub.isBackgroundBlocked && olderHub.isQueued)
+        #expect(olderHub.error == "Waiting for 1 background task: Run tests, running 5 min — will send when it ends")
+
+        #expect(UndeliveredMessage.backgroundBlockedMessage(in: [failed, held, logical, olderHub]) == nil)
+
+        // Already-landed messages are filtered out before banner lookup.
+        let shown = UndeliveredMessage.shown([base], landed: ["bg1"], drawn: [])
+        #expect(UndeliveredMessage.backgroundBlockedMessage(in: shown) == nil)
+    }
+
+    @Test func backgroundBlockerFormattingShowsCountsDescriptionsDurationsAndOverflow() throws {
+        let now = Date(timeIntervalSince1970: 1_796_640_000)
+        #expect(UndeliveredMessage.backgroundTaskDuration(25) == String(localized: "<1 min [Undelivered Background]"))
+        #expect(UndeliveredMessage.backgroundTaskDuration(12 * 60) == String(localized: "\(12) min [Undelivered Background]"))
+        #expect(UndeliveredMessage.backgroundTaskDuration(2 * 3600) == String(localized: "\(2) hr [Undelivered Background]"))
+        #expect(UndeliveredMessage.backgroundTaskDuration(75 * 60) == String(localized: "\(1) hr \(15) min [Undelivered Background]"))
+
+        let single = UndeliveredMessage(
+            id: "bg1", text: "hi", at: now, state: "waiting", queued: true,
+            blocker: UndeliveredMessage.backgroundTasksBlocker,
+            backgroundTasks: [BlockingBackgroundTask(description: "Run CI", startedAt: now.addingTimeInterval(-12 * 60))],
+            backgroundTasksCount: 1
+        )
+        let singleItems = single.backgroundTaskDisplayItems(now: now)
+        #expect(singleItems.rows.count == 1 && singleItems.overflowCount == 0)
+        #expect(singleItems.rows[0].title == "Run CI")
+        #expect(singleItems.rows[0].runningText == String(localized: "running \(UndeliveredMessage.backgroundTaskDuration(12 * 60)) [Undelivered Background]"))
+        #expect(single.backgroundBlockerHeadline() == String(localized: "Waiting for 1 background task [Undelivered Background]"))
+        #expect(single.backgroundBlockerFooter() == String(localized: "Your message will be sent automatically when it ends. [Undelivered Background]"))
+        let singleLine = single.backgroundBlockerLine(now: now)
+        #expect(singleLine.contains("Run CI") && singleLine.contains("12"))
+
+        // More than 3 tasks lists at most 3 and adds +N more, using fallback title for blank descriptions.
+        let many = UndeliveredMessage(
+            id: "bg-many", text: "hi", at: now, state: "waiting", queued: true,
+            blocker: UndeliveredMessage.backgroundTasksBlocker,
+            backgroundTasks: [
+                BlockingBackgroundTask(description: "Task A", startedAt: now.addingTimeInterval(-30)),
+                BlockingBackgroundTask(description: "  "),
+                BlockingBackgroundTask(description: "Task C", startedAt: now.addingTimeInterval(-3600)),
+                BlockingBackgroundTask(description: "Task D"),
+            ],
+            backgroundTasksCount: 5
+        )
+        let manyItems = many.backgroundTaskDisplayItems(now: now)
+        #expect(manyItems.rows.count == 3 && manyItems.overflowCount == 2)
+        #expect(manyItems.rows[1].title == String(localized: "background task [Undelivered Background]"))
+        #expect(many.backgroundBlockerHeadline() == String(localized: "Waiting for \(5) background tasks [Undelivered Background]"))
+        #expect(many.backgroundBlockerFooter() == String(localized: "Your message will be sent automatically when they end. [Undelivered Background]"))
+        let manyLine = many.backgroundBlockerLine(now: now)
+        #expect(manyLine.contains("Task A") && manyLine.contains("Task C") && !manyLine.contains("Task D"))
+        #expect(manyLine.contains(UndeliveredMessage.backgroundTasksOverflowText(2)))
+
+        // Blocker without task metadata falls back to hub `error` text.
+        let hubErrorFallback = UndeliveredMessage(
+            id: "bg-err", text: "hi", at: now, state: "waiting",
+            error: "Hub-generated blocker detail", queued: true,
+            blocker: UndeliveredMessage.backgroundTasksBlocker
+        )
+        #expect(hubErrorFallback.backgroundBlockerHeadline() == "Hub-generated blocker detail")
+        #expect(hubErrorFallback.backgroundBlockerFooter() == nil)
+        #expect(hubErrorFallback.backgroundBlockerLine(now: now) == "Hub-generated blocker detail")
+    }
+
+    @Test func stopBackgroundTasksAndSendPostsSingleFlightAndClearsBlocker() async throws {
+        let hub = FakeHub()
+        let path = "/api/v1/assistant/conversations/s/undelivered/k1/stop-background-and-send"
+        var releaseFirst: CheckedContinuation<Data, Error>?
+        var started = false
+        hub.onAsync("POST", path) { _ in
+            started = true
+            return try await withCheckedThrowingContinuation { cont in
+                releaseFirst = cont
+            }
+        }
+        let model = AppModel()
+        model.apiForTests = hub.client
+        model.applySessions([ref: [try session(#"""
+        ,"undelivered":[
+          {"id":"k1","text":"first","at":"2026-12-07T10:00:00Z","state":"waiting","queued":true,"blocker":"background_tasks","background_tasks":[{"description":"Run tests"}],"background_tasks_count":1,"error":"Waiting"},
+          {"id":"k2","text":"second","at":"2026-12-07T10:01:00Z","state":"waiting","queued":true,"blocker":"background_tasks","background_tasks":[{"description":"Run tests"}],"background_tasks_count":1,"error":"Waiting"}
+        ]
+        """#)]])
+
+        let first = Task { await model.stopBackgroundTasksAndSend(key, "k1") }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !started, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(started)
+        #expect(model.isStoppingBackgroundUndelivered(key))
+
+        // Second tap from bubble or banner while the first request is in flight must not send a second POST.
+        await model.stopBackgroundTasksAndSend(key, "k1")
+        await model.stopBackgroundTasksAndSend(key, "k2")
+        #expect(hub.sent("POST", path).count == 1)
+        #expect(hub.sent("POST", "/api/v1/assistant/conversations/s/undelivered/k2/stop-background-and-send").isEmpty)
+
+        releaseFirst?.resume(returning: Data(#"{"ok":true,"stopped_tasks":1}"#.utf8))
+        await first.value
+
+        #expect(!model.isStoppingBackgroundUndelivered(key))
+        #expect(model.stopBackgroundUndeliveredError(key) == nil)
+        let kept = try #require(model.session(key)?.undelivered)
+        #expect(kept.allSatisfy { !$0.isBackgroundBlocked && $0.blocker == nil && $0.backgroundTasks == nil && $0.backgroundTasksCount == nil && $0.error == nil })
+    }
+
+    @Test func stopBackgroundTasksAndSendIgnoresNonBackgroundBlockedMessages() async throws {
+        let hub = FakeHub()
+        let model = AppModel()
+        model.apiForTests = hub.client
+        model.applySessions([ref: [try session(#"""
+        ,"undelivered":[
+          {"id":"plain","text":"normal","at":"2026-12-07T10:00:00Z","state":"waiting","queued":true},
+          {"id":"failed","text":"failed","at":"2026-12-07T10:01:00Z","state":"failed","blocker":"background_tasks"}
+        ]
+        """#)]])
+        await model.stopBackgroundTasksAndSend(key, "plain")
+        await model.stopBackgroundTasksAndSend(key, "failed")
+        #expect(hub.requests.isEmpty)
+    }
+
+    @Test func stopBackgroundTasksRefusalReasonsMapToPlainLanguageAndSurfaceOnModel() async throws {
+        let turnErr = APIError(status: 409, message: "busy", fields: ["code": "conversation_busy", "reason": "turn"])
+        #expect(UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: turnErr)
+            == String(localized: "This conversation is currently replying. Wait for the current reply to finish before stopping background tasks. [Undelivered Background]"))
+        #expect(UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: turnErr, hasPendingQuestion: true)
+            == String(localized: "Answer the pending question in this conversation before stopping background tasks. [Undelivered Background]"))
+
+        let compactingErr = APIError(status: 409, message: "busy", fields: ["code": "conversation_busy", "reason": "compacting"])
+        #expect(UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: compactingErr)
+            == String(localized: "This conversation is compacting its context. Wait for compaction to finish before stopping background tasks. [Undelivered Background]"))
+
+        let questionErr = APIError(status: 409, message: "dialog open", fields: ["code": "dialog_open"])
+        #expect(UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: questionErr)
+            == String(localized: "Answer the pending question in this conversation before stopping background tasks. [Undelivered Background]"))
+
+        let olderNodeErrors = [
+            APIError(status: 409, message: "Update Persona Link on this computer to stop background tasks from here.", fields: ["code": "conflict"]),
+            APIError(status: 409, message: "unknown method assistant.stop_background_tasks", fields: ["code": "unknown_method"]),
+            APIError(status: 409, message: "node outdated", fields: ["code": "node_outdated"]),
+            APIError(status: 405, message: "Method Not Allowed", fields: ["code": "method_not_allowed"]),
+        ]
+        let expectedUpdate = String(localized: "Update Persona Link on this computer to stop background tasks from here. [Undelivered Background]")
+        for err in olderNodeErrors {
+            #expect(UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: err) == expectedUpdate)
+        }
+
+        // End-to-end refusal via AppModel stores the plain-language error for the banner and shows an error toast.
+        let hub = FakeHub()
+        let path = "/api/v1/assistant/conversations/s/undelivered/k1/stop-background-and-send"
+        hub.on("POST", path) { _ in throw olderNodeErrors[0] }
+        let model = AppModel()
+        model.apiForTests = hub.client
+        model.applySessions([ref: [try session(#"""
+        ,"undelivered":[{"id":"k1","text":"hi","at":"2026-12-07T10:00:00Z","state":"waiting","queued":true,"blocker":"background_tasks","background_tasks":[{"description":"Run tests"}],"background_tasks_count":1}]
+        """#)]])
+
+        await model.stopBackgroundTasksAndSend(key, "k1")
+        #expect(!model.isStoppingBackgroundUndelivered(key))
+        #expect(model.stopBackgroundUndeliveredError(key) == expectedUpdate)
+        #expect(model.toast?.message == expectedUpdate)
+        #expect(model.toast?.style == .error)
+        #expect(model.session(key)?.undelivered?.first?.isBackgroundBlocked == true, "blocker stays visible after refusal")
+
+        // Deleting the last background-blocked message clears the stale refusal text.
+        hub.on("DELETE", "/api/v1/assistant/conversations/s/undelivered/k1", json: #"{"ok":true}"#)
+        await model.deleteUndelivered(key, "k1")
+        #expect(model.stopBackgroundUndeliveredError(key) == nil)
+    }
 }

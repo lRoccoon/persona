@@ -36,6 +36,7 @@ type Store struct {
 	Tasks     []db.TriageTask
 	Quiet     map[string]bool
 	Turns     map[string][2][]db.SearchItemRow
+	Later     map[string][]db.SearchItemRow // how a line's conversation went on after its reply, by item (SearchLaterTurns)
 	Busy      bool
 	FailSorts int // the next FailSorts triage writes fail
 	// OnRenew answers a renewal of the background lease (nil: renewed); a test makes it say the lease was lost.

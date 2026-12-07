@@ -20,7 +20,7 @@ import { Button, copyText, cx, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Card } from "../chat/Interactions";
 import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
-import { DraftWarningsBox, expiryChoiceLabel, fallbackReasonLabel, NetworkBadge } from "./artifact-labels";
+import { ArtifactOriginLine, DraftWarningsBox, expiryChoiceLabel, fallbackReasonLabel, NetworkBadge } from "./artifact-labels";
 
 export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback: ReactNode }) {
   const initial = parseArtifactConfirmPayload(ix.tool_input);
@@ -66,6 +66,13 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
         total_bytes: latest.draft.total_bytes,
         fallback_reason: latest.draft.fallback_reason,
         warnings: latest.draft.warnings,
+        source_kind: latest.draft.source_kind,
+        source_machine_id: latest.draft.source_machine_id,
+        source_machine_name: latest.draft.source_machine_name,
+        source_session_id: latest.draft.source_session_id,
+        source_session_title: latest.draft.source_session_title,
+        source_todo_id: latest.draft.source_todo_id,
+        source_todo_title: latest.draft.source_todo_title,
       });
       if (!latest.draft.allow_auto_update_opt_in) setAutoUpdate(false);
     } catch (e) {
@@ -140,6 +147,7 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
       >
         <div className="flex flex-col gap-2 text-xs text-ink-2">
           <p className="font-medium text-green">{t("artifacts.published_success")}</p>
+          <ArtifactOriginLine origin={published} variant="published" />
           {published.url && (
             <code className="block truncate rounded-control border border-line bg-inset px-2.5 py-1.5 font-mono text-label text-ink">
               {published.url}
@@ -194,6 +202,7 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
       }
     >
       <div className="flex flex-col gap-3">
+        <ArtifactOriginLine origin={draft} variant="draft" className="rounded-control border border-line bg-inset px-2.5 py-1.5" />
         {draft.summary && <p className="text-xs leading-snug text-ink-2">{draft.summary}</p>}
         <div className="flex flex-wrap items-center gap-1.5 text-label text-ink-2">
           <NetworkBadge level={draft.network_level} />
@@ -265,8 +274,16 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
                 className="mt-0.5 size-3.5 rounded accent-accent-ink"
               />
               <span className="min-w-0 leading-snug">
-                <span className="font-medium text-ink">{t("artifacts.auto_update_opt_in")}</span>
-                <span className="mt-0.5 block text-label text-ink-2">{t("artifacts.auto_update_opt_in_hint")}</span>
+                <span className="font-medium text-ink">
+                  {draft.source_kind === "agent_session"
+                    ? t("artifacts.auto_update_opt_in_agent")
+                    : t("artifacts.auto_update_opt_in")}
+                </span>
+                <span className="mt-0.5 block text-label text-ink-2">
+                  {draft.source_kind === "agent_session"
+                    ? t("artifacts.auto_update_opt_in_agent_hint")
+                    : t("artifacts.auto_update_opt_in_hint")}
+                </span>
               </span>
             </label>
           )}

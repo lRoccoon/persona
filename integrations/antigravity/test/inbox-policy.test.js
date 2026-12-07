@@ -1625,3 +1625,135 @@ test('#24923: an inbox worker gets its own step output and is refused another co
   assert.deepEqual(await ask(otherId), { outcome: { outcome: 'selected', optionId: 'reject' } }, 'another conversation stays refused')
   assert.equal(f.n.asked.length, 0)
 })
+
+test('#24060: blocks single-slash/query/fragment file: URIs, literal ~ and whitespace paths, and leading-wildcard/brace globs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-24060-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = dir
+  const personaDir = join(home, '.persona')
+  const assistantDir = join(personaDir, 'assistant')
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const wsDir = join(home, 'workspace')
+  mkdirSync(assistantDir, { recursive: true })
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(wsDir, { recursive: true })
+  const secretFile = join(personaDir, 'secret.key')
+  const safeFile = join(wsDir, 'readme.md')
+  writeFileSync(secretFile, 'top-secret')
+  writeFileSync(safeFile, 'ok')
+
+  // Symlink + .. traversal fixture
+  const asstLink = join(wsDir, 'asst-link')
+  symlinkSync(assistantDir, asstLink)
+
+  // Literal '~' symlink inside baseCwd pointing to ~/.persona
+  const literalTildeLink = join(wsDir, '~')
+  symlinkSync(personaDir, literalTildeLink)
+
+  // Literal leading/trailing/whitespace-only symlink filenames pointing to secretFile
+  const leadSpaceLink = join(wsDir, ' lead.txt')
+  const trailSpaceLink = join(wsDir, 'trail.txt ')
+  const onlySpaceLink = join(wsDir, ' ')
+  symlinkSync(secretFile, leadSpaceLink)
+  symlinkSync(secretFile, trailSpaceLink)
+  symlinkSync(secretFile, onlySpaceLink)
+
+  const { policy } = writeInboxSettings(agyDir, 'tok-24060', {
+    inboxPolicy: { deny_read_paths: [secretFile, `${join(home, '.ssh')}/**`] },
+    home,
+  })
+  const deny = policy.denyPaths
+
+  // 1. Single-slash file:/ and query/fragment file:///...?... / #... symlink+.. traversals
+  for (const [label, uri] of [
+    ['single-slash file:/ symlink+..', `file:${asstLink}/../secret.key`],
+    ['single-slash file:/ with query', `file:${asstLink}/../secret.key?v=1`],
+    ['single-slash file:/ with fragment', `file:${asstLink}/../secret.key#L1`],
+    ['triple-slash file:/// symlink+.. with query', `file://${asstLink}/../secret.key?v=1`],
+    ['triple-slash file:/// symlink+.. with fragment', `file://${asstLink}/../secret.key#section`],
+    ['triple-slash file:/// symlink+.. with query+fragment', `file://${asstLink}/../secret.key?a=1#b`],
+    ['localhost file:// symlink+.. with query', `file://localhost${asstLink}/../secret.key?v=1`],
+    ['percent-encoded localhost file:// symlink+..', `file://%6cocalhost${asstLink}/../secret.key?v=1`],
+    ['percent-encoded .. in single-slash file:/', `file:${asstLink}/%2e%2e/secret.key?x=1`],
+    ['backslash single-slash file:\\ symlink+..', `file:${asstLink.replace(/\//g, '\\')}\\..\\secret.key`],
+  ]) {
+    assert.equal(isInboxSecretPathDenied(uri, wsDir, home, deny), true, `${label} must be denied`)
+  }
+  assert.equal(isInboxSecretPathDenied(`file:${safeFile}?v=1#top`, wsDir, home, deny), false, 'safe single-slash file:/ with query/fragment stays allowed')
+
+  // 2. Literal <baseCwd>/~ symlink and literal leading/trailing whitespace filenames
+  assert.equal(isInboxSecretPathDenied('~/secret.key', wsDir, home, deny), true, 'literal <baseCwd>/~/secret.key symlink must be denied')
+  assert.equal(isInboxSecretPathDenied('~', wsDir, home, deny, { recursive: true }), true, 'recursive literal ~ symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(' lead.txt', wsDir, home, deny), true, 'leading-space relative symlink must be denied')
+  assert.equal(isInboxSecretPathDenied('trail.txt ', wsDir, home, deny), true, 'trailing-space relative symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(`${wsDir}/trail.txt `, wsDir, home, deny), true, 'trailing-space absolute symlink must be denied')
+  assert.equal(isInboxSecretPathDenied(' ', wsDir, home, deny), true, 'whitespace-only symlink must be denied')
+  // End-to-end through isInboxToolPermissionDenied (input fields, locations, and File title)
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: ' lead.txt' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput leading-space path must not be stripped before symlink resolution',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: 'trail.txt ' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput trailing-space path must not be stripped before symlink resolution',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: {}, rawToolCall: { locations: [' lead.txt'] }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'locations leading-space path must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: {}, rawToolCall: { title: 'File  lead.txt' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'File title leading-space path must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: '~/secret.key' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    true,
+    'toolInput ~/secret.key with literal <baseCwd>/~ symlink must be denied',
+  )
+  assert.equal(
+    isInboxToolPermissionDenied({ toolName: 'custom_reader', toolInput: { path: 'readme.md' }, baseCwd: wsDir, home, denyPatterns: deny }),
+    false,
+    'safe workspace file stays allowed',
+  )
+
+  // 3. Leading-wildcard and brace-prefixed path patterns on tools outside RECURSIVE_TOOL_RE
+  for (const [label, pattern, cwd, extraInput] of [
+    ['leading **/.persona/secret.key', '**/.persona/secret.key', home, {}],
+    ['leading brace {a,b}/secret.key on personaDir', '{a,b}/secret.key', personaDir, {}],
+    ['leading brace {.persona,other}/secret.key on home', '{.persona,other}/secret.key', home, {}],
+    ['leading */.ssh/id_rsa on home', '*/.ssh/id_rsa', home, {}],
+    ['leading ?/.ssh/id_rsa on home', '?/.ssh/id_rsa', home, {}],
+    ['leading wildcard prefix .p*/secret.key on home', '.p*/secret.key', home, {}],
+    ['explicit path=home with leading **/.persona/secret.key', '**/.persona/secret.key', wsDir, { path: home }],
+  ]) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'custom_matcher',
+        toolInput: { ...extraInput, pattern },
+        baseCwd: cwd,
+        home,
+        denyPatterns: deny,
+      }),
+      true,
+      `${label} must be denied even for non-RECURSIVE_TOOL_RE tools`,
+    )
+  }
+  // Safe downward patterns on safe workspace stay allowed
+  for (const safePat of ['**/*.ts', '{src,lib}/*.js', '*/notes.md']) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        toolName: 'custom_matcher',
+        toolInput: { pattern: safePat },
+        baseCwd: assistantDir,
+        home,
+        denyPatterns: deny,
+      }),
+      false,
+      `safe downward pattern ${safePat} under assistantDir should remain allowed`,
+    )
+  }
+})

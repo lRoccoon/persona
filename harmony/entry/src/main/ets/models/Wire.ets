@@ -488,6 +488,7 @@ export class HubProfile {
   name: string = '';
   baseUrl: string = '';
   addresses: string[] = [];
+  manualAddressOrder: boolean = false;
   viaAddresses: string[] = [];
   hubId: string = '';
   pin: string = '';

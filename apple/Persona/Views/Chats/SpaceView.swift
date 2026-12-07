@@ -440,7 +440,7 @@ struct SpaceView: View {
             .padding(Theme.Space.l)
         }
         .themedGroupedPage()
-        .navigationTitle(first?.spaceName ?? String(localized: "Space [Space View 3347e0]"))
+        .navigationTitle(first?.displaySpaceName ?? String(localized: "Space [Space View 3347e0]"))
         .navigationBarTitleDisplayMode(.large)
         .pageToolbar {
             if let g = SpaceGroup.build(sessions).first {

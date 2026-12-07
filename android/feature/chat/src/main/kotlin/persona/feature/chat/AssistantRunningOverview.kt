@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoWait
 import persona.core.designsystem.AssistantTrayMark
 import persona.core.designsystem.AssistantTrayTone
 import persona.core.designsystem.JButton
@@ -61,6 +62,10 @@ import persona.core.domain.tasks.OverviewStep
 import persona.core.domain.tasks.OverviewSummary
 import persona.core.domain.tasks.TodoRestStatus
 import persona.core.domain.tasks.TriageStatus
+import persona.core.domain.tasks.isExternalPr
+import persona.core.domain.tasks.resolvedExternalWaitReason
+import persona.core.domain.tasks.sanitizeSummaryText
+import persona.core.domain.tasks.sanitizeWaitForSummary
 
 internal fun Todo.isUndispatchedRunningTodo(status: TriageStatus): Boolean =
     status == TriageStatus.NotStarted && agents.isEmpty() && planId.isNullOrBlank() &&
@@ -295,7 +300,8 @@ private fun OverviewStepRow(
                 step.done -> JIcon(PersonaIcons.done, decorative = true, size = Tokens.Size.markS, tint = palette.positive)
                 step.activity != null || (step.status == TriageStatus.Working && !step.waiting) ->
                     JSpinner(Modifier.testTag("assistant-overview-step-spinner-${step.todo.id}"))
-                step.queued || step.waiting || step.restStatus != null ->
+                step.queued || step.waiting || step.passiveExternal || step.todo.wait != null ||
+                    step.todo.supervision?.state == "parked" || step.restStatus != null ->
                     JIcon(PersonaIcons.backgroundWaiting, decorative = true, size = Tokens.Size.markS, tint = palette.ink3)
                 else -> AssistantTrayMark(AssistantTrayTone.Progress)
             }
@@ -365,15 +371,22 @@ internal fun formatOverviewSummary(summary: OverviewSummary?): String? = when (s
             summary.titles.joinToString(stringResource(R.string.chat_tasks_list_separator)),
         )
     is OverviewSummary.ExternalPr -> formatPrRestStatus(summary.status)
-    is OverviewSummary.ExternalWait -> {
-        val wait = summary.wait
-        when {
-            wait != null -> naturalWaitSummary(wait, Instant.now())
-            !summary.reason.isNullOrBlank() -> summary.reason
-            else -> stringResource(R.string.chat_tray_overview_external_wait)
-        }
-    }
+    is OverviewSummary.ExternalWait -> formatExternalWait(summary.wait, summary.reason)
     is OverviewSummary.NoteLine -> summary.text
+}
+
+@Composable
+private fun formatExternalWait(wait: TodoWait?, reason: String?): String {
+    val cleanReason = sanitizeSummaryText(reason)
+    val cleanWait = wait?.let { w ->
+        val sanitized = sanitizeWaitForSummary(w)
+        if (sanitized.reason == null && cleanReason != null) sanitized.copy(reason = cleanReason) else sanitized
+    }
+    return when {
+        cleanWait != null -> naturalWaitSummary(cleanWait, Instant.now())
+        !cleanReason.isNullOrBlank() -> cleanReason
+        else -> stringResource(R.string.chat_tray_overview_external_wait)
+    }
 }
 
 @Composable
@@ -388,25 +401,33 @@ private fun formatPrRestStatus(status: TodoRestStatus): String = when (status) {
 }
 
 @Composable
-private fun formatOverviewStepStatus(step: OverviewStep): String = when {
-    step.done -> stringResource(R.string.chat_tray_done)
-    step.cancelled -> stringResource(R.string.chat_tray_cancelled)
-    step.activity != null -> trayBackgroundLine(step.activity) ?: stringResource(R.string.chat_tray_working)
-    step.supervisorHandling -> stringResource(R.string.chat_tray_supervisor_handling)
-    step.supervisorReview -> stringResource(R.string.chat_tray_supervisor_review)
-    step.queued -> if (step.waitingOnTitles.isNotEmpty()) {
-        stringResource(
-            R.string.chat_tray_queued_after,
-            step.waitingOnTitles.take(2).joinToString(stringResource(R.string.chat_tasks_list_separator)),
-        )
-    } else {
-        stringResource(R.string.chat_tray_queued)
+internal fun formatOverviewStepStatus(step: OverviewStep): String {
+    val restStatus = step.restStatus
+    return when {
+        step.done -> stringResource(R.string.chat_tray_done)
+        step.cancelled -> stringResource(R.string.chat_tray_cancelled)
+        step.activity != null -> trayBackgroundLine(step.activity) ?: stringResource(R.string.chat_tray_working)
+        step.supervisorHandling -> stringResource(R.string.chat_tray_supervisor_handling)
+        step.supervisorReview -> stringResource(R.string.chat_tray_supervisor_review)
+        step.status == TriageStatus.Working && !step.waiting -> stringResource(R.string.chat_tray_working)
+        step.queued -> if (step.waitingOnTitles.isNotEmpty()) {
+            stringResource(
+                R.string.chat_tray_queued_after,
+                step.waitingOnTitles.take(2).joinToString(stringResource(R.string.chat_tasks_list_separator)),
+            )
+        } else {
+            stringResource(R.string.chat_tray_queued)
+        }
+        restStatus != null && restStatus.isExternalPr -> formatPrRestStatus(restStatus)
+        step.passiveExternal || step.todo.wait != null || !step.externalWaitReason.isNullOrBlank() ||
+            step.todo.supervision?.state == "parked" ->
+            formatExternalWait(step.todo.wait, step.resolvedExternalWaitReason())
+        step.waiting -> stringResource(R.string.chat_tray_waiting)
+        restStatus == TodoRestStatus.ParkedMergeReview -> stringResource(R.string.chat_tray_overview_pr_in_review)
+        restStatus == TodoRestStatus.Parked -> stringResource(R.string.chat_tray_overview_external_wait)
+        step.todo.isUndispatchedRunningTodo(step.status) -> stringResource(persona.core.designsystem.R.string.designsystem_core_todo_not_started)
+        else -> stringResource(R.string.chat_tray_in_progress)
     }
-    step.waiting -> stringResource(R.string.chat_tray_waiting)
-    step.status == TriageStatus.Working -> stringResource(R.string.chat_tray_working)
-    step.restStatus != null -> step.restStatus?.let { formatPrRestStatus(it) }.orEmpty()
-    step.todo.isUndispatchedRunningTodo(step.status) -> stringResource(persona.core.designsystem.R.string.designsystem_core_todo_not_started)
-    else -> stringResource(R.string.chat_tray_in_progress)
 }
 
 @androidx.compose.runtime.Stable

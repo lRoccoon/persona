@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -82,6 +83,20 @@ func (s *Store) UnsureOwnerUtterances(_ context.Context, since time.Time, limit 
 		}
 	}
 	slices.SortFunc(out, func(a, b db.OwnerUtteranceRow) int { return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.ID, a.ID)) })
+	return out[:min(len(out), limit)], nil
+}
+
+// SuggestedOwnerUtterances are the unsettled suggestions (suggest:… and joins:…) from since on, oldest first.
+func (s *Store) SuggestedOwnerUtterances(_ context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []db.OwnerUtteranceRow
+	for _, r := range s.rows {
+		if (strings.HasPrefix(r.Triage, "suggest:") || strings.HasPrefix(r.Triage, "joins:")) && r.Corrected == "" && !r.At.Before(since) {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b db.OwnerUtteranceRow) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID)) })
 	return out[:min(len(out), limit)], nil
 }
 

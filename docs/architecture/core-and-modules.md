@@ -203,6 +203,12 @@ Because a missing flag means off, every flag a client gates on has to be announc
   too, `knowledge-history`), evaluated when the row is read (`ModuleSwitch.Off`/`ModuleSwitch.off`, shared by the
   startup read and the modules HTTP view) and again in `assistant.New`; the stored row keeps what the owner wrote, so
   an older manager reads it as before.
+- With `tasks_kernel` on, the first manager start evaluates saved usage for `personal-todos` and `task-workspace`.
+  The personal module inherits saved checklist items, Reminders imports and personal schedules. The workspace inherits
+  directions, task hierarchy and saved attention preferences. Repository bindings and single-task workspace naming are
+  Core capabilities. An explicit choice in either module list takes precedence. The manager records the completed
+  evaluation in `modules.tasks_kernel_seeded`, even on an empty database. A read failure keeps the affected modules
+  available for that start and leaves the evaluation pending for the next start.
 - `GET /api/v1/assistant/modules` lets an owner read the saved `enabled` and `disabled` lists, the known
   opt-in IDs in `opt_in`, and the loaded built-in IDs in `loaded`. The selected Assistant Manager computes
   `restart_required` by comparing its loaded built-ins with the saved switch evaluated with the current `tasks_kernel`

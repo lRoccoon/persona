@@ -151,6 +151,10 @@ extension AppModel {
             openLinked(key, item: item)
         case .todo(let id):
             guard TodosLogic.isOnTodosHub(sessionGroup: group, hubGroup: hub?.group) else { return nil }
+            #if os(iOS)
+            // To-dos split (#24893): the to-do on its own side, a task on Tasks and a personal one on Personal To-dos
+            if TodosSplit.openTodo(id, model: self) { return .opened }
+            #endif
             return .sheet(.todo(id))
         case .knowledgeEntry(let kind, let id):
             guard hubLevel else { return nil }
@@ -196,7 +200,12 @@ extension AppModel {
             openInboxHistory(focus: focus)
         #if os(iOS)
         case .todos:
-            showShellPage(.todos)
+            // To-dos split (#24893): its page is Tasks, where what needs the owner is, as `/todos` opens on the web
+            if TodosSplit.isOn(features: hubFeatures) {
+                TodosSurfaceRequest.shared.open(.core) { showShellPage(.todos) }
+            } else {
+                showShellPage(.todos)
+            }
         case .knowledge:
             showShellPage(.knowledge)
         #endif

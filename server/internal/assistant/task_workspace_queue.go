@@ -443,6 +443,7 @@ func (s *Service) onTodoWorkspaceReleased(ctx context.Context, before Todo, mayS
 
 	// Release any in-memory admission claim held by this task without re-entering drain.
 	claimed := s.releaseWorkspaceClaimsOnly(before.ID)
+	s.retireStaleSupervisionForTodo(rctx, before.ID)
 
 	plans := s.queueCandidatePlans(rctx)
 	var hasWorkspaceQueue bool

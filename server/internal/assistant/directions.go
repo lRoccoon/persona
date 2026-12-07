@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -31,7 +32,7 @@ import (
 // under another project, ended (it left assistant.leaders; nothing is deleted) or made a leader again. What they were
 // last told is kept with the record, so a restart or a replay of the same state tells nothing again.
 
-const directionsKey = "assistant.directions"
+const directionsKey = settings.DirectionsKey
 
 // Who filed a direction.
 const (

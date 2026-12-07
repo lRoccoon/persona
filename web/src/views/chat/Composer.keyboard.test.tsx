@@ -145,13 +145,13 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
   it("marks Mod+Enter as Send now only where the running chat supports it", async () => {
     const onSend = vi.fn(async (_m: Outgoing) => true);
     const onSendNow = vi.fn();
-    mount({ working: true, onSend, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend, onSendNow });
     await type("Send this now");
     await press({ ctrlKey: true });
     expect(onSend).toHaveBeenLastCalledWith({ text: "Send this now", images: [], sendNow: true });
     expect(onSendNow).toHaveBeenCalledTimes(1);
 
-    mount({ working: true, onSend });
+    mount({ working: true, deliveryMode: "queue", onSend });
     await type("Wait for the turn");
     await press({ ctrlKey: true });
     expect(onSend).toHaveBeenLastCalledWith({ text: "Wait for the turn", images: [] });
@@ -199,7 +199,7 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
     const order: string[] = [];
     const onSend = vi.fn(async (m: Outgoing) => { order.push(`send:${m.text}`); return true; });
     const onSendNow = vi.fn(async () => { order.push("now"); });
-    mount({ working: true, onSend, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend, onSendNow });
     await type("steer");
     await press({ ctrlKey: true });
     await type("steer too");
@@ -210,7 +210,7 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
   it("Ctrl+Enter also sends now while the agent waits on you; plain Enter only queues", async () => {
     const onSend = vi.fn(async (_m: Outgoing) => true);
     const onSendNow = vi.fn();
-    mount({ needsYou: true, onSend, onSendNow });
+    mount({ needsYou: true, deliveryMode: "queue", onSend, onSendNow });
     await type("queued");
     await press();
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -235,9 +235,19 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
     expect(onSendNow).not.toHaveBeenCalled();
   });
 
+  it("Ctrl+Enter in immediate delivery mode sends without handing over the queue", async () => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    const onSendNow = vi.fn();
+    mount({ working: true, deliveryMode: "immediate", onSend, onSendNow });
+    await type("Follow-up");
+    await press({ ctrlKey: true });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: "Follow-up", images: [] });
+    expect(onSendNow).not.toHaveBeenCalled();
+  });
+
   it("does not send now when the message did not go", async () => {
     const onSendNow = vi.fn();
-    mount({ working: true, onSend: async () => false, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend: async () => false, onSendNow });
     await type("lost");
     await press({ ctrlKey: true });
     expect(onSendNow).not.toHaveBeenCalled();

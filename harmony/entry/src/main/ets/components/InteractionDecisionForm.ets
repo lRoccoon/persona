@@ -4,6 +4,7 @@ import { agentReplyBodySize } from '../core/Markdown';
 import { CraftDualShadowUnderlay, CraftSpecularTopRim, PhoneStyle } from '../design/PhoneStyle';
 import type { ApprovalStepperAnswers, ApprovalStepperChoice, ApprovalStepperQuestion } from '../core/VisualCraft';
 import { BeautifulApprovalCard } from './BeautifulUI';
+import { Disclosure } from './Disclosure';
 import { QuestionContextCard } from './QuestionContextCard';
 import { LengthMetrics } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
@@ -46,6 +47,7 @@ import {
 import { describeAnsweredBy, describeAnsweredVia, extractCardProvenance } from '../core/SupervisionFleet';
 import type { SessionReviewCardInput, SessionReviewCardView } from '../core/CrossModelReview';
 import { projectSessionReviewCard, splitSessionReviewOptions } from '../core/CrossModelReview';
+import type { InteractionQuestionPresentation, QuestionBodyDisclosure, QuestionTextFormat } from '../models/InteractionDecision';
 import {
   InteractionChoice, InteractionSchemaField, InteractionValidation,
   interactionCardAgent, interactionCanHandBack, interactionQuestionHeader, interactionPermissionTool, interactionPermissionSubject, interactionSessionAllowance, interactionAllowanceScope,
@@ -53,7 +55,7 @@ import {
   interactionIsSecretHandoff, interactionIsSecretRun, interactionOwnerApprovalPhrase, interactionRawScreenText, interactionScreenSecret, interactionReason,
   interactionElicitationDefaults, interactionElicitationMessage,
   interactionElicitationMode, interactionElicitationSupported, interactionElicitationUrl, interactionHistoryResolution,
-  interactionPermissionFieldPlaceholder, interactionPlanTitle, interactionQuestionOptions,
+  interactionPermissionFieldPlaceholder, interactionPlanTitle, interactionQuestionOptions, interactionQuestionPresentation,
   interactionSchemaFields, interactionSkipReason, interactionScreenCanCancel, interactionScreenMulti, interactionScreenOptions,
   interactionScreenQuestion, interactionScreenSubmitLabel, validateInteractionElicitation,
   interactionSenderOptions, interactionHasSenderOptions, interactionHasEditableText, interactionEditableText,
@@ -61,7 +63,7 @@ import {
   interactionCanUseOwnerApprovalPhrase, interactionPermissionAnsweredEcho,
   interactionIsSessionReview, interactionSummary, interactionReviewKind, interactionReviewReport,
   interactionReviewCount, interactionBlockingCount, interactionReviewerLauncher, interactionReviewerModel,
-  interactionSessionReviewUid
+  interactionSessionReviewUid, questionBodyDisclosure
 } from '../models/InteractionDecision';
 import { Tokens } from '../design/Tokens';
 import { Colors } from '../design/Colors';
@@ -70,6 +72,66 @@ import { MotionTokens } from '../core/MotionTokens';
 import { ButtonStyles } from '../design/Controls';
 import { tr, trError } from '../design/Strings';
 import { Haptics } from '../platform/Haptics';
+
+const QUESTION_BODY_PREVIEW_LIMIT: number = Tokens.lineHeightBody * 9;
+
+@ComponentV2
+struct QuestionBodyPreview {
+  @Require @Param body: string;
+  @Require @Param format: QuestionTextFormat;
+  @Require @Param question: string;
+  @Require @Param requestId: string;
+  @Event onLink: (address: string) => void = (_address: string) => {};
+  @Local private expanded: boolean = false;
+  @Local private naturalHeight: number = 0;
+  @Local private environment: NativeEnvironment = nativeEnvironment;
+
+  @Monitor('body', 'format', 'question', 'requestId')
+  resetDisclosure(): void {
+    this.expanded = false;
+  }
+
+  @Computed get disclosure(): QuestionBodyDisclosure {
+    return questionBodyDisclosure(this.naturalHeight, QUESTION_BODY_PREVIEW_LIMIT, this.expanded);
+  }
+
+  build() {
+    Column({ space: Tokens.spaceXs }) {
+      Scroll() {
+        Column() {
+          if (this.format === 'markdown') {
+            MarkdownText({
+              text: this.body, chatReply: true, recapReading: true, compact: true, compactHeadings: true,
+              nativeTextSelection: false, onLink: (address: string) => this.onLink(address)
+            })
+          } else {
+            Text(this.body)
+              .fontSize(Tokens.typeSize('bodyReading', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyReading'))
+              .maxFontScale(Tokens.typeMaxScale('bodyReading'))
+              .fontWeight(FontWeight.Normal).fontColor(Colors.ink)
+              .wordBreak(WordBreak.BREAK_WORD).width('100%')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).onAreaChange((_before: Area, area: Area) => {
+          const height = Number(area.height);
+          if (Number.isFinite(height) && height >= 0 && height !== this.naturalHeight) {
+            this.naturalHeight = height;
+          }
+        })
+      }.width('100%').height(this.disclosure.height)
+        .constraintSize({ maxHeight: this.expanded ? undefined : QUESTION_BODY_PREVIEW_LIMIT })
+        .scrollBar(BarState.Off).enableScrollInteraction(false).align(Alignment.TopStart).clip(true)
+      if (this.disclosure.action) {
+        Disclosure({
+          open: this.expanded, label: tr(this.disclosure.action), viewId: 'interaction.question.body.toggle.' + this.question,
+          onToggle: () => { this.expanded = !this.expanded; }
+        })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding(Tokens.spaceS).backgroundColor(Colors.subtle).borderRadius(Tokens.radiusControl)
+      .id('interaction.question.body.' + this.question)
+  }
+}
 
 @ComponentV2
 export struct InteractionDecisionForm {
@@ -187,6 +249,9 @@ export struct InteractionDecisionForm {
   @Local questionPage: number = 0;
   @Local reviewingQuestions: boolean = false;
   @Local otherQuestion: string = '';
+  @Computed get questionPresentation(): InteractionQuestionPresentation {
+    return interactionQuestionPresentation(this.request);
+  }
   @Local commandExpanded: boolean = false;
   @Local fullPlan: boolean = false;
   @Param draft: QuestionDraft | undefined = undefined;
@@ -961,9 +1026,38 @@ export struct InteractionDecisionForm {
     this.setValue(field.key, ordered.length ? ordered : undefined);
   }
 
+  private openQuestionLink(address: string): void {
+    if (this.admission() && /^https?:\/\/[^/?#\s@\\]+(?:[/?#]|$)/i.test(address)) {
+      this.openDeliverableLink(address);
+    }
+  }
+
+  @Builder questionMarkdownTitle(field: DecisionField) {
+    MarkdownText({
+      text: field.title, chatReply: true, recapReading: true, compact: true, compactHeadings: true,
+      nativeTextSelection: false, onLink: (address: string) => this.openQuestionLink(address)
+    })
+  }
+
+  @Builder questionBodyPreview(field: DecisionField) {
+    if (this.questionPresentation.bodies.has(field.key)) {
+      QuestionBodyPreview({
+        body: this.questionPresentation.bodies.get(field.key)!.body,
+        format: this.questionPresentation.bodies.get(field.key)!.bodyFormat,
+        question: field.key, requestId: this.request.id,
+        onLink: (address: string) => this.openQuestionLink(address)
+      })
+    }
+  }
+
   @Builder questionField(field: DecisionField) {
     Column({ space: Tokens.gap }) {
-      Text(field.title).fontSize(Tokens.body).minFontScale(Tokens.typeMinScale('bodyReading')).fontWeight(FontWeight.Medium).width('100%')
+      if (this.questionPresentation.format === 'markdown') {
+        this.questionMarkdownTitle(field)
+      } else {
+        Text(field.title).fontSize(Tokens.body).minFontScale(Tokens.typeMinScale('bodyReading')).fontWeight(FontWeight.Medium).width('100%')
+      }
+      this.questionBodyPreview(field)
       ForEach(this.questionChoices(field), (choice: InteractionChoice) => this.questionChoice(field, choice), (choice: InteractionChoice) => choice.label)
       TextInput({ text: this.textValues[field.key + ':other'] || '', placeholder: tr('other') })
         .width('100%').constraintSize({ minHeight: Tokens.touch }).fontColor(Colors.ink).placeholderColor(Colors.secondary).caretColor(Colors.action)
@@ -1337,7 +1431,8 @@ export struct InteractionDecisionForm {
 
   private usesBeautifulQuestionStepper(): boolean {
     return this.model.style === 'beautiful' && !this.readOnly && !this.deferred &&
-      this.request.kind === 'question' && this.request.fields.length > 0 && !this.isSecretCard() && !this.isSessionReviewCard();
+      this.request.kind === 'question' && this.request.fields.length > 0 && !this.isSecretCard() && !this.isSessionReviewCard() &&
+      this.questionPresentation.format === 'plain' && this.questionPresentation.bodies.size === 0;
   }
 
   private beautifulStepperQuestions(): ApprovalStepperQuestion[] {
@@ -2202,7 +2297,9 @@ export struct InteractionDecisionForm {
     if (!this.canRespond()) return;
     this.otherQuestion='';this.pickQuestion(field,choice);
     if (field.kind==='multi_choice') return;
-    if (this.request.fields.length===1) this.submit('answer');
+    if (this.request.fields.length===1) {
+      if (this.questionPresentation.bodies.size === 0) this.submit('answer');
+    }
     else if (this.questionPage+1<this.request.fields.length) this.questionPage++;
     else this.reviewingQuestions=true;
   }
@@ -2382,12 +2479,17 @@ export struct InteractionDecisionForm {
           .maxFontScale(Tokens.typeMaxScale('label'))
           .fontFeature(Tokens.tabularNumerals)
           .fontWeight(600).fontColor(Colors.secondary).width('100%')
-      Text(field.title)
-        .fontSize(Tokens.typeSize('cardTitle', this.headerEnvironment.isCompactSlab))
-        .minFontScale(Tokens.typeMinScale('cardTitle'))
-        .maxFontScale(Tokens.typeMaxScale('cardTitle'))
-        .fontWeight(600).fontColor(Colors.ink)
-        .width('100%').id('interaction.question.title')
+      if (this.questionPresentation.format === 'markdown') {
+        Column() { this.questionMarkdownTitle(field) }.width('100%').id('interaction.question.title')
+      } else {
+        Text(field.title)
+          .fontSize(Tokens.typeSize('cardTitle', this.headerEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('cardTitle'))
+          .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+          .fontWeight(600).fontColor(Colors.ink)
+          .width('100%').id('interaction.question.title')
+      }
+      this.questionBodyPreview(field)
       Column() {
         ForEach(this.questionChoices(field),(choice:InteractionChoice,i:number) => {
           Row({space:12}) {
@@ -2544,11 +2646,15 @@ export struct InteractionDecisionForm {
           DelegateNotes({ request: this.request, onLink: (address: string) => this.openDeliverableLink(address) })
           if (this.reviewingQuestions) Column({space:8}) {
             ForEach(this.request.fields,(field:DecisionField) => {
-              Text(field.title)
-                .fontSize(Tokens.typeSize('secondary', this.headerEnvironment.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('secondary'))
-                .maxFontScale(Tokens.typeMaxScale('secondary'))
-                .fontWeight(600).fontColor(Colors.ink).width('100%')
+              if (this.questionPresentation.format === 'markdown') {
+                this.questionMarkdownTitle(field)
+              } else {
+                Text(field.title)
+                  .fontSize(Tokens.typeSize('secondary', this.headerEnvironment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('secondary'))
+                  .maxFontScale(Tokens.typeMaxScale('secondary'))
+                  .fontWeight(600).fontColor(Colors.ink).width('100%')
+              }
               Text(this.pickedAnswer(field))
                 .fontSize(Tokens.typeSize('secondary', this.headerEnvironment.isCompactSlab))
                 .minFontScale(Tokens.typeMinScale('secondary'))
@@ -2567,7 +2673,8 @@ export struct InteractionDecisionForm {
     if (this.isRawScreen()) return !!(this.taskQueue ? this.taskQueue.error : this.model.error);
     if (this.request.kind!=='question' || this.request.fields.length!==1) return true;
     const field=this.request.fields[0];
-    return field.kind==='multi_choice' || !this.questionChoices(field).length || this.otherQuestion===field.key || !!this.textValues[field.key+':other'];
+    return this.questionPresentation.bodies.size > 0 || field.kind==='multi_choice' || !this.questionChoices(field).length ||
+      this.otherQuestion===field.key || !!this.textValues[field.key+':other'];
   }
   @Builder agentFooter() {
     if (this.isSessionReviewCard()) this.sessionReviewActions()

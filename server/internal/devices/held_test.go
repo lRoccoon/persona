@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -703,7 +704,7 @@ func TestHeldWhenTheComputerIsAway(t *testing.T) {
 	got := heldAnswerOf(t, out, err)
 	want := proto.UndeliveredMessage{ID: "m1", Text: "hello", At: got.At, State: proto.UndeliveredWaiting, Computer: "Studio Mac",
 		Error: "Will send when Studio Mac is back"}
-	if got != want || got.At.IsZero() {
+	if !reflect.DeepEqual(got, want) || got.At.IsZero() {
 		t.Fatalf("held = %+v, want %+v", got, want)
 	}
 	rows := st.all()
@@ -723,7 +724,7 @@ func TestHeldWhenTheComputerIsAway(t *testing.T) {
 			t.Errorf("the stored call keeps %s: %s", k, rows[0].Call)
 		}
 	}
-	if list := d.HeldMessages("mac", i18n.En)["s1"]; len(list) != 1 || list[0] != want {
+	if list := d.HeldMessages("mac", i18n.En)["s1"]; len(list) != 1 || !reflect.DeepEqual(list[0], want) {
 		t.Fatalf("the row shows %+v", list)
 	}
 	eventually(t, 2*time.Second, "the rows republished", func() bool { return pub.count("mac") > 0 })
