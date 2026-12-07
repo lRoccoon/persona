@@ -234,6 +234,43 @@ func TestKBEndIsFinal(t *testing.T) {
 	}
 }
 
+func TestKBEndCompactsArchiveDeltas(t *testing.T) {
+	st, dir := newKBStore(), t.TempDir()
+	c := kbServiceOn(t, newFakeHub(), st, dir, nil)
+	e := kbEng(t, c)
+	selection := kb.Defaults()
+	e.Selection = func() *kb.Selection { return &selection }
+	src := ConnectorSource{id: "example"}
+	chat := kb.SourceChat{ID: "thread", Kind: "group", Name: "Example"}
+	msg := kb.SourceMessage{ID: "message", Text: "Example message", At: time.Now().Add(-time.Hour), Mentioned: true}
+	if n, err := e.Ingest(context.Background(), src, chat, []kb.SourceMessage{msg}); err != nil || n != 1 {
+		t.Fatalf("ingested %d messages: %v", n, err)
+	}
+	id := kb.ChatID(src.Name(), chat.ID)
+	logs := []string{e.Store.Path(kb.KindChat, id, ".receipts.log"), e.Store.Path(kb.KindChat, id, ".retention.log")}
+	for _, path := range logs {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.End()
+	for _, path := range logs {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("log remained after shutdown: %s: %v", path, err)
+		}
+	}
+	msg.ID = "late"
+	if _, err := e.Ingest(context.Background(), src, chat, []kb.SourceMessage{msg}); err == nil {
+		t.Fatal("a previous engine wrote another delta after shutdown")
+	}
+	msg.ID = "message"
+	next := kbEng(t, kbServiceOn(t, newFakeHub(), st, dir, nil))
+	next.Selection = e.Selection
+	if n, err := next.Ingest(context.Background(), src, chat, []kb.SourceMessage{msg}); err != nil || n != 0 {
+		t.Fatalf("replayed %d messages after shutdown: %v", n, err)
+	}
+}
+
 // zoneTestTurn hands s an agent's finished turn in the project directory of TestKBZoneAtStart.
 func zoneTestTurn(s *Component, session string) (bool, error) {
 	raw, _ := json.Marshal(assistantwire.KBAgentTurn{MachineID: "server", SessionID: session, Cwd: "/code/persona", Title: "修排序", Line: "改好了"})

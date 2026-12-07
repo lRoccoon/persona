@@ -63,7 +63,7 @@ func TestDayIdentityRejectsAmbiguityAndLegacyTimestampGuesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(r.Lines, "legacy") // Old receipts know only the timestamp.
-	if err := writeJSON(s.path(KindChat, "example-thread", ingestReceipts), r); err != nil {
+	if err := s.writeReceiptBaseline("example-thread", r); err != nil {
 		t.Fatal(err)
 	}
 	day := at.In(s.Zone()).Format("2006-01-02")

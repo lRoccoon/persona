@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,8 +30,8 @@ func writeDeltaFixture(t *testing.T, path string, gen uint64, entries any) {
 func moveReceiptToDelta(t *testing.T, s *Store, id, ref string) uint64 {
 	t.Helper()
 	path := s.path(KindChat, id, ingestReceipts)
-	var r messageReceipts
-	if ok, err := readJSON(path, &r); err != nil || !ok {
+	r, ok, err := s.readReceipts(id)
+	if err != nil || !ok {
 		t.Fatalf("read receipt fixture: %v, %v", ok, err)
 	}
 	at, hasID := r.IDs[ref]
@@ -212,6 +213,7 @@ func TestArchiveDeltaIngestReplayAndRecovery(t *testing.T) {
 		t.Fatalf("day identity from delta: %+v, %v", identity.Messages, err)
 	}
 
+	padArchiveDelta(t, s.path(KindChat, id, ingestReceiptLog))
 	interrupted := errors.New("synthetic interruption after receipt baseline rename")
 	s.ingestWrite = func(path string, raw []byte) error {
 		if err := archiveWrite(path, raw); err != nil {
@@ -241,6 +243,28 @@ func TestArchiveDeltaIngestReplayAndRecovery(t *testing.T) {
 	assertArchiveCounts(t, reopened, id, 2, 2)
 }
 
+// Fill the log to the floor with valid JSON whitespace. One real append crosses it.
+func padArchiveDelta(t *testing.T, path string) {
+	t.Helper()
+	raw := readArchiveFile(t, path)
+	if len(raw) >= archiveDeltaMinBytes || !bytes.HasSuffix(raw, []byte{'\n'}) {
+		t.Fatalf("cannot pad archive log of %d bytes", len(raw))
+	}
+	padded := append(raw[:len(raw)-1], bytes.Repeat([]byte{' '}, archiveDeltaMinBytes-len(raw))...)
+	if err := os.WriteFile(path, append(padded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readArchiveFile(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestGatewayAlignerReadsReceiptDeltaAfterCachingDay(t *testing.T) {
 	s, e := replayStore(t)
 	msg := SourceMessage{ID: "gateway", At: alignAt(), SenderName: "Example", Text: "Gateway message"}
@@ -256,7 +280,7 @@ func TestGatewayAlignerReadsReceiptDeltaAfterCachingDay(t *testing.T) {
 	}
 	updated := msg.At.Add(8 * time.Second)
 	writeDeltaFixture(t, s.path(KindChat, "lark-gateway", ingestReceiptLog), r.Gen, messageReceiptEntries{
-		IDs: map[string]time.Time{msg.ID: updated},
+		IDs: map[string]time.Time{msg.ID: updated}, Lines: r.Lines,
 	})
 	e.Align = a.align
 	duplicate := msg

@@ -174,29 +174,42 @@ type ledgerNote struct {
 	existed        bool
 }
 
-// applyLedger updates a chat's ledger with notes, starting it with usual when there is none, and returns its new
-// content (nil when nothing changed). A ledger that does not read is left as it is and the write goes on: pruning
-// keeps every line of such a chat the most days any rule has, so nothing is lost, and no write is held up by it.
-func (s *Store) applyLedger(id, usual string, notes []ledgerNote) ([]byte, error) {
+type ledgerUpdate struct {
+	ledger retentionLedger
+	delta  archiveDelta[map[string]map[string]string]
+	create bool
+}
+
+// applyLedger computes the merged ledger and the final assignments made by this batch. On a read error,
+// pruning uses the longest applicable retention and ingestion leaves the unreadable ledger alone.
+func (s *Store) applyLedger(id, usual string, notes []ledgerNote) *ledgerUpdate {
 	if len(notes) == 0 {
-		return nil, nil
+		return nil
 	}
 	l, ok, err := s.readLedger(id)
 	if err != nil {
-		return nil, nil
+		return nil
 	}
-	changed := false
 	if !ok {
 		l = retentionLedger{Version: 1, Rule: usual}
-		changed = true
 	}
+	entries := map[string]map[string]string{}
 	for _, n := range notes {
-		changed = l.note(n.day, n.key, n.rule, n.existed) || changed
+		if l.note(n.day, n.key, n.rule, n.existed) {
+			if entries[n.day] == nil {
+				entries[n.day] = map[string]string{}
+			}
+			entries[n.day][n.key] = l.Lines[n.day][n.key]
+		}
 	}
-	if !changed {
-		return nil, nil
+	if ok && len(entries) == 0 {
+		return nil
 	}
-	return marshalLedgerBaseline(l)
+	return &ledgerUpdate{
+		ledger: l,
+		delta:  archiveDelta[map[string]map[string]string]{Gen: l.Gen, Entries: entries},
+		create: !ok,
+	}
 }
 
 // dayLine is one line of a day file as pruning sees it: a message (its row and continuation rows) or a loose row (a
@@ -370,8 +383,11 @@ func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut fu
 		}
 	}
 	ledger.Rule = usual
-	if hasLedger && ledgerChanged {
-		_ = s.writeLedgerBaseline(id, ledger)
+	if hasLedger {
+		logSize, _ := archiveLogSize(s.path(KindChat, id, retentionLog))
+		if ledgerChanged || logSize > 0 {
+			_ = s.writeLedgerBaseline(id, ledger)
+		}
 	}
 	_ = s.pruneReceipts(id, cut(minText), zone)
 

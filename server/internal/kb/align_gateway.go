@@ -1067,13 +1067,13 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 		if err != nil {
 			return err
 		}
-		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: r, Meta: metaRaw}
+		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: &r, Meta: metaRaw}
 		if hasLedger && lerr == nil && ledgerChanged {
 			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
 				in.Retention = lraw
 			}
 		}
-		if err := s.installIngestLocked(&in); err != nil {
+		if err := s.installIngestLocked(&in, &fresh); err != nil {
 			return err
 		}
 		for _, d := range emptyDays {
@@ -1354,13 +1354,13 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 		if err != nil {
 			return err
 		}
-		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: r, Meta: metaRaw}
+		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: &r, Meta: metaRaw}
 		if hasLedger && lerr == nil && ledgerChanged {
 			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
 				in.Retention = lraw
 			}
 		}
-		if err := s.installIngestLocked(&in); err != nil {
+		if err := s.installIngestLocked(&in, c); err != nil {
 			return err
 		}
 		for _, d := range emptyDays {

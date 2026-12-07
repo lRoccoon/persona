@@ -201,16 +201,17 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	if err := attributeChat(c, src); err != nil {
 		return 0, err
 	}
-	for id, at := range dups {
-		r.IDs[id] = at
-	}
+	entries := messageReceiptEntries{IDs: dups}
 	for i, m := range kept {
 		if m.ID != "" {
-			r.IDs[m.ID] = m.At
-			if r.Lines == nil {
-				r.Lines = map[string]messageReceiptLine{}
+			if entries.IDs == nil {
+				entries.IDs = map[string]time.Time{}
 			}
-			r.Lines[m.ID] = messageReceiptLine{Hash: receiptLineHash(lines[i].Line), Mine: m.Mine}
+			if entries.Lines == nil {
+				entries.Lines = map[string]messageReceiptLine{}
+			}
+			entries.IDs[m.ID] = m.At
+			entries.Lines[m.ID] = messageReceiptLine{Hash: receiptLineHash(lines[i].Line), Mine: m.Mine}
 		}
 		e.notePerson(c, src.Name(), m)
 		c.Mine = c.Mine || m.Mine
@@ -231,7 +232,7 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		usual = sel.UsualRule(ret, facts)
 		c.Rule = usual
 	}
-	if err := e.Store.commitIngest(c, lines, r, selecting, usual); err != nil {
+	if err := e.Store.commitIngest(c, lines, archiveDelta[messageReceiptEntries]{Gen: r.Gen, Entries: entries}, selecting, usual); err != nil {
 		return 0, err
 	}
 	if stateChanged {
@@ -257,10 +258,9 @@ func (e *Engine) receiveOnly(src Source, sc SourceChat, cut time.Time, dups map[
 	if err := attributeChat(c, src); err != nil {
 		return err
 	}
-	for id, at := range dups {
-		r.IDs[id] = at
-	}
-	return e.Store.commitIngest(c, nil, r, false, "")
+	return e.Store.commitIngest(c, nil, archiveDelta[messageReceiptEntries]{
+		Gen: r.Gen, Entries: messageReceiptEntries{IDs: dups},
+	}, false, "")
 }
 
 // Defined in the contract package kbwire (docs/server/architecture.md "Contract packages"); the old names stay.
