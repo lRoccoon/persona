@@ -521,19 +521,21 @@ func (d *historyDriver) stepPositional(ctx context.Context, e *kb.Engine, w hist
 	// rebuilt, so it opens no NearMention window and is not written as a mention. A same-position owner
 	// anchor (Mine merged from a mine hit or from m.Mine above) keeps its mine window; human senders and
 	// pages that omit sender_type stay (SenderIsBot false: fail open, matching the protocol default).
+	// droppedBotAnchors are mention-class search anchors this around page proved to be filtered
+	// bot/agent senders and removed. It is read again by the gap give-up block below.
+	var droppedBotAnchors []int64
 	if ignoreBotMentions {
-		var dropped []int64
 		for _, a := range ps.Anchors {
 			if a.Mine {
 				continue
 			}
 			if m, ok := msgByPos[a.Pos]; ok && kb.SenderIsBot(m.SenderType) {
-				dropped = append(dropped, a.Pos)
+				droppedBotAnchors = append(droppedBotAnchors, a.Pos)
 			}
 		}
-		if len(dropped) > 0 {
+		if len(droppedBotAnchors) > 0 {
 			ps.Anchors = slices.DeleteFunc(ps.Anchors, func(x kb.PositionAnchor) bool {
-				return !x.Mine && slices.Contains(dropped, x.Pos)
+				return !x.Mine && slices.Contains(droppedBotAnchors, x.Pos)
 			})
 		}
 	}
@@ -563,7 +565,23 @@ func (d *historyDriver) stepPositional(ctx context.Context, e *kb.Engine, w hist
 		ps.Have = historyCover(ps.Have, a, math.MaxInt64)
 	}
 	if slices.Equal(before, ps.Have) { // nothing new came: the gap is given up, not asked for forever
-		ps.Have = historyCover(ps.Have, a, b)
+		if len(droppedBotAnchors) == 0 {
+			ps.Have = historyCover(ps.Have, a, b)
+		} else {
+			// This step invalidated the anchor that owned the gap's window (a filtered bot/agent sender
+			// proven by the around page). Its window is gone from the rebuilt `windows`, so blanket-covering
+			// [a,b] would be wrong: [a,b] can overlap a still-active neighboring anchor's window (for
+			// example a real human mention whose ±span overlaps the dropped bot's), and marking that overlap
+			// covered here would make the gap scan skip it and lose messages permanently. Leave Have unchanged;
+			// the next step recomputes gaps from the rebuilt windows. With no active window left the scan ends
+			// (WindowsDone); with active windows but no progress, a later step with no drop takes the give-up
+			// branch above and terminates.
+			for _, w := range windows {
+				if lo := max(a, w.lo); lo <= min(b, w.hi) {
+					ps.Have = historyCover(ps.Have, lo, min(b, w.hi))
+				}
+			}
+		}
 	}
 	edges := map[int64]bool{}
 	for _, x := range ps.Anchors {

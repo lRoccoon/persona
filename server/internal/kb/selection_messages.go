@@ -374,9 +374,12 @@ func (p ReadPlan) Wider(q ReadPlan) bool {
 		p.Mentions && !q.Mentions ||
 		p.Mine && p.Context > q.Context ||
 		p.Mentions && p.MentionContext > q.MentionContext ||
-		// q's plan ignored bot/agent senders and p reads them again: the mention anchor set grows. The reverse
-		// (p enables the filter and narrows) is not wider; the zero value on old records means "no filter".
-		!p.IgnoreBotSenders && q.IgnoreBotSenders ||
+		// q's plan ignored bot/agent senders and p reads them again: the mention anchor set grows. This
+		// bit belongs to the mentions read only: a plan with Mentions=false (for example a chat read only
+		// by the mine rule) never filtered mention senders, so toggling the flag there must not widen.
+		// The reverse (p enables the filter and narrows) is not wider; the zero value on old records means
+		// "no filter".
+		p.Mentions && !p.IgnoreBotSenders && q.IgnoreBotSenders ||
 		p.Days > q.Days
 }
 
@@ -389,12 +392,6 @@ func (s *Selection) ReadChat(ret Retention, c ChatFacts) ReadPlan {
 		return ReadPlan{}
 	}
 	var p ReadPlan
-	// The mentions sender filter is a resolved part of the plan fingerprint for every read shape of a
-	// selected chat (it only changes which mention anchors exist; whole reads still store the chat via
-	// its kind rule). Resolve through EffectiveMessageRule so per-source and history views apply.
-	if r := s.EffectiveMessageRule(c.Source, RuleMentions); r.IgnoreBotSenders != nil && *r.IgnoreBotSenders {
-		p.IgnoreBotSenders = true
-	}
 	plain := s.Evaluate(ret, c, MessageFacts{})
 	mine := s.Evaluate(ret, c, MessageFacts{Mine: true})
 	mention := s.Evaluate(ret, c, MessageFacts{Mentioned: true})
@@ -414,6 +411,13 @@ func (s *Selection) ReadChat(ret Retention, c ChatFacts) ReadPlan {
 	}
 	if p.Mentions {
 		p.MentionContext = s.MentionContext(c.Source)
+		// The sender filter is part of the mentions fingerprint only. Whole reads return earlier via the
+		// plain rule and mine-only plans have no mention anchors, so the bit stays false for them; this
+		// keeps toggling the filter from falsely widening those plans' approval/state comparison. Resolve
+		// through EffectiveMessageRule so per-source and history views apply.
+		if r := s.EffectiveMessageRule(c.Source, RuleMentions); r.IgnoreBotSenders != nil && *r.IgnoreBotSenders {
+			p.IgnoreBotSenders = true
+		}
 	}
 	p.Read = p.Mine || p.Mentions
 	p.Personal = p.Read

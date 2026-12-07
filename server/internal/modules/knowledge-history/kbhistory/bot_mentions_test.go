@@ -1,12 +1,14 @@
 package kbhistory
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -169,5 +171,94 @@ func TestHistoryBotFilterToggleOffWidensRevokesAndReapproves(t *testing.T) {
 	ht.run()
 	if got := ht.kept("g"); !slices.Equal(got, []int{100}) {
 		t.Fatalf("after re-approval kept %v, want [100]", got)
+	}
+}
+
+// Review round 1 defect B: when a positional around page proves a search mention anchor is a filtered
+// bot sender and the step drops it, the "nothing new came" gap give-up must not blanket-mark the
+// original [a,b] covered. Otherwise a later real human anchor whose ±span overlaps that gap (bot at
+// 100 ±50 -> [50,150]; human at 160 ±50 -> [110,210]; overlap [110,150]) would have the overlap
+// falsely considered read and those messages lost forever. This test sequences the bot step first with
+// only the bot anchor in the position state, then adds the overlapping human anchor and drives the
+// window scan to completion, asserting every overlap position is archived and the scan terminates.
+func TestHistoryPositionalDroppedBotAnchorDoesNotCoverOverlappingHumanGap(t *testing.T) {
+	const n = 300
+	step := 10 * time.Minute
+	start := recentStart(n, step)
+	msgs := historyConv("g", n, start, step) // plain messages at every position
+	msgs[100].Mentioned = true
+	msgs[100].SenderType = "bot" // dropped after its around page
+	msgs[160].Mentioned = true
+	msgs[160].SenderType = "user" // overlapping real human anchor, added after the bot step
+
+	src := &fakeHistory{
+		info:  assistantwire.ArchiveSource{ID: testSource, History: true, HistoryAnchors: true},
+		chats: groupChat("g"),
+		convs: map[string][]kb.SourceMessage{"g": msgs},
+	}
+	ht := newHistoryTest(t, src)
+	ht.selection(func(s *kb.Selection) {
+		mr := historyMessages(t, intPtr(50), intPtr(50), false)
+		r := mr.Rules[kb.RuleMentions]
+		r.IgnoreBotSenders = boolPtr(true)
+		mr.Rules[kb.RuleMentions] = r
+		s.History[testSource] = kb.HistorySelection{Messages: mr}
+	})
+	sel, ret := Selection(ht.e)
+	chat := planChat{ID: "g", Name: "Group g", Kind: "group", FiledAs: testSource}
+	w := historyWork{
+		chat: chat,
+		id:   kb.ChatID(testSource, "g"),
+		need: Need(sel, ret, testSource, chat),
+	}
+	ht.d.source = testSource
+	ht.d.info = src.info
+	ht.d.pacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+
+	ctx := context.Background()
+	st := &kb.HistoryState{
+		Mode:  kb.HistoryAnchor,
+		State: kb.HistoryRunning,
+		Positions: &kb.PositionState{
+			Anchors: []kb.PositionAnchor{{Pos: 100, At: msgs[100].At}},
+		},
+	}
+
+	// Step 1: the bot anchor's gap [50,150] is read around 100; the page carries the full bot
+	// message, so the anchor is dropped and its gap must not be marked covered.
+	if _, err := ht.d.stepPositional(ctx, ht.e, w, st); err != nil {
+		t.Fatalf("bot anchor step: %v", err)
+	}
+	if len(st.Positions.Anchors) != 0 {
+		t.Fatalf("bot anchor should be dropped, anchors=%+v", st.Positions.Anchors)
+	}
+	if len(st.Positions.Have) != 0 {
+		t.Fatalf("the dropped bot gap must not be blanket-covered, Have=%+v", st.Positions.Have)
+	}
+
+	// The overlapping human anchor (pos 160, ±50 -> [110,210]) is processed next.
+	st.Positions.Anchors = append(st.Positions.Anchors, kb.PositionAnchor{Pos: 160, At: msgs[160].At})
+	for i := 0; i < 200 && !st.Positions.WindowsDone; i++ {
+		if _, err := ht.d.stepPositional(ctx, ht.e, w, st); err != nil {
+			t.Fatalf("human window step %d: %v", i, err)
+		}
+	}
+	if !st.Positions.WindowsDone {
+		t.Fatal("positional scan did not finish (possible gap loop)")
+	}
+
+	got := ht.kept("g")
+	for _, p := range span(110, 150) { // the overlap the bug would falsely mark covered
+		if !slices.Contains(got, p) {
+			t.Fatalf("overlap position %d missing from archive; kept=%v", p, got)
+		}
+	}
+	for _, p := range []int{110, 160, 210} {
+		if !slices.Contains(got, p) {
+			t.Fatalf("human window edge/anchor position %d missing; kept=%v", p, got)
+		}
+	}
+	if slices.Contains(got, 100) {
+		t.Fatalf("dropped bot anchor #100 must not be archived; kept=%v", got)
 	}
 }

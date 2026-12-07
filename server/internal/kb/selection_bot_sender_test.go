@@ -339,3 +339,59 @@ func TestReadPlanWiderIgnoreBotSenders(t *testing.T) {
 		})
 	}
 }
+
+// Review round 1 defect A: the IgnoreBotSenders fingerprint bit belongs to the mentions read only,
+// exactly like MentionContext (reported only when p.Mentions). A chat read only by mine
+// (Mentions=false) or read whole must not carry the resolved bit, so toggling the filter cannot
+// falsely widen an approval/state that never read mention senders.
+func TestIgnoreBotSendersFingerprintOnlyOnMentionsPlan(t *testing.T) {
+	ret := Retention{TextDays: 365}
+	group := ChatFacts{Source: "chat", ID: "g", Kind: "group", ChatDomain: true}
+	approvedFiltered := ReadPlan{Read: true, Personal: true, Mine: true, Mentions: true, Context: 50, MentionContext: 4, IgnoreBotSenders: true, Days: 365}
+
+	// Mine-only personal plan: the mentions rule is off (its filter pointer is irrelevant), mine on.
+	mineOnly := Defaults()
+	mr := mineOnly.Messages.Rules[RuleMentions]
+	mr.On = false
+	mr.IgnoreBotSenders = boolp(true)
+	mineOnly.Messages.Rules[RuleMentions] = mr
+	if err := mineOnly.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p := mineOnly.ReadChat(ret, group)
+	if p.Whole || !p.Mine || p.Mentions {
+		t.Fatalf("want mine-only personal plan, got %+v", p)
+	}
+	if p.IgnoreBotSenders {
+		t.Fatalf("mine-only plan must not carry IgnoreBotSenders: %+v", p)
+	}
+	if p.Wider(approvedFiltered) {
+		t.Fatalf("mine-only current plan must not widen over a filtered mentions approval: cur=%+v old=%+v", p, approvedFiltered)
+	}
+	// Positive control: a mentions plan with the filter reopened still widens over the filtered approval.
+	reopened := ReadPlan{Read: true, Personal: true, Mine: true, Mentions: true, Context: 50, MentionContext: 4, Days: 365}
+	if !reopened.Wider(approvedFiltered) {
+		t.Fatal("re-enabling bot senders on a mentions plan must still widen")
+	}
+
+	// Whole plan (per-item store:true): ReadChat returns the whole early plan without the bit.
+	whole := Defaults()
+	wr := whole.Messages.Rules[RuleMentions]
+	wr.IgnoreBotSenders = boolp(true)
+	whole.Messages.Rules[RuleMentions] = wr
+	whole.SetItem(SelectionItem{Source: "chat", Kind: ItemChat, ID: "g", Read: true, Store: true})
+	if err := whole.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	wp := whole.ReadChat(ret, group)
+	if !wp.Whole || !wp.Read {
+		t.Fatalf("item store:true must read the chat whole: %+v", wp)
+	}
+	if wp.IgnoreBotSenders {
+		t.Fatalf("whole plan must not carry IgnoreBotSenders: %+v", wp)
+	}
+	oldWholeFiltered := ReadPlan{Read: true, Whole: true, Days: 3650, IgnoreBotSenders: true}
+	if wp.Wider(oldWholeFiltered) {
+		t.Fatalf("whole plans compare on horizon only; the filter bit must not widen: %+v vs %+v", wp, oldWholeFiltered)
+	}
+}

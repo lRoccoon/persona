@@ -55,3 +55,33 @@ func TestReadWiderIgnoreBotSenders(t *testing.T) {
 		})
 	}
 }
+
+// Review round 1 defect A (consent side): the bot-filter bit widens only when the current Read actually
+// reads mentions. A mine-only current Read (Mentions off) against an approval that recorded
+// mentions + IgnoreBotSenders must not widen on the flag; whole Reads compare on the horizon only.
+func TestReadWiderIgnoreBotSendersOnlyWhenMentions(t *testing.T) {
+	flagOn := mustOK(t, historyconsent.ParseFlag(true))
+	flagOff := mustOK(t, historyconsent.ParseFlag(false))
+	mineOnly := mustOK(t, historyconsent.NewReadBuilder().
+		Present(flagOn).Whole(flagOff).Personal(flagOn).Mine(flagOn).Mentions(flagOff).
+		Context(mustOK(t, historyconsent.ParseCount(50))).
+		Days(mustOK(t, historyconsent.ParseDays(365))).Build())
+	approvedFiltered := personalReadBot(t, 50, 4, true) // Mentions on + filter on
+	if mineOnly.Wider(approvedFiltered) {
+		t.Fatalf("mine-only Read must not widen over a filtered mentions approval: %+v vs %+v", mineOnly, approvedFiltered)
+	}
+
+	wholeFiltered := mustOK(t, historyconsent.NewReadBuilder().
+		Present(flagOn).Whole(flagOn).IgnoreBotSenders(flagOn).
+		Days(mustOK(t, historyconsent.ParseDays(365))).Build())
+	wholeCurrent := testRead(t, true, true, 365)
+	if wholeCurrent.Wider(wholeFiltered) {
+		t.Fatalf("whole Read must not widen on the filter bit: %+v vs %+v", wholeCurrent, wholeFiltered)
+	}
+
+	// Positive control: a mentions Read with the filter reopened still widens.
+	open := personalReadBot(t, 50, 4, false)
+	if !open.Wider(approvedFiltered) {
+		t.Fatal("reopening the filter on a mentions Read must widen")
+	}
+}

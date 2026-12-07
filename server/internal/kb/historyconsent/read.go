@@ -135,8 +135,10 @@ func (p Read) Wider(q Read) bool {
 		p.mine.flag && p.context.count > q.context.count ||
 		p.mentions.flag && p.mentionContext.count > q.mentionContext.count ||
 		// q's approval excluded bot/agent mention senders and p reads them again: the mention anchor set grows.
-		// Enabling the filter (p on, q off) is a narrowing and is not wider; old records restore the zero off.
-		!p.ignoreBotSenders.flag && q.ignoreBotSenders.flag ||
+		// The bit belongs to the mentions read only: a current Read with Mentions off (for example a mine-only
+		// chat) must not widen on the flag. Enabling the filter (p on, q off) narrows; old records restore
+		// the zero off.
+		p.mentions.flag && !p.ignoreBotSenders.flag && q.ignoreBotSenders.flag ||
 		p.days.days > q.days.days
 }
 
