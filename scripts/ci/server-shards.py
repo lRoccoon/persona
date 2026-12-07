@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -31,9 +32,76 @@ GROUP_POLL_INTERVAL = 0.1
 GROUP_KILL_CONFIRM_SECONDS = 5.0
 # The conventional timeout exit status: run_grouped returns it after the group has been reaped.
 GROUP_TIMEOUT_EXIT = 124
-# The warm pre-compile and the partition listing keep their previous 600s budgets.
-WARM_TIMEOUT_SECONDS = 600
-LISTING_TIMEOUT_SECONDS = 600
+# The warm pre-compile covers only the non-partitioned ("rest") packages; the partitioned giant packages are warmed
+# by their own concurrent `go test -list` calls. The defaults grew with the package tree (the managers shard held 169
+# packages on 2026-12-07: 166 rest plus internal/assistant, internal/hub and internal/modules/voice), and both budgets
+# are overridable with validated positive-integer environment variables for slower gate runners.
+DEFAULT_WARM_TIMEOUT_SECONDS = 1200
+DEFAULT_LISTING_TIMEOUT_SECONDS = 900
+WARM_TIMEOUT_ENV = "PERSONA_SERVER_WARM_TIMEOUT_SECONDS"
+LISTING_TIMEOUT_ENV = "PERSONA_SERVER_LISTING_TIMEOUT_SECONDS"
+
+
+def positive_timeout_seconds(env_name, default):
+    """Read a positive-integer seconds override from the environment. An empty value keeps the default; a bad value
+    raises instead of silently shrinking or disabling the bound."""
+    raw = os.environ.get(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"{env_name} must be a positive integer number of seconds, got {raw!r}") from None
+    if value <= 0:
+        raise ValueError(f"{env_name} must be a positive integer number of seconds, got {raw!r}")
+    return value
+
+
+def warm_timeout_seconds():
+    return positive_timeout_seconds(WARM_TIMEOUT_ENV, DEFAULT_WARM_TIMEOUT_SECONDS)
+
+
+def listing_timeout_seconds():
+    return positive_timeout_seconds(LISTING_TIMEOUT_ENV, DEFAULT_LISTING_TIMEOUT_SECONDS)
+
+
+# Import-time values kept as module constants for callers and tests that read them directly; the helpers re-read the
+# environment on every call so an override (and a test patch) takes effect without reloading the module.
+WARM_TIMEOUT_SECONDS = warm_timeout_seconds()
+LISTING_TIMEOUT_SECONDS = listing_timeout_seconds()
+
+# Timeout diagnostics keep only the last lines of a phase's output (the package being compiled or listed is usually
+# the last thing printed) and cap the total so a noisy build cannot flood the lane log. Output is redacted first:
+# gate checkouts live under per-user home directories and subprocess output can carry paths or credential-shaped text.
+DIAG_TAIL_MAX_LINES = 40
+DIAG_TAIL_MAX_CHARS = 4000
+_DIAG_HOME_PATH = re.compile(r"(?i)(/home/|/Users/)[^/\s\"'<>]+")
+_DIAG_SECRET = re.compile(
+    r"(?i)((?:token|password|passwd|secret|api[_\-]?key|authorization)(?:[\"']?\s*[:=]\s*))[^\s,;\"']+")
+
+
+def redact_diagnostic(text):
+    """Replace the user segment of home-directory paths and credential-shaped values in subprocess output."""
+    text = _DIAG_HOME_PATH.sub(lambda match: match.group(1) + "<user>", text)
+    text = _DIAG_SECRET.sub(r"\1<redacted>", text)
+    return text
+
+
+def diagnostic_tail(text, max_lines=DIAG_TAIL_MAX_LINES, max_chars=DIAG_TAIL_MAX_CHARS):
+    """The bounded, redacted tail of captured phase output for a timeout report."""
+    lines = [line.rstrip() for line in (text or "").splitlines() if line.strip()]
+    tail = redact_diagnostic("\n".join(lines[-max_lines:]))
+    if len(tail) > max_chars:
+        tail = "…[earlier output truncated]…\n" + tail[-max_chars:]
+    return tail
+
+
+def _listing_package(command):
+    """The package argument of a `go test -list ... <package>` command (its last non-flag argument), so a listing
+    timeout diagnostic can name the stuck partitioned package."""
+    if command and isinstance(command[-1], str) and not command[-1].startswith("-"):
+        return command[-1]
+    return None
 
 # Every live process started through spawn_group, so a top-level SIGTERM/SIGINT (for example the outer lane
 # timeout signaling this shard's own group) can reap all child groups before the shard dies.
@@ -216,22 +284,43 @@ def capture_grouped(command, *, timeout=None, cwd=None, env=None, label="command
     """A check_output(text=True)-style capture whose group is fully reaped on timeout.
 
     Returns the stdout text. A non-zero exit raises subprocess.CalledProcessError like check_output; a timeout reaps
-    the group first and then raises subprocess.TimeoutExpired so callers keep their existing failure handling. The
-    finally reaps/unregisters on every exit path, including a BaseException interrupt.
+    the group first and then raises subprocess.TimeoutExpired with the partial stdout attached as ``output`` so the
+    caller can print a bounded tail (the listing's stderr stays inherited and streams to the lane log). A reader thread
+    drains the stdout pipe so a verbose child cannot block on a full pipe while the wait runs. The finally reaps and
+    unregisters on every exit path, including a BaseException interrupt.
     """
     process = spawn_group(command, cwd=cwd, stdout=subprocess.PIPE, stderr=None, env=env)
+    chunks = []
+
+    def drain_stdout():
+        while True:
+            chunk = process.stdout.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+
+    reader = threading.Thread(target=drain_stdout, daemon=True)
+    reader.start()
     try:
         try:
-            stdout, _ = process.communicate(timeout=timeout)
+            process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             reap_group(process, grace=grace)
-            raise subprocess.TimeoutExpired(command, timeout) from None
-        text = stdout.decode() if isinstance(stdout, bytes) else stdout
+            reader.join(timeout=5.0)
+            partial = b"".join(chunks).decode("utf-8", errors="replace")
+            raise subprocess.TimeoutExpired(command, timeout, output=partial) from None
+        reader.join(timeout=5.0)
+        text = b"".join(chunks).decode("utf-8", errors="replace")
         if process.returncode != 0:
             raise subprocess.CalledProcessError(process.returncode, command, output=text)
         return text
     finally:
         reap_group(process, grace=grace)
+        if process.stdout is not None:
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
 
 
 def shard_for(package):
@@ -263,27 +352,43 @@ def list_patterns(package, database_file, race=False):
     prefix = server_test_env(database_file)
 
     def run_listing(command, cwd, env):
-        return capture_grouped(command, timeout=LISTING_TIMEOUT_SECONDS, cwd=cwd, env=env,
+        return capture_grouped(command, timeout=listing_timeout_seconds(), cwd=cwd, env=env,
                                label=f"list tests of {package}")
 
     return go_partitions.list_patterns(ROOT / "server", package, prefix=prefix, flags=flags,
                                        run_listing=run_listing)
 
 
-def warm_packages(packages, shard, database_file, race=False, timeout=WARM_TIMEOUT_SECONDS):
+def warm_packages(packages, shard, database_file, race=False, timeout=None):
     """Pre-compile a large non-partitioned package set with go test -list ^$ through server_test_env.py so
     cold-GOCACHE runs do not duplicate dependency builds or thrash parallel compilers across concurrent rest batches.
 
-    The command runs in its own process group; on timeout run_grouped reaps the whole group (the wrapper forwards
-    termination to its own go group, and this outer reap is the backstop) and returns GROUP_TIMEOUT_EXIT instead of
-    leaving orphaned compile workers and their pst-* sandbox. A normal non-zero exit is returned to the caller and
-    stays non-fatal here, matching the previous check=False behavior: the later listing/run steps report build errors.
+    Only the non-partitioned ("rest") packages belong here: the partitioned giant packages are compiled by the
+    concurrent list_patterns calls in run_main with the same wrapper and flags, so warming them here too compiled each
+    giant test binary twice in the same phase and could exhaust the warm budget before the shard's test segment.
+
+    The command runs in its own process group with combined output captured to a temporary file; on timeout
+    run_grouped reaps the whole group (the wrapper forwards termination to its own go group, and this outer reap is
+    the backstop) and returns GROUP_TIMEOUT_EXIT, after which the last redacted output lines are printed to show the
+    package that was stuck. A normal non-zero exit is returned to the caller and stays non-fatal here, matching the
+    previous check=False behavior: the later listing/run steps report build errors.
     """
+    if timeout is None:
+        timeout = warm_timeout_seconds()
     workers = {"node": 1, "managers": 3, "other": 4, AFFECTED: 3}[shard]
     race_flags = ["-race"] if race else []
     command = server_test_env(database_file) + [
         "go", "test", *race_flags, "-p", str(workers), "-list", "^$", *packages]
-    return run_grouped(command, label="warm-packages go test -list", timeout=timeout, cwd=ROOT / "server")
+    with tempfile.TemporaryFile(prefix="persona-warm-") as warm_log:
+        status = run_grouped(command, label="warm-packages go test -list", timeout=timeout,
+                             cwd=ROOT / "server", stdout=warm_log, stderr=subprocess.STDOUT)
+        if status == GROUP_TIMEOUT_EXIT:
+            warm_log.seek(0)
+            tail = diagnostic_tail(warm_log.read().decode("utf-8", errors="replace"))
+            if tail:
+                print(f"server-shards: last output of the warm package compile after {timeout}s "
+                      f"(redacted, bounded):\n{tail}", file=sys.stderr, flush=True)
+    return status
 
 
 def go_test(shard, database_file, race=False):
@@ -529,10 +634,13 @@ def run_main():
         parser.error(f"No packages in server shard {args.shard}")
     rest, listed = go_partitions.split(packages)
     if len(rest) >= REST_BATCH_MIN:
-        warm_status = warm_packages(packages, args.shard, args.database_file, race=args.race)
+        # Warm only the non-partitioned packages. The partitioned giants are compiled by the concurrent listings
+        # below with the same wrapper and flags; warming them here too was a second, contention-heavy compile of the
+        # same test binaries that the old 600s warm budget could not cover for the managers shard.
+        warm_status = warm_packages(rest, args.shard, args.database_file, race=args.race)
         if warm_status == GROUP_TIMEOUT_EXIT:
             print(f"Server shard {args.shard}: package warming timed out and its process group was reaped; "
-                  "stopping before the shard workers.", flush=True)
+                  "stopping before the shard workers.", file=sys.stderr, flush=True)
             return GROUP_TIMEOUT_EXIT
     try:
         # Listing compiles each partitioned package's tests; after a change most of them compile from scratch, so they
@@ -541,10 +649,17 @@ def run_main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(listed), 1)) as pool:
             patterns = list(pool.map(lambda package: list_patterns(package, args.database_file, race=args.race), listed))
         partitions = dict(zip(listed, patterns))
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
         # capture_grouped already reaped the timed-out listing's whole group; fail the shard instead of tracing back.
-        print(f"Server shard {args.shard}: listing a partitioned package's tests timed out and its process group "
-              "was reaped.", flush=True)
+        package = _listing_package(error.cmd)
+        print(f"Server shard {args.shard}: listing the tests of {package or 'a partitioned package'} timed out "
+              f"after {listing_timeout_seconds()}s and its process group was reaped.", file=sys.stderr, flush=True)
+        tail = diagnostic_tail(getattr(error, "output", "") or "")
+        if tail:
+            print(f"server-shards: last captured listing output (redacted, bounded):\n{tail}",
+                  file=sys.stderr, flush=True)
+        print("server-shards: the listing's stderr (compile progress and errors) was streamed to the lane log.",
+              file=sys.stderr, flush=True)
         return GROUP_TIMEOUT_EXIT
     except subprocess.CalledProcessError as error:
         # Listing a partitioned package's tests compiles it; a compile error ends the shard here, before any test.

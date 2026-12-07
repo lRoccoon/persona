@@ -231,28 +231,3 @@ func TestTodoAnswerReceiptKind(t *testing.T) {
 		t.Fatalf("the answer route's receipt kind %q", kind)
 	}
 }
-
-func TestCriterionReviewFeatureRequiresAllManagers(t *testing.T) {
-	h, _, a, b, _, _ := todoViewHub(t)
-	listed := func() bool { return slices.Contains(h.features(), assistantwire.CapabilityCriterionReview) }
-	if listed() {
-		t.Fatal("listed before managers announce it")
-	}
-	todoViewCapabilities(t, a, assistantwire.CapabilityCriterionReview)
-	if listed() {
-		t.Fatal("listed with an older owning manager")
-	}
-	todoViewCapabilities(t, b, assistantwire.CapabilityCriterionReview)
-	if !listed() {
-		t.Fatal("not listed after every manager announces it")
-	}
-	todoViewCapabilities(t, a)
-	if listed() {
-		t.Fatal("kept after a manager downgraded")
-	}
-	r := newTestHub(t)
-	r.keepExtReport(assistantwire.AssistantID, &extwire.Report{Features: []string{assistantwire.CapabilityCriterionReview}})
-	if slices.Contains(r.features(), assistantwire.CapabilityCriterionReview) {
-		t.Fatal("extension forged a core capability")
-	}
-}

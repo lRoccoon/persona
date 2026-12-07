@@ -16,32 +16,64 @@ public final class PersonaProfile {
     public let preludeDocs: String
     public let declarations: [LoomLibrary]
     public let strings: [String: [String: String]]
+    /// Sorted screen names from the profile load, excluding `.test.loom` files.
+    public let screens: [String]
+    private let screenSources: [String: Result<String, Error>]
 
     public static let languages = ["en", "zh-Hans", "ja"]
 
-    public init(root: URL, screensRoot: URL) throws {
+    private init(root: URL, screensRoot: URL, prelude: String, preludeDocs: String, declarations: [LoomLibrary],
+                 strings: [String: [String: String]], screens: [String], screenSources: [String: Result<String, Error>]) {
         self.root = root
         self.screensRoot = screensRoot
+        self.prelude = prelude
+        self.preludeDocs = preludeDocs
+        self.declarations = declarations
+        self.strings = strings
+        self.screens = screens
+        self.screenSources = screenSources
+    }
+
+    /// Read and decode the profile and its screen sources before handing the new instance to the caller.
+    public nonisolated static func load(root: URL, screensRoot: URL) async throws -> sending PersonaProfile {
         let config = try JSONDecoder().decode(ProfileFile.self, from: Data(contentsOf: root.appendingPathComponent("profile.json")))
-        prelude = try String(contentsOf: root.appendingPathComponent(config.prelude), encoding: .utf8)
-        preludeDocs = (try? String(contentsOf: root.appendingPathComponent(config.preludeDocs ?? "prelude.md"), encoding: .utf8)) ?? ""
-        declarations = try config.libraries.map { try LibraryFile.load(root.appendingPathComponent($0)) }
+        let prelude = try String(contentsOf: root.appendingPathComponent(config.prelude), encoding: .utf8)
+        let preludeDocs = (try? String(contentsOf: root.appendingPathComponent(config.preludeDocs ?? "prelude.md"), encoding: .utf8)) ?? ""
+        var declarations: [LoomLibrary] = []
+        for path in config.libraries {
+            let file = root.appendingPathComponent(path)
+            declarations.append(try LibraryFile.decode(Data(contentsOf: file), file: file))
+        }
         var strings: [String: [String: String]] = [:]
         for language in Self.languages {
             let file = root.appendingPathComponent("strings/\(language).json")
             strings[language] = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
         }
-        self.strings = strings
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: screensRoot.path)) ?? []
+        let names = files.filter { $0.hasSuffix(".loom") && !$0.hasSuffix(".test.loom") }
+            .map { String($0.dropLast(5)) }.sorted()
+        // An unreadable screen still belongs to the catalog and reports its error when opened.
+        var sources: [String: Result<String, Error>] = [:]
+        for name in names {
+            let file = screensRoot.appendingPathComponent("\(name).loom")
+            do {
+                sources[name] = .success(try String(contentsOf: file, encoding: .utf8))
+            } catch {
+                sources[name] = .failure(error)
+            }
+        }
+        return PersonaProfile(root: root, screensRoot: screensRoot, prelude: prelude, preludeDocs: preludeDocs,
+                              declarations: declarations, strings: strings, screens: names, screenSources: sources)
     }
 
     /// The profile bundled with this package.
-    public static func bundled() throws -> PersonaProfile {
+    public nonisolated static func bundled() async throws -> sending PersonaProfile {
         guard let bundle = resourceBundle(),
               let root = bundle.url(forResource: "Profile", withExtension: nil),
               let screens = bundle.url(forResource: "Screens", withExtension: nil) else {
             throw Failure(description: "the Profile or Screens folder is missing from the bundle")
         }
-        return try PersonaProfile(root: root, screensRoot: screens)
+        return try await load(root: root, screensRoot: screens)
     }
 
     /// SwiftPM's resource bundle for this target, found the way its generated `Bundle.module` finds it (next to the
@@ -69,18 +101,13 @@ public final class PersonaProfile {
         })
     }
 
-    /// Screen names: every `Screens/<name>.loom` that is not a test.
-    public var screens: [String] {
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: screensRoot.path)) ?? []
-        return files.filter { $0.hasSuffix(".loom") && !$0.hasSuffix(".test.loom") }
-            .map { String($0.dropLast(5)) }.sorted()
-    }
-
     public func source(of screen: String) throws -> String {
-        guard screens.contains(screen) else { throw Failure(description: "no screen \(screen)") }
-        return try String(contentsOf: screensRoot.appendingPathComponent("\(screen).loom"), encoding: .utf8)
+        guard let source = screenSources[screen] else { throw Failure(description: "no screen \(screen)") }
+        return try source.get()
     }
 
+    /// Loom's recursive code generation can exhaust the stack of a Swift concurrency worker thread.
+    @MainActor
     public func compile(_ screen: String, libraries: LoomLibraries? = nil) throws -> Document {
         try LoomCompiler.compile(try source(of: screen), prelude: prelude, libraries: libraries ?? self.libraries(),
                                  trust: .app, sourceID: "\(screen).loom")
@@ -129,8 +156,8 @@ enum LibraryFile {
         let examples: [String]?
     }
 
-    static func load(_ file: URL) throws -> LoomLibrary {
-        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file))
+    static func decode(_ data: Data, file: URL) throws -> LoomLibrary {
+        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         let functions = try manifest.functions.map { f -> LoomFunction in
             let kinds: [String: LoomFunction.Kind] = ["pure": .pure, "action": .action, "async": .async, "source": .source]
             let accesses: [String: LoomAccess] = ["public": .public, "user": .user, "app": .app]

@@ -44,12 +44,22 @@ export function subscribeTasksKernelState(listener: () => void): () => void {
   };
 }
 
+const turnedOn = new Set<(manager: string) => void>();
+
+/** Calls `listener` when the user turns on the switch, so Labs can also set up Personal To-dos (#24893). */
+export function onTasksKernelTurnedOn(listener: (manager: string) => void): () => void {
+  turnedOn.add(listener);
+  return () => {
+    turnedOn.delete(listener);
+  };
+}
+
 export function resetTasksKernelStateForTest() {
   stateByManager.clear();
   notify();
 }
 
-function document(manager: string, state: Settings, saved = false): ConfigurationDocument {
+function document(manager: string, state: Settings): ConfigurationDocument {
   if (state.manager !== manager) throw new ConfigurationError("configuration_unavailable");
   const supported = typeof state.tasks_kernel === "boolean";
   return {
@@ -63,7 +73,7 @@ function document(manager: string, state: Settings, saved = false): Configuratio
       fields: [{
         id: field,
         kind: "toggle",
-        default: false,
+        default: true,
         title: t("settings-labs.tasks_kernel_title"),
         description: t("settings-labs.tasks_kernel_hint"),
         ...(!supported && { read_only: true, disabled_reason: t("settings-labs.tasks_kernel_unsupported") }),
@@ -75,7 +85,6 @@ function document(manager: string, state: Settings, saved = false): Configuratio
       }],
     }],
     values: { [field]: state.tasks_kernel === true },
-    ...(saved && { notices: { [field]: { kind: "info", message: t("settings-labs.tasks_kernel_saved") } } }),
   };
 }
 
@@ -96,7 +105,8 @@ export function tasksKernelLabsSource(manager: string): ConfigurationSource {
       const expected = update.revision === "true";
       const refused = checkUpdate(document(manager, { manager, tasks_kernel: expected }), update);
       if (refused) throw refused;
-      const value = update.reset?.includes(field) ? false : update.changes?.[field];
+      const reset = update.reset?.includes(field) ?? false;
+      const value = reset || update.changes?.[field] === true;
       try {
         const state = await api<Settings>("/assistant", {
           method: "PUT",
@@ -105,11 +115,12 @@ export function tasksKernelLabsSource(manager: string): ConfigurationSource {
           json: { tasks_kernel: value },
         });
         if (state.tasks_kernel !== value) throw new ConfigurationError("configuration_unavailable");
-        const saved = document(manager, state, true);
+        const saved = document(manager, state);
         recordState(manager, state);
         if (sameManager(manager, shownManager())) {
           patchAssistant({ tasks_kernel: state.tasks_kernel === true });
         }
+        if (!reset && value && !expected) turnedOn.forEach((l) => l(manager));
         return saved;
       } catch (e) {
         if (e instanceof ApiError) throw ConfigurationError.fromBody(e.body, e.status);

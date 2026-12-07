@@ -6,6 +6,8 @@ import persona.core.contracts.PushInterceptsResponse
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.TodoCounts
+import persona.core.contracts.generated.TodoSharedBlocker
 
 /** A confirmed card-scoped dismissal, retaining the token required for a lightweight Undo. */
 data class MessageDraftDismissal(val item: FeedItem, val dismissalId: String)
@@ -17,6 +19,20 @@ data class SessionChanges(val revision: String, val touched: Set<persona.core.co
 fun interface FeedPageReader {
     suspend fun read(since: String?, cursor: String?): FeedResponse
 }
+
+/** The default To-dos window and the Hub's projections for the complete list. */
+data class TodoListSnapshot(
+    val todos: List<Todo>,
+    val counts: TodoCounts? = null,
+    val sharedBlockers: List<TodoSharedBlocker> = emptyList(),
+    val closedCursors: List<TodoHistoryCursor> = emptyList(),
+)
+
+/** An opaque continuation belongs to the manager whose list supplied it. */
+data class TodoHistoryCursor(val manager: String?, val cursor: String)
+
+/** A page can contain open rows that already appeared in the default window. */
+data class TodoHistoryPage(val todos: List<Todo>, val nextCursor: String? = null)
 
 /** The capability disappeared before a launcher-specific Retry; never turn it into a plain Retry. */
 class LauncherRetryUnsupportedException : UnsupportedOperationException("Launcher retry unavailable")
@@ -36,8 +52,19 @@ interface TasksApi {
      */
     suspend fun sessionChanges(since: String?): SessionChanges? = null
     suspend fun todos(): List<Todo>
+    suspend fun todoList(): TodoListSnapshot = TodoListSnapshot(todos())
+    suspend fun todoHistory(cursor: TodoHistoryCursor): TodoHistoryPage = TodoHistoryPage(emptyList())
+    /** A single to-do, including one beyond the default list window. */
+    suspend fun todo(id: String): Todo? = null
     /** A new to-do (`POST /api/v1/todos`), due at [due] when given (`due_at` or `due_date`: the calendar's tap, #4200). */
     suspend fun createTodo(title: String, notes: String = "", due: persona.core.contracts.TodoDue? = null): Todo = error("createTodo not implemented")
+    /** A new to-do with optional bound repositories (`repository_bindings`). */
+    suspend fun createTodo(
+        title: String,
+        notes: String = "",
+        due: persona.core.contracts.TodoDue? = null,
+        repositoryBindings: CreateRepositoryBindings? = null,
+    ): Todo = createTodo(title, notes, due)
     /**
      * Creates a new to-do with optional private images (`POST /api/v1/todos`, #11084), carrying [operationId] in
      * `X-Persona-Op-Id` when [images] is non-empty and verifying persisted image metadata on the response.
@@ -90,6 +117,24 @@ interface TasksApi {
         persona.core.contracts.TodoDecisionBatchResponse = error("submitTodoDecisionsBatch not implemented")
     /** Server-computed same-cause clusters of pending decisions (`GET /api/v1/todos/decisions/groups`); null when unsupported or disabled. */
     suspend fun todoDecisionGroups(): persona.core.contracts.generated.TodoDecisionGroupsResponse? = null
+    /** Bound repositories and Issue/PR links (`GET /api/v1/todos/{id}/repositories`); null when an older hub lacks the route. */
+    suspend fun todoRepositories(todoId: String): TaskRepositorySet? = null
+    /** Replaces bound repositories and links using dual CAS (`PUT /api/v1/todos/{id}/repositories`). */
+    suspend fun setTodoRepositories(
+        todoId: String,
+        expectedRevision: Long,
+        expectedCatalogRevision: Long,
+        repositories: List<TaskRepositoryInput>,
+    ): TaskRepositorySet = throw UnsupportedOperationException("Todo repositories unavailable")
+    /** Replaces Issue/PR links on one bound repository (`PUT /api/v1/todos/{id}/repositories/{repoId}/links`). */
+    suspend fun setTodoRepositoryLinks(
+        todoId: String,
+        repoId: String,
+        expectedRevision: Long,
+        links: List<RepositoryLinkInput>,
+    ): TaskRepositorySet = throw UnsupportedOperationException("Todo repository links unavailable")
+    /** Repository catalog for the request's manager (`GET /api/v1/assistant/repositories`); null on older hubs. */
+    suspend fun assistantRepositories(): RepositoryCatalog? = null
 
     /** A conversation's feed after [since] (an ISO time; null: all of it), with the plans its `plan` items name. */
     suspend fun feed(conversation: String, since: String?): FeedResponse

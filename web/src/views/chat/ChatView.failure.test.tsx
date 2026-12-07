@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Outgoing } from "./Composer";
 import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
-import type { Item, Machine, Session } from "../../lib/types";
+import type { AssistantInfo, Item, Machine, Session } from "../../lib/types";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -29,6 +29,7 @@ vi.mock("./ChatSearch", async load => {
 const captured = vi.hoisted(() => ({
   onSend: undefined as ((out: Outgoing) => Promise<boolean>) | undefined,
   session: { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle" } as Session | undefined,
+  assistant: undefined as AssistantInfo | undefined,
   composer: undefined as { placeholder?: string; disabled?: boolean; blocked?: { label: string }; onSendNow?: () => Promise<void>; top?: React.ReactNode } | undefined,
   // set: the hub answers the exact-session lookup (useRuntimeSession) and the page is connected
   features: [] as string[],
@@ -58,7 +59,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
       const [, changed] = useReducer((n: number) => n + 1, 0);
       useEffect(() => store.subscribe(changed), []);
       return select({ ...store.getState(), sessions: { hub: captured.session ? [captured.session] : [] }, ...(captured.features.length ? { features: captured.features, conn: "online" as const } : {}),
-        ...(captured.machines ? { machines: captured.machines } : {}) });
+        ...(captured.machines ? { machines: captured.machines } : {}), ...(captured.assistant && { assistant: captured.assistant }) });
     },
   };
 });
@@ -339,6 +340,7 @@ describe("the working chat's outgoing queue", () => {
   });
   afterEach(() => {
     captured.session = previousSession;
+    captured.assistant = undefined;
   });
 
   it.each(["push", "HTTP"] as const)("keeps one row when the %s arrives first", async (first) => {
@@ -412,6 +414,28 @@ describe("the working chat's outgoing queue", () => {
     await finish(0, sent, json({ ok: true }));
     expect(rows()).toHaveLength(0);
     expect(host.querySelector('[data-user-bubble]')).not.toBeNull();
+  });
+
+  it.each([false, true])("shows an immediate Assistant send in the transcript, then reconciles queued=%s", async (queued) => {
+    captured.assistant = { machine_id: "hub", conversations: [], interject_background: true };
+    await open({ ...working, assistant: true, agent: "agy", capabilities: { send: true, queue_send_now: true } }, true);
+    const text = "Please check the current result";
+    const sent = sendFromBox({ text, images: [] });
+    await flush();
+    expect(host.querySelector('[data-user-bubble][data-send-state="sending"]')?.textContent).toContain(text);
+    expect(rows()).toHaveLength(0);
+
+    await finish(0, sent, json(queued ? { ok: true, queued: true } : { ok: true }));
+    if (queued) {
+      expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining(text)]);
+      expect(host.querySelector('[data-user-bubble]')).toBeNull();
+      await pushQueue([text]);
+      expect(rows()).toHaveLength(1);
+    } else {
+      expect(rows()).toHaveLength(0);
+      expect(host.querySelector('[data-user-bubble]')?.textContent).toContain(text);
+    }
+    expect(bodies).toHaveLength(1);
   });
 
   it("reveals a new send past the queue's fold and keeps it visible after confirmation", async () => {

@@ -189,6 +189,7 @@
     <string name="chat_plan_feedback">フィードバック（入力すると差し戻しのみ）</string>
     <string name="chat_plan_clear_feedback">承認するにはフィードバックを消してください</string>
     <string name="chat_question_multi">複数選択可</string>
+    <string name="chat_question_show_full">全文を表示</string>
     <string name="chat_question_other">その他の回答</string>
     <string name="chat_question_other_open">その他の回答…</string>
     <string name="chat_screen_password_needed">ターミナルでパスワードが必要です</string>

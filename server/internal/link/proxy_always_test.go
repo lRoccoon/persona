@@ -137,7 +137,7 @@ func TestProxyOnlyWithoutAProxy(t *testing.T) {
 	c := &Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Proxy: proxy.url, ProxyAlways: true, Endpoints: []Endpoint{ep}}
 	try := func(name string, c *Config) {
 		t.Helper()
-		l, err := dialActive(context.Background(), c, "", "")
+		l, err := dialActive(context.Background(), c, "", "", nil)
 		if err == nil {
 			l.closeNow()
 			t.Fatalf("%s: connected (%s)", name, l.ep.Kind)

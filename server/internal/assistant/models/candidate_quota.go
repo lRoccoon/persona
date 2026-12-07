@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -129,15 +130,9 @@ func (c *Component) recordAccountQuota(ctx context.Context, machine string, sess
 	}
 }
 
-// A provider-wide usage row cannot exclude a known execution account. Preserve
-// explicit gateway pool routing and the existing score for unscoped launchers.
+// DispatchHeadroom matches the launcher's local execution account or its configured gateway pool.
 func (s *Component) DispatchHeadroom(ctx context.Context, c TierCandidate, scope string, accounts []proto.UsageAccount, machine string, now time.Time, policy string) candidateHeadroom {
-	if scope != "" {
-		if _, pooled := s.GatewayPoolFor(ctx, machine, c.Launcher); !pooled {
-			return candidateHeadroom{}
-		}
-	}
-	return s.CandidateHeadroomAtFor(ctx, accounts, machine, c.Launcher, c.Model, now, policy)
+	return s.candidateHeadroom(ctx, accounts, machine, proto.Launcher{Name: c.Launcher, QuotaScope: scope}, c.Model, now, policy)
 }
 
 // QuotaExplanation is an observation made at dispatch time. One hub-generated
@@ -158,19 +153,28 @@ func (p TierPick) QuotaExplanation(lang i18n.Lang, now time.Time) (string, bool)
 		}), false
 	}
 
+	at := p.quotaRecovery(now)
+	return quotaRefusal(lang, now, at), !at.IsZero()
+}
+
+func (p TierPick) quotaRecovery(now time.Time) time.Time {
 	var earliest time.Time
 	for _, c := range p.Checks {
 		if c.Available {
-			return "", false
+			return time.Time{}
 		}
 		if c.QuotaReset.After(now) && (earliest.IsZero() || c.QuotaReset.Before(earliest)) {
 			earliest = c.QuotaReset
 		}
 	}
-	if earliest.IsZero() {
-		return "", false
+	return earliest
+}
+
+func quotaRefusal(lang i18n.Lang, now, at time.Time) string {
+	if !at.After(now) {
+		return ""
 	}
-	return i18n.T(lang, "assistant-tasks.quota_no_account", i18n.Args{"wait": quotaWait(lang, earliest.Sub(now))}), true
+	return i18n.T(lang, "assistant-tasks.quota_no_account", i18n.Args{"wait": quotaWait(lang, at.Sub(now)), "at": at.UTC().Format(time.RFC3339)})
 }
 
 func (c *Component) QuotaMachineDetourNote(ctx context.Context, from, to assistantwire.Device, pick *TierPick) string {
@@ -230,18 +234,78 @@ type hiddenCandidateMetadata struct {
 // (launcherUnusable). profileCandidateSource and pickTierCandidate share it, so a preset offered, a candidate picked
 // and the start that follows agree.
 type launcherAvailability struct {
-	s          *Component
-	machine    string
-	loaded     bool
-	list       []proto.Launcher
-	listKnown  bool
-	agentOf    func(string) string
-	hidden     []string
-	hiddenRows map[string]hiddenCandidateMetadata
+	s            *Component
+	machine      string
+	loaded       bool
+	list         []proto.Launcher
+	listKnown    bool
+	agentOf      func(string) string
+	hidden       []string
+	hiddenRows   map[string]hiddenCandidateMetadata
+	taskDispatch bool
+	now          time.Time
+	accounts     func() []proto.UsageAccount
 }
 
 func (c *Component) AvailabilityOn(machine string) *launcherAvailability {
 	return &launcherAvailability{s: c, machine: machine, hiddenRows: map[string]hiddenCandidateMetadata{}}
+}
+
+// A tier decision shares one timestamp and one usage snapshot across candidates,
+// including the previous candidate on a continuation.
+func (s *Component) dispatchAvailability(ctx context.Context, machine string, task bool) *launcherAvailability {
+	a := s.AvailabilityOn(machine)
+	a.taskDispatch = task && machine != ""
+	a.now = time.Now()
+	a.accounts = sync.OnceValue(func() []proto.UsageAccount { return s.UsageAccounts(ctx) })
+	return a
+}
+
+func (a *launcherAvailability) headroom(ctx context.Context, c TierCandidate, status launcherAvailabilityResult, policy string) candidateHeadroom {
+	target := status.target
+	target.Name, target.Agent = c.Launcher, status.agent
+	return a.s.candidateHeadroom(ctx, a.accounts(), a.machine, target, c.Model, a.now, policy)
+}
+
+func (a *launcherAvailability) candidateCheck(ctx context.Context, c TierCandidate, status launcherAvailabilityResult, policy string) TierCandidateCheck {
+	check := TierCandidateCheck{Launcher: c.Launcher, Model: c.Model, Available: status.Available, Reason: status.reason,
+		agent: status.agent, label: status.label, QuotaReset: status.Reset}
+	if status.Available || status.modelLimited || !status.Reset.IsZero() {
+		check.headroom = a.headroom(ctx, c, status, policy)
+		if at := check.headroom.exhaustedUntil; a.taskDispatch && at.After(a.now) && at.After(check.QuotaReset) {
+			check.Available, check.QuotaReset = false, at
+			check.Reason = i18n.T(a.s.host.Lang(ctx), "assistant-start.model_quota_unavailable", i18n.Args{"model": i18n.Verbatim(c.Model)})
+		}
+	}
+	return check
+}
+
+// TaskQuotaCheck judges the final launcher and model on the computer that will start them.
+func (s *Component) TaskQuotaCheck(ctx context.Context, machine, launcher, model string) TierCandidateCheck {
+	return s.dispatchAvailability(ctx, machine, true).taskQuotaCheck(ctx, launcher, model)
+}
+
+func (a *launcherAvailability) taskQuotaCheck(ctx context.Context, launcher, model string) TierCandidateCheck {
+	return a.candidateCheck(ctx, TierCandidate{Launcher: launcher, Model: model}, a.CheckQuota(ctx, launcher, model), CandidatePolicyPace)
+}
+
+// TaskQuotaBlock checks an explicit or relocated start after its effective model is
+// resolved. A bypass has no tier routing record and can still explain a blocked start.
+func (s *Component) TaskQuotaBlock(ctx context.Context, machine, launcher, model string) *TierPick {
+	a := s.dispatchAvailability(ctx, machine, true)
+	if len(a.accounts()) == 0 {
+		return nil
+	}
+	check := a.taskQuotaCheck(ctx, launcher, model)
+	// A prior health failure still goes through the start's model-specific recovery probe.
+	// Only a measured empty window can short-circuit that path for an explicit start.
+	check.QuotaReset = check.headroom.exhaustedUntil
+	note := quotaRefusal(s.host.Lang(ctx), a.now, check.QuotaReset)
+	if note == "" {
+		return nil
+	}
+	return &TierPick{Bypass: true, QuotaBlocked: true, QuotaNote: note, Checks: []TierCandidateCheck{check},
+		Tier: ModelTier{Launcher: launcher, Model: model}}
 }
 
 // Check says whether launcher can start on the machine now, why not, and the agent it runs (configured metadata;
@@ -252,12 +316,13 @@ func (a *launcherAvailability) Check(ctx context.Context, launcher string, model
 }
 
 type launcherAvailabilityResult struct {
-	Available bool `json:"-"`
-	reason    string
-	agent     string
-	label     string
-	scope     string
-	Reset     time.Time `json:"-"`
+	Available    bool `json:"-"`
+	reason       string
+	agent        string
+	label        string
+	target       proto.Launcher
+	modelLimited bool
+	Reset        time.Time `json:"-"`
 }
 
 func (a *launcherAvailability) CheckQuota(ctx context.Context, launcher string, model ...string) launcherAvailabilityResult {
@@ -302,7 +367,7 @@ func (a *launcherAvailability) CheckQuota(ctx context.Context, launcher string, 
 	if target.DisplayName != "" {
 		result.label = target.DisplayName
 	}
-	result.scope = target.QuotaScope
+	result.target = target
 	r, bad := a.s.CandidateLauncherHealth(ctx, a.machine, launcher, target.QuotaScope)
 	if !bad && len(model) > 0 {
 		r, bad = a.s.ModelQuotaUnavailable(ctx, a.machine, launcher, model[0])
@@ -319,6 +384,7 @@ func (a *launcherAvailability) CheckQuota(ctx context.Context, launcher string, 
 			}
 			reason += ")"
 		}
+		result.modelLimited = r.AgyQuota()
 		if !r.AgyQuota() {
 			result.Reset, _ = r.LimitReset()
 		} // AGY estimates must not drive dispatch decisions.

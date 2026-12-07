@@ -211,6 +211,28 @@ describe("Mermaid blocks", () => {
     expect(diagram).toMatch(/aria-label="复制代码"[^>]*touch-hit/);
   });
 
+  it("a code block's head (its bar) stays at the top of the scrolling area inside the block, opaque (#25133)", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { Markdown } = await import("./Markdown");
+    // the head is the block's first child and holds the bar; the code comes after it
+    const html = renderToStaticMarkup(createElement(Markdown, { text: "```js\nlet a = 1\n```" }));
+    expect(html).toMatch(/data-code-block=""><div data-code-head=""><div [^>]*data-code-bar[^]*<\/div><\/div><pre/);
+    const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+    const rule = (sel: RegExp) => css.match(new RegExp(`(?:^|\\n)${sel.source}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+    // `hidden` would make the block a scroll box of its own, and the head would stick in it, never leaving its top
+    expect(rule(/\.prose-j \.code-block/)).toMatch(/overflow:\s*clip;/);
+    const head = rule(/\.prose-j \.code-block > \[data-code-head\]/);
+    expect(head).toMatch(/position:\s*sticky;/);
+    expect(head).toMatch(/top:\s*var\(--sticky-top, 0px\);/); // under a scroll area's own sticky header
+    expect(head).toMatch(/background:\s*inherit;/); // the block's own color, no code showing through
+    // an exported image's pages are boxes that hide their overflow: there the head stays with its block, or a block
+    // running on from the page before would draw its head again over the next page's code
+    expect(rule(/\[data-export-sheet\] \.prose-j \.code-block > \[data-code-head\]/)).toMatch(/position:\s*static;/);
+  });
+
   it("errors read in Chinese with the line, Mermaid's text kept", async () => {
     const { mermaidProblem } = await import("../lib/mermaid");
     const raw = "Parse error on line 3:\nflowchart TD A -->\n--------------^\nExpecting 'NODE', got 'EOF'";
@@ -514,6 +536,23 @@ describe("Markdown cache (#2465)", () => {
     expect(parses.n - before).toBe(2);
     expect(html({ text, mid: "mac", cwd: "/repo", readOnly: true })).toBe(readOnly);
     expect(parses.n - before).toBe(2);
+  });
+
+  it("decorates a verified authored file link while keeping its label and other links", async () => {
+    const { html, forgetMarkdown } = await draw();
+    const forget = await there();
+    try {
+      forgetMarkdown();
+      const text = "[**Source**](src/a.ts#L12) [Web](https://example.com/src/a.ts) [App](persona://session/mac/s1) [Missing](/tmp/missing.py)";
+      const markup = html({ text, mid: "mac", cwd: "/repo" });
+      expect(markup).toMatch(/<a[^>]*title="src\/a.ts#L12"[^>]*class="path-link"[^>]*><strong><span class="path-link-start"><svg[^>]*aria-hidden="true"[^>]*>.*<\/svg>S<\/span>ource<\/strong><\/a>/);
+      expect(markup.match(/class="path-link-glyph"/g)).toHaveLength(1);
+      expect(markup).toMatch(/<a href="https:\/\/example.com\/src\/a.ts"[^>]*>Web<\/a>/);
+      expect(markup).toMatch(/<a href="\/s\/mac\/s1"[^>]*>App<\/a>/);
+      expect(markup).toMatch(/<a[^>]*>Missing<\/a>/);
+    } finally {
+      forget();
+    }
   });
 });
 

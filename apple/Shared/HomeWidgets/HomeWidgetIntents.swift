@@ -3,6 +3,58 @@ import AppIntents
 import Foundation
 import WidgetKit
 
+/// The foreground app owns navigation and the keyboard, as with the Message Persona control.
+struct OpenHomeMessageIntent: AppIntent {
+    nonisolated static let title: LocalizedStringResource = "Message Persona"
+    nonisolated static let isDiscoverable = false
+    nonisolated static var openAppWhenRun: Bool { true }
+    @available(iOS 26.0, *)
+    nonisolated static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    @Parameter(title: "Conversation") var conversationID: String?
+
+    nonisolated init() {}
+    nonisolated init(conversationID: String?) { self.conversationID = conversationID }
+
+    nonisolated func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        let action = HomeQuickAction.message(conversationID: conversationID)
+        await AppModel.shared.openHomeQuickAction(action)
+        #endif
+        return .result()
+    }
+}
+
+struct OpenHomeNewConversationIntent: AppIntent {
+    nonisolated static let title: LocalizedStringResource = "New Chat [Quick Actions ea4b29]"
+    nonisolated static let isDiscoverable = false
+    nonisolated static var openAppWhenRun: Bool { true }
+    @available(iOS 26.0, *)
+    nonisolated static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    nonisolated func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        await AppModel.shared.openHomeQuickAction(.newConversation)
+        #endif
+        return .result()
+    }
+}
+
+struct OpenHomeInboxIntent: AppIntent {
+    nonisolated static let title: LocalizedStringResource = "Inbox"
+    nonisolated static let isDiscoverable = false
+    nonisolated static var openAppWhenRun: Bool { true }
+    @available(iOS 26.0, *)
+    nonisolated static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    nonisolated func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        await AppModel.shared.openHomeQuickAction(.inbox)
+        #endif
+        return .result()
+    }
+}
+
 /// Ticks a to-do off from the To-dos widget (medium and large). It runs in the app (the widget extension never
 /// reaches the hub): the app marks it done in the widget's snapshot at once, tells the hub, and on a refusal marks it
 /// failed, so the widget says it did not go through and a tap tries again

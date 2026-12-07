@@ -129,7 +129,7 @@ func urlEndpoint(raw string, reverseProxy bool) (Endpoint, error) {
 	return Endpoint{URL: u.String(), Kind: hostKind(u.Hostname()), Manual: !reverseProxy}, nil
 }
 
-// With the ordinary stagger and timeout, at most 27 cooperative attempts overlap.
+// Bound cooperative dials even when the faster stagger fills the window.
 const maxParallelDials = 32
 
 // race staggers ranked candidates. A nil drop collects an issued credential even on cancellation.
@@ -139,6 +139,14 @@ func race[T any](ctx context.Context, eps []Endpoint, try func(context.Context, 
 
 // Only control dials advance on definitive failure. Redemption keeps its stagger for the single-use token.
 func raceRanked[T any](ctx context.Context, eps []Endpoint, advance bool, try func(context.Context, Endpoint, int) (T, error), drop func(T)) (T, Endpoint, error) {
+	return raceCandidates(ctx, eps, advance, nil, nil, try, drop)
+}
+
+const directStagger = 200 * time.Millisecond
+
+// Positive group IDs identify consecutive equivalent automatic direct candidates.
+// The first success closes the field to new starts, then only its overlapping group can compete.
+func raceCandidates[T any](ctx context.Context, eps []Endpoint, advance bool, groups []int, observe func(Endpoint, time.Duration), try func(context.Context, Endpoint, int) (T, error), drop func(T)) (T, Endpoint, error) {
 	var zero T
 	if len(eps) == 0 {
 		return zero, Endpoint{}, NewTextError("link-errors.no_candidates", nil)
@@ -148,9 +156,16 @@ func raceRanked[T any](ctx context.Context, eps []Endpoint, advance bool, try fu
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	type result struct {
-		v   T
-		ep  Endpoint
-		err error
+		v       T
+		index   int
+		elapsed time.Duration
+		err     error
+	}
+	group := func(i int) int {
+		if groups == nil {
+			return 0
+		}
+		return groups[i]
 	}
 	results := make(chan result, min(len(eps), maxParallelDials))
 	timer := time.NewTimer(0)
@@ -158,9 +173,18 @@ func raceRanked[T any](ctx context.Context, eps []Endpoint, advance bool, try fu
 	tick := timer.C
 	var errs []error
 	var pending, next int
+	var best *result
+	var compareUntil time.Time
+	var active map[int]time.Time
+	if groups != nil {
+		active = make(map[int]time.Time)
+	}
 	// Each started worker sends once. Transfer late successes to the drainer.
 	defer func() {
 		cancel()
+		if best != nil {
+			drop(best.v)
+		}
 		if pending > 0 && drop != nil {
 			go func(n int) {
 				for range n {
@@ -185,37 +209,93 @@ raceLoop:
 			if ctx.Err() != nil {
 				continue
 			}
+			if best != nil {
+				break raceLoop
+			}
 			i := next
 			next++
 			pending++
+			var start time.Time
+			if group(i) != 0 {
+				start = time.Now()
+				active[i] = start
+			}
 			go func() {
 				actx, stop := context.WithTimeout(ctx, dialTimeout)
 				defer stop()
 				v, err := try(actx, eps[i], i+1)
-				results <- result{v, eps[i], err}
+				var elapsed time.Duration
+				if !start.IsZero() {
+					elapsed = time.Since(start)
+				}
+				results <- result{v, i, elapsed, err}
 			}()
 			if next == len(eps) || pending == maxParallelDials {
 				tick = nil
 			} else {
-				timer.Reset(stagger)
+				delay := stagger
+				if group(i) != 0 && group(i) == group(next) {
+					delay = directStagger
+				}
+				timer.Reset(delay)
 			}
 		case r := <-results:
 			pending--
-			if r.err == nil {
-				if drop == nil || ctx.Err() == nil {
-					return r.v, r.ep, nil
+			delete(active, r.index)
+			ep, id := eps[r.index], group(r.index)
+			switch {
+			case r.err == nil:
+				if drop == nil {
+					return r.v, ep, nil
 				}
-				drop(r.v)
-				break raceLoop
+				if ctx.Err() != nil {
+					drop(r.v)
+					break raceLoop
+				}
+				if best == nil && id == 0 {
+					return r.v, ep, nil
+				}
+				if id != 0 && observe != nil {
+					observe(ep, r.elapsed)
+				}
+				if best == nil {
+					best, compareUntil = &r, time.Now().Add(directStagger)
+				} else if id == group(best.index) && (r.elapsed < best.elapsed || r.elapsed == best.elapsed && r.index < best.index) {
+					drop(best.v)
+					best = &r
+				} else {
+					drop(r.v)
+				}
+			case !errors.Is(r.err, context.Canceled):
+				errs = append(errs, &attemptError{ep, r.err})
 			}
-			if !errors.Is(r.err, context.Canceled) {
-				errs = append(errs, &attemptError{r.ep, r.err})
-			}
-			if next < len(eps) && (tick == nil || advance && pending == 0 && definitiveDialFailure(r.err)) {
+			if best != nil {
+				var lastPossible time.Time
+				for i, start := range active {
+					if group(i) == group(best.index) && start.After(lastPossible) {
+						lastPossible = start
+					}
+				}
+				deadline := lastPossible.Add(best.elapsed)
+				if compareUntil.Before(deadline) {
+					deadline = compareUntil
+				}
+				if wait := time.Until(deadline); wait > 0 {
+					timer.Reset(wait)
+					tick = timer.C
+				} else {
+					break raceLoop
+				}
+			} else if next < len(eps) && (tick == nil || advance && pending == 0 && definitiveDialFailure(r.err)) {
 				timer.Reset(0)
 				tick = timer.C
 			}
 		}
+	}
+	if best != nil && ctx.Err() == nil {
+		winner := best
+		best = nil // ownership passed to the caller
+		return winner.v, eps[winner.index], nil
 	}
 	return zero, Endpoint{}, cmp.Or(errors.Join(errs...), ctx.Err(), context.Canceled)
 }
@@ -1157,12 +1237,35 @@ func TestSSH(ctx context.Context, sshCfg SSH, rawLink string, c *Config, sshBin 
 }
 
 // dialActive stops trying routes when the pinned hub refuses the credential.
-func dialActive(ctx context.Context, c *Config, sshBin string, last string) (*link, error) {
-	return dialRoutes(c, last, func(eps []Endpoint, p *url.URL) (*link, error) {
-		return dialVia(ctx, c, eps, p)
+func dialActive(ctx context.Context, c *Config, sshBin string, last string, memory *routeMemory) (*link, error) {
+	l, err := dialRoutes(c, last, func(eps []Endpoint, p *url.URL) (*link, error) {
+		return dialViaNetwork(ctx, c, eps, p, memory)
 	}, func() (*link, error) { return dialSSH(ctx, c, sshBin) }, func(err error) bool {
-		return ctx.Err() != nil || (c.FP != "" && errors.Is(err, errCredentialRefused))
+		return ctx.Err() != nil || (c.FP != "" && errors.Is(err, errCredentialRefused)) || terminalControlClose(err) != nil
 	})
+	if closeErr := terminalControlClose(err); closeErr != nil {
+		return nil, closeErr
+	}
+	return l, err
+}
+
+// Failed readiness checks happen after authentication and upgrade. Keep the active loop's
+// planned redial and refusal handling even when another address failed differently.
+func terminalControlClose(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, failure := range joined.Unwrap() {
+			if closeErr := terminalControlClose(failure); closeErr != nil {
+				return closeErr
+			}
+		}
+		return nil
+	}
+	switch websocket.CloseStatus(err) {
+	case websocket.StatusGoingAway, CloseRevoked, CloseReplaced:
+		return err
+	default:
+		return nil
+	}
 }
 
 func dialRoutes[T any](c *Config, last string, via func([]Endpoint, *url.URL) (T, error), ssh func() (T, error), stop func(error) bool) (T, error) {

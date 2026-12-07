@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// To-dos split into Personal To-dos and Tasks (#24893): with the Task Kernel on, the sidebar lists Tasks (with what needs
-// the owner) and Personal To-dos in the list, its module up or not, and no To-dos; with it off, To-dos stays as it was.
+// With the Task Kernel on, the sidebar shows Tasks and the loaded Personal To-dos module. Legacy hubs show To-dos.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,11 +17,10 @@ import { MODULES } from "../modules";
 import { connectModuleHub } from "../core/module-host";
 import { forgetModuleSwitches } from "../core/module-switch";
 import { setModuleSwitchedOff } from "../core/module-switch-write";
-import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
-import { resetRoster, setRoster } from "../lib/managers";
+import { chooseManager, onManagerChoice, resetManagerChoice, shownManager } from "../lib/manager-choice";
+import { currentRoster, managerOf, onRoster, resetRoster, setRoster } from "../lib/managers";
 import { href } from "../lib/router";
 import { connect, getState, reset, subscribe } from "../lib/store";
-import { resetPersonalTodosExplicitlyDisabledForTest, syncPersonalTodosModuleView } from "../lib/todos-split";
 import { type NavPage, useNavPages } from "./Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,9 +48,17 @@ function Table() {
 }
 
 async function render(features: string[]) {
-  vi.stubGlobal("fetch", vi.fn(() => json({})));
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) =>
+    json(String(input).endsWith("/api/v1/managers") ? currentRoster() ?? {} : {})));
   // the modules the hello announces, as the shell reads them (App.tsx)
-  connectModuleHub(getState, subscribe);
+  connectModuleHub(getState, subscribe, {
+    read: (id = shownManager()) => managerOf(currentRoster(), id)?.module_features,
+    subscribe: (listener) => {
+      const offRoster = onRoster(listener);
+      const offChoice = onManagerChoice(listener);
+      return () => { offRoster(); offChoice(); };
+    },
+  });
   act(() => {
     connect();
     const socket = FakeSocket.all.at(-1)!;
@@ -69,7 +75,6 @@ const keys = (pages: NavPage[]) => pages.map((p) => p.k);
 beforeEach(() => {
   localStorage.clear();
   forgetModuleSwitches();
-  resetPersonalTodosExplicitlyDisabledForTest();
   resetRoster();
   resetManagerChoice();
   reset();
@@ -84,7 +89,6 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   forgetModuleSwitches();
-  resetPersonalTodosExplicitlyDisabledForTest();
   resetRoster();
   resetManagerChoice();
   reset();
@@ -98,24 +102,28 @@ describe.runIf(withPersonalTodos)("To-dos split into Personal To-dos and Tasks",
     expect(keys(pages)).toEqual(expect.arrayContaining(["tasks", "personal-todos"]));
     expect(keys(more)).not.toContain("tasks");
     expect(keys(more)).not.toContain("personal-todos");
+    const personal = all.find((p) => p.k === "personal-todos")!;
+    expect(personal.label).toBe(t("sidebar.nav_personal_todos"));
+    expect(href(personal.to)).toBe("/personal-todos");
     const tasks = all.find((p) => p.k === "tasks")!;
     expect(tasks.badge).toBe(2);
     expect(tasks.badgeTone).toBe("attention");
     expect(tasks.badgeLabel).toBe(t("sidebar.tasks_badge_title", { count: 2 }));
   });
 
-  it("hides To-dos as soon as the Task Kernel is on, Personal To-dos there before its module is up", async () => {
+  it("shows Tasks alone when the optional module is off", async () => {
     const { all, pages } = await render(["tasks_contracts_v1", "modules"]);
     expect(keys(all)).not.toContain("todos");
-    expect(keys(pages)).toEqual(expect.arrayContaining(["tasks", "personal-todos"]));
-    const personal = all.find((p) => p.k === "personal-todos")!;
-    expect(personal.label).toBe(t("sidebar.nav_personal_todos"));
-    expect(href(personal.to)).toBe("/personal-todos");
+    expect(keys(pages)).toContain("tasks");
+    expect(keys(all)).not.toContain("personal-todos");
     expect(all.find((p) => p.k === "tasks")!.badge).toBe(2);
   });
 
-  it("keeps To-dos alone with the Task Kernel off", async () => {
-    const { all } = await render(["modules"]);
+  it.each([
+    { scenario: "after opting out", features: ["modules", "module.personal-todos"] },
+    { scenario: "with an older hub", features: [] },
+  ])("keeps To-dos alone $scenario", async ({ features }) => {
+    const { all } = await render(features);
     expect(keys(all)).toContain("todos");
     expect(keys(all)).not.toContain("tasks");
     expect(keys(all)).not.toContain("personal-todos");
@@ -135,33 +143,31 @@ describe.runIf(withPersonalTodos)("To-dos split into Personal To-dos and Tasks",
     expect(keys(read!.pages)).toContain("personal-todos");
   });
 
-  it("omits the Personal To-dos placeholder when explicitly disabled on the shown manager without affecting other managers, and restores when re-enabled", async () => {
-    setRoster({
+  it("follows the module announced by the selected assistant and shows it when it loads", async () => {
+    const roster = {
       default: "assistant",
       managers: [
-        { id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true },
-        { id: "work", name: "Work", online: true, tasks_contracts_v1: true },
+        { id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, module_features: ["modules"] },
+        { id: "work", name: "Work", online: true, tasks_contracts_v1: true, module_features: ["modules", "module.personal-todos"] },
       ],
-    });
-    syncPersonalTodosModuleView("assistant", { enabled: [], disabled: ["personal-todos"], loaded: [] });
+    };
+    setRoster(roster);
 
     const { all } = await render(["tasks_contracts_v1", "modules"]);
     expect(keys(all)).toContain("tasks");
     expect(keys(all)).not.toContain("todos");
     expect(keys(all)).not.toContain("personal-todos");
 
-    // Another manager still in default opt_in keeps the onboarding placeholder.
     act(() => chooseManager("work"));
     await flush();
     expect(keys(read!.all)).toContain("personal-todos");
     expect(keys(read!.pages)).toContain("personal-todos");
 
-    // Switching back to the disabled manager omits it again until re-enabled.
     act(() => chooseManager(null));
     await flush();
     expect(keys(read!.all)).not.toContain("personal-todos");
 
-    act(() => syncPersonalTodosModuleView("assistant", { enabled: ["personal-todos"], disabled: [], loaded: [] }));
+    act(() => setRoster({ ...roster, managers: roster.managers.map((m) => ({ ...m, module_features: ["modules", "module.personal-todos"] })) }));
     await flush();
     expect(keys(read!.all)).toContain("personal-todos");
     expect(keys(read!.pages)).toContain("personal-todos");

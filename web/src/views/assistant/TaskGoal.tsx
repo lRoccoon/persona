@@ -19,25 +19,30 @@ export function TaskGoal({ todo }: { todo: Todo }) {
   </DisclosureSection>;
 }
 
-/** Task-level feedback uses the existing round-bound route, never a synthetic criterion write. */
-export function GoalReturn({ todo, disabled, option }: { todo: Todo; disabled?: boolean; /** Drawn as one of the card's answer rows (card audit P1). */ option?: { detail: string } }) {
+/** Whole-task feedback uses the existing task route; an open verification round keeps its asked_at guard. */
+export function GoalReturn({ todo, disabled, option, onBusyChange }: { todo: Todo; disabled?: boolean; /** Drawn as one of the card's answer rows (card audit P1). */ option?: { detail: string }; onBusyChange?: (busy: boolean) => void }) {
   const ask = personalVerificationAsk(todo);
   const origin = todo.origin;
-  const [target, setTarget] = useState<{ askedAt: string; owner: string; todoId: string; origin: string; manager?: string }>();
+  const [target, setTarget] = useState<{ askedAt?: string; owner: string; todoId: string; origin: string; manager?: string }>();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const admitted = useRef(false);
-  if (!todo.goal_review || !origin || !ask) return null;
+  if (!origin) return null;
   const submit = async () => {
     if (!target || !reason.trim() || admitted.current || target.owner !== credentialOwner() || target.todoId !== todo.id) return;
-    admitted.current = true; setBusy(true);
+    admitted.current = true; setBusy(true); onBusyChange?.(true);
     try {
-      await sendRouted(target.origin, t("criterion-review.goal_return_message", { reason: reason.trim() }), { todoId: target.todoId, askedAt: target.askedAt, manager: target.manager, verification: true });
+      await sendRouted(target.origin, t("criterion-review.goal_return_message", { reason: reason.trim() }), {
+        todoId: target.todoId,
+        askedAt: target.askedAt ?? "",
+        manager: target.manager,
+        verification: !!target.askedAt,
+      });
       setTarget(undefined); setReason("");
     } catch (error) { toast(errorText(error), "error"); }
-    finally { admitted.current = false; setBusy(false); }
+    finally { admitted.current = false; setBusy(false); onBusyChange?.(false); }
   };
-  const openReturn = () => setTarget({ askedAt: ask.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
+  const openReturn = () => setTarget({ askedAt: ask?.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
   return <>
     {option
       ? <CardOption label={t("criterion-review.acceptance_return_short")} detail={option.detail} disabled={disabled} busy={busy} onClick={openReturn} testId="accept-return" onFill />

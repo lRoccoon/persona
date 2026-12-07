@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mikepenz.markdown.model.State
+import com.mikepenz.markdown.model.parseMarkdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +98,49 @@ class BacktickImageGalleryTest {
         FileThumbnails.clear()
         tempDir.deleteRecursively()
     }
+
+    @Test fun anUnchangedCompiledPictureFenceUsesTheUpdatedGalleryGroup() {
+        val first = "![First](https://example.com/first.png)"
+        val both = "$first ![Second](https://example.com/second.png)"
+        val before = checkNotNull(ReplyImageDocument.parse(first))
+        val after = checkNotNull(ReplyImageDocument.parse(both))
+        assertEquals(before.markdown, after.markdown)
+        val gallery = displayOnlyGallery(before)
+        val document = parseMarkdown(before.markdown) as State.Success
+        val block = compileChatMarkdownBlocks(document.node.children, document.content, document.referenceLinkHandler).single()
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Brief) {
+                CompositionLocalProvider(LocalReplyGallery provides gallery) { DrawChatMarkdownBlock(block, "reply") }
+            }
+        }
+        rule.onNodeWithContentDescription("First").assertExists()
+        rule.onNodeWithContentDescription("Second").assertDoesNotExist()
+
+        rule.runOnIdle { gallery.update(after, null) }
+        rule.onNodeWithContentDescription("First").assertExists()
+        rule.onNodeWithContentDescription("Second").assertExists()
+    }
+
+    @Test fun aLiteralFenceInTheNewTailDoesNotResolveToThePreviousGallery() {
+        val first = "![First](https://example.com/first.png)"
+        val before = checkNotNull(ReplyImageDocument.parse(first))
+        val gallery = displayOnlyGallery(before)
+        val ordinaryTail = "\n\nA new paragraph."
+        assertEquals(before.markdown + ordinaryTail, gallery.markdownFor(first + ordinaryTail))
+        val literal = "~~~persona-reply-images\n0\n~~~"
+        val appended = "$first\n\n$literal"
+
+        // The previous marker is temporarily reserved until the scan has assigned a collision-free marker.
+        assertEquals(before.markdown, gallery.markdownFor(appended))
+        val after = checkNotNull(ReplyImageDocument.parse(appended))
+        gallery.update(after, null)
+        assertTrue(gallery.markdownFor(appended).contains(literal))
+        assertNull(after.picturesIn(literal))
+    }
+
+    private fun displayOnlyGallery(document: ReplyImageDocument): ReplyGallery =
+        ReplyGallery(document, source = null, localImages = null, paths = null, throughHub = false, ownReply = false,
+            allowed = mutableMapOf(), open = { _, _ -> })
 
     @Test
     fun extractsBacktickImagePathsAcrossFormatsAndRejectsInvalidForms() {

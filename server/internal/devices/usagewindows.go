@@ -284,6 +284,15 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 			if acct.Provider == "codex" && sample.SourceKey != "" {
 				acct.Origin = id + "/source/" + sample.SourceKey
 			}
+			reading := acct
+			if sample.SourceKey != "" {
+				reading.Origin = id + "/source/" + sample.SourceKey
+			}
+			deadline := acct.SampledAt.Add(usageHubStaleAfter)
+			if reading.StaleAt == nil || reading.StaleAt.After(deadline) {
+				reading.StaleAt = &deadline
+			}
+			acct.LocalReadings = []proto.UsageAccount{reading}
 			all = append(all, acct)
 		}
 	}
@@ -383,7 +392,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		k := key{provider: provider, minutes: w.WindowMinutes, resets: w.ResetsAt.Unix()}
 		if provider == antigravityUsageProvider {
 			// Reconcile local and external Antigravity windows individually in the display response.
-			k.scope, k.local = antigravityQuotaScope(a, w), a.Local
+			k.scope, k.local = a.AntigravityQuotaScope(w), a.Local
 		}
 		return k
 	}
@@ -659,6 +668,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			if naming < 0 && antigravityAccountIdentity(acct) == "" && antigravityAccountIdentity(m) != "" {
 				acct.Name = m.Name
 			}
+			acct.LocalReadings = append(acct.LocalReadings, m.LocalReadings...)
 			acct.Local = acct.Local || m.Local
 			sources = append(sources, m.Sources...)
 			machines = append(machines, m.Machines...)
@@ -990,6 +1000,7 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 		machineIDs := slices.Clone(p.MachineIDs)
 		for _, li := range matchedLocals {
 			consumed[li] = true
+			p.LocalReadings = append(p.LocalReadings, out[li].LocalReadings...)
 			machines = append(machines, out[li].Machines...)
 			machineIDs = append(machineIDs, out[li].MachineIDs...)
 		}
@@ -1115,7 +1126,7 @@ func usageWindowModelKey(provider, model string) string {
 		return ""
 	}
 	if provider == antigravityUsageProvider {
-		return antigravityModelScope(model)
+		return proto.AntigravityModelScope(model)
 	}
 	return strings.ToLower(model)
 }
@@ -1152,7 +1163,7 @@ func buildModelOnlyInfo(index int, provider string, a proto.UsageAccount) (model
 		}
 		scope := usageWindowModelKey(provider, w.Model)
 		if provider == antigravityUsageProvider {
-			scope = antigravityQuotaScope(a, w)
+			scope = a.AntigravityQuotaScope(w)
 		}
 		slot := modelOnlySlot{scope: scope, minutes: w.WindowMinutes}
 		ts := w.ResetsAt.Unix()

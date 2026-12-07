@@ -574,6 +574,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	ix.GatedCommand = nil
 	ix.ContextView = nil
+	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {
 		if sessionCwd != "" && execCwd != "" {
 			ix.Cwd = identity.CardCwd(sessionCwd, execCwd)

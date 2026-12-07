@@ -513,10 +513,15 @@ nonisolated extension Session {
     /// The workflow a single line shows: the running one the hub lists first (the newest).
     var leadWorkflow: WorkflowRun? { runningWorkflows.first }
 
-    /// Working while its turn has ended, because a workflow runs (#2935; the hub counts it as working): 「工作中（后台）」.
+    /// Working while its turn has ended, because background tasks or a workflow still run (#2935, #25101; the hub counts
+    /// it as working): 「工作中（后台）」.
     /// A summary row's `running_workflows` also counts a run it sends no progress for (an older runtime's background entry).
     var isBackgroundWorking: Bool {
-        !assistant && state == .working && (!runningWorkflows.isEmpty || (listWaiting != nil && (listRunningWorkflows ?? 0) > 0))
+        state == .working && (
+            (backgroundWorking && !waitsInBackground)
+                || !runningWorkflows.isEmpty
+                || (listWaiting != nil && (listRunningWorkflows ?? 0) > 0)
+        )
     }
 
     /// Background tasks to count apart from the workflows (the hub also lists a running workflow in `background`, for

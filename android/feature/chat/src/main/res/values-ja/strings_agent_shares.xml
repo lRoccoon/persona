@@ -56,7 +56,9 @@
     <string name="chat_agent_share_lost">リンクが作成された可能性がありますが、再取得できません。既存のリンクを更新し、不確かな作成結果を取り消してから新規作成してください。作成の再試行はしないでください。</string>
     <string name="chat_agent_share_conflict">共有内容が変わりました。既存のリンクを更新して編集を開き直してください。古いプレビューは無効です。</string>
     <string name="chat_agent_share_authority">接続または共有権限が変わりました。この画面を閉じ、現在の接続で開き直してください。</string>
-    <string name="chat_agent_share_ownership">共有には所有者の登録と会話の明示的な帰属が必要です。ハブ管理者に所有権の確認を依頼してください。</string>
+    <string name="chat_agent_share_unbound">この会話には確認済みの所有者がまだいません。端末を共有用に登録する前に始めた会話や、代理で始められた会話で起こることがあります。管理者にメインハブの管理画面「会話共有 › セッションを帰属」で確認と帰属を依頼してから、更新してください。</string>
+    <string name="chat_agent_share_enrollment">この端末はまだ共有用に登録されていません。管理者にメインハブの管理画面「デバイス」で端末の登録を依頼してから、更新してください。</string>
+    <string name="chat_agent_share_not_owner">この会話を共有できるのは、確認済みの所有者だけです。</string>
     <string name="chat_agent_share_source">このソースは現在、完全で検証済みの共有履歴を提供できません。既存のリンクの確認と取り消しは可能です。</string>
     <string name="chat_agent_share_preview_required">新しいプレビューを作成して確認し、同意してください。</string>
     <string name="chat_agent_share_origin">リンクを作成するには、ハブに独立した公開共有アドレスを設定してください。</string>

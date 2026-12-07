@@ -45,6 +45,8 @@ data class OverviewStep(
     val supervisorHandling: Boolean,
     val agentKey: SessionKey?,
     val agentTitle: String?,
+    val passiveExternal: Boolean = false,
+    val externalWaitReason: String? = null,
 )
 
 /** A top-level work item rolled up from its `partOf` descendants (or a standalone top-level task). */
@@ -102,6 +104,9 @@ internal val EXTERNAL_PR_STATUSES = setOf(
     TodoRestStatus.PrWaitingMerge,
 )
 
+/** True when this rest status represents an open external PR wait or blocker. */
+val TodoRestStatus.isExternalPr: Boolean get() = this in EXTERNAL_PR_STATUSES
+
 private val PASSIVE_EXTERNAL_STATUSES = EXTERNAL_PR_STATUSES + setOf(
     TodoRestStatus.ParkedMergeReview,
     TodoRestStatus.Parked,
@@ -144,13 +149,21 @@ internal fun resolveTopLevelOpenRoot(todo: Todo, byId: Map<String, Todo>): Todo 
 }
 
 /** Returns clean, deduplicated titles of open prerequisite to-dos blocking [todo] via `after` or `prerequisite_blockers`. */
-fun unmetPrerequisiteTitles(todo: Todo, byId: Map<String, Todo>): List<String> {
+fun unmetPrerequisiteTitles(todo: Todo, byId: Map<String, Todo>): List<String> =
+    unmetPrerequisiteTitles(todo, byId, excludeIds = emptySet())
+
+internal fun unmetPrerequisiteTitles(
+    todo: Todo,
+    byId: Map<String, Todo>,
+    excludeIds: Set<String>,
+): List<String> {
     if (todo.isDone || todo.isCancelled) return emptyList()
     val titles = LinkedHashSet<String>()
     val ids = LinkedHashSet<String>()
     for (depId in todo.after) depId.trim().takeIf(String::isNotEmpty)?.let { ids += it }
     for (depId in todo.prerequisiteBlockers.orEmpty()) depId.trim().takeIf(String::isNotEmpty)?.let { ids += it }
     for (depId in ids) {
+        if (depId in excludeIds) continue
         val dep = byId[depId] ?: continue
         if (!dep.isDone && !dep.isCancelled) {
             dep.title.trim().takeIf(String::isNotEmpty)?.let { titles += it }
@@ -426,7 +439,8 @@ fun buildRunningOverview(
     for (td in byId.values) {
         if (td.id in rootOrder) continue
         if (td.partOf.isNullOrBlank()) continue
-        if (!td.isDone && !td.isCancelled && td.id !in runningById &&
+        if (!td.isDone && !td.isCancelled && td.id !in runningById && td.id !in parkedIds &&
+            td.wait == null && td.supervision?.state != "parked" &&
             td.triage(lookup, now, pendingCards = pendingCards).section == TriageSection.Shelved) {
             continue
         }
@@ -466,12 +480,13 @@ fun buildRunningOverview(
         val isPassiveExternal = !hasActiveAgent && openSteps.any { isStepPassiveExternal(it, byId, lookup) }
         val isQueued = !hasActiveAgent && !isPassiveExternal && openSteps.isNotEmpty() && openSteps.any { it.queued }
 
+        val treeNodeIds = buildTreeNodeIds(root, steps)
         val waitingOnTitles = LinkedHashSet<String>()
         for (td in openSteps.map { it.todo } + root) {
-            waitingOnTitles += unmetPrerequisiteTitles(td, byId)
+            waitingOnTitles += unmetPrerequisiteTitles(td, byId, excludeIds = treeNodeIds)
         }
 
-        val summary = computeSummary(root, steps, byId, lookup, now, pendingCards)
+        val summary = computeSummary(root, steps, byId, lookup, now, pendingCards, treeNodeIds)
         val (primaryAgentKey, primaryAgentTitle) = resolvePrimaryAgent(root, lookup)
         val latestAt = (listOf(root) + nonCancelledChildren).maxOfOrNull {
             parseTime(it.updatedAt)?.toEpochMilli() ?: parseTime(it.createdAt)?.toEpochMilli() ?: 0L
@@ -533,6 +548,8 @@ private fun toOverviewStep(
         ?: (activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground })
     val waitingOnTitles = unmetPrerequisiteTitles(todo, byId)
     val queued = isQueuedTodo(todo, runningEntry, byId, lookup, now, pendingCards, plans)
+    val passiveExternal = isTodoPassiveExternal(todo, restStatus, byId, lookup)
+    val externalWaitReason = if (passiveExternal) resolveExternalWaitReason(todo, lookup) else null
     val (agentKey, agentTitle) = resolvePrimaryAgent(todo, lookup)
     return OverviewStep(
         todo = todo,
@@ -548,6 +565,8 @@ private fun toOverviewStep(
         supervisorHandling = runningEntry?.supervisorHandling == true,
         agentKey = agentKey,
         agentTitle = agentTitle,
+        passiveExternal = passiveExternal,
+        externalWaitReason = externalWaitReason,
     )
 }
 
@@ -585,7 +604,7 @@ private fun stepSortRank(step: OverviewStep): Int = when {
     step.activity != null || (step.status == TriageStatus.Working && !step.waiting) -> 0
     step.supervisorHandling || step.supervisorReview -> 1
     step.queued -> 2
-    step.waiting || step.restStatus != null -> 3
+    step.waiting || step.passiveExternal || step.restStatus != null -> 3
     else -> 4
 }
 
@@ -609,6 +628,41 @@ private fun computeProgress(
     return (if (root.isDone) 1 else 0) to 1
 }
 
+private fun buildTreeNodeIds(root: Todo, steps: List<OverviewStep>): Set<String> =
+    HashSet<String>(steps.size + 1).apply {
+        add(root.id)
+        for (step in steps) add(step.todo.id)
+    }
+
+private fun Todo.parkedReviewNote(): String? =
+    if (supervision?.state == "parked") {
+        supervision?.reviews?.lastOrNull { it.verdict == "parked" }?.note?.let(::sanitizeSummaryText)
+    } else {
+        null
+    }
+
+private fun resolveExternalWaitReason(
+    todo: Todo,
+    lookup: (SessionKey) -> Session?,
+): String? {
+    sanitizeSummaryText(todo.wait?.reason)?.let { return it }
+    todo.parkedReviewNote()?.let { return it }
+    return todo.currentAgents.firstNotNullOfOrNull { agent ->
+        val session = lookup(agent.key) ?: return@firstNotNullOfOrNull null
+        if (session.work?.phase == "blocked" && session.work?.on == "external") {
+            sanitizeSummaryText(session.work?.wait ?: session.work?.line)
+        } else {
+            null
+        }
+    }
+}
+
+/** Returns a sanitized single-line external wait reason for [OverviewStep], if any. */
+fun OverviewStep.resolvedExternalWaitReason(): String? =
+    sanitizeSummaryText(externalWaitReason)
+        ?: sanitizeSummaryText(todo.wait?.reason)
+        ?: todo.parkedReviewNote()
+
 private fun computeSummary(
     root: Todo,
     steps: List<OverviewStep>,
@@ -616,6 +670,7 @@ private fun computeSummary(
     lookup: (SessionKey) -> Session?,
     now: Long,
     pendingCards: Map<SessionKey, List<Interaction>>,
+    treeNodeIds: Set<String> = buildTreeNodeIds(root, steps),
 ): OverviewSummary? {
     val openSteps = steps.filter { !it.done && !it.cancelled }
 
@@ -630,29 +685,41 @@ private fun computeSummary(
         return OverviewSummary.ActiveChild(activeStep.todo.title, cleanText)
     }
 
-    // 2. Waiting on open prerequisite `after` / `prerequisite_blockers` titles
+    // 2. Waiting on open out-of-tree prerequisite `after` / `prerequisite_blockers` titles
     val openAfterTitles = LinkedHashSet<String>()
     for (td in openSteps.map { it.todo } + root) {
-        openAfterTitles += unmetPrerequisiteTitles(td, byId)
+        openAfterTitles += unmetPrerequisiteTitles(td, byId, excludeIds = treeNodeIds)
     }
     if (openAfterTitles.isNotEmpty()) {
         return OverviewSummary.WaitingAfter(openAfterTitles.take(2))
     }
 
     // 3. External PR wait / conflict
-    val prStatuses = (openSteps.mapNotNull { it.restStatus } + listOfNotNull(root.restStatus(lookup, now, pendingCards)))
+    val rootRestStatus = root.restStatus(lookup, now, pendingCards)
+    val prStatuses = (openSteps.mapNotNull { it.restStatus } + listOfNotNull(rootRestStatus))
         .filter { it in EXTERNAL_PR_STATUSES }
     if (prStatuses.isNotEmpty()) {
         val mostSevere = PR_SEVERITY_ORDER.first { it in prStatuses }
         return OverviewSummary.ExternalPr(mostSevere)
     }
 
-    // 4. External / parked wait
-    val waitSource = (openSteps.map { it.todo } + root).firstOrNull { it.wait != null }?.wait
-    val waitReason = (openSteps.map { it.todo } + root)
-        .firstNotNullOfOrNull { sanitizeSummaryText(it.wait?.reason) }
-    val hasExternalWait = waitSource != null || waitReason != null || openSteps.any { isStepPassiveExternal(it, byId, lookup) } ||
-        isTodoPassiveExternal(root, root.restStatus(lookup, now, pendingCards), byId, lookup)
+    // 4. External / parked wait (ignoring internal in-tree prerequisite handoffs)
+    val externalWaitTodos = (openSteps.map { it.todo to it.restStatus } + (root to rootRestStatus))
+        .filter { (td, rs) ->
+            !isInternalPrerequisiteHold(td, byId, rs) &&
+                !(td.wait?.kind == TodoWaitKind.TodoHandoff && td.wait?.handoffTodoId?.raw?.trim() in treeNodeIds)
+        }
+        .map { it.first }
+    val waitTodo = externalWaitTodos.firstOrNull { it.wait != null }
+    val waitSource = waitTodo?.wait
+    val waitReason = if (waitTodo != null) {
+        resolveExternalWaitReason(waitTodo, lookup)
+    } else {
+        externalWaitTodos.firstNotNullOfOrNull { resolveExternalWaitReason(it, lookup) }
+    }
+    val hasExternalWait = waitSource != null || waitReason != null ||
+        openSteps.any { it.passiveExternal || isStepPassiveExternal(it, byId, lookup) } ||
+        isTodoPassiveExternal(root, rootRestStatus, byId, lookup)
     if (hasExternalWait) {
         return OverviewSummary.ExternalWait(waitReason, waitSource)
     }
@@ -668,10 +735,11 @@ private fun computeSummary(
 }
 
 private val SESSION_OR_MACHINE_TOKEN = Regex(
-    """(?i)\b(?:session[_-]?id|machine[_-]?id)\s*[:=]\s*\S+|\b(?:ses|agy|codex|claude)_[a-z0-9_-]{6,}\b""",
+    """(?i)\b(?:session[_-]?id|machine[_-]?id)\s*[:=]\s*\S+|\b(?:ses|agy|codex|claude)_[a-z0-9_-]{6,}\b|\b(?:agy|todo)-[a-z0-9_-]{6,}\b|\btodo_[a-z0-9_-]{6,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""",
 )
 
-internal fun sanitizeSummaryText(raw: String?): String? {
+/** Collapses raw multi-line text into a single concise user-facing line with internal session/machine IDs stripped. */
+fun sanitizeSummaryText(raw: String?): String? {
     val firstLine = raw?.lineSequence()
         ?.map { it.trim() }
         ?.firstOrNull { it.isNotEmpty() }
@@ -679,5 +747,11 @@ internal fun sanitizeSummaryText(raw: String?): String? {
     val cleaned = SESSION_OR_MACHINE_TOKEN.replace(firstLine, "").replace(Regex("""\s{2,}"""), " ").trim()
     return cleaned.takeIf(String::isNotEmpty)
 }
+
+/** Returns a copy of [wait] whose user-facing target and reason are single-line sanitized for overview display. */
+fun sanitizeWaitForSummary(wait: TodoWait): TodoWait = wait.copy(
+    waitingOn = sanitizeSummaryText(wait.waitingOn),
+    reason = sanitizeSummaryText(wait.reason),
+)
 
 private fun firstCleanNoteLine(notes: String): String? = sanitizeSummaryText(notes)

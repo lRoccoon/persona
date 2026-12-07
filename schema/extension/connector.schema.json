@@ -947,6 +947,7 @@
         "last": {"type": "string", "description": "Marks the newest move: a different last adds to the open item."},
         "url": {"type": "string"},
         "thread_state": {"type": "string", "description": "The observed lifecycle of a GitHub pull request: open, closed or merged."},
+        "head_oid": {"$ref": "#/$defs/ConnectorCommitOID", "description": "The pull request's current head when the source already read its details; absent means unknown and must not be inferred from prose."},
         "open_url": {"type": "string", "description": "A link the system opens instead (sms:…)."},
         "reply_to": {"type": "string", "description": "Where a reply goes and who sees it."},
         "can_reply": {"type": "boolean"},
@@ -970,6 +971,11 @@
         "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
       },
       "required": ["thread", "kind"]
+    },
+    "ConnectorCommitOID": {
+      "type": "string",
+      "x-id": "ConnectorCommitOID",
+      "description": "An observed Git commit object ID (SHA), not an entity identifier; empty means unknown."
     },
     "ConnectorChannelID": {
       "type": "string",

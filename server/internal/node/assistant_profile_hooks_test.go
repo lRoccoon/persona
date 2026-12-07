@@ -13,7 +13,7 @@ import (
 // available on this machine instead of requiring zsh.
 func cliProfileTest(t *testing.T) *cliFixture {
 	t.Helper()
-	home := t.TempDir()
+	home := shortTempDir(t) // HOME holds the runner's socket mirror for the long data directory below
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)

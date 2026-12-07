@@ -12,9 +12,16 @@ func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B
 state cards = []
 state error = ""
 state busy = ""
+state expandedBody = ""
 
 func kindTitle(kind) = kind == "permission" ? l10n("Card.Permission") : kind == "plan" ? l10n("Card.Plan") : kind == "question" ? l10n("Card.Question") : l10n("Card.Other")
 func firstQuestion(card) = first(card.questions ?? [])
+func questionBody(q) = q.body ?? ""
+func hasQuestionBody(card) = card.kind == "question" && count(card.questions ?? [], q => trim(questionBody(q)) != "") > 0
+func canExpandBody(body) = count(body) > 120 || count(split(body, "\n")) > 3
+func visibleBody(body, expanded) = expanded || !canExpandBody(body) ? body : join(slice(split(substring(body, 0, 120), "\n"), 0, 3), "\n") + "…"
+// Loom draws inline Markdown. Keep unsupported fences and spoiler markers visible as literal text.
+func usesInlineMarkdown(q) = trim(q.body_format ?? "") == "markdown" && !contains(questionBody(q), "```") && !contains(questionBody(q), "~~~") && !contains(questionBody(q), "||")
 // A bare Allow / Deny settles only a permission card that asks for nothing more, as the web's quick answers
 // (web/src/lib/quick-answers.ts needsFieldValues, lib/supervisor-held.ts) and CardAnswers.quickPermission: no field
 // values, no sender choice, not a password run, secret hand-off or command line, and not held by a task's supervisor.
@@ -25,7 +32,8 @@ func supervisorHeld(c) = c.delegating == true && c.kind != "question"
 func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
 // One tap answers only what the web's quick answers do (web/src/lib/quick-answers.ts): a card with one single-choice
 // question. Plans, several questions, ticks and forms are answered in the session.
-func quickQuestion(card) = card.kind == "question" && count(card.questions ?? []) == 1 && firstQuestion(card).multi_select != true && count(firstQuestion(card).options ?? []) > 0
+func quickQuestion(card) = card.kind == "question" && count(card.questions ?? []) == 1 && !hasQuestionBody(card) && firstQuestion(card).multi_select != true && count(firstQuestion(card).options ?? []) > 0
+func canChoose(card, question, label) = quickQuestion(card) && firstQuestion(card).question == question && count(where(firstQuestion(card).options ?? [], "label", label)) > 0
 // The resolution's answers are keyed by the question's own text (proto.Resolution.Answers); Loom record literals
 // take literal keys, so the record is built from JSON.
 func answers(question, label) = jsonParse("{\(jsonEncode(question)):\(jsonEncode(label))}")
@@ -55,15 +63,36 @@ exclusive on resolve(id, allow) {
     busy = ""
 }
 
-exclusive on choose(id, question, label) {
-    busy = id
-    try {
-        let r = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["answers": answers(question, label)])
-        cards = filter(cards, c => c.id != id)
-    } catch err {
-        error = str(err)
+exclusive on choose(id, occurrence, question, label) {
+    let shown = first(where(cards, "id", id))
+    if canChoose(shown, question, label) && (shown.created_at ?? "") == occurrence {
+        busy = id
+        try {
+            // The question can change while its old button is still visible.
+            let r = await hub.get("/api/v1/interactions")
+            let current = filter(r.interactions ?? [], c => c.mirror_of == nil && !supervisorHeld(c))
+            let latest = first(where(current, "id", id))
+            if canChoose(latest, question, label) && (latest.created_at ?? "") == occurrence {
+                let resolved = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["answers": answers(question, label)])
+                cards = filter(cards, c => c.id != id)
+            } else {
+                cards = current
+            }
+        } catch err {
+            error = str(err)
+        }
+        busy = ""
     }
-    busy = ""
+}
+
+on toggleBody(id) {
+    expandedBody = expandedBody == id ? "" : id
+}
+
+on questionBodyLink(url) {
+    if regexMatches(lower(url), "^https?://[a-z0-9.-]+(:[0-9]+)?([/?#]|$)") == true {
+        app.openURL(url)
+    }
 }
 
 Page(title: l10n("Nav.NeedsYou"), subtitle: count(cards) > 0 ? l10n("Home.Waiting", count(cards)) : "") {
@@ -80,7 +109,13 @@ Page(title: l10n("Nav.NeedsYou"), subtitle: count(cards) > 0 ? l10n("Home.Waitin
                             HStack(spacing: 8) {
                                 Pill(text: kindTitle(c.kind), tone: c.kind == "permission" ? "orange" : "accent")
                                 Text(c.session_title ?? c.task_title ?? "").font(.headline).lineLimit(1).grow()
-                                Button(l10n("Common.Open")) { app.open("/s/\(seg(c.machine_id))/\(seg(c.session_id))") }.id("open-\(c.id)")
+                                Button(l10n("Common.Open")) {
+                                    if hasQuestionBody(c) {
+                                        app.openWeb("/requests/\(seg(c.id))")
+                                    } else {
+                                        app.open("/s/\(seg(c.machine_id))/\(seg(c.session_id))")
+                                    }
+                                }.id("open-\(c.id)")
                             }
                             if c.kind == "permission" {
                                 Text(c.tool_name ?? "").font(.callout).color(.secondary)
@@ -92,11 +127,40 @@ Page(title: l10n("Nav.NeedsYou"), subtitle: count(cards) > 0 ? l10n("Home.Waitin
                                         Spacer()
                                     }
                                 }
+                            } else if hasQuestionBody(c) {
+                                for q, i in slice(c.questions, 0, 12) key i {
+                                    VStack(spacing: 4, alignment: .leading) {
+                                        Text(q.question).font(.headline).selectable()
+                                        if trim(questionBody(q)) != "" {
+                                            if canExpandBody(questionBody(q)) {
+                                                Button(l10n(expandedBody == "\(c.id):\(i)" ? "Home.ShowLess" : "Home.ShowFull")) {
+                                                    emit("toggleBody", "\(c.id):\(i)")
+                                                }.background(.clear).color(.accent).id("body-toggle-\(c.id)-\(i)")
+                                            }
+                                            if usesInlineMarkdown(q) {
+                                                Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(.body).markdown(.rich)
+                                                    .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
+                                                    .accessibilityRole(canExpandBody(questionBody(q)) && expandedBody != "\(c.id):\(i)" ? "none" : "")
+                                                    .onLink {
+                                                        if !canExpandBody(questionBody(q)) || expandedBody == "\(c.id):\(i)" {
+                                                            emit("questionBodyLink", url)
+                                                        }
+                                                    }.id("body-\(c.id)-\(i)")
+                                            } else {
+                                                Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(.body).selectable()
+                                                    .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
+                                                    .id("body-\(c.id)-\(i)")
+                                            }
+                                        }
+                                    }
+                                }
                             } else if quickQuestion(c) {
                                 Text(firstQuestion(c).question ?? "").selectable()
                                 VStack(spacing: 6, alignment: .leading) {
                                     for o, i in slice(firstQuestion(c).options ?? [], 0, 12) key i {
-                                        Button(o.label ?? str(o)) { emit("choose", c.id, firstQuestion(c).question ?? "", o.label ?? str(o)) }.disabled(busy == c.id).id("option-\(c.id)-\(i)")
+                                        Button(o.label ?? str(o)) {
+                                            emit("choose", c.id, c.created_at ?? "", firstQuestion(c).question ?? "", o.label ?? str(o))
+                                        }.disabled(busy == c.id).id("option-\(c.id)-\(i)")
                                     }
                                 }
                             } else {

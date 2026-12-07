@@ -35,6 +35,7 @@ import (
 type DryStore interface {
 	TriageTasks(ctx context.Context, span db.TriageTaskSpan, limit int) ([]db.TriageTask, error)
 	SearchTurnReply(ctx context.Context, machine, session, item string, before, replies int) ([]db.SearchItemRow, []db.SearchItemRow, error)
+	SearchLaterTurns(ctx context.Context, machine, session, item string, exchanges int) ([]db.SearchItemRow, error)
 	OwnerUtteranceCorrections(ctx context.Context, limit int) ([]db.OwnerUtteranceRow, error)
 	Tables(ctx context.Context) ([]string, error)
 }
@@ -213,17 +214,19 @@ func DryRun(ctx context.Context, st DryStore, model *ai.Client, lang i18n.Lang, 
 
 // dryGround is a dry run's ground: the database read-only, and what the run would have written kept in memory.
 type dryGround struct {
-	st     DryStore
-	queue  bool            // the database has the queue's tables
-	tasks  []db.TriageTask // the tasks the run would open
-	titles map[string]string
-	opened map[string]bool
-	links  map[int64]db.TaskWordsLink
-	lines  map[int64]db.OwnerUtteranceRow
-	now    time.Time // the latest line of the batch in hand
-	rows   []dryRow
-	kept   map[int64][2]string // by line: the doubt and the model's answer, for a line whose answer did not hold
-	logw   io.Writer
+	st    DryStore
+	queue bool            // the database has the queue's tables
+	tasks []db.TriageTask // the tasks the run would open
+	// suggested are the lines the run would leave suggesting a task, for the batches after (it reads none stored)
+	suggested []db.OwnerUtteranceRow
+	titles    map[string]string
+	opened    map[string]bool
+	links     map[int64]db.TaskWordsLink
+	lines     map[int64]db.OwnerUtteranceRow
+	now       time.Time // the latest line of the batch in hand
+	rows      []dryRow
+	kept      map[int64][2]string // by line: the doubt and the model's answer, for a line whose answer did not hold
+	logw      io.Writer
 }
 
 // openTasks are the tasks the run would have opened, the latest first, then the database's tasks open while the
@@ -300,18 +303,31 @@ func (g *dryGround) around(ctx context.Context, machine, session, item string) (
 	return g.st.SearchTurnReply(ctx, machine, session, item, turnsBefore, replyItems)
 }
 
-func (g *dryGround) taskExists(_ context.Context, id string) (bool, error) { return g.opened[id], nil }
+func (g *dryGround) later(ctx context.Context, machine, session, item string) ([]db.SearchItemRow, error) {
+	return g.st.SearchLaterTurns(ctx, machine, session, item, laterExchanges)
+}
 
-// createTask keeps the task the run would open, for the batches after.
-func (g *dryGround) createTask(_ context.Context, id, title, notes, project string) error {
-	g.opened[id], g.titles[id] = true, title
-	g.tasks = append(g.tasks, db.TriageTask{ID: id, Title: title, Notes: notes, Project: project, UpdatedAt: g.now})
-	return nil
+// suggestions are the ones the run would have left.
+func (g *dryGround) suggestions(context.Context) ([]db.OwnerUtteranceRow, error) {
+	return openers(g.suggested), nil
 }
 
 // sorted keeps the line's link and its row.
 func (g *dryGround) sorted(_ context.Context, s db.OwnerUtteranceSorting) error {
 	r := g.lines[s.Triage.ID]
+	suggestTitle := ""
+	if title, ok := strings.CutPrefix(s.Triage.Triage, storedSuggest); ok {
+		x := r
+		x.Triage = s.Triage.Triage
+		g.suggested = append(g.suggested, x)
+		suggestTitle = title
+	} else if line, ok := strings.CutPrefix(s.Triage.Triage, storedJoins); ok {
+		for _, x := range g.suggested {
+			if strconv.FormatInt(x.ID, 10) == line {
+				suggestTitle = strings.TrimPrefix(x.Triage, storedSuggest)
+			}
+		}
+	}
 	if s.Link != nil {
 		g.links[s.Triage.ID] = *s.Link
 	}
@@ -320,6 +336,9 @@ func (g *dryGround) sorted(_ context.Context, s db.OwnerUtteranceSorting) error 
 		Triage: s.Triage.Triage, Reason: s.Triage.Reason}
 	if s.Link != nil {
 		row.Title = g.titles[s.Link.TaskID]
+	}
+	if suggestTitle != "" {
+		row.Title = suggestTitle
 	}
 	if k, ok := g.kept[r.ID]; ok {
 		row.Doubt, row.Answer = k[0], k[1]

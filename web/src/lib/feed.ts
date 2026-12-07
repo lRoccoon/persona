@@ -133,11 +133,20 @@ export interface FeedItem {
   body?: Record<string, unknown>;
 }
 
+/** A task a Today card lists. */
+export interface TodayTask {
+  id: string;
+  title: string;
+  at?: string;
+}
+
 export interface TodayBody {
   date: string;
-  done?: { id: string; title: string }[];
-  waiting?: { id: string; title: string }[];
-  pending_review?: { id: string; title: string }[];
+  /** Each row's `at` (#25119; absent on a card from a hub before it): when it was done, when the agent started waiting
+   *  on the owner, when it started waiting for the owner's check. */
+  done?: TodayTask[];
+  waiting?: TodayTask[];
+  pending_review?: TodayTask[];
   working?: number;
   meetings?: { start: string; end: string; title: string }[];
   at_me?: { name: string; unread?: number; preview?: string }[];

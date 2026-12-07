@@ -1423,8 +1423,12 @@ struct ChatView: View {
             guard TodosLogic.isOnTodosHub(sessionGroup: group, hubGroup: model.hub?.group) else { return false }
             #if os(iOS)
             if model.returnToStartIfHidden(.todos) { return true }
-            #endif
             Haptics.tap()
+            // To-dos split (#24893): on its own side of the To-dos place
+            if TodosSplit.openTodo(id, model: model) { return true }
+            #else
+            Haptics.tap()
+            #endif
             linkedTodo = TodoDetailRoute(id: id)
             return true
         case .agent(let machine, let session, let at):
@@ -4029,9 +4033,11 @@ struct ChatView: View {
             message: m,
             canManage: !m.heldForComputer || target != nil,
             retryDisabled: model.heldRetryDisabled(offer),
+            stoppingBackground: m.isBackgroundBlocked && model.isStoppingBackgroundUndelivered(key),
             animatesTransition: false,
             retry: { Task { await model.retryUndelivered(key, m.id, shown: offer) } },
-            discard: { Task { await model.deleteUndelivered(key, m.id, target: target) } }
+            discard: { Task { await model.deleteUndelivered(key, m.id, target: target) } },
+            stopBackgroundAndSend: m.isBackgroundBlocked ? { Task { await model.stopBackgroundTasksAndSend(key, m.id) } } : nil
         )
             .chatMark("chat.undelivered.\(m.state).\(m.id)")
             .flippedBack()
@@ -7301,7 +7307,8 @@ struct Composer: View, Equatable {
                     ? (model.readiness.failure != nil || model.readiness.homeCardStep != nil
                        || model.readiness.probeError != nil || model.readiness.probe != nil)
                     : (session?.assistant == true && model.readiness.failure != nil),
-                pendingConfirmation: !model.interactions(for: key).isEmpty
+                pendingConfirmation: !model.interactions(for: key).isEmpty,
+                backgroundTasksBlocked: session?.undelivered?.contains(where: \.isBackgroundBlocked) == true
             ),
             advisories: .init(
                 modelFallback: showsModelFallback,
@@ -7319,6 +7326,7 @@ struct Composer: View, Equatable {
         return VStack(spacing: Theme.Space.s) {
             // Critical prompts below are never gated or suppressed by advisory arbitration.
             SessionLiveRetryNote(key: key)
+            BackgroundTasksBlockerBanner(key: key)
             if offlineManager == nil, let session, let away = model.offlineAgent(session) {
                 Text(verbatim: away.line)
                     .font(Theme.Font.caption).foregroundStyle(.secondary)
@@ -7618,6 +7626,16 @@ struct Composer: View, Equatable {
             try? await Task.sleep(for: .seconds(3))
             let have = contexts.wrappedValue
             contexts.wrappedValue += ContextRef.samples.filter { s in !have.contains { $0.url == s.url } } // the task may run again
+        }
+        .task(id: key) { // `-showSampleBackgroundBlockerError YES`: preview an inline refusal on the background-blocker banner (#25101, screenshots)
+            guard UserDefaults.standard.bool(forKey: "showSampleBackgroundBlockerError") else { return }
+            for _ in 0..<40 where model.session(key)?.undelivered?.contains(where: \.isBackgroundBlocked) != true {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            guard model.session(key)?.undelivered?.contains(where: \.isBackgroundBlocked) == true else { return }
+            model.stopBackgroundUndeliveredErrors[key] = UndeliveredMessage.stopBackgroundTasksRefusalMessage(
+                for: APIError(status: 409, message: "unknown method assistant.stop_background_tasks", fields: ["code": "unknown_method"])
+            )
         }
         #if os(iOS)
         .task { // `-showSampleComments YES`: a review's two code comments and a page's element over the box (#151, screenshots)

@@ -1,0 +1,20 @@
+{
+  "name": "task_delete",
+  "description": "永久删除用户指定的任务。id 和 ids 二选一（去重后最多 100 条）。删除前只需确认一次。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      }
+    }
+  }
+}

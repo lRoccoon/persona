@@ -40,8 +40,8 @@ export function TodayCardView({ body, conversation, at, waitingAsks }: TodayCard
   const atMe = body.at_me ?? [];
   const nothing = !needs && !done.length && !failedAll && !body.working && !meetings.length && !atMe.length;
   const needRows = [
-    ...waiting.map((w, i) => <DigestRow key={`w:${w.id}`} testId="waiting" mark={{ dot: "bg-status-needs" }} title={w.title} detail={waitingAsks[i] || undefined} open={open(w.id)} />),
-    ...review.map((r) => <DigestRow key={`r:${r.id}`} testId="review" mark={{ dot: "bg-attention" }} title={r.title} detail={t("assistant-tasks.today_review_detail")} open={open(r.id)} />),
+    ...waiting.map((w, i) => <DigestRow key={`w:${w.id}`} testId="waiting" mark={{ dot: "bg-status-needs" }} title={w.title} detail={waitingAsks[i] || undefined} at={w.at} open={open(w.id)} />),
+    ...review.map((r) => <DigestRow key={`r:${r.id}`} testId="review" mark={{ dot: "bg-attention" }} title={r.title} detail={t("assistant-tasks.today_review_detail")} at={r.at} open={open(r.id)} />),
   ];
   const pastRows = [
     ...failed.map((x) => (
@@ -49,7 +49,7 @@ export function TodayCardView({ body, conversation, at, waitingAsks }: TodayCard
         detail={failedLine(x)} at={x.at}
         open={x.kind === "task" ? open(x.id) : () => navigate({ name: "routines" })} />
     )),
-    ...done.map((d) => <DigestRow key={`d:${d.id}`} testId="done" mark={{ icon: "check", tone: "text-green" }} title={d.title} open={open(d.id)} />),
+    ...done.map((d) => <DigestRow key={`d:${d.id}`} testId="done" mark={{ icon: "check", tone: "text-green" }} title={d.title} at={d.at} open={open(d.id)} />),
   ];
   return (
     <div className="flex flex-col rounded-card bg-surface p-4 shadow-card" data-testid="today-card">

@@ -391,6 +391,30 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(entry("parked").textContent).toBe(`${label.parked}1`);
   });
 
+  it("uses the same root count on the In progress capsule and header and opens a grandchild", async () => {
+    const personal: Todo = { id: "personal", title: "Buy groceries", item_type: "personal", origin: conversation, created_at: at, updated_at: at };
+    const child: Todo = { ...personal, id: "child", title: "Prepare the demo", part_of: todo.id };
+    const grandchild: Todo = { ...personal, id: "grandchild", title: "Run the demo checks", part_of: child.id,
+      view: { phase: "working", section: "working", reason: "persona_working", rank: 0 } };
+    moreTodos = [child, grandchild, personal];
+    await act(async () => refreshTodos());
+
+    expect(entry("running").querySelector("[data-tray-entry-count]")?.textContent).toBe("1");
+    await act(async () => entry("running").click());
+    expect(host.querySelector("[data-tray-count]")?.textContent).toBe(" · 1");
+    const parent = host.querySelector<HTMLButtonElement>(`[data-assistant-actionbar] [data-task-slot="plan:${plan.id}:0"]`)!;
+    expect(parent.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-task-slot='task:grandchild']")).toBeNull();
+    act(() => parent.click());
+    const steps = host.querySelector(`[data-row-steps="${todo.id}"]`)!;
+    expect(steps.querySelector("[data-overview-step=child]")?.textContent).toContain(child.title);
+    const openGrandchild = steps.querySelector<HTMLButtonElement>("[data-overview-step-task=grandchild]")!;
+    expect(openGrandchild.textContent).toContain(grandchild.title);
+    act(() => openGrandchild.click());
+    expect(getPanel()).toMatchObject({ kind: "task", todo: grandchild.id });
+    expect(entry("running").querySelector("[data-tray-entry-count]")?.textContent).toBe("1");
+  });
+
   it("Parked grouping: keeps an emptied wait tray stable while live work moves back to In progress", () => {
     const held: Todo = {
       ...todo, agents: [{ machine_id: "demo", session_id: "idle-worker", linked_at: at }],

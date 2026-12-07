@@ -33,9 +33,9 @@ Query keys not listed for a row are dropped (not passed on, not acted on). Fragm
 
 | Page | Canonical path | Query keys | iPhone | Web, desktop | Android |
 | --- | --- | --- | --- | --- | --- |
-| Persona (the assistant's main page) | `/persona` | | Persona | in place | native |
-| New conversation | `/persona/new` | | new conversation | in place | native |
-| A Persona conversation | `/persona/<id>` | `machine`, `manager`, `at` | native | in place | native |
+| Persona (the assistant's main page) | `/persona` | `text` | Persona | in place | native |
+| New conversation | `/persona/new` | `text` | new conversation | in place | native |
+| A Persona conversation | `/persona/<id>` | `machine`, `manager`, `at`, `text` | native | in place | native |
 | An Agent's conversation | `/s/<machine>/<session>` | `at`, `view` | native | in place | native |
 | Agents | `/agents` | | Agents tab | in place | native |
 | Inbox | `/inbox` | | Inbox | in place | native |
@@ -61,6 +61,8 @@ The `fs` subview opens Files on the addressed computer. Switching computers star
 - `<kind>` is one of `projects`, `topics`, `chats`, `people`, `docs`, `meetings`, `events`, `recordings`; a meeting is
   `/kb/meetings/<id>` and a recording `/kb/recordings/<id>`. An id that holds `/` is one escaped segment (`%2F`).
 - `at` names one message to land on (`?at=<item id>`; Claude's ids hold `#`, written `%23`).
+- `text` puts words in that conversation's message box, never sends them ("Prefilled text" below). The web and the desktop
+  app apply it; the iPhone and Android drop it for now and open the page.
 - Settings tabs are the web's (`web/src/views/settings/nav.ts`): `general`, `persona`, `prompts`, `notifications`,
   `models`, `agents`, `channels`, `connectors`, `sources`, `extensions`, `shortcuts`, `advanced`, `devices`, `hub`, `managers`,
   `knowledge`, `avatar`, `labs`. Four have an item key: `models` → `purpose`, `channels` → `channel`, `extensions` →
@@ -101,6 +103,35 @@ The `set` form is deliberately narrow: one object of known ordinary configuratio
 secrets, entry lists, unknown fields, extra path, extra query or fragment. Web applies it to the existing extension form;
 the saved configuration stays the base, and Save is the only write. Apple and Android do not apply this prefill yet.
 
+## Prefilled text
+
+Who it serves: everyone who starts a thought somewhere else on the computer (a launcher, a script, a shortcut) and
+wants to finish it in Persona. A link fills the message box; the person reads it and presses Send.
+
+```
+persona://open/persona?text=<text>          the main conversation
+persona://open/persona/<id>?text=<text>     one Persona conversation
+persona://open/persona/new?text=<text>      a new conversation
+```
+
+The same `text=` works on the hub's web links (`<public_url>/persona?text=…`) in a browser.
+
+- **Encoding.** The value is percent-encoded as `encodeURIComponent` does (UTF-8): a space is `%20`, a line break
+  `%0A`, `+` is `%2B`, `&` is `%26`, `#` is `%23`. A raw space or line break makes the link invalid; an unescaped `+`
+  reads as a space.
+- **Only the box.** The words are put in the message box and nothing else: nothing is sent, no tool or command runs and
+  no conversation starts until the person presses Send. Text that looks like a command (`/clear`) is text in the box
+  like any other typed words.
+- **A draft is never replaced.** An empty box takes the text. When the box already holds other words they stay, the
+  text goes under them on its own line, and a notice says so. The same words already in the box are left as they are.
+- **Bounded.** At most 2,000 characters (`LINK_TEXT_MAX`, `web/src/lib/link-text.ts`); a longer text fills nothing and
+  a notice says why. Control characters other than line breaks and tabs, and bidirectional overrides, are removed.
+- **Once.** The text is taken off the address as soon as it is applied, so a reload, Back or a copied address does not
+  fill the box again. It is applied once the conversation's box is on screen (after the main conversation is known),
+  and it lands even while sending is off (offline, a message on its way).
+- **Where.** Only the three paths above; on every other page `text` is dropped like any key the row does not list.
+  Links the hub writes never carry it.
+
 ## Which hub
 
 - **A web link names its hub by its address.** An app opens it natively only when the address is one of a paired
@@ -132,8 +163,8 @@ checks; none of them is ever written by the hub's link builder.
 
 ## Security
 
-- **A link only opens a page.** Every query key a row lists is view state: which message, which tab, which view. Keys
-  that do something (`token`, `hubs`, `import`, `add`) are in no row, so a link cannot sign in, switch hubs, import a
+- **A link only opens a page.** Every query key a row lists is view state: which message, which tab, which view, and
+  `text`, words put in a message box that the person still reads and sends ("Prefilled text"). Keys that do something (`token`, `hubs`, `import`, `add`) are in no row, so a link cannot sign in, switch hubs, import a
   provider or start adding anything. A fragment is ignored.
 - **Only a paired hub's address counts as the hub.** A look-alike host, another port, or a link with a user name or
   password is an outside link (a link with a user name or password is not opened as a page at all).
@@ -155,7 +186,8 @@ checks; none of them is ever written by the hub's link builder.
   messages and cards open the same pages (#9930).
 - **Desktop**: the packaged app registers `persona://`. An app link's path is handed to the web app in the window,
   which applies the table; the desktop app itself only refuses malformed links and drops query keys no row lists, in
-  both app-link forms (`persona://open<path>` and `persona://open?route=`; #9931, #10281).
+  both app-link forms (`persona://open<path>` and `persona://open?route=`; #9931, #10281). It hands `text` on only for
+  the three Persona conversation paths, one value of at most 8,192 characters (`desktop/src/urls.ts`).
 - **Android**: `core/navigation` `HubLinks` reads paired hubs' web links, canonical and older app links, and every
   route-table row. Cold starts and links in messages use the same native destinations. An app link's `hub` selects its
   paired group; the page opens after that group's session is ready. Action links keep their own parsers (#9932).

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -426,7 +427,7 @@ func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 	n.mu.Unlock()
 	ask, refused := mcpRelayChecked(t, n, hub)
 	for _, name := range callerTools {
-		if assistantwire.IsA2ATool(name) || name == assistantwire.ExpandEventTool || name == "secret_store" || isOnePasswordReadTool(name) || strings.HasPrefix(name, "resource_") {
+		if assistantwire.IsA2ATool(name) || name == assistantwire.ExpandEventTool || name == "secret_store" || isOnePasswordReadTool(name) || name == assistantwire.ArtifactToolName || strings.HasPrefix(name, "resource_") {
 			continue // bound to the calling process, not to the pane a request names (TestCLICallAgentToolsRefuseUnknownCallers)
 		}
 		got := ask(map[string]any{"kind": "cli.call", "name": name, "args": map[string]any{"tasks": []any{}}, "pane": "w1:p1",
@@ -1103,6 +1104,8 @@ func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
 		{"mcp.call assistant=false empty session", mcpCall(false, ""), true},
 		{"mcp.call assistant=false forged session", mcpCall(false, ordinaryID), true},
 		{"mcp.call assistant=false forged pane", map[string]any{"kind": "mcp.call", "name": "kb_search", "args": map[string]any{}, "assistant": false, "pane": "w9:p9"}, true},
+		{"mcp.call web_publish assistant=false empty session", map[string]any{"kind": "mcp.call", "name": assistantwire.ArtifactToolName, "args": map[string]any{}, "assistant": false}, true},
+		{"mcp.call web_publish assistant=false forged pane", map[string]any{"kind": "mcp.call", "name": assistantwire.ArtifactToolName, "args": map[string]any{}, "assistant": false, "pane": "w9:p9"}, true},
 		{"mcp.tools assistant=false empty session", mcpTools(false, ""), false},
 		{"mcp.tools assistant=false forged session", mcpTools(false, ordinaryID), false},
 		{"cli.call secret_store assistant=false forged pane", map[string]any{"kind": "cli.call", "name": "secret_store", "args": map[string]any{}, "assistant": false, "pane": "w9:p9", "session_id": ordinaryID}, true},
@@ -1149,5 +1152,114 @@ func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
 	}
 	if !forgedPaneRes.IsError {
 		t.Fatalf("originInbox worker spoofed forged pane on todo_decisions: %+v", forgedPaneRes)
+	}
+}
+
+func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
+	n, hub := runtimeNode(t)
+	n.mu.Lock()
+	n.panes = map[string]string{"w1:p1": "sess-pane"}
+	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
+	n.mu.Unlock()
+	_, refused := mcpRelayChecked(t, n, hub)
+
+	// Unverified caller (forged pane / forged session_id without OS lineage) MUST be refused on both mcp.call and cli.call.
+	for _, tc := range []struct {
+		name string
+		req  map[string]any
+	}{
+		{"mcp.call forged pane", map[string]any{"kind": "mcp.call", "name": assistantwire.ArtifactToolName, "args": map[string]any{"action": "list"}, "pane": "w1:p1"}},
+		{"mcp.call forged session_id", map[string]any{"kind": "mcp.call", "name": assistantwire.ArtifactToolName, "args": map[string]any{"action": "list"}, "session_id": "sess-live"}},
+		{"cli.call forged pane", map[string]any{"kind": "cli.call", "name": assistantwire.ArtifactToolName, "args": map[string]any{"action": "list"}, "pane": "w1:p1", "session_id": "sess-live"}},
+	} {
+		line := refused(tc.req)
+		if !strings.Contains(line, "verified local Persona session") {
+			t.Fatalf("%s: got %q, want verified local Persona session refusal", tc.name, line)
+		}
+	}
+
+	// Verify OS-lineage resolution for Claude Code, Codex, Antigravity CLI, and Antigravity Desktop.
+	origEnv := paneEnvOfPID
+	t.Cleanup(func() { paneEnvOfPID = origEnv })
+	origHubPIDs := agyDesktopHubPIDsOf
+	t.Cleanup(func() { agyDesktopHubPIDsOf = origHubPIDs })
+	agyDesktopHubPIDsOf = func(string) []int { return nil }
+
+	claudePID := os.Getpid()
+	claudeDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(claudeDir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "sessions", fmt.Sprintf("%d.json", claudePID)), []byte(fmt.Sprintf(`{"pid":%d,"sessionId":"claude-sess-1"}`, claudePID)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.home = claudeDir
+	n.sessionScope = &nodeSessionScope{claude: claudeDir}
+
+	const codexThread = "019a1111-1111-7111-8111-111111111111"
+	n.mu.Lock()
+	n.agents[codexThread] = host.Agent{Agent: "codex"}
+	n.mu.Unlock()
+
+	const rawCLI = "aaaa1111-1111-4111-8111-111111111111"
+	const rawDesk = "bbbb2222-2222-4222-8222-222222222222"
+	sessCLI := "desktop-agy-" + rawCLI
+	sessDesk := "desktop-agy-" + rawDesk
+	hello := map[string]any{
+		"runtime":   "desktop-agy",
+		"agent":     "antigravity-desktop",
+		"name":      "Antigravity Desktop",
+		"version":   "0.1.0",
+		"host_pids": []int{5000},
+		"caps":      map[string]any{"assistant": false},
+	}
+
+	envByPID := map[int]map[string]string{
+		200: {"CODEX_THREAD_ID": codexThread},
+		300: {agyConversationEnv: rawCLI},
+	}
+	paneEnvOfPID = func(pid int) map[string]string { return envByPID[pid] }
+
+	parents := map[int]int{
+		101: claudePID, // Claude Code MCP child -> live Claude PID
+		201: 200,       // Codex MCP child -> Codex PID 200
+		301: 300,       // Antigravity CLI MCP child -> agy PID 300
+		300: 5000,      // agy PID 300 -> runtime PID 5000
+		510: 5000,      // Antigravity Desktop direct MCP child -> language_server PID 5000
+	}
+	parentOf := func(pid int) (int, error) {
+		if p, ok := parents[pid]; ok {
+			return p, nil
+		}
+		return 1, nil
+	}
+
+	if got := n.a2aAgentCallerOf(101, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName}, ""); got != "claude-sess-1" {
+		t.Fatalf("Claude Code caller = %q, want claude-sess-1", got)
+	}
+	if got := n.a2aAgentCallerOf(101, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName}, "forged-other"); got != "" {
+		t.Fatalf("Claude Code forged claim = %q, want empty", got)
+	}
+	if got := n.a2aAgentCallerOf(201, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName, CodexThreadID: codexThread}, ""); got != codexThread {
+		t.Fatalf("Codex caller = %q, want %q", got, codexThread)
+	}
+
+	// Clear Claude-only sessionScope before publishing runtime sessions so Antigravity sessions are listed normally.
+	n.sessionScope = nil
+	rt, err := helloAt(t, n.runtimeSock, withInstance(hello, "desktop-main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishRuntimeSessions(t, n, rt, sessCLI, sessDesk)
+	setRuntimeConnPID(t, n, "desktop-agy", 4000)
+
+	if got := n.a2aAgentCallerOf(301, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName}, ""); got != sessCLI {
+		t.Fatalf("Antigravity CLI caller = %q, want %q", got, sessCLI)
+	}
+	if got := n.a2aAgentCallerOf(510, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName, MCPConversationID: rawDesk}, ""); got != sessDesk {
+		t.Fatalf("Antigravity Desktop caller = %q, want %q", got, sessDesk)
+	}
+	if got := n.a2aAgentCallerOf(510, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName, MCPConversationID: "unowned-conv"}, ""); got != "" {
+		t.Fatalf("Antigravity Desktop unowned conversation = %q, want empty", got)
 	}
 }

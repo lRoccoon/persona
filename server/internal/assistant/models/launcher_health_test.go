@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const agyThirdPartyQuotaWords = "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 5h38m11s."
+
 // The errors seen on broken machines (placeholders for the machines; the texts as the CLIs and gateways wrote them).
 func TestClassifyLauncherError(t *testing.T) {
 	for text, want := range map[string]string{
@@ -30,6 +32,9 @@ func TestClassifyLauncherError(t *testing.T) {
 		`Claude Code 还没完成首次引导（hasCompletedOnboarding 未置为 true）：请在这台机器的终端里运行一次 claude`:                                                                             ErrKindOnboarding,
 		`claude did not become ready within 1m0s of starting: this machine's Claude Code has not completed its first-run setup (hasCompletedOnboarding is unset)`: ErrKindOnboarding,
 		`zsh: command not found: work`: ErrKindOther,
+
+		"⚠ " + agyThirdPartyQuotaWords:          ErrKindUsageLimit,
+		"API Error: " + agyThirdPartyQuotaWords: ErrKindUsageLimit,
 	} {
 		if got := ClassifyLauncherError(text); got != want {
 			t.Errorf("%q: %s, want %s", text, got, want)

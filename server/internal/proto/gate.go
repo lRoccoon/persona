@@ -13,11 +13,16 @@ type LarkRule struct {
 
 // CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
 // Every flag defaults to false (strictest behavior). Hard redlines (outward writes, credential paths,
-// explicit deny/confirm rules, and Inbox mutation/outbound boundaries) are never relaxed.
+// explicit deny/confirm rules, and Inbox mutation/outbound boundaries) are never relaxed, except that
+// FullAccessAutoApprove lets an owner's local Full access conversation through outward writes and confirm rules.
 type CommandGatePolicy struct {
 	AllowLocalDownloadPaths     bool `json:"allow_local_download_paths,omitempty"`
 	RelaxNonGatedBypassScripts  bool `json:"relax_non_gated_bypass_scripts,omitempty"`
 	AllowInboxLocalReadOnlyBash bool `json:"allow_inbox_local_readonly_bash,omitempty"`
+	// FullAccessAutoApprove lets an owner's local Full access Assistant conversation run without any approval card
+	// (#25228): what would ask is let through instead. Deny rules, secret denials, Inbox limits and requests the gate
+	// cannot bind still refuse.
+	FullAccessAutoApprove bool `json:"full_access_auto_approve,omitempty"`
 }
 
 // AssistantLark is what the assistant's machine needs to gate its skills' Feishu commands: the write gate's extra

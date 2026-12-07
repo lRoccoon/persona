@@ -70,12 +70,8 @@ func TestModuleSwitchHTTP(t *testing.T) {
 	if saved, err := s.getModuleSwitch(t.Context()); err != nil || saved != `{"disabled":[]}` {
 		t.Fatalf("refused requests changed the settings tool's view: %s, %v", saved, err)
 	}
-	if v := view(http.MethodPut, enable); !slices.Equal(v.Enabled, []string{taskWorkspaceID}) || v.RestartRequired {
-		t.Fatalf("saved experiment with Tasks Kernel off = %+v", v)
-	}
-	mustDo(t, st.PutSetting(t.Context(), settingsKey, map[string]bool{"tasks_kernel": true}))
-	if v := view(http.MethodGet, ""); !v.RestartRequired || slices.Contains(v.Loaded, taskWorkspaceID) {
-		t.Fatalf("saved experiment with Tasks Kernel on = %+v", v)
+	if v := view(http.MethodPut, enable); !slices.Equal(v.Enabled, []string{taskWorkspaceID}) || !v.RestartRequired || slices.Contains(v.Loaded, taskWorkspaceID) {
+		t.Fatalf("saving the module while the Task Kernel defaults on = %+v", v)
 	}
 	s = newService()
 	if v := view(http.MethodGet, ""); v.RestartRequired || !slices.Contains(v.Loaded, taskWorkspaceID) {

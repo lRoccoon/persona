@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 // Unit tests for #13045: image-limit error recognition and safe "Compact and send again" recovery.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IMAGE_LIMIT_CODE, imageLimitError, parseAPIError, retryable } from "./api-errors";
+import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, imageLimitError, parseAPIError, parseRetryAPIError, retryable } from "./api-errors";
 import {
   canResendFailedTurn,
   compactResendSupport,
   failedTurnToResend,
+  isCompactResendError,
+  isImageLimitError,
   resolveFailedTurnPayload,
   type OutgoingPayload,
 } from "./compact-resend";
@@ -61,6 +63,58 @@ describe("image-limit turn failure parsing (#13045)", () => {
   it("does not misclassify ordinary prose mentioning request too large", () => {
     expect(parseAPIError("I fixed the Request too large error by resizing images.")).toBeNull();
     expect(parseAPIError("Done: all checks passed.")).toBeNull();
+  });
+});
+
+describe("context-too-long compact-and-resend eligibility (#24951)", () => {
+  const numericGateway = "prompt length 1202961 exceeds max length 1040384";
+  const msg = (id: string, seq: number, role: "user" | "assistant", text: string): Item => ({
+    id, seq, role, kind: "text", text, ts: "2026-12-07T12:00:00Z",
+  });
+
+  it("classifies context_too_long on the line code or the session code as a compact-resend failure", () => {
+    expect(isCompactResendError(CONTEXT_TOO_LONG_CODE, undefined)).toBe(true);
+    expect(isCompactResendError(undefined, CONTEXT_TOO_LONG_CODE)).toBe(true);
+    expect(isCompactResendError(CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isCompactResendError(IMAGE_LIMIT_CODE, undefined)).toBe(true);
+    expect(isCompactResendError(undefined, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isCompactResendError("auth_failed", undefined)).toBe(false);
+    expect(isCompactResendError(undefined, "bad_request")).toBe(false);
+    expect(isCompactResendError(undefined, undefined)).toBe(false);
+  });
+
+  it("keeps isImageLimitError specific to images_too_large", () => {
+    expect(isImageLimitError(IMAGE_LIMIT_CODE, undefined)).toBe(true);
+    expect(isImageLimitError(undefined, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isImageLimitError(CONTEXT_TOO_LONG_CODE, undefined)).toBe(false);
+    expect(isImageLimitError(undefined, CONTEXT_TOO_LONG_CODE)).toBe(false);
+  });
+
+  it("classifies raw context gateway text through api-errors and then the shared predicate", () => {
+    const info = parseRetryAPIError(numericGateway);
+    expect(info).not.toBeNull();
+    expect(info!.code).toBe(CONTEXT_TOO_LONG_CODE);
+    expect(info!.transient).toBe(false);
+    expect(retryable(info!)).toBe(false);
+    expect(isCompactResendError(info!.code, undefined)).toBe(true);
+    // The image matcher must not claim the context string.
+    expect(imageLimitError(numericGateway)).toBe(false);
+  });
+
+  it("resolves the failed turn's original text payload for a context error exactly as for an image error", async () => {
+    const lines = chatLines([
+      msg("u1", 1, "user", "Summarize everything we discussed so far"),
+      msg("e1", 2, "assistant", `API Error: 400 ${numericGateway}`),
+    ]);
+    const tail = lines[lines.length - 1];
+    expect(tail.kind).toBe("apiError");
+    if (tail.kind === "apiError") expect(tail.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+    const candidate = failedTurnToResend(lines, tail.id);
+    expect(canResendFailedTurn(candidate)).toBe(true);
+    expect(await resolveFailedTurnPayload(candidate, "box", "s1")).toEqual({
+      ok: true,
+      payload: { text: "Summarize everything we discussed so far", images: [] },
+    });
   });
 });
 

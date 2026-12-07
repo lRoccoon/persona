@@ -6176,6 +6176,11 @@ export interface ConnectorInboxThing {
   url?: string;
   /** The observed lifecycle of a GitHub pull request: open, closed or merged. */
   thread_state?: string;
+  /**
+   * The pull request's current head when the source already read its details; absent means unknown and must not be
+   * inferred from prose.
+   */
+  head_oid?: ConnectorCommitOID;
   /** A link the system opens instead (sms:…). */
   open_url?: string;
   /** Where a reply goes and who sees it. */
@@ -6216,6 +6221,15 @@ export interface ConnectorInboxThing {
   owner_promise?: ConnectorOwnerPromise;
   owner_response?: ConnectorOwnerResponse;
   channel?: ConnectorThingChannel;
+}
+
+/**
+ * An observed Git commit object ID (SHA), not an entity identifier; empty means unknown.
+ */
+export type ConnectorCommitOID = string & { readonly __brand: "ConnectorCommitOID" };
+/** A ConnectorCommitOID from its raw string. */
+export function connectorCommitOID(raw: string): ConnectorCommitOID {
+  return raw as ConnectorCommitOID;
 }
 
 /**

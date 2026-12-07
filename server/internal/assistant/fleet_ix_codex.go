@@ -55,6 +55,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 			ix.GatedCommand = nil
 		}
 		ix.DecisionClass, ix.ContextView = "", nil
+		ix = ix.WithoutQuestionBodies()
 		ix.SenderOptions, ix.DefaultSender = nil, ""
 		// A command-input card comes only from this list, in its own shape (fleet_ix_command.go).
 		input := proto.IsCommandInputCard(ix)

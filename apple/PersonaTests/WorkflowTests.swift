@@ -100,15 +100,31 @@ import PersonaWire
         #expect(ended.workflows?.count == 1 && ended.runningWorkflows.isEmpty && !ended.isBackgroundWorking)
     }
 
-    /// The hub decides the state: a running workflow on an idle agent (an older hub) is not drawn as working, and the
-    /// assistant's own conversation never reads as background.
+    /// The hub decides the state: a running workflow on an idle agent (an older hub) is not drawn as working, while an
+    /// assistant conversation with running background tasks or workflows reads as working in the background (#25101).
     @Test func stateStaysTheHubs() throws {
         let wf = #""workflows":[{"task_id":"w","status":"running","running":true}]"#
         #expect(try session(wf).isBackgroundWorking)
         #expect(try !session(wf, state: "idle").isBackgroundWorking)
-        #expect(try !session(wf + #","assistant":true"#).isBackgroundWorking)
+        let assistantWF = try session(wf + #","assistant":true"#)
+        #expect(assistantWF.isBackgroundWorking)
+        #expect(assistantWF.stateLabel == "工作中（后台）")
+        // Assistant conversation with live background tasks (no workflow): background_working keeps it out of idle.
+        let assistantBG = try session(#""assistant":true,"background_working":true,"background":[{"id":"b1","kind":"shell","description":"run tests"}]"#)
+        #expect(assistantBG.isBackgroundWorking)
+        #expect(assistantBG.stateLabel == "工作中（后台）")
+        let assistantWaiting = try session(#""assistant":true,"background_working":true,"background_waiting":true"#)
+        #expect(!assistantWaiting.isBackgroundWorking && assistantWaiting.waitsInBackground)
+        #expect(assistantWaiting.stateLabel == "后台等待中")
         // A running workflow still keeps an idle agent out of the idle fold.
         #expect(try session(wf, state: "idle").isWaiting)
+    }
+
+    @Test func assistantWithBackgroundTasksDoesNotLookIdleInPersonaState() throws {
+        let row = try session(#""assistant":true,"background_working":true,"background":[{"id":"b1","kind":"shell","description":"watch build"}]"#)
+        let model = AppModel()
+        model.applySessions([MachineRef(group: "", id: "box"): [row]])
+        #expect(model.personaState(row.key, machineID: "box") == .working)
     }
 
     /// Optional everything: an unknown status reads as completed; an odd entry or a wrong type never drops the session,

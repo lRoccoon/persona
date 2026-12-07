@@ -34,8 +34,8 @@ nonisolated struct AgentSharingGuidance: Equatable, Sendable {
             return AgentSharingGuidance(
                 code: .managerOwnerUnbound,
                 title: "This assistant isn't bound to a sharing owner yet [Agent Sharing]",
-                why: "Why: Assistant conversations can only be shared after an administrator binds this assistant to its verified sharing owner once. [Agent Sharing]",
-                nextStep: "Next step: Ask an administrator to bind this assistant on the primary hub under Hub Admin › Sharing › Sharing owners, then try sharing again. [Agent Sharing]"
+                why: "Why: This hub cannot automatically determine which sharing owner owns this assistant (for example, it has multiple sharing owners or assistants, or an administrator unbound it). Assistant conversations can only be shared after an administrator binds this assistant to its verified sharing owner. [Agent Sharing]",
+                nextStep: "Next step: Ask an administrator to open Hub Admin › Sharing › Sharing owners › Assistants on the primary hub and bind this assistant, then select Refresh and try sharing again. [Agent Sharing]"
             )
         case Code.hubOutdated.rawValue:
             return AgentSharingGuidance(
@@ -60,7 +60,7 @@ nonisolated struct AgentSharingGuidance: Equatable, Sendable {
         case "owner_enrollment_required":
             return "This device isn't enrolled for sharing yet. Ask an administrator to enroll this device on the primary hub under Hub Admin › Devices. [Agent Sharing]"
         case "manager_owner_unbound":
-            return "This assistant isn't bound to a sharing owner yet. Ask an administrator to bind it once on the primary hub under Hub Admin › Sharing › Sharing owners. [Agent Sharing]"
+            return "This assistant isn't bound to a sharing owner yet. Ask an administrator to bind it on the primary hub under Hub Admin › Sharing › Sharing owners › Assistants. [Agent Sharing]"
         case "empty_after_filter":
             return "Nothing publishable remains after filtering hidden categories. [Agent Sharing]"
         case "conversation_cleared":

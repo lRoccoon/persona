@@ -43,6 +43,7 @@ final class InboxStore {
     /// Identifies this visit, even when the owner switches back to the same hub.
     @ObservationIgnored private(set) var hubVisit: UInt64 = 0
     @ObservationIgnored private var reloading: Task<Void, Never>?
+    @ObservationIgnored private var pendingHint: APIClient?
     private let cacheFolder: URL?
     @ObservationIgnored private var cacheOwner: () -> String?
     /// Done marks the hub may not have yet, by `InboxItem.key`, laid over every list that comes in (#2201): a list from
@@ -302,6 +303,7 @@ final class InboxStore {
         hubVisit &+= 1
         reloading?.cancel()
         reloading = nil
+        pendingHint = nil
         loading = false
         listed = false
         listTag = nil
@@ -338,32 +340,64 @@ final class InboxStore {
     }
     @ObservationIgnored private var unreadMemo: (revision: UInt64, scope: AssistantScope?, count: Int)?
 
-    /// Pulls the list (bursts of `inbox` events collapse into one request).
+    /// Pulls the list. Opening and reconnecting join a read already in flight.
     func reload() {
         guard let api = AppModel.shared.api else { return }
         reload(from: api)
     }
 
+    /// A hub hint joins the current read and asks once more with its new cursor; a burst shares that one follow-up.
+    func pushed() {
+        guard let api = AppModel.shared.api else { return }
+        pushed(from: api)
+    }
+
+    @discardableResult
+    func pushed(from api: APIClient) -> Task<Void, Never> {
+        if reloading != nil { pendingHint = api }
+        return reload(from: api)
+    }
+
     @discardableResult
     func reload(from api: APIClient) -> Task<Void, Never> {
         if let reloading { return reloading }
+        // Clear synchronously: a hint can arrive after `reloading` is set but before the new task first runs.
+        pendingHint = nil
         let visit = hubVisit
         let task = Task {
             guard visit == hubVisit else { return }
             defer { if visit == hubVisit { reloading = nil } }
-            await fetchListing(api, visit: visit)
+            var next = api
+            while visit == hubVisit {
+                await fetchListing(next, visit: visit)
+                guard visit == hubVisit, let pending = pendingHint else { return }
+                pendingHint = nil
+                next = pending
+            }
         }
         reloading = task
         return task
     }
 
     /// `reload`'s request: with the held list's tag, so a list the hub still has costs a 304, nothing decoded or written.
-    private func fetchListing(_ api: APIClient, visit: UInt64) async {
+    private func fetchListing(_ original: APIClient, visit: UInt64) async {
+        var api = original
+        loading = true
+        do {
+            if let selected = try await api.requestRoute?() { api.config = selected }
+            api.requestRoute = nil
+        } catch {
+            if visit == hubVisit {
+                loading = false
+                if let shown = error.shown { self.error = shown }
+            }
+            return
+        }
+        guard visit == hubVisit else { return }
         let hub = api.config.url
         let held = listTag.flatMap { $0.hub == hub && $0.revision == itemsRevision ? $0.etag : nil }
         let baseRevision = itemsRevision
         let baseWasClean = cursorRevision == baseRevision && marks.isEmpty && cursor?.hub == hub
-        loading = true
         let seq = marks.beginList()
         defer {
             if visit == hubVisit {
@@ -1020,14 +1054,15 @@ final class InboxStore {
         taskLinkBusy.insert(lockKey)
         defer { if visit == hubVisit { taskLinkBusy.remove(lockKey) } }
 
-        let resolvedManager: String? = if let explicitManager {
+        let resolvedManager: String?
+        if let explicitManager {
             let trimmed = explicitManager.trimmingCharacters(in: .whitespacesAndNewlines)
-            trimmed.isEmpty ? nil : trimmed
+            resolvedManager = trimmed.isEmpty ? nil : trimmed
         } else if injected != nil {
             let trimmed = item.manager?.trimmingCharacters(in: .whitespacesAndNewlines)
-            trimmed?.isEmpty == false ? trimmed : nil
+            resolvedManager = trimmed?.isEmpty == false ? trimmed : nil
         } else {
-            AppModel.shared.itemManager(item.manager)
+            resolvedManager = AppModel.shared.itemManager(item.manager)
         }
 
         var errorMessage: String?

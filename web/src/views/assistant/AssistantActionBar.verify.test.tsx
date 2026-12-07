@@ -173,7 +173,6 @@ describe("To verify (user_check) visual layering and one-click Pass", () => {
         criteria: [{
           criterion: criteria[0],
           state: "met",
-          review: { actions: ["return"], revision: "report-1" },
           artifacts: [
             { kind: "image", label: "Report screenshot", machine_id: machineID("m"), path: "/tmp/report.png" },
             { kind: "pr", label: "Report changes", url: pr, observed_state: "merged" },

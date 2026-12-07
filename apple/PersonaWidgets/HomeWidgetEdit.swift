@@ -8,6 +8,21 @@ protocol HomeWidgetEdit: WidgetConfigurationIntent {
     func apply(to entry: inout HomeEntry)
 }
 
+/// Persona: what to watch (All, Work, Personal) and which conversation Message opens.
+struct AttentionWidgetEdit: HomeWidgetEdit {
+    nonisolated static let title: LocalizedStringResource = "Persona"
+    nonisolated static let description = IntentDescription("What needs you now, what is coming up, and one tap to message or open Inbox. [Home Widgets]")
+
+    @Parameter(title: "Attention Scope [Home Widgets]", default: .all) var scope: HomeAttentionScope
+    @Parameter(title: "Message Target [Home Widgets]") var messageTarget: HomeConversationEntity?
+
+    nonisolated init() {}
+
+    func apply(to entry: inout HomeEntry) {
+        HomeChoices.applyAttention(scope: scope, messageTargetID: messageTarget?.id, to: &entry)
+    }
+}
+
 /// Agents: which agents, and on which computer.
 struct AgentsWidgetEdit: HomeWidgetEdit {
     nonisolated static let title: LocalizedStringResource = "Agents [Home Widgets]"
@@ -72,6 +87,15 @@ struct HealthTodayWidgetEdit: HomeWidgetEdit {
     nonisolated init() {}
 
     func apply(to entry: inout HomeEntry) { entry.healthItems = [first, second, third, fourth] }
+}
+
+nonisolated extension HomeAttentionScope: AppEnum {
+    nonisolated static let typeDisplayRepresentation: TypeDisplayRepresentation = "Attention Scope [Home Widgets]"
+    nonisolated static let caseDisplayRepresentations: [HomeAttentionScope: DisplayRepresentation] = [
+        .all: "All [Home Widgets]",
+        .work: "Work [Home Widgets]",
+        .personal: "Personal [Home Widgets]",
+    ]
 }
 
 nonisolated extension HomeHealthItem: AppEnum {
@@ -145,5 +169,29 @@ nonisolated struct HomeAccountQuery: EntityQuery {
 
     static func all() -> [HomeAccountEntity] {
         [.fullest] + HomeChoices.accounts(HomeSnapshotStore.shared.read()).map { HomeAccountEntity(id: $0.id, name: $0.name) }
+    }
+}
+
+/// A conversation in Edit Widget; the empty id is the Main conversation, the default.
+nonisolated struct HomeConversationEntity: AppEntity, Hashable, Sendable {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Message Target [Home Widgets]"
+    static let defaultQuery = HomeConversationQuery()
+    static let main = HomeConversationEntity(id: "", name: "")
+
+    var id: String
+    var name: String
+
+    var displayRepresentation: DisplayRepresentation {
+        id.isEmpty ? DisplayRepresentation(title: "Main Conversation [Home Widgets]") : DisplayRepresentation(title: "\(name)")
+    }
+}
+
+nonisolated struct HomeConversationQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [HomeConversationEntity] { Self.all().filter { identifiers.contains($0.id) } }
+    func suggestedEntities() async throws -> [HomeConversationEntity] { Self.all() }
+    func defaultResult() async -> HomeConversationEntity? { .main }
+
+    static func all() -> [HomeConversationEntity] {
+        [.main] + HomeChoices.conversations(HomeSnapshotStore.shared.read()).map { HomeConversationEntity(id: $0.id, name: $0.name) }
     }
 }

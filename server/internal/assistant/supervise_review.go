@@ -372,7 +372,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	var returnedCriteria []db.TodoCriterion
 	if returned {
-		returnedCriteria = t.Supervision.Criteria
+		returnedCriteria = make([]db.TodoCriterion, len(t.Supervision.Criteria))
+		for i, prior := range t.Supervision.Criteria {
+			returnedCriteria[i] = criterionView(t, prior)
+		}
 	}
 	checks, hasDeployArtifact, err := taskapp.PrepareReviewChecks(a.Checks, returnedCriteria, func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
 		return cleanCriterionArtifacts(t, artifacts)

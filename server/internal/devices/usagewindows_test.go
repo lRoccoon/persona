@@ -2372,3 +2372,33 @@ func TestReconcileAntigravityUsageWithMultiMachineMergedKeyedAccount(t *testing.
 		t.Fatalf("unexpected reconciled Claude/GPT row (sibling idle 5h expected): %+v", c)
 	}
 }
+
+func TestUsagePollKeepsLocalProfileReadingsForDispatch(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(time.Hour)
+	var hub usageWindowsHub
+	rows := hub.poll(t.Context(), []usageSource{{id: "box", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+		var samples []proto.UsageNodeAccount
+		for i, key := range []string{"claude-cli:first", "claude-cli:second"} {
+			samples = append(samples, proto.UsageNodeAccount{SourceKey: key, UsageAccount: proto.UsageAccount{
+				Provider: "claude", Name: "Claude", SampledAt: now.Add(-time.Duration(i) * time.Minute), Stale: i == 1,
+				Windows: []proto.UsageWindow{uw("5h", 300, float64(i*100), reset)},
+			}})
+		}
+		return proto.UsageSnapshot{Enabled: true, Accounts: samples}, nil
+	}}}, now)
+	if len(rows) != 1 || len(rows[0].LocalReadings) != 2 {
+		t.Fatalf("two profiles with the same displayed reset: %+v", rows)
+	}
+	for i, r := range rows[0].LocalReadings {
+		wantSource := []string{"box/source/claude-cli:first", "box/source/claude-cli:second"}[i]
+		if r.Origin != wantSource || r.Windows[0].UsedPercent != float64(i*100) || r.Stale != (i == 1) ||
+			r.StaleAt == nil || !r.StaleAt.Equal(r.SampledAt.Add(usageHubStaleAfter)) {
+			t.Errorf("source %s: %+v", wantSource, r)
+		}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil || strings.Contains(string(raw), "claude-cli:") {
+		t.Fatalf("public usage rows: %s, %v", raw, err)
+	}
+}

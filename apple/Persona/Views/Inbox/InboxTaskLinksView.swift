@@ -30,6 +30,7 @@ nonisolated enum InboxTaskProgressPresentation {
     }
 
     /// Terminal thread-state badge (`Merged` / `Closed` / `Resolved` / `Approved` / `Completed`) for connector rows and headers.
+    @MainActor
     static func threadStateChip(for state: InboxConnectorThreadState?) -> (text: String, look: Chip.Look)? {
         switch state {
         case .merged:

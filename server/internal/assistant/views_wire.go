@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -357,8 +358,11 @@ func viewActionRetryable(lang i18n.Lang, err error) (bool, string) {
 	}
 	switch code {
 	case assistantwire.CodeConversationBusy, "adapter_busy":
-		if keptErrReason(err) == logicalSwitchingReason {
+		if undeliveredbg.ErrReason(err) == logicalSwitchingReason {
 			return true, i18n.T(lang, "assistant-undelivered.switch_pending")
+		}
+		if blocker, tasks, count := undeliveredbg.ErrBackgroundTasks(err); blocker == proto.UndeliveredBlockerBackgroundTasks {
+			return true, undeliveredbg.BackgroundTasksReason(lang, tasks, count, time.Now().UTC())
 		}
 		return true, i18n.T(lang, "assistant-undelivered.busy")
 	case assistantwire.CodeConversationCompacting:

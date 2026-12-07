@@ -28,8 +28,8 @@ const single = {
 const multiple = {
   id: "q_multiple", machine_id: "m", session_id: "s", kind: "question", tool_name: "AskUserQuestion",
   questions: [
-    { question: "First question", multi_select: false, options: [{ label: "A" }, { label: "B" }] },
-    { question: "Second question", multi_select: false, options: [{ label: "C" }, { label: "D" }] },
+    { question: "First question", body: "First supporting note.", multi_select: false, options: [{ label: "A" }, { label: "B" }] },
+    { question: "Second question", body: "**Second supporting note.**", body_format: "markdown", multi_select: false, options: [{ label: "C" }, { label: "D" }] },
   ],
 } as Interaction;
 const multi = {
@@ -100,11 +100,13 @@ describe("question card submission", () => {
   it("keeps multiple questions on their paginate-then-submit flow", async () => {
     vi.useFakeTimers();
     act(() => root.render(<InteractionCard ix={multiple} />));
+    expect(host.querySelector("[data-question-body]")?.textContent).toBe("First supporting note.");
     act(() => option("A").click());
     await flush();
     expect(calls).toEqual([]);
     act(() => vi.advanceTimersByTime(400));
     expect(host.textContent).toContain("Second question");
+    expect(host.querySelector("[data-question-body] strong")?.textContent).toBe("Second supporting note.");
     act(() => option("C").click());
     await flush();
     expect(calls).toEqual([]);

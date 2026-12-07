@@ -76,8 +76,8 @@ func TestRolloutsMetaAfterTheFileIsWritten(t *testing.T) {
 
 func rolloutMetaCount(home string) int {
 	c := rolloutCacheFor(home)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock("test-count-rollout-metas")
+	defer c.unlock()
 	return len(c.metas)
 }
 

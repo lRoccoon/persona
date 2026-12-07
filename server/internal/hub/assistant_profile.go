@@ -64,9 +64,9 @@ func (h *Hub) loadAssistantProfile(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// keepAssistantProfile stores p as the hub's copy (assistantProfileKey).
-func (h *Hub) keepAssistantProfile(ctx context.Context, p *assistantwire.Profile) {
-	if h.store == nil || p == nil {
+// queueAssistantProfile stages p in snapshot order before the snapshot lock is released.
+func (h *Hub) queueAssistantProfile(p *assistantwire.Profile) {
+	if h.store == nil {
 		return
 	}
 	cp := *p
@@ -74,7 +74,6 @@ func (h *Hub) keepAssistantProfile(ctx context.Context, p *assistantwire.Profile
 	h.assistantProfileSave.pending = &cp
 	h.assistantProfileSave.gen++
 	h.assistantProfileSave.mu.Unlock()
-	h.flushAssistantProfile(ctx)
 }
 
 func (h *Hub) flushAssistantProfile(ctx context.Context) {

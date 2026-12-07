@@ -178,6 +178,7 @@ type LaunchResolveReq struct {
 	SpaceDefaults *assistantwire.LaunchDefaultsInput
 	Caller        assistantwire.LaunchCallerInput
 	Keep          *TierKeep
+	TaskDispatch  bool `json:"-"`
 	Lang          i18n.Lang
 	Target        *assistantwire.Device
 	OutAgent      *StartAgent
@@ -473,7 +474,7 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 	var presetInput *assistantwire.LaunchPresetInput
 	if draftIn.Preset != "" {
 		picked, err := c.PickTierCandidate(ctx, draftIn.Preset, TierFacts{
-			Machine: targetMachine, Launcher: strings.TrimSpace(draftIn.Launcher), Model: strings.TrimSpace(draftIn.Model), Keep: req.Keep,
+			Machine: targetMachine, Launcher: strings.TrimSpace(draftIn.Launcher), Model: strings.TrimSpace(draftIn.Model), Keep: req.Keep, TaskDispatch: req.TaskDispatch,
 		})
 		if err != nil {
 			return assistantwire.ResolvedLaunchWire{}, nil, err

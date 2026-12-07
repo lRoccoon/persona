@@ -113,6 +113,7 @@ var (
 
 func openPR(reviewers string) string {
 	return `{"title":"Add the example","state":"open","merged":false,"user":{"login":"alice"},"body":"示例描述\n第二行",
+		"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},
 		"html_url":"https://github.com/example-org/example-repo/pull/12","requested_reviewers":[` + reviewers + `]}`
 }
 
@@ -158,6 +159,7 @@ func TestNotificationsBecomeThings(t *testing.T) {
 	pr := got["example-org/example-repo#12"]
 	if pr.Kind != "review_requested" || pr.Label != "请你 review" || pr.Tier != "action" || pr.Done != "" || !pr.CanReply ||
 		pr.Sender != "bob" || pr.Preview != "请看一下示例" || pr.URL != "https://github.com/example-org/example-repo/pull/12" ||
+		pr.HeadOID != "0123456789abcdef0123456789abcdef01234567" ||
 		pr.ReplyTo != "评论到 example-org/example-repo#12（仓库可见的人都能看到）" || messageLastTime(t, pr.Last) != fixtureAt(8*time.Hour+59*time.Minute) ||
 		pr.Why != "规则：请你 review" {
 		t.Errorf("review request: %+v", pr)

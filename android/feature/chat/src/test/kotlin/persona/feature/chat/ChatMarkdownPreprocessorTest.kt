@@ -31,6 +31,15 @@ class ChatMarkdownPreprocessorTest {
     }
 
     @Test
+    fun settledBlankLineSeparatorsSurviveTheSwitchToWholePreprocessing() {
+        val preprocessor = ChatMarkdownPreprocessor()
+        val source = "A finished paragraph.\n  \nNext paragraph.\n\n"
+        val withFence = source + "```kotlin\nval x = 1\n```"
+        assertEquals(chatMarkdown(source), preprocessor.rewrite(source))
+        assertEquals(chatMarkdown(withFence), preprocessor.rewrite(withFence))
+    }
+
+    @Test
     fun nonAppendEditRebuildsTheBoundaryForTheNextAppend() {
         val scans = mutableListOf<Pair<String, Int>>()
         val preprocessor = ChatMarkdownPreprocessor(onScan = { text, from -> scans.add(text to from) })

@@ -50,8 +50,8 @@ type ProgressTask struct {
 	LastID                    int64
 }
 
-// ProgressTasks are the owner's open tasks (todos of item type task, not done), the most recently updated first, at
-// most limit, as ProgressTask has them.
+// ProgressTasks are the owner's open tasks (todos not marked personal and not done: most to-dos have no item type,
+// #25158, as db.TriageTasks), the most recently updated first, at most limit, as ProgressTask has them.
 func (d *DB) ProgressTasks(ctx context.Context, limit int) ([]ProgressTask, error) {
 	rows, err := d.pool.Query(ctx, `SELECT t.id, t.title, t.notes, t.project, t.updated_at,
 			w.opened_by_words_at IS NOT NULL, w.seen_at IS NOT NULL, coalesce(w.progress_summary, ''),
@@ -60,7 +60,7 @@ func (d *DB) ProgressTasks(ctx context.Context, limit int) ([]ProgressTask, erro
 		LEFT JOIN task_workspace_tasks w ON w.task_id = t.id
 		LEFT JOIN LATERAL (SELECT u.at, u.id FROM task_workspace_utterances x JOIN owner_utterances u ON u.id = x.utterance_id
 			WHERE x.task_id = t.id ORDER BY u.at DESC, u.id DESC LIMIT 1) l ON true
-		WHERE t.item_type = 'task' AND t.done_at IS NULL ORDER BY t.updated_at DESC, t.id LIMIT $1`, limit)
+		WHERE t.item_type IS DISTINCT FROM 'personal' AND t.done_at IS NULL ORDER BY t.updated_at DESC, t.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +198,14 @@ func (d *DB) ProgressLines(ctx context.Context, tasks []string, since time.Time,
 func (d *DB) UnsureOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]OwnerUtteranceRow, error) {
 	return d.ownerUtteranceRows(ctx, `SELECT `+ownerUtteranceColumns+` FROM owner_utterances
 		WHERE triage = 'unsure' AND corrected = '' AND at >= $1 ORDER BY at DESC, id DESC LIMIT $2`, since.UTC(), limit)
+}
+
+// SuggestedOwnerUtterances are the lines the triage left as a suggestion the owner has not settled, from since on,
+// oldest first, at most limit: a suggested new task (triage suggest:<title>) and the lines that join it (joins:<id>).
+func (d *DB) SuggestedOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]OwnerUtteranceRow, error) {
+	return d.ownerUtteranceRows(ctx, `SELECT `+ownerUtteranceColumns+` FROM owner_utterances
+		WHERE (triage LIKE 'suggest:%' OR triage LIKE 'joins:%') AND corrected = '' AND at >= $1 ORDER BY at, id LIMIT $2`,
+		since.UTC(), limit)
 }
 
 // TaskProgressRow is a task's rolling progress as a run wrote it: its summary, state, what it is stuck on or waits for,

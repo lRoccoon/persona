@@ -1,5 +1,6 @@
 package persona.core.inbox
 
+import kotlinx.coroutines.CancellationException
 import persona.core.domain.inbox.InboxInteraction
 import persona.core.domain.inbox.InboxItem
 import persona.core.domain.sort.AgentPreferences
@@ -13,6 +14,8 @@ import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.SessionKey
 import persona.core.contracts.LarkReaction
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.InboxBulkAction
+import persona.core.contracts.api.InboxDoneTarget
 import persona.core.contracts.api.LarkMember
 import persona.core.contracts.api.LarkMention
 import persona.core.contracts.api.MailTransport
@@ -48,6 +51,12 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     val inboxSourcesShown: Flow<Boolean> get() = flowOf(false)
     suspend fun savePreferences(value: InboxPreferences) = Unit
     suspend fun refreshNow() = refresh()
+    /** Load the full list when Folded is opened or an action needs those items. */
+    suspend fun loadFolded() = Unit
+    suspend fun loadFolded(source: LarkContentSource?) {
+        if (snapshot.value.contentSource !== source) throw CancellationException("Pairing changed")
+        loadFolded()
+    }
     suspend fun askPersona(itemId: String, action: InboxAiAction) {
         error("Persona entry is not connected")
     }
@@ -164,6 +173,12 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun doneDays(manager: String?, zone: java.time.ZoneId): List<InboxDoneDay>? = null
     suspend fun bulk(items: List<persona.core.contracts.api.InboxDoneTarget>, action: persona.core.contracts.api.InboxBulkAction): InboxBulkResult =
         error("批量处理尚未接入") // i18n-ignore: developer error for a repository without the hub
+
+    /** Submit targets from a particular pairing's snapshot, including when confirmation was delayed. */
+    suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction, source: LarkContentSource?): InboxBulkResult {
+        if (snapshot.value.contentSource !== source) throw CancellationException("Pairing changed")
+        return bulk(items, action)
+    }
     suspend fun readDraft(target: ReplyTarget): ReplyDraft?
     suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft)
 
@@ -215,6 +230,8 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun removePolicy(id: String, manager: String? = null): Unit = error("Inbox policies unavailable")
 }
 
+enum class InboxFoldedState { Omitted, Loading, Loaded, Failed }
+
 data class InboxSnapshot(
     val records: List<InboxRecord> = emptyList(),
     val interactions: List<InboxInteraction> = emptyList(),
@@ -233,6 +250,8 @@ data class InboxSnapshot(
     val storedSources: InboxStoredSources? = null,
     /** How many refreshes have succeeded. A new count says the records are the hub's whole list, even when it is empty. */
     val refreshes: Int = 0,
+    /** Whether the current pairing has loaded the Folded section's entries. */
+    val folded: InboxFoldedState = InboxFoldedState.Loaded,
 )
 
 data class InboxRecord(

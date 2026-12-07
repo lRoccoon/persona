@@ -71,6 +71,8 @@ export type DraftEvent =
   | { type: "append"; text: string }
   /** The words of a send that failed after its box moved on (another conversation, or closed): back in front. */
   | { type: "unsent"; text: string }
+  /** A link's prefilled text (lib/link-text.ts): it fills an empty box and goes under a draft, never over it. */
+  | { type: "link"; text: string }
   /** `edited`: the picture came out of the image editor; its source, edits and history, so the composer's tile opens
    *  it where the editor stopped (#4991). */
   | { type: "image"; image: DraftImage; edited?: EditedImage };
@@ -322,6 +324,8 @@ export function applyDraft(draft: string, e: DraftEvent): string {
       return withAppended(draft, e.text);
     case "unsent":
       return withUnsent(draft, e.text);
+    case "link":
+      return withLinkText(draft, e.text);
     default:
       return draft;
   }
@@ -330,6 +334,29 @@ export function applyDraft(draft: string, e: DraftEvent): string {
 /** Replacing asks first only when something else is typed ("Edit" must not silently drop a draft). */
 export function replaceNeedsConfirm(draft: string, text: string): boolean {
   return draft.trim() !== "" && draft.trim() !== text.trim();
+}
+
+/** Whether a link's text leaves words already typed in place (it goes under them): something else is typed. */
+export function linkTextKeepsDraft(draft: string, text: string): boolean {
+  return replaceNeedsConfirm(draftText(draft), text);
+}
+
+/** A draft after a link's text: an empty box takes the text, a draft keeps its words with the text under them on its
+ *  own line, and the same words already typed stay as they are. */
+export function withLinkText(draft: string, text: string): string {
+  if (!draftText(draft).trim()) return text;
+  return linkTextKeepsDraft(draft, text) ? withAppended(draft, text) : draft;
+}
+
+/** Hands a link's text to a box: the box on screen applies it (and says when a draft stayed), else it goes into the
+ *  stored draft. True when it went into a stored draft that already had other words, for the caller to say so. */
+export function sendLinkText(key: string, text: string): boolean {
+  if (listeners.get(key)?.size) {
+    sendDraft(key, { type: "link", text });
+    return false;
+  }
+  const kept = linkTextKeepsDraft(storedValue(`draft:${key}`) ?? "", text);
+  return sendDraft(key, { type: "link", text }) && kept;
 }
 
 type Listener = (e: DraftEvent) => void;

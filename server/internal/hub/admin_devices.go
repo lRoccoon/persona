@@ -17,17 +17,28 @@ type ownerBindingsStore interface {
 	OwnerBindings(context.Context, string) ([]db.OwnerBinding, error)
 }
 
+type ownerAutoEnrollmentsStore interface {
+	OwnerAutoEnrollments(context.Context, string) ([]db.OwnerAutoEnrollment, error)
+}
+
 func (h *Hub) ownerBindingsStore() ownerBindingsStore {
 	s, _ := h.store.(ownerBindingsStore)
 	return s
 }
 
+func (h *Hub) ownerAutoEnrollmentsStore() ownerAutoEnrollmentsStore {
+	s, _ := h.store.(ownerAutoEnrollmentsStore)
+	return s
+}
+
 type adminDeviceOwner struct {
-	Subject          *string `json:"owner_subject"`
-	Revision         int64   `json:"binding_revision"`
-	Revoked          bool    `json:"revoked"`
-	Enrollable       bool    `json:"enrollable"`
-	IneligibleReason string  `json:"ineligible_reason,omitempty"`
+	Subject              *string `json:"owner_subject"`
+	Revision             int64   `json:"binding_revision"`
+	Revoked              bool    `json:"revoked"`
+	Enrollable           bool    `json:"enrollable"`
+	IneligibleReason     string  `json:"ineligible_reason,omitempty"`
+	AutoEnrolled         bool    `json:"auto_enrolled,omitempty"`
+	ApprovedByDeviceName string  `json:"approved_by_device_name,omitempty"`
 }
 
 type adminDevice struct {
@@ -112,6 +123,11 @@ func (h *Hub) adminDeviceRoutes(mux *http.ServeMux) {
 			}
 		}
 		var byID map[string]db.OwnerBinding
+		var autoByID map[string]db.OwnerAutoEnrollment
+		nameByID := make(map[string]string, len(list))
+		for _, tok := range list {
+			nameByID[tok.ID] = tok.Name
+		}
 		issuer := h.hubID()
 		if bs := h.ownerBindingsStore(); bs != nil && issuer != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -125,6 +141,14 @@ func (h *Hub) adminDeviceRoutes(mux *http.ServeMux) {
 			for _, b := range rows {
 				byID[b.CredentialID] = b
 			}
+			if as := h.ownerAutoEnrollmentsStore(); as != nil {
+				if autoRows, err := as.OwnerAutoEnrollments(ctx, issuer); err == nil {
+					autoByID = make(map[string]db.OwnerAutoEnrollment, len(autoRows))
+					for _, e := range autoRows {
+						autoByID[e.CredentialID] = e
+					}
+				}
+			}
 		}
 		devices := make([]adminDevice, 0, len(list))
 		for _, tok := range list {
@@ -135,6 +159,14 @@ func (h *Hub) adminDeviceRoutes(mux *http.ServeMux) {
 					binding = &b
 				}
 				item.SharingOwner = deviceSharingOwner(tok, issuer, binding)
+				if item.SharingOwner != nil && item.SharingOwner.Subject != nil {
+					if auto, ok := autoByID[tok.ID]; ok {
+						item.SharingOwner.AutoEnrolled = true
+						if auto.ApprovingCredentialID != "" {
+							item.SharingOwner.ApprovedByDeviceName = nameByID[auto.ApprovingCredentialID]
+						}
+					}
+				}
 			}
 			devices = append(devices, item)
 		}

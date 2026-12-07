@@ -436,9 +436,18 @@ func isFallbackKind(kind string) bool { return kind == KindProxy || kind == Kind
 type routeMemory struct {
 	path      string
 	addresses func() ([]net.Addr, error)
+	network   func() string // the interface-aware key used by the in-memory direct cache
 	loaded    bool
 	hint      routeHint
 	binding   routeBinding // the pairing and network at the start of this dial
+	direct    directRouteMemory
+}
+
+func (m *routeMemory) directNetwork() string {
+	if m.network != nil {
+		return m.network()
+	}
+	return ""
 }
 
 func (m *routeMemory) beforeDial(c *Config) string {
@@ -446,7 +455,11 @@ func (m *routeMemory) beforeDial(c *Config) string {
 		m.hint = readRouteHint(m.path)
 		m.loaded = true
 	}
-	m.binding = routeBinding{Pairing: pairingFingerprint(c), Network: routeNetwork(m.addresses())}
+	binding := routeBinding{Pairing: pairingFingerprint(c), Network: routeNetwork(m.addresses())}
+	if binding.Pairing != m.binding.Pairing {
+		m.direct = directRouteMemory{}
+	}
+	m.binding = binding
 	if m.binding.Pairing != m.hint.Pairing {
 		m.clear()
 	}

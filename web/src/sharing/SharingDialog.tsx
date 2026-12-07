@@ -109,12 +109,12 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
     try { await navigator.clipboard.writeText(url); if (current === modelRef.current && current.client.valid()) setCopied(true); }
     catch { if (current === modelRef.current && current.client.valid()) setCopyFailed(true); }
   };
-  const claimingCandidate = kind !== "assistant" && state?.stage === "create" && !!state.catalog && !state.catalog.can_share && state.catalog.reason === "ownership_unbound" && !!state.catalog.can_claim;
+  const catalogBlocked = state?.stage === "create" && !!state.catalog && !state.catalog.can_share;
   return <>
     <Dialog open onClose={close} title={label("title")} width={ShareSize.sheet} footer={<div className="share-buttons">
       {state && state.stage !== "list" && state.stage !== "created" && <Button onClick={() => void model?.list()} disabled={state.busy}>{label("back")}</Button>}
       {state?.stage === "list" && <Button tone="primary" onClick={() => void model?.beginCreate()} disabled={state.busy}>{label("new")}</Button>}
-      {(state?.stage === "create" || state?.stage === "edit") && !claimingCandidate && <>
+      {(state?.stage === "create" || state?.stage === "edit") && !catalogBlocked && <>
         {model?.needsPreview() && <Button onClick={() => void model.preview()} disabled={state.busy || !model.policy() || state.removed.length > 0}>{label("preview")}</Button>}
         <Button tone="primary" disabled={state.busy || !model?.canSave()} onClick={() => state.stage === "create" ? void model?.save() : setConfirmation("save")}>{label(state.stage === "create" ? "create" : "save")}</Button>
       </>}
@@ -190,7 +190,7 @@ function SharingForm({ model }: { model: SharingModel }) {
   const disabledWiden = blocked || !s.canWiden || s.removed.length > 0;
   const futureUnavailable = s.stage === "create" || s.replacing ? !s.catalog?.can_include_future : !s.canWiden;
   const previewEmpty = !!s.preview && (s.preview.can_create === false || s.preview.reason === "empty_after_filter");
-  const claimingCandidate = !isAssistant && s.stage === "create" && !!s.catalog && !s.catalog.can_share && s.catalog.reason === "ownership_unbound" && !!s.catalog.can_claim;
+  const catalogBlocked = s.stage === "create" && !!s.catalog && !s.catalog.can_share;
   return <div className="share-stack">
     {s.target && <div className="share-box"><strong>{label(s.target.status)}</strong><p className="share-label">{label(s.target.publication_status)}</p>{s.target.publication_status === "paused" && <p className="share-label">{pauseReasonHelp(s.target.pause_reason)}</p>}</div>}
     {s.stage === "create" || s.replacing ? <CatalogSelection model={model} /> : <section className="share-stack">
@@ -200,7 +200,7 @@ function SharingForm({ model }: { model: SharingModel }) {
       <div className="share-buttons"><Button disabled={disabledWiden} onClick={() => void model.replaceSelection()}>{label("replace")}</Button>{s.removed.length > 0 && <Button onClick={() => model.change({ removed: [] })} disabled={blocked}>{label("cancel")}</Button>}</div>
       {!s.canWiden && <p className="share-label">{sharingError(s.widenReason || "authority_unavailable")}</p>}
     </section>}
-    {!claimingCandidate && <>
+    {!catalogBlocked && <>
     <div className="share-toggle"><div><strong>{label("future")}</strong><p className="share-label">{label("future_help")}</p></div><Switch label={label("future")} on={s.includeFuture} disabled={blocked || !s.includeFuture && (futureUnavailable || s.removed.length > 0)} onChange={(includeFuture) => model.change({ includeFuture })} /></div>
     {!isAssistant && <div className="share-toggle"><div><strong>{label("tools")}</strong><p className="share-label">{label("tools_help")}</p></div><Switch label={label("tools")} on={s.showTools} disabled={blocked || !s.showTools && s.stage === "edit" && (!s.canWiden || s.removed.length > 0)} onChange={(showTools) => model.change({ showTools })} /></div>}
     <label className="share-stack" htmlFor={expiryID}><strong>{label(s.stage === "create" ? "lifetime" : "expiry")}</strong>
@@ -264,7 +264,7 @@ function CatalogSelection({ model }: { model: SharingModel }) {
       return <CandidateClaimPanel model={model} />;
     }
     return isGuidanceCode(c.reason)
-      ? <OwnershipGuidance code={c.reason} />
+      ? <OwnershipGuidance code={c.reason} action={<Button disabled={s.busy} onClick={() => void model.refreshCatalog()}>{label("refresh")}</Button>} />
       : <p className="share-label">{sharingError(c.reason || "unavailable")}</p>;
   }
   const modes: Selection["mode"][] = ["all", "from", "individual"];
@@ -295,10 +295,11 @@ function CandidateClaimPanel({ model }: { model: SharingModel }) {
   const p = s.claimPreview;
   const ackID = useId();
   const expired = !!p && Date.parse(p.expires_at) <= Date.now();
+  const claimKind = s.catalog?.claim_kind === "single_owner" ? "single_owner" : "candidate";
   return (
-    <section className="share-stack share-box" data-sharing-claim>
+    <section className="share-stack share-box" data-sharing-claim data-sharing-claim-kind={claimKind}>
       <h3>{label("claim_title")}</h3>
-      <p className="share-label share-text">{label("claim_intro")}</p>
+      <p className="share-label share-text">{label(claimKind === "single_owner" ? "claim_intro_single_owner" : "claim_intro")}</p>
       {!p ? (
         <div className="share-buttons">
           <Button tone="primary" disabled={s.busy} onClick={() => void model.loadClaimPreview()}>

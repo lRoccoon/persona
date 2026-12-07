@@ -389,7 +389,7 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
   const unclippedNow = unclipped && shown && !moving;
   return (
     <div
-      className={`grid ${sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
+      className={`grid ${sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
       style={{
         gridTemplateRows: shown ? "1fr" : "0fr",
         opacity: sidebarFold || shown ? 1 : 0,
@@ -400,7 +400,9 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
       // inert once closed, not while it closes: switching a long trace inert is a full style pass (34 ms for 650 steps)
       inert={(!open && !moving) || undefined}
     >
-      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
+      {/* overflow-clip rather than overflow-hidden: the collapsing track is still masked, but clip does not create a
+          scroll container, so a sticky code head inside a fold sticks to the outer scroller instead of this box (#25169). */}
+      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
     </div>
   );
 }
@@ -1387,9 +1389,10 @@ function pauseToasts(on: boolean) {
 
 const gate = new FeedbackGate();
 
-/** The least a toast with a button (Undo) stays (#18014, HIG-005): long enough to reach it with a keyboard or a screen
- *  reader. A caller's `durationMs` can lengthen it, never shorten it. Pointer or focus on it holds it (pauseToasts). */
-export const UNDO_TOAST_MS = 8000;
+/** The least a toast with a button (Undo) stays (HIG-005): five seconds, long enough to see it and press it without a
+ *  stack lingering after a run of removals. Keyboard and screen-reader users get more time from the hold: pointer or
+ *  focus on it stops the clock (pauseToasts). A caller's `durationMs` can lengthen it, never shorten it. */
+export const UNDO_TOAST_MS = 5000;
 
 /** Shows a line at the bottom. While the hub is out of reach an error that is about it (lib/feedback.ts
  *  isOfflineError) is one calm "didn't go through" at most every few seconds; any other error keeps its words. The

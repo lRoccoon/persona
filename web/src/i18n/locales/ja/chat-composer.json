@@ -30,6 +30,8 @@
   "stopping": "中断しています…",
   "send": "送信",
   "send_hint": "送信（Enter）· 改行（Shift+Enter）",
+  "send_immediately": "すぐに送信",
+  "send_immediately_hint": "すぐに送信（Enter）",
   "blocked_hint": "まだ送信されていません：{label}。書いた内容はここに残ります。",
   "expand": "入力欄を広げる",
   "more_actions": "その他の操作",
@@ -40,5 +42,7 @@
   "files_uploading": "ファイルをアップロード中です。完了してから送信してください",
   "see_files": "添付ファイルを見てください",
   "collapse_composer": "入力欄を閉じる",
-  "expand_composer": "メッセージを入力…"
+  "expand_composer": "メッセージを入力…",
+  "link_text_added": "リンクのテキストを入力中の内容の下に追加しました",
+  "link_text_too_long": "リンクのテキストが {max} 文字を超えているため、入力欄には入れませんでした"
 }

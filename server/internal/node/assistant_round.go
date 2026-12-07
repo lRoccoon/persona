@@ -211,7 +211,16 @@ func (n *Node) superviseRound(ctx context.Context, r *roundResult, id string, p 
 // init (readAssistant). A round goes in as before then (superviseRound), and so does a message that needs every tool
 // (assistantSend).
 func (p *assistantProc) workingLocked() bool {
-	return p.busy || len(p.tasks) > 0 || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked)
+	if p.busy || len(p.tasks) > 0 || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked) {
+		return true
+	}
+	if p.cx != nil {
+		p.cx.mu.Lock()
+		cxBusy := p.cx.turnID != "" || len(p.cx.asks) > 0
+		p.cx.mu.Unlock()
+		return cxBusy
+	}
+	return false
 }
 
 // workWord says, for a log line, what keeps p working (workingLocked): its turn, its background tasks, a compaction or
@@ -358,7 +367,11 @@ func (n *Node) roundSettled(p *assistantProc) {
 		n.mu.Unlock()
 		if current && n.stopSettled(context.Background(), p) {
 			n.rememberTasks(p.id, nil) // settled: no background task
-			n.logf("assistant %s: the supervision round's process that took a message needing every tool settled: let go, the next message starts with every tool", short(p.id))
+			if p.round {
+				n.logf("assistant %s: the supervision round's process that took a message needing every tool settled: let go, the next message starts with every tool", short(p.id))
+			} else {
+				n.logf("assistant %s: the process with a revised supervision policy settled: let go, the next message starts with the updated policy", short(p.id))
+			}
 		}
 		unlock()
 	}
@@ -631,6 +644,7 @@ func (n *Node) noteRoundFork(forkID, baseID string) {
 				OriginKnown:             st.OriginKnown,
 				ConfigDir:               st.ConfigDir,
 				SupervisionInstructions: st.SupervisionInstructions,
+				SupervisionRole:         st.SupervisionRole,
 				FollowsSetting:          st.FollowsSetting,
 				AppMode:                 st.AppMode,
 				AppModeExplicit:         st.AppModeExplicit,

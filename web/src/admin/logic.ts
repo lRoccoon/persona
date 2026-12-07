@@ -236,7 +236,7 @@ export function sharingIneligibleReasonText(reason: DeviceSharingIneligibleReaso
 }
 
 export type DeviceSharingState =
-  | { kind: "enrolled"; ownerSubject: string; ownerLabel: string; revision: number }
+  | { kind: "enrolled"; ownerSubject: string; ownerLabel: string; revision: number; autoEnrolled?: boolean; approvedByDeviceName?: string }
   | { kind: "enrollable"; revision: number }
   | { kind: "ineligible"; reason: DeviceSharingIneligibleReason; reasonText: string };
 
@@ -244,7 +244,14 @@ export function deviceSharingState(d: Device, subjects: OwnerSubject[]): DeviceS
   const owner = d.sharing_owner;
   if (owner && owner.owner_subject && !owner.revoked) {
     const label = subjects.find((s) => s.owner_subject === owner.owner_subject)?.label ?? "";
-    return { kind: "enrolled", ownerSubject: owner.owner_subject, ownerLabel: label, revision: owner.binding_revision };
+    return {
+      kind: "enrolled",
+      ownerSubject: owner.owner_subject,
+      ownerLabel: label,
+      revision: owner.binding_revision,
+      ...(owner.auto_enrolled ? { autoEnrolled: true } : {}),
+      ...(owner.approved_by_device_name ? { approvedByDeviceName: owner.approved_by_device_name } : {}),
+    };
   }
   const enrollable = owner ? owner.enrollable && !owner.revoked : !d.revoked_at && isOrdinaryOwnerCredential(d.role, d.kind);
   if (enrollable) {

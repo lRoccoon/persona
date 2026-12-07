@@ -25,6 +25,13 @@ nonisolated extension Interaction {
     var isSecretRun: Bool { kind == .permission && toolName == SecretRun.tool }
     /// The hand-off card (`SecretHandoff`): approved on the card only, never from a quick path.
     var isSecretHandoff: Bool { kind == .permission && toolName == SecretHandoff.tool }
+    /// Web publishing confirmation card (`web_publish`, docs/server/web-publishing.md).
+    var isWebPublish: Bool { kind == .question && toolName == WebPublishing.toolName }
+    /// Parsed draft confirmation metadata from `toolInput`, when this interaction is a valid `web_publish` card.
+    var webPublishPayload: WebPublishing.ConfirmCardPayload? {
+        guard isWebPublish else { return nil }
+        return WebPublishing.ConfirmCardPayload(toolInput: toolInput)
+    }
 }
 
 /// The hand-off card (`secret_handoff`, docs/extensions/secret-providers.md "Who may approve a hand-off"): secret values

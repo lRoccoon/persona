@@ -122,8 +122,10 @@ Before an availability decision, the manager also reconciles cached sessions tha
 `usage_limit` with a future reset. This covers limits already present when the hub reconnects, without another
 model request. Expired limits are ignored, and an old stopped turn cannot override a newer successful check.
 Tier dispatch records and synchronous task-plan responses include skipped candidates' reasons and known resets.
-Antigravity's `Individual quota reached` check output is a subscription limit; its `Resets in 72h` duration is
-anchored to the check time and kept within the existing maximum recovery horizon.
+Antigravity reports both `Individual quota reached` and `Third-party quota reached` as subscription limits.
+A check can return either warning on its own or with a `RESOURCE_EXHAUSTED (code 429):` prefix. Health records the
+cooldown for the model that failed and uses the check time to turn a duration such as `Resets in 5h38m11s` into
+an estimated reset within the existing maximum recovery horizon.
 
 ### Account-aware tier dispatch
 

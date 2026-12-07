@@ -1,8 +1,12 @@
 import Foundation
 import Network
+import PersonaWire
 
 /// Owner REST contract in server/internal/hub/artifacts_http.go.
 nonisolated enum WebPublishing {
+    /// Assistant drafting tool name carried on confirmation interactions (`assistantwire.ArtifactToolName`).
+    static let toolName = "web_publish"
+
     struct ArtifactID: Decodable, Hashable, Sendable {
         let rawValue: String
 
@@ -77,7 +81,63 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Config: Decodable, Sendable {
+    enum SourceKind: String, Decodable, Sendable {
+        case ownerUpload = "owner_upload"
+        case assistantTool = "assistant_tool"
+        case agentSession = "agent_session"
+        case unknown
+
+        init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    /// Provenance metadata describing where a draft or published page originated.
+    struct Origin: Equatable, Sendable {
+        let sourceKind: SourceKind?
+        let machineID: String?
+        let machineName: String?
+        let sessionID: String?
+        let sessionTitle: String?
+        let todoID: String?
+        let todoTitle: String?
+
+        var isAgentSession: Bool {
+            sourceKind == .agentSession
+        }
+
+        var trimmedSessionTitle: String? {
+            Self.trimmed(sessionTitle)
+        }
+
+        var trimmedMachineName: String? {
+            Self.trimmed(machineName)
+        }
+
+        var trimmedTodoTitle: String? {
+            Self.trimmed(todoTitle)
+        }
+
+        var trimmedTodoID: String? {
+            Self.trimmed(todoID)
+        }
+
+        /// Returns the owning Agent `SessionKey` when this origin is an Agent session with both machine and session IDs.
+        func agentSessionKey(group: String = "") -> SessionKey? {
+            guard isAgentSession,
+                  let machineID = Self.trimmed(machineID),
+                  let sessionID = Self.trimmed(sessionID)
+            else { return nil }
+            return SessionKey(group: group, machineID: machineID, sessionID: sessionID)
+        }
+
+        private static func trimmed(_ value: String?) -> String? {
+            guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }
+    }
+
+    struct Config: Decodable, Equatable, Sendable {
         let enabled: Bool
         let publicOrigin: String
         let mode: Mode
@@ -97,7 +157,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Limits: Decodable, Sendable {
+    struct Limits: Decodable, Equatable, Sendable {
         let maxSiteBytes: Int64?
         let maxFileBytes: Int64?
         let maxFilesPerSite: Int?
@@ -121,7 +181,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct FileEntry: Decodable, Sendable {
+    struct FileEntry: Decodable, Equatable, Sendable {
         let path: String
         let sha256: String
         let sizeBytes: Int64
@@ -134,7 +194,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Warning: Decodable, Sendable {
+    struct Warning: Decodable, Equatable, Sendable {
         enum Kind: String, Decodable, Sendable {
             case secretSuspected = "secret_suspected"
             case absoluteAssetPath = "absolute_asset_path"
@@ -153,7 +213,11 @@ nonisolated enum WebPublishing {
         let message: String?
     }
 
-    struct Artifact: Decodable, Identifiable, Sendable {
+    struct Artifact: Decodable, Equatable, Identifiable, Sendable {
+        enum EffectiveStatus: String, CaseIterable, Sendable, Equatable {
+            case active, expired, revoked
+        }
+
         enum Status: String, Decodable, Sendable {
             case active, revoked, unknown
 
@@ -183,7 +247,16 @@ nonisolated enum WebPublishing {
         let contentSHA256: String
         let totalBytes: Int64
         let fileCount: Int
+        let sourceKind: SourceKind?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
         let autoUpdateEnabled: Bool
+        let autoUpdateSourceKind: SourceKind?
+        let autoUpdateMachineID: String?
         let autoUpdateConversation: String?
         let canToggleAutoUpdate: Bool
         let expiresAt: Date?
@@ -199,6 +272,35 @@ nonisolated enum WebPublishing {
         let createdAt: Date
         let updatedAt: Date
 
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
+
+        var effectiveStatus: EffectiveStatus {
+            if status == .revoked { return .revoked }
+            if expired { return .expired }
+            return .active
+        }
+
+        /// Permanent deletion is allowed only after the page has already been taken down (`status == .revoked`).
+        /// Live pages and expired-but-unrevoked pages do not expose permanent deletion.
+        var canPermanentDelete: Bool {
+            status == .revoked
+        }
+
+        func validatedURL(config: Config, appURL: URL) -> URL? {
+            guard let url else { return nil }
+            return WebPublishing.validatedPublishedURL(url, config: config, appURL: appURL)
+        }
+
         enum CodingKeys: String, CodingKey {
             case title, summary, status, expired, revision, url, files
             case id = "artifact_id"
@@ -209,7 +311,16 @@ nonisolated enum WebPublishing {
             case contentSHA256 = "content_sha256"
             case totalBytes = "total_bytes"
             case fileCount = "file_count"
+            case sourceKind = "source_kind"
+            case sourceMachineID = "source_machine_id"
+            case sourceMachineName = "source_machine_name"
+            case sourceSessionID = "source_session_id"
+            case sourceSessionTitle = "source_session_title"
+            case sourceTodoID = "source_todo_id"
+            case sourceTodoTitle = "source_todo_title"
             case autoUpdateEnabled = "auto_update_enabled"
+            case autoUpdateSourceKind = "auto_update_source_kind"
+            case autoUpdateMachineID = "auto_update_machine_id"
             case autoUpdateConversation = "auto_update_conversation"
             case canToggleAutoUpdate = "can_toggle_auto_update"
             case expiresAt = "expires_at"
@@ -225,7 +336,7 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct ArtifactList: Decodable, Sendable {
+    struct ArtifactList: Decodable, Equatable, Sendable {
         let artifacts: [Artifact]
         let globallyPaused: Bool
 
@@ -235,7 +346,19 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Draft: Decodable, Identifiable, Sendable {
+    struct PermanentDeleteResult: Decodable, Equatable, Sendable {
+        let artifactID: ArtifactID
+        let deleted: Bool
+        let auditID: String
+
+        enum CodingKeys: String, CodingKey {
+            case deleted
+            case artifactID = "artifact_id"
+            case auditID = "audit_id"
+        }
+    }
+
+    struct Draft: Decodable, Equatable, Identifiable, Sendable {
         enum Status: String, Decodable, Sendable {
             case pending, published, declined, withdrawn, expired, unknown
 
@@ -244,15 +367,7 @@ nonisolated enum WebPublishing {
             }
         }
 
-        enum Source: String, Decodable, Sendable {
-            case ownerUpload = "owner_upload"
-            case assistantTool = "assistant_tool"
-            case unknown
-
-            init(from decoder: Decoder) throws {
-                self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-            }
-        }
+        typealias Source = SourceKind
 
         enum FallbackReason: String, Decodable, Sendable {
             case globallyPaused = "globally_paused"
@@ -267,13 +382,30 @@ nonisolated enum WebPublishing {
             case unknown
 
             init(from decoder: Decoder) throws {
-                self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+                self = Self.parse(try decoder.singleValueContainer().decode(String.self))
+            }
+
+            static func parse(_ raw: String) -> Self {
+                if let exact = Self(rawValue: raw) { return exact }
+                switch raw {
+                case "auto_update_off": return .autoUpdateDisabled
+                case "network_widened": return .networkEscalated
+                case "downloads_enabled": return .downloadsEscalated
+                case "secret_suspected": return .secretWarning
+                default: return .unknown
+                }
             }
         }
 
         let id: DraftID
-        let sourceKind: Source
+        let sourceKind: SourceKind
         let sourceConversation: String?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
         let allowAutoUpdateOptIn: Bool
         let targetArtifactID: ArtifactID?
         let status: Status
@@ -297,11 +429,29 @@ nonisolated enum WebPublishing {
         let createdAt: Date
         let updatedAt: Date
 
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
+
         enum CodingKeys: String, CodingKey {
             case status, title, summary, warnings, revision, files
             case id = "draft_id"
             case sourceKind = "source_kind"
             case sourceConversation = "source_conversation"
+            case sourceMachineID = "source_machine_id"
+            case sourceMachineName = "source_machine_name"
+            case sourceSessionID = "source_session_id"
+            case sourceSessionTitle = "source_session_title"
+            case sourceTodoID = "source_todo_id"
+            case sourceTodoTitle = "source_todo_title"
             case allowAutoUpdateOptIn = "allow_auto_update_opt_in"
             case targetArtifactID = "target_artifact_id"
             case networkLevel = "network_level"
@@ -321,7 +471,8 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct DraftPreview: Decodable, Sendable {
+    struct DraftPreview: Decodable, Equatable, Identifiable, Sendable {
+        var id: DraftID { draft.id }
         let draft: Draft
         // The Hub returns the capability token inside the URL. A settled draft can have an empty URL.
         private let previewURL: String
@@ -331,13 +482,174 @@ nonisolated enum WebPublishing {
             case previewURL = "preview_url"
         }
 
+        var hasRawPreviewURL: Bool {
+            !previewURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var confirmCardPayload: ConfirmCardPayload {
+            ConfirmCardPayload(draft: draft, previewURL: previewURL)
+        }
+
         func validatedURL(config: Config, appURL: URL) -> URL? {
             guard draft.status == .pending else { return nil }
             return WebPublishing.validatedPreviewURL(previewURL, config: config, appURL: appURL)
         }
     }
 
-    struct PreviewToken: Decodable, Sendable {
+    /// Confirmation metadata carried in `Interaction.toolInput` (`assistantwire.ArtifactConfirmCardPayload`)
+    /// or constructed from a reloaded `DraftPreview`. The raw preview URL stays encapsulated so callers
+    /// can only obtain a validated publishing-origin URL.
+    struct ConfirmCardPayload: Equatable, Sendable {
+        let draftID: DraftID
+        let revision: Int64
+        let contentSHA256: String
+        private let rawPreviewURL: String
+        let title: String
+        let summary: String?
+        let targetArtifactID: ArtifactID?
+        let networkLevel: NetworkLevel
+        let allowDownloads: Bool
+        let suggestedExpiryDays: Lifetime
+        let allowAutoUpdateOptIn: Bool
+        let fileCount: Int
+        let totalBytes: Int64
+        let fallbackReason: Draft.FallbackReason?
+        let warnings: [Warning]
+        let sourceKind: SourceKind?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
+
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
+
+        var hasRawPreviewURL: Bool {
+            !rawPreviewURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var normalizedLifetime: Lifetime {
+            Lifetime.presets.contains(suggestedExpiryDays) ? suggestedExpiryDays : .sevenDays
+        }
+
+        func validatedPreviewURL(config: Config, appURL: URL) -> URL? {
+            WebPublishing.validatedPreviewURL(rawPreviewURL, config: config, appURL: appURL)
+        }
+
+        fileprivate init(draft: Draft, previewURL: String) {
+            self.draftID = draft.id
+            self.revision = draft.revision
+            self.contentSHA256 = draft.contentSHA256
+            self.rawPreviewURL = previewURL
+            self.title = draft.title
+            self.summary = draft.summary
+            self.targetArtifactID = draft.targetArtifactID
+            self.networkLevel = draft.networkLevel
+            self.allowDownloads = draft.allowDownloads
+            self.suggestedExpiryDays = draft.suggestedExpiryDays
+            self.allowAutoUpdateOptIn = draft.allowAutoUpdateOptIn
+            self.fileCount = draft.fileCount
+            self.totalBytes = draft.totalBytes
+            self.fallbackReason = draft.fallbackReason
+            self.warnings = draft.warnings
+            self.sourceKind = draft.sourceKind
+            self.sourceMachineID = draft.sourceMachineID
+            self.sourceMachineName = draft.sourceMachineName
+            self.sourceSessionID = draft.sourceSessionID
+            self.sourceSessionTitle = draft.sourceSessionTitle
+            self.sourceTodoID = draft.sourceTodoID
+            self.sourceTodoTitle = draft.sourceTodoTitle
+        }
+
+        init?(toolInput: JSONValue?) {
+            func rawString(_ value: JSONValue?) -> String? {
+                if case .string(let text) = value { return text }
+                return nil
+            }
+            func nonEmptyString(_ value: JSONValue?) -> String? {
+                guard let text = rawString(value)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                    return nil
+                }
+                return text
+            }
+            guard case .object(let obj) = toolInput,
+                  let draftID = rawString(obj["draft_id"]), !draftID.isEmpty,
+                  let revisionDouble = obj["revision"]?.double, revisionDouble.isFinite,
+                  let revision = Int64(exactly: revisionDouble.rounded(.towardZero)), revision > 0,
+                  let contentSHA256 = rawString(obj["content_sha256"]), !contentSHA256.isEmpty,
+                  let title = rawString(obj["title"])
+            else { return nil }
+
+            let rawPreview = rawString(obj["preview_url"]) ?? ""
+            let summaryText = rawString(obj["summary"])
+            let summary = summaryText.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let targetID = rawString(obj["target_artifact_id"]).flatMap { $0.isEmpty ? nil : ArtifactID($0) }
+            let network = rawString(obj["network_level"]).flatMap(NetworkLevel.init(rawValue:)) ?? .standard
+            let suggested: Lifetime
+            if let days = obj["suggested_expiry_days"]?.int, let parsed = Lifetime(rawValue: days), Lifetime.presets.contains(parsed) {
+                suggested = parsed
+            } else {
+                suggested = .sevenDays
+            }
+            let fileCount = max(obj["file_count"]?.int ?? 1, 0)
+            let totalBytes: Int64
+            if let bytesDouble = obj["total_bytes"]?.double, bytesDouble.isFinite,
+               let parsedBytes = Int64(exactly: bytesDouble.rounded(.towardZero)), parsedBytes >= 0 {
+                totalBytes = parsedBytes
+            } else {
+                totalBytes = 0
+            }
+            let fallback = rawString(obj["fallback_reason"]).flatMap { $0.isEmpty ? nil : Draft.FallbackReason.parse($0) }
+            let warnings: [Warning] = (obj["warnings"]?.array ?? []).compactMap { entry in
+                guard case .object(let w) = entry, let rawKind = rawString(w["kind"]) else { return nil }
+                return Warning(
+                    kind: Warning.Kind(rawValue: rawKind) ?? .unknown,
+                    rule: rawString(w["rule"]),
+                    file: rawString(w["file"]),
+                    line: w["line"]?.int,
+                    snippet: rawString(w["snippet"]),
+                    message: rawString(w["message"])
+                )
+            }
+            let sourceKind = nonEmptyString(obj["source_kind"]).map { SourceKind(rawValue: $0) ?? .unknown }
+
+            self.draftID = DraftID(draftID)
+            self.revision = revision
+            self.contentSHA256 = contentSHA256
+            self.rawPreviewURL = rawPreview
+            self.title = title
+            self.summary = summary
+            self.targetArtifactID = targetID
+            self.networkLevel = network
+            self.allowDownloads = obj["allow_downloads"]?.bool == true
+            self.suggestedExpiryDays = suggested
+            self.allowAutoUpdateOptIn = obj["allow_auto_update_opt_in"]?.bool == true
+            self.fileCount = fileCount
+            self.totalBytes = totalBytes
+            self.fallbackReason = fallback
+            self.warnings = warnings
+            self.sourceKind = sourceKind
+            self.sourceMachineID = nonEmptyString(obj["source_machine_id"])
+            self.sourceMachineName = nonEmptyString(obj["source_machine_name"])
+            self.sourceSessionID = nonEmptyString(obj["source_session_id"])
+            self.sourceSessionTitle = nonEmptyString(obj["source_session_title"])
+            self.sourceTodoID = nonEmptyString(obj["source_todo_id"])
+            self.sourceTodoTitle = nonEmptyString(obj["source_todo_title"])
+        }
+    }
+
+    struct PreviewToken: Decodable, Equatable, Sendable {
         private let previewURL: String
         let expiresAt: Date
 
@@ -351,11 +663,13 @@ nonisolated enum WebPublishing {
         }
     }
 
-    struct Version: Decodable, Identifiable, Sendable {
+    struct Version: Decodable, Equatable, Identifiable, Sendable {
         enum Kind: String, Decodable, Sendable {
             case owner, restore, unknown
             case assistantConfirmed = "assistant_confirmed"
             case assistantAuto = "assistant_auto"
+            case agentConfirmed = "agent_confirmed"
+            case agentAuto = "agent_auto"
 
             init(from decoder: Decoder) throws {
                 self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -388,8 +702,17 @@ nonisolated enum WebPublishing {
         }
     }
 
-    /// Checks the initial entry URL. Comparisons use the Hub's configured scheme, host, and effective port.
+    /// Checks the initial preview entry URL (`/p/<token>/`). Comparisons use the Hub's configured scheme, host, and effective port.
     static func validatedPreviewURL(_ rawURL: String, config: Config, appURL: URL) -> URL? {
+        validatedOriginURL(rawURL, pathPrefix: "p", config: config, appURL: appURL)
+    }
+
+    /// Checks a live published site URL (`/s/<token>/`) against the Hub's configured publishing origin, rejecting the App origin.
+    static func validatedPublishedURL(_ rawURL: String, config: Config, appURL: URL) -> URL? {
+        validatedOriginURL(rawURL, pathPrefix: "s", config: config, appURL: appURL)
+    }
+
+    private static func validatedOriginURL(_ rawURL: String, pathPrefix: Substring, config: Config, appURL: URL) -> URL? {
         guard config.enabled,
               let origin = URL(string: config.publicOrigin, encodingInvalidCharacters: false),
               let originParts = URLComponents(url: origin, resolvingAgainstBaseURL: false),
@@ -404,7 +727,7 @@ nonisolated enum WebPublishing {
 
         let path = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
         let tokenCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-        guard path.count == 4, path[0].isEmpty, path[1] == "p", !path[2].isEmpty, path[3].isEmpty,
+        guard path.count == 4, path[0].isEmpty, path[1] == pathPrefix, !path[2].isEmpty, path[3].isEmpty,
               path[2].unicodeScalars.allSatisfy(tokenCharacters.contains) else { return nil }
         return url
     }

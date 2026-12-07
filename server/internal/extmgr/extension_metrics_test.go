@@ -2,9 +2,11 @@ package extmgr
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -198,13 +201,17 @@ func TestExtensionLogRedacts(t *testing.T) {
 
 // metricsMemStore is the database's extension_metrics.
 type metricsMemStore struct {
+	Store   // The metrics loop only uses the methods below.
 	mu      sync.Mutex
 	rows    map[string]map[time.Time]json.RawMessage
 	puts    int
 	deleted time.Time
 }
 
-func (s *metricsMemStore) PutExtensionMetrics(_ context.Context, id string, start time.Time, data json.RawMessage) error {
+func (s *metricsMemStore) PutExtensionMetrics(ctx context.Context, id string, start time.Time, data json.RawMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rows == nil {
@@ -258,21 +265,21 @@ func TestExtensionMetricsFlushAndLoad(t *testing.T) {
 	c.add(6 * time.Minute)
 	s.Call("m", time.Millisecond, "") // the open bucket
 	store.puts = 0
-	if err := m.flush(ctx, store, false); err != nil {
-		t.Fatal(err)
+	if written, err := m.flush(ctx, store, false); err != nil || written != 1 {
+		t.Fatalf("flush wrote %d buckets, error: %v", written, err)
 	}
 	if store.puts != 1 || !store.deleted.Equal(c.now().Add(-metricsKept)) {
 		t.Fatalf("closed buckets only: %d puts, deleted before %v", store.puts, store.deleted)
 	}
-	if err := m.flush(ctx, store, false); err != nil || store.puts != 1 {
-		t.Fatalf("a flushed bucket is not written again: %d", store.puts)
+	if written, err := m.flush(ctx, store, false); err != nil || written != 0 || store.puts != 1 {
+		t.Fatalf("repeat flush wrote %d buckets, %d total puts, error: %v", written, store.puts, err)
 	}
-	if err := m.flush(ctx, store, true); err != nil || store.puts != 2 {
-		t.Fatalf("all: %d", store.puts)
+	if written, err := m.flush(ctx, store, true); err != nil || written != 1 || store.puts != 2 {
+		t.Fatalf("flush all wrote %d buckets, %d total puts, error: %v", written, store.puts, err)
 	}
 	s.Call("m", time.Millisecond, "") // changes the open bucket again
-	if err := m.flush(ctx, store, true); err != nil || store.puts != 3 {
-		t.Fatalf("a changed bucket is written again: %d", store.puts)
+	if written, err := m.flush(ctx, store, true); err != nil || written != 1 || store.puts != 3 {
+		t.Fatalf("flush after a change wrote %d buckets, %d total puts, error: %v", written, store.puts, err)
 	}
 	if n := len(store.rows["demo"]); n != 3 {
 		t.Fatalf("rows: %d", n)
@@ -288,9 +295,120 @@ func TestExtensionMetricsFlushAndLoad(t *testing.T) {
 		t.Fatalf("7d: %d calls, %d errors, %d points", r.Total.Calls, r.Total.Errors, len(r.Series))
 	}
 	store.puts = 0
-	if err := m2.flush(ctx, store, true); err != nil || store.puts != 0 {
-		t.Fatalf("loaded buckets are not written back: %d", store.puts)
+	if written, err := m2.flush(ctx, store, true); err != nil || written != 0 || store.puts != 0 {
+		t.Fatalf("flush after load wrote %d buckets, %d total puts, error: %v", written, store.puts, err)
 	}
+}
+
+const testMetricsFlushCheckEvery = time.Second
+
+func startTestExtensionMetricsLoop(t *testing.T, m *extensionMetrics) (*metricsMemStore, *bytes.Buffer, context.CancelFunc) {
+	t.Helper()
+	store := &metricsMemStore{}
+	var logs bytes.Buffer
+	h := &Manager{
+		store:      store,
+		opts:       Options{Logf: log.New(&logs, "", 0).Printf},
+		extensions: &extensions{reg: &extension.Registry{}, stats: m},
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	go h.extensionMetricsLoop(ctx, testMetricsFlushCheckEvery)
+	synctest.Wait() // The loop has established its first deadline.
+	return store, &logs, stop
+}
+
+func TestExtensionMetricsLoopFlushesAfterWallClockJump(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+		m, c := testMetrics(start)
+		s := m.of("demo")
+		s.Call("m", time.Millisecond, "")
+		store, _, stop := startTestExtensionMetricsLoop(t, m)
+		defer stop()
+
+		// Only the wall clock jumps during sleep. The ticker gets one short interval of awake time.
+		c.add(2 * metricsFlushEvery)
+		s.Call("m", time.Millisecond, "") // The current bucket stays open.
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		if store.puts != 1 || store.rows["demo"][start] == nil {
+			t.Fatalf("after a wall-clock jump: %d writes, want only the closed bucket at %v", store.puts, start)
+		}
+
+		cutoff := store.deleted
+		c.add(testMetricsFlushCheckEvery)
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		if !store.deleted.Equal(cutoff) {
+			t.Fatal("the next check ran a second flush after the wall-clock jump")
+		}
+	})
+}
+
+func TestExtensionMetricsLoopWaitsForWallClockDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := testMetrics(time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC))
+		m.of("demo").Call("m", time.Millisecond, "")
+		store, _, stop := startTestExtensionMetricsLoop(t, m)
+		defer stop()
+
+		c.add(metricsFlushEvery - time.Second)
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		if store.puts != 0 || !store.deleted.IsZero() {
+			t.Fatal("flushed before the wall-clock deadline")
+		}
+
+		c.add(time.Second)
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		if store.puts != 1 {
+			t.Fatalf("at the wall-clock deadline: %d writes, want 1", store.puts)
+		}
+	})
+}
+
+func TestExtensionMetricsLoopLogsWrittenBuckets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := testMetrics(time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC))
+		m.of("demo").Call("m", time.Millisecond, "")
+		m.of("sample").Call("m", time.Millisecond, "")
+		store, logs, stop := startTestExtensionMetricsLoop(t, m)
+		defer stop()
+
+		c.add(metricsFlushEvery)
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		const wantLog = "extensions: wrote 2 metric buckets\n"
+		if store.puts != 2 || logs.String() != wantLog {
+			t.Fatalf("nonempty flush: %d writes, log %q, want 2 writes and %q", store.puts, logs.String(), wantLog)
+		}
+
+		c.add(metricsFlushEvery)
+		<-time.After(testMetricsFlushCheckEvery)
+		synctest.Wait()
+		if !store.deleted.Equal(c.now().Add(-metricsKept)) {
+			t.Fatal("the second periodic flush did not run")
+		}
+		if store.puts != 2 || logs.String() != wantLog {
+			t.Fatalf("empty flush: total writes %d, log %q, want both unchanged", store.puts, logs.String())
+		}
+	})
+}
+
+func TestExtensionMetricsLoopFlushesOpenBucketOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+		m, _ := testMetrics(start)
+		m.of("demo").Call("m", time.Millisecond, "")
+		store, logs, stop := startTestExtensionMetricsLoop(t, m)
+
+		stop()
+		synctest.Wait()
+		if store.puts != 1 || store.rows["demo"][start] == nil || logs.Len() != 0 {
+			t.Fatalf("after cancellation: %d writes, log %q, want the open bucket and no log", store.puts, logs.String())
+		}
+	})
 }
 
 func TestExtensionMetricsHubLines(t *testing.T) {

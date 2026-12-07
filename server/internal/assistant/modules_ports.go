@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -619,9 +621,164 @@ func (briefPromptPort) Translate(lang, key string, args map[string]any) string {
 
 type webPublishHost struct{ viewsHost }
 
-func (h webPublishHost) ExecutionMachine(ctx context.Context, machine, session string) string {
-	return h.s.fileTransferCallerMachine(ctx, machine, session, true)
+func (h webPublishHost) ExecutionMachine(ctx context.Context, machine, session string, assistant bool) string {
+	return h.s.fileTransferCallerMachine(ctx, machine, session, assistant)
 }
+
+func (h webPublishHost) Session(ctx context.Context, machine, id string) (proto.Session, bool) {
+	if machine != "" {
+		return h.viewsHost.Session(ctx, machine, id)
+	}
+	for _, dev := range h.s.devices(ctx) {
+		if id != "" {
+			if sess, ok := h.viewsHost.Session(ctx, dev.ID, id); ok {
+				return sess, true
+			}
+		}
+	}
+	return proto.Session{}, false
+}
+
+func (h webPublishHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
+	if machine != "" || session == "" {
+		return h.viewsHost.GuestOf(ctx, machine, session)
+	}
+	h.s.guests.mu.Lock()
+	defer h.s.guests.mu.Unlock()
+	if err := h.s.guestsLocked(ctx); err != nil {
+		return nil, false, err
+	}
+	if g := h.s.guests.m[session]; g != nil {
+		return slices.Clone(g.Tools), true, nil
+	}
+	return nil, false, nil
+}
+
+func (h webPublishHost) ConversationOrigin(ctx context.Context, machine, session string) (string, string, string, string, bool, error) {
+	origin, ref, ext, originMachine, found, err := h.s.conversationOriginOf(ctx, machine, session)
+	return originMachine, origin, ref, ext, found, err
+}
+func (h webPublishHost) IsReporter(ctx context.Context, session string) (bool, error) {
+	return h.s.isReporterChecked(ctx, session)
+}
+func (h webPublishHost) ExternalAgentOrigin(ctx context.Context, machine, session string) (string, string, bool, error) {
+	return h.s.externalAgentOriginOf(ctx, machine, session)
+}
+func (h webPublishHost) InboxSessionLinked(ctx context.Context, machine, session string, assistant bool) (bool, error) {
+	return h.s.inboxSessionLinked(ctx, machine, session, assistant)
+}
+
+func (h webPublishHost) AgentTodoLinks(ctx context.Context, machine, session, cwd string) ([]webpublishadapt.TodoOriginInfo, error) {
+	if session == "" {
+		return nil, nil
+	}
+	if err := h.s.ensureTodosLoaded(ctx); err != nil {
+		return nil, err
+	}
+	type matchedTodo struct {
+		todo       Todo
+		activeLink bool
+	}
+	matched := map[string]matchedTodo{}
+	h.s.todos.mu.RLock()
+	for _, t := range h.s.todos.todos {
+		if t == nil {
+			continue
+		}
+		for _, a := range t.Agents {
+			if a.SessionID != session || (machine != "" && a.MachineID != "" && !h.s.sameMachine(a.MachineID, machine)) {
+				continue
+			}
+			if active := a.ReleasedAt == nil && a.DismissedAt == nil; !matched[t.ID].activeLink || matched[t.ID].todo.ID == "" {
+				matched[t.ID] = matchedTodo{todo: *t, activeLink: active}
+			}
+		}
+	}
+	h.s.todos.mu.RUnlock()
+	if cwd != "" && machine != "" {
+		if td, ok := h.s.dedicatedTaskWorkspaceTodo(ctx, machine, cwd); ok && matched[td.ID].todo.ID == "" {
+			matched[td.ID] = matchedTodo{todo: td, activeLink: td.DoneAt == nil}
+		}
+	}
+	out := make([]webpublishadapt.TodoOriginInfo, 0, len(matched))
+	for _, m := range matched {
+		t, sup, planConv := m.todo, "", ""
+		if t.Supervision != nil {
+			sup = t.Supervision.Supervisor
+		}
+		if t.PlanID != "" {
+			plan, err := h.s.loadPlan(ctx, t.PlanID)
+			if err != nil && !errors.Is(err, errPlanNotFound) {
+				return nil, err
+			}
+			if plan != nil {
+				planConv = plan.Conversation
+			}
+		}
+		out = append(out, webpublishadapt.NewTodoOriginInfo(t.ID, t.Title, t.DoneAt == nil && t.CancelledAt == nil, m.activeLink, t.UpdatedAt, t.InboxItem, t.Origin, t.ConversationID, sup, planConv))
+	}
+	return out, nil
+}
+
+func (h webPublishHost) AgentParentSession(ctx context.Context, machine, session string) (string, string, string, bool, error) {
+	if machine == "" || session == "" {
+		return "", "", "", false, nil
+	}
+	canon := cmp.Or(h.s.canonical(machine), machine)
+	if st := h.s.custodyStore(); st != nil {
+		if row, err := st.Custody(ctx, canon, session); err != nil {
+			return "", "", "", false, err
+		} else if row != nil && row.ParentSession != "" {
+			return row.ParentMachine, row.ParentSession, row.Origin, true, nil
+		}
+	}
+	h.s.ensureLegacySubagentsLoaded(ctx)
+	f := &h.s.fleet
+	if h.s.store() != nil {
+		if st, err := h.s.a2aStore(); err == nil {
+			f.subagentsMu.RLock()
+			_, checked := f.subagentsChecked[canon][session]
+			f.subagentsMu.RUnlock()
+			if !checked {
+				rows, err := st.A2ALaunchesForTargets(ctx, canon, []string{session})
+				if err != nil {
+					return "", "", "", false, err
+				}
+				h.s.applyLoadedA2ALaunches(canon, []string{session}, rows)
+			}
+		}
+	}
+	f.subagentsMu.RLock()
+	link, ok := f.subagents[[2]string{canon, session}]
+	if !ok && machine != canon {
+		link, ok = f.subagents[[2]string{machine, session}]
+	}
+	f.subagentsMu.RUnlock()
+	return link.ParentMachine, link.ParentSession, link.Origin, ok && link.ParentSession != "", nil
+}
+
+func (h webPublishHost) RoutineConversation(ctx context.Context, machine, session string) (bool, error) {
+	if machine != "" || session == "" {
+		return h.viewsHost.RoutineConversation(ctx, machine, session)
+	}
+	tasks, runs, _, err := h.s.schedule().PeekSchedule(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tasks {
+		if t.RunSessionID == session || (t.SessionID == "" && t.LastSessionID == session) {
+			return true, nil
+		}
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		if runs[i].Conversation != "source" && runs[i].SessionID == session {
+			return true, nil
+		}
+	}
+	_, isTask := h.s.originTaskRef(ctx, "", session)
+	return isTask, nil
+}
+
 func (h webPublishHost) ReadViewHTML(ctx context.Context, machine, session, viewID string, version int64) (string, string, error) {
 	return h.s.viewsComp().ReadViewHTML(ctx, machine, session, viewID, version)
 }

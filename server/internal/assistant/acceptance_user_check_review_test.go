@@ -140,20 +140,17 @@ func TestUserCheckOrdinaryOpenEditKeepsVerification(t *testing.T) {
 func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 	ctx := context.Background()
 	s, h, todo := stoppedTaskOnGate(t)
-	// Old writable offline rows resume on send; genuinely stopped Agents remain read-only.
+	// An owner's feedback resumes the stopped Agent's own session (#24644); h holds that start until h.gate closes.
 	h.setSessions("box", proto.Session{MachineID: "box", SessionID: "sec00001", Status: proto.StatusOffline,
 		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Terminal: true}})
-	arrived, gate := make(chan struct{}), make(chan struct{})
+	resumingNode(h.fakeHub)
 	defer func() {
 		select {
-		case <-gate:
+		case <-h.gate:
 		default:
-			close(gate)
+			close(h.gate)
 		}
 	}()
-	h.fakeHub.mu.Lock()
-	h.beforeSend = func() { close(arrived); <-gate }
-	h.fakeHub.mu.Unlock()
 	at := time.Now().UTC()
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
 		v.State = reviewUserCheck
@@ -175,7 +172,7 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 		replied <- s.acceptReply(ctx, "om_feedback", "Please fix the spacing.", false, a.MessageID)
 	}()
 	select {
-	case <-arrived:
+	case <-h.arrived:
 	case <-time.After(5 * time.Second):
 		t.Fatal("feedback never reached the delivery gate")
 	}
@@ -203,7 +200,7 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 	s.accept.mu.Lock()
 	s.accept.asks[todo.ID] = fresh
 	s.accept.mu.Unlock()
-	close(gate)
+	close(h.gate)
 	select {
 	case recognized := <-replied:
 		if !recognized {

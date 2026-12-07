@@ -17,14 +17,16 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // What a finished task came to (#2820, docs/assistant/todos.md "Record conclusions on completion"). When a task the main conversation opened (its todo
 // has an origin) is done, closed by the judge (done.go) or by the user, its agents' last replies are read and a model
 // pulls out a one-line outcome, its links, the decisions made and the pitfalls hit. They go in the todo's decisions
 // (source "outcome", once per completion) and in the timelines of the projects the agents worked in («to-do · <title>», in Chinese),
-// where the next agent started for the project finds them (projectContext). Without a model the outcome is the
-// receipt's text, without decisions or pitfalls.
+// where the next agent started for the project finds them (projectContext). A review that accepted the task gives its
+// note and evidence too, and a line that only leads into tool calls is no reply (#25023). Without a model the outcome
+// is the receipt's text, without decisions or pitfalls, and nothing usable writes none.
 
 const (
 	outcomeReadTimeout  = time.Minute      // reading the agents' last replies
@@ -117,8 +119,10 @@ func (s *Service) recordTaskOutcome(t Todo, doneAt time.Time) {
 	if s.outcomeRecorded(rctx, t.ID, key) {
 		return // another assistant on the same store got there first
 	}
-	agents, unlinked := s.outcomeAgents(rctx, t)
-	if len(agents) == 0 {
+	all, unlinked := s.taskOutcomeAgents(rctx, t, true)
+	agents := repliedAgents(all)
+	closing := s.outcomeClose(t, doneAt)
+	if len(agents) == 0 && closing.empty() {
 		if len(unlinked) > 0 {
 			recipient := cmp.Or(supervisorOf(t), t.Origin)
 			machine := s.conversationMachine(rctx, recipient, "")
@@ -128,29 +132,48 @@ func (s *Service) recordTaskOutcome(t Todo, doneAt time.Time) {
 		s.logf("task %s: outcome: no agent reply to read", t.ID)
 		return
 	}
+	// Where the outcome came from and where it goes: the newest agent that replied, else the newest still linked; the
+	// timelines of the projects those that replied worked in, else of all of them.
+	by, located := outcomeAgent{}, agents
+	if len(located) == 0 {
+		located = all
+	}
+	if len(located) > 0 {
+		by = located[0]
+	}
 	mctx, mcancel := context.WithTimeout(context.Background(), outcomeModelTimeout)
 	defer mcancel()
-	out, err := s.pullOutcome(mctx, t, agents)
+	out, err := s.pullOutcome(mctx, t, agents, closing)
+	why := ""
+	switch {
+	case ai.IsPaused(err):
+		why = "the model is paused"
+	case err != nil:
+		why = err.Error()
+	}
 	if err != nil {
-		if !ai.IsPaused(err) {
-			s.logf("task %s: outcome: %v (the receipt's text instead)", t.ID, err)
-		}
-		out = taskOutcome{Outcome: receiptOutcome(agents), Links: replyLinks(agents)}
+		out = taskOutcome{Links: replyLinks(agents)}
 	}
 	out = tidyOutcome(out)
 	if out.Outcome == "" {
-		out.Outcome = receiptOutcome(agents)
-	}
-	if out.Outcome == "" {
-		return
+		// The fallback is logged every time, a paused model too, so a wrong conclusion can be traced to the model or to
+		// it; nothing usable left writes no conclusion at all, rather than a wrong one (#25023).
+		why = cmp.Or(why, "the model gave no outcome")
+		text, from := fallbackOutcome(agents, closing)
+		if text == "" {
+			s.logf("task %s: outcome: %s, and nothing to fall back on: no conclusion recorded", t.ID, why)
+			return
+		}
+		s.logf("task %s: outcome: %s (%s instead)", t.ID, why, from)
+		out.Outcome = text
 	}
 	// The writes get a context of their own: a slow model must not leave even the fallback unwritten.
 	ctx, wcancel := context.WithTimeout(context.Background(), outcomeWriteTimeout)
 	defer wcancel()
-	if !s.outcomeDecisions(ctx, t, key, agents[0], out) {
+	if !s.outcomeDecisions(ctx, t, key, by, out) {
 		return // recorded by another assistant on the same store, or the todo is gone
 	}
-	s.outcomeLog(ctx, t, agents, out)
+	s.outcomeLog(ctx, t, located, out)
 }
 
 // goRecordTaskOutcome records task t's outcome in the background (recordTaskOutcome), counted in tasks.outcomeRuns.
@@ -182,8 +205,22 @@ func (s *Service) outcomeRecorded(ctx context.Context, todoID, key string) bool 
 }
 
 // outcomeAgents are t's agents that said something last, the most recently linked first: their whole last reply
-// from the transcript, else the session list's clipped last_text.
-func (s *Service) outcomeAgents(ctx context.Context, t Todo) (out []outcomeAgent, unlinked []unlinkedPane) {
+// from the transcript (the turn's last text, turnExchange's), else the session list's clipped last_text. The task's
+// lessons read them so (task_lessons.go); only the outcome passes over lead-ins (recordTaskOutcome).
+func (s *Service) outcomeAgents(ctx context.Context, t Todo) ([]outcomeAgent, []unlinkedPane) {
+	all, unlinked := s.taskOutcomeAgents(ctx, t, false)
+	return repliedAgents(all), unlinked
+}
+
+// repliedAgents are those of agents with a reply.
+func repliedAgents(agents []outcomeAgent) []outcomeAgent {
+	return slices.DeleteFunc(slices.Clone(agents), func(a outcomeAgent) bool { return a.Text == "" })
+}
+
+// taskOutcomeAgents are t's agents still linked, the most recently linked first, each with its last reply ("" when it
+// has none to read): outcomeAgents' and, for where the work was done, those that said nothing usable too. skipLeadIn:
+// the reply is the outcome's (outcomeTurnReply), else the turn's last text (turnExchange's).
+func (s *Service) taskOutcomeAgents(ctx context.Context, t Todo, skipLeadIn bool) (out []outcomeAgent, unlinked []unlinkedPane) {
 	awaitingAnswer := false
 	for i := len(t.Agents) - 1; i >= 0; i-- {
 		a := t.Agents[i]
@@ -201,18 +238,25 @@ func (s *Service) outcomeAgents(ctx context.Context, t Todo) (out []outcomeAgent
 			continue
 		}
 		awaitingAnswer = awaitingAnswer || taskTurnAwaitingAnswer(items)
-		_, text := turnExchange(items)
+		var text string
+		leadIn := false
+		if skipLeadIn {
+			text, leadIn = outcomeTurnReply(items)
+		} else {
+			_, text = turnExchange(items)
+		}
 		cwd := a.Cwd
 		if listed {
-			if text == "" {
-				text = strings.TrimSpace(resolved.LastText)
+			// The list's last_text is the same line a passed-over lead-in was, and one ending as a lead-in is none either.
+			if last := strings.TrimSpace(resolved.LastText); text == "" && !leadIn && (!skipLeadIn || !leadsIn(last)) {
+				text = last
 			}
 			if cwd == "" {
 				cwd = resolved.Cwd
 			}
 		}
-		if text = strings.TrimSpace(text); text == "" || schedule.CutOff(text) {
-			continue
+		if text = strings.TrimSpace(text); schedule.CutOff(text) {
+			text = ""
 		}
 		out = append(out, outcomeAgent{MachineID: a.MachineID, Machine: name, SessionID: a.SessionID, Cwd: cwd, Text: text})
 	}
@@ -222,12 +266,109 @@ func (s *Service) outcomeAgents(ctx context.Context, t Todo) (out []outcomeAgent
 	return out, unlinked
 }
 
-// pullOutcome asks the model what the task came to (the kb.project purpose: it writes the projects' timelines).
-func (s *Service) pullOutcome(ctx context.Context, t Todo, agents []outcomeAgent) (taskOutcome, error) {
+// outcomeTurnReply is an agent's reply in its last turn's items as what the task came to reads it: turnExchange's answer,
+// except that a text which only leads into the tool calls after it ("Let me check what's left before deleting it:")
+// is no reply (#25023); an earlier text of the turn that is not one still is. leadIn: one was passed over. Only the
+// outcome reads replies so: the other readers of taskReplyItem keep the turn's last text.
+func outcomeTurnReply(items []proto.Item) (reply string, leadIn bool) {
+	tools := false
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		switch {
+		case it.Kind == proto.KindToolUse:
+			tools = true
+		case it.Kind == proto.KindText && it.Role == "assistant" && strings.TrimSpace(it.Text) != "":
+			if tools && leadsIn(it.Text) {
+				leadIn = true
+				continue
+			}
+			return turnReplyText(it.Text, it.FullSize > 0), leadIn
+		}
+	}
+	return "", leadIn
+}
+
+// leadsIn: text ends as a line that introduces what comes next, with a colon (full-width too) or an ellipsis.
+func leadsIn(text string) bool {
+	text = strings.TrimRight(strings.TrimSpace(text), "*_` ")
+	for _, end := range []string{":", "：", "…", "..."} { // i18n-ignore: the ends an Agent's lead-in line may have, matched, never shown
+		if strings.HasSuffix(text, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// outcomeClose is what the task's close says besides its agents' replies (#25023): the accepted review's note and
+// each criterion's evidence, and the done report its agent sent its supervisor (report_to_supervisor): its one-line
+// Text, as the supervision messages carry it, never its Detail.
+type outcomeClose struct {
+	Note   string
+	Checks []prompts.TodoOutcomeCheck
+	Report string
+}
+
+func (c outcomeClose) empty() bool { return c.Note == "" && len(c.Checks) == 0 && c.Report == "" }
+
+// outcomeClose reads t's ledger, as the close at doneAt left it when it is still that close (t is the to-do as it was
+// before: the accepting review is only in the ledger after), else as t had it. The review counts only when the latest
+// is accepted, the report only when it is a done report; neither from before the to-do was last reopened.
+func (s *Service) outcomeClose(t Todo, doneAt time.Time) outcomeClose {
+	v := t.Supervision
+	if cur, ok := s.todoNow(t.ID); ok && cur.Supervision != nil && cur.DoneAt != nil &&
+		cur.DoneAt.Truncate(time.Microsecond).Equal(doneAt.Truncate(time.Microsecond)) {
+		v = cur.Supervision
+	}
+	var out outcomeClose
+	if v == nil {
+		return out
+	}
+	current := func(at time.Time) bool { return t.ReopenedAt == nil || at.After(*t.ReopenedAt) }
+	if p := v.Progress; p != nil && p.Kind == upReportDone && current(p.At) {
+		out.Report = strings.TrimSpace(p.Text) // never Detail: it is the apps' only, no prompt reads it (TaskProgress, #3181)
+	}
+	if len(v.Reviews) == 0 {
+		return out
+	}
+	r := v.Reviews[len(v.Reviews)-1]
+	if r.Verdict != reviewAccepted || !current(r.At) {
+		return out
+	}
+	out.Note = clipMiddle(strings.TrimSpace(r.Note), 1500)
+	add := func(criterion, evidence string) {
+		if evidence = clip(oneLine(evidence), 500); evidence != "" {
+			out.Checks = append(out.Checks, prompts.TodoOutcomeCheck{Criterion: clip(oneLine(criterion), 200), Evidence: evidence})
+		}
+	}
+	for _, c := range r.Checks {
+		if c.Met {
+			add(c.Criterion, c.Evidence)
+		}
+	}
+	if len(r.Checks) == 0 {
+		for _, c := range v.Criteria {
+			if c.State == "met" {
+				add(c.Criterion, c.Evidence)
+			}
+		}
+	}
+	return out
+}
+
+// pullOutcome asks the model what the task came to (the kb.project purpose: it writes the projects' timelines), from
+// its agents' replies and what its close says.
+func (s *Service) pullOutcome(ctx context.Context, t Todo, agents []outcomeAgent, closing outcomeClose) (taskOutcome, error) {
 	language := answerLanguage(s.hello(ctx).Locale)
-	in := prompts.TodoOutcomeInput{Language: language, Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 1500)}
+	in := prompts.TodoOutcomeInput{Language: language, Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 1500),
+		Report: closing.Report}
 	for _, a := range agents {
 		in.Replies = append(in.Replies, prompts.TodoOutcomeReply{Machine: a.Machine, Cwd: a.Cwd, Text: clipMiddle(a.Text, outcomeReplyMax)})
+	}
+	if closing.Note != "" || len(closing.Checks) > 0 {
+		in.Review = &prompts.TodoOutcomeReview{Note: closing.Note, Checks: closing.Checks}
+	}
+	if ask := s.tasks.outcomeAsk; ask != nil {
+		return ask(ctx, in)
 	}
 	var out taskOutcome
 	err := s.models().PurposeModel("kb.project").JSONMax(ctx, prompts.RenderTodoOutcome(prompts.TodoOutcome{Language: language, Owner: s.owner(ctx)}),
@@ -235,12 +376,24 @@ func (s *Service) pullOutcome(ctx context.Context, t Todo, agents []outcomeAgent
 	return out, err
 }
 
-// receiptOutcome is the outcome without a model: the newest reply's text as the receipt shows it, on one line.
-func receiptOutcome(agents []outcomeAgent) string {
+// fallbackOutcome is the outcome without the model's, on one line, and what it was taken from: the newest reply's text
+// as the receipt shows it, else the agent's done report, else the accepted review's note; "" when there is none.
+func fallbackOutcome(agents []outcomeAgent, closing outcomeClose) (text, from string) {
+	for _, c := range []struct{ text, from string }{
+		{firstReply(agents), "the latest reply"}, {closing.Report, "the done report"}, {closing.Note, "the review's note"},
+	} {
+		if text = clip(oneLine(clipMarkdown(c.text, 600)), outcomeTextMax); text != "" {
+			return text, c.from
+		}
+	}
+	return "", ""
+}
+
+func firstReply(agents []outcomeAgent) string {
 	if len(agents) == 0 {
 		return ""
 	}
-	return clip(oneLine(clipMarkdown(agents[0].Text, 600)), outcomeTextMax)
+	return agents[0].Text
 }
 
 // replyLinks are the pull requests the replies name, the newest last (as the receipt picks its PR).

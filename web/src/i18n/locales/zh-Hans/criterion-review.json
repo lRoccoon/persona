@@ -17,16 +17,7 @@
   "acceptance_stale": "证据已过期，需复核",
   "acceptance_recorded_build": "核对时 build",
   "acceptance_user": "用户核过",
-  "acceptance_pass_item": "通过此条",
-  "acceptance_return_item": "打回此条",
-  "acceptance_return_title": "打回这条验收标准",
-  "acceptance_return_scope": "只返工这一条，其他条目结果和待你决定的事项保持不变。",
   "acceptance_reason": "一句话说明原因",
-  "acceptance_passed": "这一条已通过。",
-  "acceptance_returned": "已将这一条打回给 Agent。",
-  "acceptance_delivery_failed": "已记录打回，但未成功送达 Agent。请到主对话继续处理这一条。",
-  "acceptance_changed": "证据已变化，请关闭弹窗后重新核对；填写的原因已保留。",
-  "acceptance_failed": "验收失败：{error}",
   "acceptance_current": "当前核对：{criterion}",
   "acceptance_open_detail": "展开全文",
   "acceptance_return_reason": "打回原因：{reason}",
@@ -34,10 +25,8 @@
   "goal_return_title": "打回这项任务",
   "goal_return_message": "打回这项任务，请按以下意见返工：{reason}",
   "acceptance_observation_old": "尚无近期成功的 PR 状态读取。",
-  "acceptance_refresh": "重试状态",
   "acceptance_deploy_unpinned": "未登记核对时的改动版本，需补证。",
   "acceptance_deploy_included": "已确认核对时的改动仍在服。",
   "acceptance_deploy_removed": "已确认核对时的改动不再在服。",
-  "acceptance_deploy_unverified": "暂无法核实核对时的改动是否仍在服。",
-  "acceptance_return_select": "选择返工条目"
+  "acceptance_deploy_unverified": "暂无法核实核对时的改动是否仍在服。"
 }

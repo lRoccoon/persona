@@ -628,63 +628,115 @@ func TestSSHRoutingOrderFallbackStickyReconnectAndDirectRecovery(t *testing.T) {
 	hub := newSSHTestHub(t, "")
 	direct := newGatedDirectListener(t, hub.target, true)
 	path := sshFixtureConfig(t, hub, direct.url, false)
+	// Pin route addresses so host/container interface churn cannot invalidate routeMemory mid-test.
+	addrs := routeTestAddresses("192.0.2.5/24", "127.0.0.1/8", "2001:db8::8/64")
 
 	// Phase 1: direct hub answers and Always is false -> direct wins without starting ssh; live SetSSH toggles routes.
-	ch1, cancel1, done1 := startReportingRun(Options{Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond}, 128)
+	func() {
+		ch1, cancel1, done1 := startReportingRun(Options{
+			Path:             path,
+			SSHBin:           ssh.bin,
+			PairCheck:        30 * time.Millisecond,
+			DirectRetryEvery: time.Hour,
+			routeAddrs:       addrs,
+		}, 128)
+		defer func() { cancel1(); <-done1 }()
 
-	st := waitFor(t, ch1, inState("connected"))
-	if st.Kind != "lan" || st.Address != direct.url || len(ssh.runs()) != 0 {
-		t.Fatalf("direct-first status = %+v, ssh runs = %d", st, len(ssh.runs()))
-	}
-	<-hub.links // drain first link
+		st := waitFor(t, ch1, inState("connected"))
+		if st.Kind != "lan" || st.Address != direct.url || len(ssh.runs()) != 0 {
+			t.Fatalf("direct-first status = %+v, ssh runs = %d", st, len(ssh.runs()))
+		}
+		<-hub.links // drain first link
 
-	// Turn Always on while connected: switches to SSH without re-pairing.
-	if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: true}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, ch1, connectedVia(KindSSH))
-	<-hub.links
-	alwaysPID := ssh.runs()[len(ssh.runs())-1].PID
+		// Turn Always on while connected: switches to SSH without re-pairing.
+		if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: true}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, ch1, connectedVia(KindSSH))
+		<-hub.links
+		alwaysPID := ssh.runs()[len(ssh.runs())-1].PID
 
-	// Turn Always off again while direct is reachable: switches back to direct and cleans up ssh.
-	if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: false}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, ch1, connectedVia("lan"))
-	<-hub.links
-	waitCondition(t, 3*time.Second, "switch off Always ssh cleanup", func() bool { return !osproc.AliveMine(alwaysPID) })
-	cancel1()
-	<-done1
+		// Turn Always off again while direct is reachable: switches back to direct and cleans up ssh.
+		if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: false}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, ch1, connectedVia("lan"))
+		<-hub.links
+		waitCondition(t, 3*time.Second, "switch off Always ssh cleanup", func() bool { return !osproc.AliveMine(alwaysPID) })
+	}()
 
-	// Phase 2: direct is down, Always is false -> tries direct first, falls back to SSH; reconnect goes straight to SSH
-	// without trying direct first; once direct comes back, periodic DirectRetryEvery switches back to direct and closes ssh.
+	// Phase 2: direct is down, Always is false -> tries direct first, falls back to SSH, and sticky reconnect goes
+	// straight to SSH without dialing direct first. Periodic direct probes are disabled in this phase so a slow
+	// scheduler cannot fire DirectRetryEvery before the reconnect assertion runs.
+	func() {
+		direct.allowed.Store(false)
+		direct.attempts.Store(0)
+		ch2, cancel2, done2 := startReportingRun(Options{
+			Path:             path,
+			SSHBin:           ssh.bin,
+			PairCheck:        30 * time.Millisecond,
+			DirectRetryEvery: time.Hour,
+			routeAddrs:       addrs,
+		}, 128)
+		defer func() { cancel2(); <-done2 }()
+
+		stFallback := waitFor(t, ch2, connectedVia(KindSSH))
+		firstSSHLink := <-hub.links
+		afterFallbackAttempts := direct.attempts.Load()
+		requireThat(t, afterFallbackAttempts >= 1, "direct was not tried before falling back to SSH (attempts = %d)", afterFallbackAttempts)
+
+		// Drop the hub's WebSocket while direct is still down: reconnect must go straight to SSH without dialing direct first.
+		_ = firstSSHLink.conn.Close(websocket.StatusGoingAway, "restart")
+		waitFor(t, ch2, func(s Status) bool {
+			return s.State == "connected" && s.Kind == KindSSH && s.Conn > stFallback.Conn
+		})
+		_ = <-hub.links
+		got := direct.attempts.Load()
+		requireThat(t, got == afterFallbackAttempts, "reconnect after working SSH tried direct first: attempts went from %d to %d", afterFallbackAttempts, got)
+	}()
+
+	// Phase 3: with the saved SSH route hint active and periodic DirectRetryEvery enabled, bringing direct back probes
+	// direct, reconnects over LAN, closes the SSH tunnel, and restores direct-first routing (with SSH fallback if direct
+	// drops again).
 	direct.allowed.Store(false)
-	direct.attempts.Store(0)
-	ch2, cancel2, done2 := startReportingRun(Options{Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond,
-		DirectRetryEvery: 300 * time.Millisecond}, 128)
-	t.Cleanup(func() { cancel2(); <-done2 })
+	ch3, cancel3, done3 := startReportingRun(Options{
+		Path:             path,
+		SSHBin:           ssh.bin,
+		PairCheck:        30 * time.Millisecond,
+		DirectRetryEvery: 50 * time.Millisecond,
+		routeAddrs:       addrs,
+	}, 128)
+	t.Cleanup(func() { cancel3(); <-done3 })
 
-	stFallback := waitFor(t, ch2, connectedVia(KindSSH))
-	firstSSHLink := <-hub.links
-	afterFallbackAttempts := direct.attempts.Load()
-	requireThat(t, afterFallbackAttempts >= 1, "direct was not tried before falling back to SSH (attempts = %d)", afterFallbackAttempts)
-
-	// Drop the hub's WebSocket immediately (before DirectRetryEvery fires) while direct is still down: reconnect must go
-	// straight to SSH without dialing direct first.
-	_ = firstSSHLink.conn.Close(websocket.StatusGoingAway, "restart")
-	waitFor(t, ch2, func(s Status) bool {
-		return s.State == "connected" && s.Kind == KindSSH && s.Conn > stFallback.Conn
-	})
-	_ = <-hub.links
-	got := direct.attempts.Load()
-	requireThat(t, got == afterFallbackAttempts, "reconnect after working SSH tried direct first: attempts went from %d to %d", afterFallbackAttempts, got)
+	waitFor(t, ch3, connectedVia(KindSSH))
+	<-hub.links
 	stickyPID := ssh.runs()[len(ssh.runs())-1].PID
 
-	// Bring direct back: DirectRetryEvery probes direct, reconnects over LAN, and closes the SSH tunnel.
 	direct.allowed.Store(true)
-	stRecovered := waitFor(t, ch2, connectedVia("lan"))
+	stRecovered := waitFor(t, ch3, connectedVia("lan"))
+	recoveredLink := <-hub.links
 	requireEqual(t, stRecovered.Address, direct.url)
 	waitCondition(t, 3*time.Second, "direct recovery ssh cleanup", func() bool { return !osproc.AliveMine(stickyPID) })
+
+	// After direct recovery clears the SSH hint, reconnecting while direct is healthy stays on direct without spawning SSH.
+	sshRunsAfterRecovery := len(ssh.runs())
+	_ = recoveredLink.conn.Close(websocket.StatusGoingAway, "restart")
+	stDirectAgain := waitFor(t, ch3, func(s Status) bool {
+		return s.State == "connected" && s.Kind == "lan" && s.Conn > stRecovered.Conn
+	})
+	directAgainLink := <-hub.links
+	requireEqual(t, stDirectAgain.Address, direct.url)
+	requireEqual(t, len(ssh.runs()), sshRunsAfterRecovery)
+
+	// If direct fails again after recovery, reconnect tries direct first and falls back to SSH cleanly.
+	direct.allowed.Store(false)
+	beforeSecondFallback := direct.attempts.Load()
+	_ = directAgainLink.conn.Close(websocket.StatusGoingAway, "restart")
+	waitFor(t, ch3, func(s Status) bool {
+		return s.State == "connected" && s.Kind == KindSSH && s.Conn > stDirectAgain.Conn
+	})
+	<-hub.links
+	requireThat(t, direct.attempts.Load() > beforeSecondFallback, "direct was not tried before falling back to SSH after recovery")
 }
 
 func TestSSHPreservesEndToEndTLSPinAndSystemTrust(t *testing.T) {

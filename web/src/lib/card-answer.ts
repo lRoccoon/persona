@@ -244,6 +244,12 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
       return { ok: false, error: endedText(e.body.status) };
     }
     if (e instanceof ApiError && e.code === "prompt_changed") return { ok: false, error: t("chat-interactions.prompt_changed") };
+    // The hub took the answer and delivers it when the agent is idle; without our respond-async (a card copy without
+    // can_queue_answer, or an answer queued already) it says so with 409 answer_queued. Not a failed send (#25302).
+    if (e instanceof ApiError && e.code === "answer_queued") {
+      markCardAnswerQueued(ix);
+      return { ok: true, already: false };
+    }
     return { ok: false, error: t("chat-interactions.send_failed", { error: errorText(e) }) };
   }
 }

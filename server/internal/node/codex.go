@@ -54,10 +54,11 @@ type rolloutMeta struct {
 // rolloutCache is one rollout home's scan (Codex: ~/.codex, a compatible CLI: the CLI-specific data directory — the same layout).
 type rolloutCache struct {
 	mu             sync.Mutex // protects rollout data while the filesystem may be waiting for access
+	holder         atomic.Pointer[rolloutLockHolder]
 	at             time.Time
 	completed      *rolloutSnapshot
-	refresh        atomic.Pointer[rolloutRefresh] // non-nil only while the holder of mu is scanning rollouts
-	snapshotRows   atomic.Int64                   // last completed rollout count, readable without mu for diagnostics
+	published      atomic.Pointer[rolloutSnapshot] // the last completed snapshot, readable without mu
+	refresh        atomic.Pointer[rolloutRefresh]  // non-nil only while the holder of mu is scanning rollouts
 	unavailableLog struct {
 		sync.Mutex
 		last       time.Time
@@ -83,6 +84,42 @@ type rolloutCache struct {
 	metaMu      sync.RWMutex           // protects cached metadata readers while a refresh holds mu; never held across I/O
 	metas       map[string]rolloutMeta // path → its session_meta (never changes once written); gone paths leave it once a minute
 	titles      threadTitleCache
+}
+
+type rolloutLockHolder struct {
+	site    string
+	started time.Time
+}
+
+func (c *rolloutCache) lock(site string) {
+	c.mu.Lock()
+	c.holder.Store(&rolloutLockHolder{site: site, started: time.Now()})
+}
+
+func (c *rolloutCache) tryLock(site string) bool {
+	if !c.mu.TryLock() {
+		return false
+	}
+	c.holder.Store(&rolloutLockHolder{site: site, started: time.Now()})
+	return true
+}
+
+func (c *rolloutCache) unlock() {
+	c.holder.Store(nil)
+	c.mu.Unlock()
+}
+
+func (c *rolloutCache) lockHolder() (string, time.Duration) {
+	if holder := c.holder.Load(); holder != nil {
+		return holder.site, time.Since(holder.started)
+	}
+	return "", 0
+}
+
+// publishCompleted runs with mu held. Readers must treat the published snapshot as immutable.
+func (c *rolloutCache) publishCompleted(snapshot *rolloutSnapshot) {
+	c.completed = snapshot
+	c.published.Store(snapshot)
 }
 
 // The slice and index are built anew each scan. Segments also include older files of a continued thread.
@@ -209,10 +246,9 @@ func rolloutCacheFor(home string) *rolloutCache {
 }
 
 // tryLockRolloutCache returns the locked cache or a completed snapshot for this list pass.
-// Other contention may be a blocked filesystem read.
-func (c *rolloutCache) tryLockRolloutCache(home string, pass *codexListPass) (*rolloutCache, *rolloutSnapshot) {
+func (c *rolloutCache) tryLockRolloutCache(home string, pass *codexListPass, site string) (*rolloutCache, *rolloutSnapshot) {
 	if pass == nil {
-		c.mu.Lock()
+		c.lock(site)
 		return c, nil
 	}
 	if pass.homeUnavailable(home) {
@@ -221,16 +257,33 @@ func (c *rolloutCache) tryLockRolloutCache(home string, pass *codexListPass) (*r
 	if snapshot := pass.rolloutSnapshots[home]; snapshot != nil {
 		return nil, snapshot
 	}
-	if c.mu.TryLock() {
+	if c.tryLock(site) {
 		return c, nil
 	}
+	return nil, c.useRolloutSnapshotOnContention(home, pass)
+}
+
+// useRolloutSnapshotOnContention handles a failed TryLock without joining the holder's work.
+func (c *rolloutCache) useRolloutSnapshotOnContention(home string, pass *codexListPass) *rolloutSnapshot {
+	if pass == nil {
+		return nil
+	}
+	holder, held := c.lockHolder()
 	refresh := c.refresh.Load()
 	failure := pass.useRolloutRefresh(home, refresh)
 	if failure.reason == "" {
-		return nil, refresh.previous
+		return refresh.previous
 	}
+	// The mutex can be held before its holder is recorded or after the record is cleared.
+	if refresh == nil {
+		if snapshot := c.published.Load(); snapshot != nil && pass.index.canUseRolloutSnapshotForBusyCache(home, held) {
+			pass.pinRolloutSnapshot(home, snapshot, c.titles.published.Load())
+			return snapshot
+		}
+	}
+	failure.holder, failure.held = holder, held
 	pass.markHomeUnavailable(home, failure)
-	return nil, nil
+	return nil
 }
 
 // rollouts lists a home's rollouts written in the last two weeks, newest first; cached for 5s. A rollout lives in the
@@ -253,14 +306,14 @@ func rolloutsWithIndexIn(home string, pass *codexListPass) ([]codexRollout, map[
 }
 
 func scanRollouts(home string, pass *codexListPass, indexRun *codexHomeRun) ([]codexRollout, map[string]string, bool) {
-	c, snapshot := rolloutCacheFor(home).tryLockRolloutCache(home, pass)
+	c, snapshot := rolloutCacheFor(home).tryLockRolloutCache(home, pass, "scanRollouts")
 	if snapshot != nil {
 		return snapshot.rollouts, snapshot.byID, true
 	}
 	if c == nil {
 		return nil, nil, false
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := time.Now()
 	if c.completed != nil && now.Sub(c.at) < rolloutScanInterval {
 		return c.completed.rollouts, c.completed.byID, true
@@ -340,9 +393,8 @@ func scanRollouts(home string, pass *codexListPass, indexRun *codexHomeRun) ([]c
 		}
 	}
 	out = unique
-	c.completed = &rolloutSnapshot{rollouts: out, byID: byID, segments: segments}
-	c.snapshotRows.Store(int64(len(out)))
 	c.at = now
+	c.publishCompleted(&rolloutSnapshot{rollouts: out, byID: byID, segments: segments})
 	return out, byID, true
 }
 
@@ -354,8 +406,8 @@ var rolloutRefreshGlob = filepath.Glob // the older-day and archive scan, replac
 func rolloutSegments(home string) []codexRollout {
 	rollouts(home)
 	c := rolloutCacheFor(home)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock("rolloutSegments")
+	defer c.unlock()
 	if c.completed == nil {
 		return nil
 	}
@@ -507,7 +559,7 @@ func metaOf(home, path string) rolloutMeta {
 
 func metaOfIn(home, path string, pass *codexListPass) (rolloutMeta, bool) {
 	cache := rolloutCacheFor(home)
-	c, snapshot := cache.tryLockRolloutCache(home, pass)
+	c, snapshot := cache.tryLockRolloutCache(home, pass, "metaOfIn.lookup")
 	if snapshot != nil {
 		cache.metaMu.RLock()
 		m, ok := cache.metas[path]
@@ -521,7 +573,7 @@ func metaOfIn(home, path string, pass *codexListPass) (rolloutMeta, bool) {
 		return rolloutMeta{}, false
 	}
 	m, cached := c.metas[path]
-	c.mu.Unlock()
+	c.unlock()
 	if cached && m.valid {
 		return m, true
 	}
@@ -534,16 +586,16 @@ func metaOfIn(home, path string, pass *codexListPass) (rolloutMeta, bool) {
 	}
 	m, whole := readRolloutMeta(path)
 	if whole && m.valid {
-		if c, _ := cache.tryLockRolloutCache(home, pass); c != nil {
+		if c, _ := cache.tryLockRolloutCache(home, pass, "metaOfIn.keepMeta"); c != nil {
 			c.keepMeta(path, m)
-			c.mu.Unlock()
+			c.unlock()
 		}
 	} else {
-		if c, _ := cache.tryLockRolloutCache(home, pass); c != nil {
+		if c, _ := cache.tryLockRolloutCache(home, pass, "metaOfIn.keepNegative"); c != nil {
 			if cur, exists := c.metas[path]; !exists || !cur.valid {
 				c.keepMeta(path, rolloutMeta{negSize: st.Size(), negMtime: st.ModTime()})
 			}
-			c.mu.Unlock()
+			c.unlock()
 		}
 	}
 	return m, true
@@ -614,7 +666,7 @@ func rolloutPathIn(home, id string, pass *codexListPass) string {
 	if look == nil {
 		return ""
 	}
-	c, _ := rolloutCacheFor(home).tryLockRolloutCache(home, pass)
+	c, _ := rolloutCacheFor(home).tryLockRolloutCache(home, pass, "rolloutPathIn")
 	if c == nil {
 		return ""
 	}
@@ -624,7 +676,7 @@ func rolloutPathIn(home, id string, pass *codexListPass) string {
 		missed.asked = look.at
 		c.misses[id] = missed
 	}
-	c.mu.Unlock()
+	c.unlock()
 	if hitOK {
 		var matches []string
 		if slices.Equal(dirStampsIn(hit.dirs, pass), hit.dirStamp) {
@@ -763,11 +815,11 @@ func relistedSince(home string, at time.Time) bool {
 }
 
 func relistedSinceIn(home string, at time.Time, pass *codexListPass) (bool, bool) {
-	c, _ := rolloutCacheFor(home).tryLockRolloutCache(home, pass)
+	c, _ := rolloutCacheFor(home).tryLockRolloutCache(home, pass, "relistedSinceIn")
 	if c == nil {
 		return false, false
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	return c.relistedAt.After(at), true
 }
 
@@ -775,7 +827,7 @@ func relistedSinceIn(home string, at time.Time, pass *codexListPass) (bool, bool
 // and a miss for one id cannot coexist. The older-day listing lets a hit go when it names a rollout of the thread the
 // hit does not have (a continuation in another old day directory), and the next lookup reads the current set once.
 func (l *missLook) keepHit(id string, paths []string) {
-	if !l.settled() {
+	if l.pass.refreshingRollouts(l.home) || !l.settled() {
 		return
 	}
 	dirs := rolloutMatchDirs(paths)
@@ -783,11 +835,11 @@ func (l *missLook) keepHit(id string, paths []string) {
 	if slices.Max(dirStamp) >= l.at.Add(-time.Second).UnixNano() {
 		return // a segment was added or moved in the old directory just now: the next look checks it again
 	}
-	c, _ := rolloutCacheFor(l.home).tryLockRolloutCache(l.home, l.pass)
+	c, _ := rolloutCacheFor(l.home).tryLockRolloutCache(l.home, l.pass, "missLook.keepHit")
 	if c == nil {
 		return
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.relistedAt.After(l.at) {
 		return
 	}
@@ -816,11 +868,11 @@ func (l *missLook) keepMiss(id string) {
 	if !l.settled() {
 		return
 	}
-	c, _ := rolloutCacheFor(l.home).tryLockRolloutCache(l.home, l.pass)
+	c, _ := rolloutCacheFor(l.home).tryLockRolloutCache(l.home, l.pass, "missLook.keepMiss")
 	if c == nil {
 		return
 	}
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.relistedAt.After(l.at) {
 		return
 	}
@@ -843,12 +895,12 @@ func (l *missLook) recentNames() string {
 		return *l.names
 	}
 	cache := rolloutCacheFor(l.home)
-	c, _ := cache.tryLockRolloutCache(l.home, l.pass)
+	c, _ := cache.tryLockRolloutCache(l.home, l.pass, "missLook.recentNames.lookup")
 	if c == nil {
 		return ""
 	}
 	names, ok := c.recentNames, c.recentStamp != nil && slices.Equal(c.recentStamp, l.stamp)
-	c.mu.Unlock()
+	c.unlock()
 	if !ok {
 		var paths []string
 		for _, dir := range l.dirs {
@@ -859,9 +911,9 @@ func (l *missLook) recentNames() string {
 		// Kept only when no directory changed while they were listed: a rollout moved between two of them meanwhile
 		// may be in neither list.
 		if l.settled() && slices.Equal(dirStamps(l.dirs), l.stamp) {
-			if c, _ := cache.tryLockRolloutCache(l.home, l.pass); c != nil {
+			if c, _ := cache.tryLockRolloutCache(l.home, l.pass, "missLook.recentNames.keep"); c != nil {
 				c.recentNames, c.recentStamp = names, l.stamp
-				c.mu.Unlock()
+				c.unlock()
 			}
 		}
 	}

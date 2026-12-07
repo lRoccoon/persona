@@ -193,8 +193,8 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 		}
 		return m
 	}
-	// Windows has no ps: processStart reads the creation time through a process handle there.
-	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" {
+	// Windows and macOS read process start times directly without shelling out to ps.
+	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		m.reason = "缺少 ps，无法核对回滚进程身份"
 		return m
 	}

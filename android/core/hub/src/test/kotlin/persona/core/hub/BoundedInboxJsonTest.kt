@@ -99,6 +99,132 @@ class BoundedInboxJsonTest {
         } catch (_: CancellationException) { assertEquals(3, checks) }
     }
 
+    @Test fun largeListsReadItemsAndDeltaMetadataAcrossChunkBoundaries() {
+        val count = 2_400
+        val preview = "x".repeat(1_700)
+        val wire = buildString {
+            append("""{"cursor":"cursor-next","items":[""")
+            repeat(count) { index ->
+                if (index > 0) append(',')
+                append("""{"id":"item-$index","title":"$preview","chain":[""")
+                repeat(44) { field ->
+                    if (field > 0) append(',')
+                    append(field)
+                }
+                append("]}")
+            }
+            append("""],"removed":[{"manager":"second","id":"before"}],"delta":true,"triage":{"pending":11}}""")
+        }
+
+        // The fixture is ASCII with no quoted structural characters, so these are the wire counts.
+        assertTrue(wire.length > BoundedInboxJson.MaxBytes)
+        assertTrue(wire.count { it == '{' || it == '[' || it == ',' } > BoundedInboxJson.MaxStructureTokens)
+        val response = readList(wire)
+        val items = response.getValue("items").jsonArray
+        assertEquals(count, items.size)
+        assertEquals("item-0", items.first().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals("item-2399", items.last().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(preview, items.last().jsonObject.getValue("title").jsonPrimitive.content)
+        assertEquals("before", response.getValue("removed").jsonArray.single().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals("cursor-next", response.getValue("cursor").jsonPrimitive.content)
+        assertTrue(response.getValue("delta").jsonPrimitive.boolean)
+        assertEquals(11, response.getValue("triage").jsonObject.getValue("pending").jsonPrimitive.int)
+    }
+
+    @Test fun listPreservesEscapedNamesAndStringsAndNullsFromOlderHubs() {
+        val wire = """{"\u0069tems":[{"preview":"日本語 [},\"\\]","empty":null}],"removed":null,"extra":[null,-3.25e+6]}"""
+        assertEquals(Json.parseToJsonElement(wire), readList(wire))
+        assertEquals(JsonNull, readList("""{"items":null}""")["items"])
+        assertTrue(readList(" \t\n").isEmpty())
+    }
+
+    @Test fun perItemByteDepthAndStructureLimitsStayIndependentOfListSize() {
+        val dense = "0,".repeat(BoundedInboxJson.MaxStructureTokens)
+        val open = "[".repeat(BoundedInboxJson.MaxDepth)
+        val close = "]".repeat(BoundedInboxJson.MaxDepth)
+        val text = "é".repeat(BoundedInboxJson.MaxBytes.toInt() / 2)
+        listOf(
+            """{"items":[{"preview":[$dense{}]}]}""",
+            """{"items":[{"preview":${open}null$close}]}""",
+            """{"items":[{"preview":"$text"}]}""",
+        ).forEach { assertListOversize(it.toResponseBody()) }
+    }
+
+    @Test fun listKeepsAnAggregateLimitForMetadataForStructureAndForEntries() {
+        val dense = "0,".repeat(BoundedInboxJson.MaxStructureTokens / 2)
+        assertListOversize("""{"items":[],"one":[$dense{}],"two":[$dense{}]}""".toResponseBody())
+        val row = "{\"chain\":[${"0,".repeat(499)}0]},"
+        val manyRows = row.repeat(1_000)
+        assertListOversize("""{"items":[$manyRows{}]}""".toResponseBody())
+        val manyRemoved = "{}, ".repeat(BoundedInboxJson.MaxListEntries)
+        assertListOversize("""{"items":[{}],"removed":[${manyRemoved}{}]}""".toResponseBody())
+    }
+
+    @Test fun listRejectsDeclaredAndStreamingBodiesBeyondTheTotalByteLimit() {
+        assertListOversize(object : ResponseBody() {
+            override fun contentType(): MediaType? = null
+            override fun contentLength() = BoundedInboxJson.MaxListBytes + 1
+            override fun source(): BufferedSource = error("Must reject the length before reading")
+        })
+        var emitted = 0L
+        val chunk = ByteArray(8192) { ' '.code.toByte() }
+        val source = object : Source {
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val count = minOf(byteCount, chunk.size.toLong())
+                sink.write(chunk, 0, count.toInt())
+                emitted += count
+                return count
+            }
+        }.buffer()
+        assertListOversize(object : ResponseBody() {
+            override fun contentType(): MediaType? = null
+            override fun contentLength() = -1L
+            override fun source() = source
+        })
+        assertTrue(emitted in (BoundedInboxJson.MaxListBytes + 1)..(BoundedInboxJson.MaxListBytes + chunk.size))
+    }
+
+    @Test fun malformedListEnvelopeOrTrailerDoesNotReturnPartialRowsOrCursor() {
+        listOf(
+            "{\"items\":[{}],\"cursor\":\"next\"",
+            """{"items":[{}],"cursor":"next"} {}""",
+            """{"items":[{},],"cursor":"next"}""",
+            """{"items":[{"chain":[}]}],"cursor":"next"}""",
+            """{"items":{},"cursor":"next"}""",
+            """{"items":[null],"cursor":"next"}""",
+            """{"items":[{}],"\u0069tems":null,"cursor":"next"}""",
+            """{"items":[],"cursor":"before","cursor":"next"}""",
+            """{"items":[],"delta": truefalse}""",
+        ).forEach { wire ->
+            val error = assertThrows(HubFailure::class.java) { readList(wire) }
+            assertEquals(HubError.Protocol, error.kind)
+            assertEquals("invalid_inbox_response", error.code)
+            assertFalse(error.retryable)
+        }
+    }
+
+    @Test fun listReadChecksCancellationWhileFillingALargeFragment() {
+        var checks = 0
+        val wire = """{"items":[{"text":"${"x".repeat(100_000)}"}]}"""
+        assertThrows(CancellationException::class.java) {
+            wire.toResponseBody().use { body ->
+                BoundedInboxJson.readList(body) { if (++checks == 3) throw CancellationException("Pairing changed") }
+            }
+        }
+        assertEquals(3, checks)
+    }
+
+    private fun readList(wire: String): JsonObject = wire.toResponseBody().use { BoundedInboxJson.readList(it) {} }
+
+    private fun assertListOversize(body: ResponseBody) {
+        val error = assertThrows(HubFailure::class.java) { BoundedInboxJson.readList(body) {} }
+        assertEquals(HubError.Protocol, error.kind)
+        assertEquals("response_too_large", error.code)
+        assertFalse(error.retryable)
+    }
+
     @Test fun differentTransportInstancesDoNotBufferWhileAnotherParsesAndQueuedWorkCancels() = runBlocking {
         val reading = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)

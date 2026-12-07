@@ -214,7 +214,7 @@ type Settings struct {
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
-	// TasksKernel opts this assistant into the Task Kernel experiment (#19908). The default is off.
+	// TasksKernel enables the Task Kernel (#19908). Unset defaults to on. Explicit false opts out.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
 	// SettingsV2 enables the new Settings layout (#23334). An unset preference defaults to on.
 	// An explicit false opts out.
@@ -634,8 +634,15 @@ func (s *Service) memoryExtensionStandingBytes(ctx context.Context) int {
 
 func (v Settings) workGuideOn() bool   { return v.WorkGuide == nil || *v.WorkGuide }
 func (v Settings) todosV2On() bool     { return v.TodosV2 == nil || *v.TodosV2 }
-func (v Settings) tasksKernelOn() bool { return v.TasksKernel.enabled() }
+func (v Settings) tasksKernelOn() bool { return v.TasksKernel.state != labsOff }
 func (v Settings) settingsV2On() bool  { return v.SettingsV2.state != labsOff }
+
+func (v Settings) hasTaskWorkspaceSettings() bool {
+	return len(v.Leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
+		v.todosV2PendingReviewSLAHours() != todosV2DefaultPendingReviewSLAHours ||
+		v.todosV2CanWaitSLAHours() != todosV2DefaultCanWaitSLAHours ||
+		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
+}
 
 func (v Settings) promptContextDedupOn() bool {
 	return v.PromptContextDedup != nil && *v.PromptContextDedup
@@ -665,8 +672,7 @@ const (
 	labsOn    = settings.LabsOn
 )
 
-func (v labsPreference) isSet() bool   { return v.state != labsUnset }
-func (v labsPreference) enabled() bool { return v.state == labsOn }
+func (v labsPreference) isSet() bool { return v.state != labsUnset }
 
 func (v labsPreference) MarshalJSON() ([]byte, error) {
 	return settings.MarshalLabsPreference(v.state)

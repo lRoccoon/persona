@@ -943,7 +943,13 @@ struct InboxChainSection: View {
                 label() // not in the inbox any more
             }
         case .todo(let id):
-            Button { todo = TodoDetailRoute(id: id) } label: { label() }.buttonStyle(.plain)
+            Button {
+                // To-dos split (#24893): on its own side of the To-dos place, else its detail over the Inbox
+                #if os(iOS)
+                if TodosSplit.openTodo(id) { return }
+                #endif
+                todo = TodoDetailRoute(id: id)
+            } label: { label() }.buttonStyle(.plain)
                 .accessibilityIdentifier("inbox.chain.todo")
         case .inline:
             Button { toggle(e) } label: { label() }.buttonStyle(.plain)

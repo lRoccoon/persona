@@ -1589,6 +1589,12 @@ nonisolated struct APIClient: Sendable {
         try await delete(keptPath(key, message))
     }
 
+    /// Stops running background tasks/monitors for an assistant conversation on explicit owner action and sends the kept message (#25101).
+    func stopBackgroundTasksAndSend(_ key: SessionKey, _ message: UndeliveredMessage) async throws {
+        let sid = Self.pathPart(key.sessionID), id = Self.pathPart(message.id)
+        try await post("/api/v1/assistant/conversations/\(sid)/undelivered/\(id)/stop-background-and-send", body: [String: String]())
+    }
+
     private nonisolated static func pathPart(_ s: String) -> String {
         s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s
     }

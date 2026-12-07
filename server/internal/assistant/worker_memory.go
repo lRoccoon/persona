@@ -490,7 +490,7 @@ func (s *Service) writeWorkerOutcome(ctx context.Context, e *kb.Engine, projects
 	agents := []outcomeAgent{{MachineID: machine, SessionID: session, Cwd: cwd, Text: modelText}}
 	mctx, cancel := context.WithTimeout(ctx, outcomeModelTimeout)
 	defer cancel()
-	out, modelErr := s.pullOutcome(mctx, t, agents)
+	out, modelErr := s.pullOutcome(mctx, t, agents, outcomeClose{})
 	if modelErr != nil {
 		if !ai.IsPaused(modelErr) {
 			s.logf("task %s: worker memory outcome: %v (the original conclusion instead)", t.ID, modelErr)

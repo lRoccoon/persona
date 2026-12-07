@@ -64,19 +64,38 @@ the owner that an automated summary may contain private workspace facts.
 
 ## Ownership and lifecycle
 
-Assistant ownership uses a one-time Hub Admin binding of a manager (assistant) to a
-verified sharing owner subject rather than per-conversation claims:
+Assistant ownership binds a manager (assistant) to a verified sharing owner subject rather
+than requiring per-conversation claims:
+
+- **Single-owner automatic binding**: When the hub's authority has exactly one sharing owner
+  subject and only the built-in `assistant` manager is registered (with no existing binding
+  and no prior explicit administrator `unbound` audit entry), the hub automatically binds
+  `assistant` to that owner on the first assistant-sharing or `web_publish` resolution
+  (`EnsureSingleOwnerBuiltinManagerBinding` in `server/internal/db/manager_owner_bindings.go`).
+  The binding is serialized under `SHARE` locks on `owner_subjects` and `bus_identities` plus
+  an issuer advisory lock, writes an append-only `manager_owner_binding_audit` entry with
+  `administrator: "system:auto"`, and is surfaced in Hub Admin as automatic (`auto_bound`).
+  Existing bindings are never modified, and if an administrator explicitly unbinds the
+  manager (`action: "unbound"`), automatic binding is permanently disabled until an
+  administrator binds it again.
+- **Multi-owner or multi-manager hubs**: Unchanged; an administrator must bind each manager
+  explicitly under **Hub Admin › Sharing › Sharing owners › Assistants**.
+- **Related single-owner ergonomics**: Single-owner hubs also automatically enroll
+  QR-approved browser credentials to the sole owner and let the sole owner self-claim
+  unattributed Agent sessions after sanitized preview confirmation (see
+  [agent-sharing.md](agent-sharing.md), "Single-owner QR browser auto-enrollment" and
+  "Single-owner self-claim of unattributed sessions").
 
 | Administrative request | Behavior |
 | --- | --- |
-| `GET /api/v1/admin/managers/{id}/owner` | Returns `{manager_id,owner_subject,binding_revision,...}` |
+| `GET /api/v1/admin/managers/{id}/owner` | Returns `{manager_id,owner_subject,binding_revision,bound_by,...}` |
 | `PUT /api/v1/admin/managers/{id}/owner` | `{owner_subject,expected_revision,reason}` binds or rebinds the manager and writes `manager_owner_binding_audit` |
 | `DELETE /api/v1/admin/managers/{id}/owner` | `{expected_revision,reason}` unbinds the manager and writes `manager_owner_binding_audit` |
 
 Every assistant management request and every public read verifies the live manager-owner
 binding on the primary hub (`server/internal/hub/sharing_admin_assistant.go`):
 
-- Unbound managers return `manager_owner_unbound`.
+- Unbound managers return `manager_owner_unbound` (pointing to **Hub Admin › Sharing › Sharing owners › Assistants**).
 - Enrolled devices belonging to a different owner subject receive uniform `404 not_found`
   with no existence leak.
 - Managers without attached computers still receive a manager-scoped sharing routing

@@ -376,7 +376,7 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 	st := newCountingBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setTodosV2Enabled(t, s, false)
+	setSettings(t, s, func(v *Settings) { v.TodosV2, v.TasksKernel.state = ptr(false), labsOff })
 	ctx := context.Background()
 
 	todoA := mustCreateTodo(t, ctx, s, "Task A", "")

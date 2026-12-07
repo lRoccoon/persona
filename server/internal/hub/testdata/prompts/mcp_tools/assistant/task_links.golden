@@ -1,0 +1,61 @@
+{
+  "name": "task_links",
+  "description": "查看或修改任务的外部链接。add 需要 link.kind 和 link.external_ref，update 按 link.id 替换可变属性，remove 仅需 link.id。相关资料用 reference，背景用 context，任务自身的交付物用 delivery。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "action"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "list",
+          "add",
+          "update",
+          "remove"
+        ]
+      },
+      "link": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "external_ref": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "delivery",
+              "reference",
+              "context"
+            ]
+          },
+          "delivery_state": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "meta": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

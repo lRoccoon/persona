@@ -44,10 +44,119 @@ export function imageLimitError(text?: string): boolean {
   return IMAGE_LIMIT_MARKERS.some((m) => s.includes(m));
 }
 
+/** Model API failures caused by the conversation growing past the model's context window (#24951): the hub's
+ *  `context_too_long` code or the gateway's own wording, including older hubs that only forward the raw gateway text.
+ *  The text classifier is a line-by-line port of the hub's `assistantwire.ContextTooLongErrorText`
+ *  (server/internal/assistantwire/turn_failure.go): the same phrase alternatives and bounded numeric
+ *  span, with the output-token veto applied only to the numeric branch over the whole text. The bounded character
+ *  classes (no unbounded spans crossing clauses) keep the patterns linear and make the web decision agree with the
+ *  server on mixed input/output text. The web function additionally recognizes the wire code literal itself, because
+ *  `fixCode` normalizes error text that carries the code; the session `turn_error_code` is classified separately by
+ *  `compactResendKind`. */
+export const CONTEXT_TOO_LONG_CODE = "context_too_long";
+
+const CONTEXT_TOO_LONG_PHRASE_RE =
+  /(?:prompt|input|request|message) is too long|context_length_exceeded|maximum (?:context|prompt) length|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:prompt|input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)/;
+
+const CONTEXT_LENGTH_EXCEEDS_MAX_RE =
+  /(?:prompt|input|request|message)[^a-z0-9\n]{0,30}?length[^0-9\n]{0,20}?\d[\d,]*[^a-z\n]{0,30}?exceeds?[^a-z\n]{0,30}?max(?:imum)?[^a-z\n]{0,12}?(?:length|tokens?)[^0-9\n]{0,12}?\d[\d,]*/;
+
+/** Output-budget wording (max_tokens / maximum output / output length / completion tokens) vetoes the numeric
+ *  input-context branch, mirroring the server's whole-text veto. The phrase branch is not vetoed by the broad
+ *  marker, as in the Go code. */
+const OUTPUT_TOKEN_LIMIT_RE = /max_tokens|max-completion-tokens|maximum output|max output|output token|output length|completion token/;
+
+/** Narrow, parameter-first output-budget refusal priority, a line-by-line port of the server's
+ *  `outputBudgetParamRe` (assistantwire/turn_failure.go and the ai package's contextOutputBudgetParamWords): the
+ *  max_tokens / max_completion_tokens parameter is explicitly rejected as too large/illegal or over its ceiling,
+ *  even when the same text also says "maximum context length" (the vLLM samples). The bounded clause gap keeps the
+ *  input-ceiling shape "input length N exceeds max tokens M" (spaced ceiling noun, not the parameter name) and an
+ *  incidental max_tokens mention in another clause classified as an input overflow. */
+const OUTPUT_BUDGET_PARAM_RE =
+  /(?:max[-_]?completion[-_]?tokens?|max[-_]?tokens?)[^.\n]{0,160}?(?:too\s+(?:large|big|high|long)|invalid|illegal|not\s+valid|out\s+of\s+range|must\s+be\s+(?:<=?|at\s+most|no\s+more\s+than)|exceeds?\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|greater\s+than\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|above\s+(?:the\s+)?(?:model'?s\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|is\s+(?:too\s+)?(?:large|big|high|long|invalid|illegal))/i;
+
+/** Output-budget-only accounting shape "(16 in the messages, 8192 in the completion)" where the completion share
+ *  alone crosses the context ceiling and the input share is explicitly small (the second vLLM sample). */
+const OUTPUT_COMPLETION_SPLIT_RE =
+  /\(\s*\d[\d,]*\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?\d[\d,]*\s+in\s+the\s+completion\s*\)/i;
+
+/** The context ceiling named by a vLLM-style "This model's maximum context length is 4096 tokens." sentence. */
+const CONTEXT_MAX_LENGTH_CEILING_RE =
+  /maximum\s+context\s+length\s+(?:is|of)\s+([0-9][0-9,]*)\s+tokens?/i;
+
+/** The captured (input/messages share, completion share) counts of the split accounting shape. */
+const OUTPUT_COMPLETION_SPLIT_COUNTS_RE =
+  /\(\s*([0-9][0-9,]*)\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?([0-9][0-9,]*)\s+in\s+the\s+completion\s*\)/i;
+
+function parseCount(raw: string): number | null {
+  const n = Number(raw.replace(/,/g, ""));
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Whether the split accounting's input share is itself larger than the same sentence's context ceiling
+ *  (vLLM's max=4096 with "(8192 in the messages, 16 in the completion)"): the input already overflows the
+ *  window, so the split is not an output-budget exclusion and the text is a real context_too_long. When the
+ *  input share fits the ceiling the split veto stands. False when either number is absent/unparseable, keeping
+ *  the established veto for a bare split shape (three-end parity with ai and assistantwire). */
+function splitInputExceedsCeiling(text: string): boolean {
+  const ceiling = CONTEXT_MAX_LENGTH_CEILING_RE.exec(text);
+  const split = OUTPUT_COMPLETION_SPLIT_COUNTS_RE.exec(text);
+  if (!ceiling || !split) return false;
+  const max = parseCount(ceiling[1]);
+  const messages = parseCount(split[1]);
+  return max !== null && messages !== null && messages > max;
+}
+
+/** Whether the text's explicit refusal is the output budget rather than an input context overflow. Runs before
+ *  the phrase branch so the three classifiers (ai, assistantwire, web) agree on the vLLM mixed sentences. The
+ *  split shape is vetoed only while its broken-out input share fits the named context ceiling. */
+export function outputBudgetRejection(text?: string | null): boolean {
+  const s = (text ?? "").toLowerCase();
+  if (OUTPUT_BUDGET_PARAM_RE.test(s)) return true;
+  if (!OUTPUT_COMPLETION_SPLIT_RE.test(s)) return false;
+  return !splitInputExceedsCeiling(s);
+}
+
+/** Canonical whole-line context-overflow markers Claude Code writes as a failed turn's own text: the bare
+ *  "Prompt is too long" line (case-insensitive, surrounding whitespace allowed, one optional trailing period)
+ *  and the same line with the "· automatic compaction failed" suffix, either bare or followed by a concrete
+ *  reason after ":" / " - " / " (". Anchored to the whole trimmed line so a normal answer that merely discusses
+ *  the phrase ("Prompt is too long means your request exceeds the model window.") stays ordinary prose and does
+ *  not become an error card. */
+const BARE_CONTEXT_TOO_LONG_LINE_RE =
+  /^prompt is too long(?:\s*·\s*automatic compaction failed(?:(?::\s*| - |\s*\()\S[^\r\n]*)?)?\.?$/i;
+
+/** Whether text is exactly the canonical bare context-overflow line (with its compaction-failed suffix). */
+export function isBareContextTooLongLine(text?: string | null): boolean {
+  return BARE_CONTEXT_TOO_LONG_LINE_RE.test((text ?? "").trim());
+}
+
+/** Whether the failed turn's text or a turn error code describes a context-too-long failure (#24951). */
+export function contextTooLongError(text?: string | null): boolean {
+  const s = (text ?? "").toLowerCase().trim();
+  if (!s) return false;
+  if (s.includes(CONTEXT_TOO_LONG_CODE)) return true;
+  // An explicit output-parameter/output-budget refusal wins over the phrase branch, matching the Go classifiers.
+  if (outputBudgetRejection(s)) return false;
+  if (CONTEXT_TOO_LONG_PHRASE_RE.test(s)) return true;
+  return CONTEXT_LENGTH_EXCEEDS_MAX_RE.test(s) && !OUTPUT_TOKEN_LIMIT_RE.test(s);
+}
+
+/** The compact-and-resend kind named by the chat line's parsed code or the session's `turn_error_code`, if either
+ *  names one: image limits (#13045) or context too long (#24951). The capture → compact → resend flow is identical
+ *  for both, and the card picks its localized copy from the returned kind. The context check wins if both codes are
+ *  ever present; the two codes never collide in practice. */
+export function compactResendKind(lineCode?: string | null, sessionCode?: string | null): typeof IMAGE_LIMIT_CODE | typeof CONTEXT_TOO_LONG_CODE | null {
+  if (lineCode === CONTEXT_TOO_LONG_CODE || sessionCode === CONTEXT_TOO_LONG_CODE) return CONTEXT_TOO_LONG_CODE;
+  if (lineCode === IMAGE_LIMIT_CODE || sessionCode === IMAGE_LIMIT_CODE) return IMAGE_LIMIT_CODE;
+  return null;
+}
+
 function fixCode(s: string): string | undefined {
   if (s.includes("safeguards flagged this message") || s.includes("[frontier_llm]")) return "safeguards";
   if ((STATUS_400.test(s) || s.includes("not representable")) && TOOL_SEARCH.some((m) => s.includes(m))) return "tool_search_unsupported";
   if (imageLimitError(s)) return IMAGE_LIMIT_CODE;
+  if (contextTooLongError(s)) return CONTEXT_TOO_LONG_CODE;
   if (s.trimStart().startsWith("not logged in")) return "not_logged_in";
   if (s.includes("issue with the selected model")) return "model_route";
   if (s.includes("invalid api key") || s.includes("failed to authenticate") || s.includes("oauth token has expired")) return "auth_failed";
@@ -72,6 +181,10 @@ export function parseAPIError(text?: string): APIErrorInfo | null {
   else if (t.startsWith("API 错误：")) body = t.slice("API 错误：".length);
   // what Claude Code answers when it could not call the model at all (the hub's APIErrorMarkers, assistantwire/handler.go)
   else if (MODEL_MARKERS.some((m) => t.startsWith(m))) body = t;
+  // Claude Code's own one-line context-overflow marker, bare or with the automatic-compaction-failed suffix, as a
+  // historical answer/notice from an older hub that forwards no "API Error:" prefix (#24951). The anchored
+  // whole-line matcher keeps ordinary sentences discussing the phrase out of the error card.
+  else if (isBareContextTooLongLine(t)) body = t;
   else if (unrecoverableError(t) && t.toLowerCase().startsWith("this conversation was compacted natively by ")) body = t;
   else return null;
   const m = STATUS_RE.exec(body);
@@ -102,6 +215,7 @@ function explain(s: string, status?: number): [string, boolean | undefined] {
   if (unrecoverableError(s)) return [t("lib-api-errors.conversation_invalid"), false];
   if (fixCode(s) === "safeguards") return [t("lib-api-errors.safeguards"), false];
   if (imageLimitError(s)) return [t("lib-api-errors.images_too_large"), false];
+  if (contextTooLongError(s)) return [t("lib-api-errors.context_too_long"), false];
   if (s.trimStart().startsWith("not logged in")) return [t("lib-api-errors.not_logged_in"), false];
   if (s.includes("invalid api key")) return [t("lib-api-errors.bad_key"), false];
   if (s.includes("issue with the selected model")) return [t("lib-api-errors.bad_model"), false];

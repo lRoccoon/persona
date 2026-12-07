@@ -26,7 +26,7 @@ func interactionText(ix proto.Interaction) string {
 		}
 	}
 	for _, q := range ix.Questions {
-		parts = append(parts, q.Header, q.Question)
+		parts = append(parts, q.Header, q.Question, q.Body)
 		for _, o := range q.Options {
 			parts = append(parts, o.Label, o.Description)
 		}

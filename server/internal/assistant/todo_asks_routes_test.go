@@ -283,8 +283,8 @@ func TestTodoAskAnswersOnce(t *testing.T) {
 	}
 }
 
-// The conversation route keeps its guards: words for another conversation's task are 409 route_no_task, and words
-// no Agent can receive still take nothing there (the asks route records them), as before the asks route.
+// The conversation route keeps its conversation guard (409 route_no_task for another conversation), while a decision
+// answer with no live Agent is recorded before delivery and handed to the supervisor (#24952).
 func TestConversationRouteAnswerUnchanged(t *testing.T) {
 	sc := todoAskScene(t, "decision")
 	post := func(conversation string) *httptest.ResponseRecorder {
@@ -298,12 +298,20 @@ func TestConversationRouteAnswerUnchanged(t *testing.T) {
 		t.Fatalf("another conversation: %d %s", rec.Code, rec.Body)
 	}
 	sc.f.setSessions("box")
-	if rec := post("conv1"); rec.Code != http.StatusConflict {
+	sc.s.stopSuperviseTimers()
+	sent := len(sentToAgent(sc.f))
+	if rec := post("conv1"); rec.Code != http.StatusOK {
 		t.Fatalf("no Agent: %d %s", rec.Code, rec.Body)
 	}
 	rows, err := sc.s.todoDB().ListTodoDecisions(context.Background(), sc.row, true)
-	if err != nil || len(rows) != 0 || !slices.Contains(rowAsks(t, sc.s, sc.row), "todo:decision@"+sc.values[fixtureRound]) {
-		t.Fatalf("the conversation route took words no Agent received: %+v, %v", rows, err)
+	got := askOf(sc.s, sc.row)
+	if err != nil || len(rows) != 1 || rows[0].Choice != "Hanami" || len(sentToAgent(sc.f)) != sent ||
+		got == nil || got.Answer == nil || got.Answer.Delivery != decisionAnswerNone ||
+		slices.Contains(rowAsks(t, sc.s, sc.row), "todo:decision@"+sc.values[fixtureRound]) {
+		t.Fatalf("no-Agent conversation decision answer: rows=%+v err=%v ask=%+v", rows, err, got)
+	}
+	if !slices.ContainsFunc(pendingFor(sc.s, sc.row), func(g superviseSignal) bool { return g.Kind == sigIdle && strings.Contains(g.Detail, "Hanami") }) {
+		t.Fatalf("supervisor handoff missing: %+v", pendingFor(sc.s, sc.row))
 	}
 	drainAskScene(t, sc.s)
 }

@@ -706,8 +706,8 @@ func TestListedCodexSourceHomeUnavailableDoesNotClearCachedPath(t *testing.T) {
 
 	// Hold home's rollout cache mutex so rolloutPathIn aborts via nonblocking TryLock and marks home unavailable.
 	cache := rolloutCacheFor(home)
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	cache.lock("test-clear-benchmark-metas")
+	defer cache.unlock()
 
 	pass := newCodexListPass()
 	src, _ := n.codexSource(id)

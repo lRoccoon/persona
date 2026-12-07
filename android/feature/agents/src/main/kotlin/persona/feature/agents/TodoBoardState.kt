@@ -451,7 +451,13 @@ internal fun buildTodoBoardSnapshot(
     val statusColumns = columnOrder.map { key ->
         val serverGroup = serverGroupByKey[key]
         val cards = if (serverGroup != null) {
-            serverGroup.entries.mapNotNull { entry -> cardsById[entry.todoId.raw] }
+            val projectedCards = serverGroup.entries.mapNotNull { entry -> cardsById[entry.todoId.raw] }
+            if (!isBoardClosedSection(key)) projectedCards
+            else {
+                // History can contain rows newer than the held board projection. Keep its order and totals for known rows.
+                val projectedIds = projectedCards.mapTo(HashSet()) { it.todo.id }
+                projectedCards + cardsById.values.filter { it.sectionKey == key && it.todo.id !in projectedIds }
+            }
         } else {
             topLevelVisible.mapNotNull { todo ->
                 cardsById[todo.id]?.takeIf { it.sectionKey == key }

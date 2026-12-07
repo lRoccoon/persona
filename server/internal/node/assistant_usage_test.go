@@ -428,3 +428,32 @@ func TestUsageRetryShowsNoBubble(t *testing.T) {
 type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
+
+// #24951: promptTooLong delegates to the shared ContextTooLongErrorText classifier, so the impossible-usage
+// repair retry recognizes the gateway numeric overflow forms alongside the classic line, while command/line
+// length and output-token errors stay excluded.
+func TestPromptTooLong(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"Prompt is too long", true},
+		{"prompt is too long · automatic compaction failed: no assistant message in summarization response", true},
+		{"prompt length 1202961 exceeds max length 1040384", true},
+		{"API Error: 400 input length 500000 exceeds max tokens 200000", true},
+		{"context_length_exceeded", true},
+		{"maximum context length is 200000 tokens", true},
+		{"context window exceeded", true},
+		{"", false},
+		{"command too long", false},
+		{"line too long", false},
+		{"API Error: 400 max_tokens 1000000 exceeds the maximum output token limit of 64000", false},
+		{"Output length 9000 exceeds max output length 8192", false},
+		{"API Error: 500 internal server error", false},
+		{"API Error: 429 Too Many Requests", false},
+	} {
+		if got := promptTooLong(tc.text); got != tc.want {
+			t.Errorf("promptTooLong(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}

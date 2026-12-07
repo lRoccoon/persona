@@ -66,6 +66,23 @@ fun Modifier.glassSource(): Modifier {
     else this.hazeSource(state)
 }
 
+/** Tracks drag, fling, and programmatic scrolling without reading scroll position in composition. */
+@Composable
+fun TrackGlassScroll(isScrollInProgress: () -> Boolean) {
+    if (PersonaTheme.style == AppStyle.Glass) {
+        LaunchedEffect(isScrollInProgress) {
+            AmbientClock.Shared.trackScroll(snapshotFlow(isScrollInProgress))
+        }
+    }
+}
+
+/** The scroll downgrade is temporary and independent of the device's adaptive ceiling. */
+internal val glassChromeLevel: GlassLevel
+    @Composable get() {
+        val level = PersonaTheme.glass
+        return if (level == GlassLevel.Liquid && AmbientClock.Shared.isScrolling) GlassLevel.Frosted else level
+    }
+
 private val FloatingGlassBlurRadius = 28.dp
 
 private val HomeNavigationGlass = GlassStyle.regular.then {
@@ -96,11 +113,11 @@ private val InteractiveHomeNavigationGlass = HomeNavigationGlass.then {
 internal fun Modifier.homeNavigationGlassSurface(interactive: Boolean): Modifier {
     val palette = PersonaTheme.palette
     val state = LocalGlassSource.current
-    val level = PersonaTheme.glass
+    val level = glassChromeLevel
+    val liquidTint = if (palette.dark) Tokens.Android.HomeSwitcherGlass.darkTint else Tokens.Android.HomeSwitcherGlass.lightTint
     if (state != null && level == GlassLevel.Liquid) {
         val material = if (interactive) InteractiveHomeNavigationGlass else HomeNavigationGlass
-        val tint = if (palette.dark) Tokens.Android.HomeSwitcherGlass.darkTint else Tokens.Android.HomeSwitcherGlass.lightTint
-        val style = remember(material, tint) { material.then { tint(tint) } }
+        val style = remember(material, liquidTint) { material.then { tint(liquidTint) } }
         return hazeGlass(
             HazeInput.Sources(state),
             style = style,
@@ -111,11 +128,9 @@ internal fun Modifier.homeNavigationGlassSurface(interactive: Boolean): Modifier
         listOf(palette.strokeTop, palette.strokeTop.copy(alpha = 0f), Tokens.Android.HomeSwitcherGlass.edgeShadow),
     )
     val surface = if (state != null && level == GlassLevel.Frosted) {
-        val tint = if (palette.dark) HomeTokens.chromeDark else HomeTokens.chromeLight
-        this.clip(CircleShape).hazeBlur(HazeInput.Sources(state), style = HazeBlurStyle {
-            blurRadius(FloatingGlassBlurRadius)
-            colorEffects(listOf(HazeColorEffect.tint(tint)))
-        })
+        val tint = if (PersonaTheme.glass == GlassLevel.Liquid) liquidTint
+            else if (palette.dark) HomeTokens.chromeDark else HomeTokens.chromeLight
+        this.clip(CircleShape).hazeBlur(HazeInput.Sources(state), style = floatingGlassBlur(tint))
     } else {
         this.background(palette.surfaceOpaque, CircleShape)
     }
@@ -140,18 +155,28 @@ fun Modifier.floatingSurface(shape: RoundedCornerShape, accentEdge: Color? = nul
     val tint = if (homeChrome) {
         if (palette.dark) HomeTokens.chromeDark else HomeTokens.chromeLight
     } else if (palette.dark) Color(0xB80A1020) else Color(0xCCFFFFFF)
+    val level = glassChromeLevel
     return when {
-        state == null || PersonaTheme.glass == GlassLevel.Solid ->
+        state == null || level == GlassLevel.Solid ->
             this.clip(shape).background(palette.surfaceOpaque.copy(alpha = 0.97f)).border(1.dp, edge, shape)
-        PersonaTheme.glass == GlassLevel.Liquid -> {
+        level == GlassLevel.Liquid -> {
             val style = remember(shape, tint) { GlassStyle.regular.then { shape(shape); tint(tint) } }
             this.hazeGlass(HazeInput.Sources(state), style = style).border(1.dp, edge, shape)
         }
         else -> {
-            val blurStyle = remember(tint) {
-                HazeBlurStyle { blurRadius(FloatingGlassBlurRadius); colorEffects(listOf(HazeColorEffect.tint(tint))) }
-            }
-            this.clip(shape).hazeBlur(HazeInput.Sources(state), style = blurStyle).border(1.dp, edge, shape)
+            this.clip(shape).hazeBlur(HazeInput.Sources(state), style = floatingGlassBlur(tint)).border(1.dp, edge, shape)
+        }
+    }
+}
+
+@Composable
+private fun floatingGlassBlur(tint: Color): HazeBlurStyle {
+    val scrolling = AmbientClock.Shared.isScrolling
+    return remember(tint, scrolling) {
+        HazeBlurStyle {
+            blurRadius(if (scrolling) FloatingGlassBlurRadius / 2 else FloatingGlassBlurRadius)
+            if (scrolling) noiseFactor(0f)
+            colorEffects(listOf(HazeColorEffect.tint(tint)))
         }
     }
 }
@@ -228,14 +253,15 @@ internal fun lightSeconds(nanos: Long) = nanos / LightStepNanos * LightStepNanos
 
 /**
  * The light's redraw loop: every [LightStepNanos] it waits for a frame ([frame]; `withFrameNanos` in the app) and
- * [publish]es the [clock]'s time at that frame. Once the clock is idle it stops asking for frames and parks until the
- * next input, so a page nobody touches draws nothing for the light.
+ * [publish]es the [clock]'s time at that frame. While scrolling it drops any pending publication and waits without
+ * requesting frames. When idle it publishes the final phase and parks until the next input.
  */
 internal suspend fun driveLight(clock: AmbientClock, frame: suspend ((Long) -> Unit) -> Unit, publish: (Double) -> Unit) {
     while (true) {
+        if (clock.isScrolling) clock.awaitActivity()
         var idle = false
         frame { at ->
-            publish(lightSeconds(clock.activeNanos(at)))
+            if (!clock.isScrolling) publish(lightSeconds(clock.activeNanos(at)))
             idle = clock.isIdle(at)
         }
         if (idle) clock.awaitActivity() else delay(LightStepNanos / 1_000_000)
@@ -284,7 +310,7 @@ private fun powerSaving(): Boolean {
  * [inWindow] lays the pools out against the whole window instead of this box: every page, pane and nested page that
  * paints it then paints the same light at the same place, so whatever sits side by side or inside another reads as
  * one surface with no seam (pages use it through [PageBackdrop]). A miniature of a screen keeps its own layout.
- * [mask] fades the light by the brush's alpha (the wash under the floating bars).
+ * [mask] optionally fades the light by the brush's alpha.
  */
 @Composable
 fun AmbientLight(ambience: Ambience, modifier: Modifier = Modifier, inWindow: Boolean = false, mask: Brush? = null) {

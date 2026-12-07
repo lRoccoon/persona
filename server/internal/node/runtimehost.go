@@ -74,6 +74,9 @@ type RuntimeHost struct {
 	// orcaBots is what the Orca bridge last learned of the computer's bots for the session list (orcabots.go); nil
 	// while it runs no bridge or knows of no bot with a listed Home Chat.
 	orcaBots atomic.Pointer[orcaBotHomes]
+	// orcaChats are the Orca chats the bridge lists, Orca session id → Persona session id, for the workers they dispatch
+	// (orcaworkers.go); nil while it runs no bridge.
+	orcaChats atomic.Pointer[map[string]string]
 	// cindy runs the Cindy bridge while the machine's engine is Cindy (cindybridge.go).
 	cindy cindyBridgeState
 	// t3code runs the T3 Code bridge while the machine's engine is T3 Code (t3codebridge.go).

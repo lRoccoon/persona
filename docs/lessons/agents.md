@@ -2493,10 +2493,16 @@ snapshot if the previous scan verified the home and the current scan is within t
 snapshot for the pass so an expired rollout cache cannot trigger another scan. First scans, failed or absent home
 results, and probes still follow the bounded availability check.
 
+When a list encounters a busy rollout cache outside a published refresh, it can pin the atomically published
+snapshot for a previously verified home with no active probe. The recorded hold time and any running home scan
+must be within the same grace period. When the mutex is held without a holder record, the hold time counts as
+zero. The pass uses cached titles and App data and defers rollout discovery on a miss.
+
 When a list pass marks a home unavailable, the node logs
-`codex home unavailable home="…" reason=… snapshot_rows=… scan_ms=… probe_ms=… refresh_ms=… suppressed=…`
+`codex home unavailable home="…" reason=… snapshot_rows=… scan_ms=… probe_ms=… refresh_ms=… suppressed=… holder=… held_ms=…`
 at most once per minute per home, with the last completed rollout count, elapsed milliseconds for active work, and the
-number of reports suppressed since the previous line.
+number of reports suppressed since the previous line. The last two fields capture the rollout lock's call site and
+elapsed hold time when contention was observed. Without an observed holder they read `holder=- held_ms=0`.
 
 ## A zero-token quota command that names no account must not replace a named reading
 
@@ -2560,3 +2566,35 @@ conversation in a runner, and four assumptions of the direct path broke at once:
   makes every fixture a custom data directory (assistant directories move with it). `testNode` is a node after
   `identity.PrepareHome` (`<home>/.persona` made); tests that lay out the state directory themselves start from
   `testNodeBeforePrepareHome`, and a restarted test node keeps the first one's home and data directory.
+
+## An Orca worker's coordinator is usually a chat, and Orca forgets it (#25242)
+
+Orca workers lingered as Unread rows for days although #4575 folded them under their coordinator. Three things the
+fold had assumed did not hold on a real computer. The coordinator was an Orca chat far more often than a terminal: its
+`parentPaneKey` is `structured-agent-session-<id>:…`, which matches no host pane, so the worker linked nothing from its
+first second. Orca names the parent only while it presents the dispatch (30 minutes after it completed). And once a
+worker's terminal closes, its conversation is listed from its transcript or runtime, where nothing names a parent;
+the Antigravity runtime lists such a conversation `done` for good. What outlives all three is the worker's first
+prompt, Orca's dispatch preamble, which also names the coordinator's Orca session id. So the node tells a worker by
+`parentPaneKey` or by the preamble, maps a chat coordinator through the bridge's chat map, and lists the worker as
+a child (`is_subagent`): a child whose coordinator is gone is an orphan the Agents list leaves out, where a side
+session stayed a row with its own Unread. A fork the user branches off a worker copies the preamble too; its records
+name `forkedFrom`, which tells it apart (`server/internal/node/orcaworkers.go`).
+
+## Node tests with runners: short homes, and a teardown that stops only what a runner hosts (#24971)
+
+Once every conversation ran in a runner, the node's test fixtures had to change three ways:
+
+- **A runner's socket paths come from the test's directories.** `<id>.sock.boot` under `<data dir>/run/runners` passes
+  `sun_path` when the data directory is a `t.TempDir()` (the test's name under `TMPDIR`, which is long on macOS and
+  under the server test runner). The runner's short mirror does not help when the fixture's `HOME` is a `t.TempDir()`
+  too, and a mirror under `HOME` moves with it: node fixtures that share one data directory across a simulated restart
+  each have their own `HOME`, so the restarted node looks in another mirror. Fixture homes are `shortTempDir`, and a data
+  directory shared across restarts is short enough for the conventional layout.
+- **A test node's teardown stops runner-hosted conversations only, through their runner.** A runner outlives its node,
+  so a conversation a test leaves running keeps writing after the test, and after the test binary. A test's fake
+  assistant can carry any pid, though (one gives it the test binary's parent, `go`), and stopping it directly signalled
+  that process's group: the package run died with exit status 247 and no final line, the rest of it never ran.
+- **`t.TempDir` registers its removal at its first call.** Cleanups run last-registered first, so in a test whose first
+  `t.TempDir` came after the node fixture, the removal ran before the node's conversations stopped and found a CLI still
+  writing. The fixture calls it once before it registers the stop.

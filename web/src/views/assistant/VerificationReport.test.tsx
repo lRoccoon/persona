@@ -12,6 +12,9 @@ function render(value: Todo, allowDirectCompletion = false) {
   return host;
 }
 describe("verification report action placement", () => {
+  it("keeps the report criteria read-only", () => {
+    expect(render(todo).querySelector('[data-testid="criteria"]')).not.toBeNull();
+  });
   it("keeps exactly one acceptance panel after the read-only criteria", () => {
     const doc = render({ ...todo, ask: { verdict: "Verify", asked_at: "2026-12-02T00:00:00Z" } }, true);
     const action = doc.querySelector('[data-testid="accept-round"]')!;

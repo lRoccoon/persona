@@ -3,6 +3,7 @@
   "send_failed": "回复发送失败：{error}",
   "replied_as_you": "已以你的名义回复",
   "draft_from_progress": "根据任务进度起草的回复",
+  "draft_editable": "可编辑",
   "draft_waiting": "等你回复",
   "draft_question": "这样回复？",
   "draft_they_said": "对方说",

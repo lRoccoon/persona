@@ -69,6 +69,8 @@
   "Error.unreachable": "ハブに接続できません。",
   "Filter.All": "すべて",
   "Home.Empty": "今対応が必要なものはありません。",
+  "Home.ShowFull": "全文を表示",
+  "Home.ShowLess": "折りたたむ",
   "Home.Waiting": "{0} 件待機中",
   "Inbox.Done": "完了",
   "Inbox.Empty": "受信トレイは空です。",

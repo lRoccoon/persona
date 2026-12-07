@@ -69,7 +69,7 @@ fun whyNotStarted(todo: Todo, plans: Map<String, TaskPlan>): String? =
 
 /**
  * A task's cards: one per Agent the hand-off went to, or one for the task while it has none.
- * [loaded]: the to-do list is in, so a to-do it lacks is gone rather than on its way.
+ * [loaded]: the to-do list is in. [hasOlderTodos] leaves a missing task's link available for an exact read.
  */
 fun taskHandoffs(
     todo: Todo?,
@@ -77,6 +77,7 @@ fun taskHandoffs(
     wake: HandoffWake,
     plans: Map<String, TaskPlan>,
     loaded: Boolean = true,
+    hasOlderTodos: Boolean = false,
 ): List<AgentHandoff> {
     val started = todo?.agents.orEmpty().filter { it.startError.isNullOrBlank() && it.sessionId.isNotBlank() }
     val shown = agentsOfThisHandoff(started)
@@ -100,7 +101,7 @@ fun taskHandoffs(
             key = todo?.let { "todo:${it.id}" } ?: planned?.key ?: "task",
             title = todo?.title?.takeIf { it.isNotEmpty() } ?: planned?.title.orEmpty(),
             wake = wake,
-            todoId = todo?.id,
+            todoId = todo?.id ?: planned?.todoId?.takeIf { hasOlderTodos },
             failure = failure,
             ended = ended,
             placementWait = planned?.placementWait?.takeIf { !ended && failure == null },

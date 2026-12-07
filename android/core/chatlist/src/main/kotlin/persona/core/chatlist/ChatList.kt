@@ -435,7 +435,16 @@ fun ChatList(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: LazyListScope.() -> Unit,
+) = ChatList(state, modifier, contentPadding, Arrangement.spacedBy(8.dp), content)
+
+@Composable
+fun ChatList(
+    state: ChatListState,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    verticalArrangement: Arrangement.Vertical,
+    content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(state = state.list, reverseLayout = true, modifier = modifier,
-        contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        contentPadding = contentPadding, verticalArrangement = verticalArrangement, content = content)
 }

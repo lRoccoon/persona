@@ -6,8 +6,9 @@ import XCTest
 /// task's question card over the chat): the main chat draws no
 /// receipt, the settings task's hand-off card says why it did not start and the release task's that it was cut off;
 /// In Progress no longer lists finished tasks: the Finished entry (#10922) lists the three that finished in the last
-/// hours, the two nobody opened yet as Just Finished and the one already opened as Done, and opening one keeps it there;
-/// Needs You's rows carry Continue (the release task, cut off) and Retry and Remove (the settings task). Each look in
+/// hours, the two nobody opened yet as Just Finished and the one already opened as Done, and opening one keeps it there.
+/// The main chat's Needs You leaves those two tasks to their supervisor (#13167): another conversation's rows with their
+/// Continue, Retry and Remove are NeedsYouTaskRowsUITests'. Each look in
 /// PERSONA_LOOKS (`light:L,dark:L,light:XXXL,dark:XXXL` by default) is checked, and PERSONA_SHOTS=<dir> keeps each screen
 /// as `<screen>-<appearance>-<size>.png`.
 final class QuietReceiptsUITests: XCTestCase {
@@ -38,7 +39,6 @@ final class QuietReceiptsUITests: XCTestCase {
             chat(appearance, size)
             inProgress(appearance, size)
             finished(appearance, size)
-            needsYou(appearance, size)
         }
         openingAFinishedRowKeepsIt()
     }
@@ -127,23 +127,6 @@ final class QuietReceiptsUITests: XCTestCase {
         shot("finished-after-opening-light-L")
     }
 
-    /// Needs You: the cut-off release task with Continue, the settings task that did not start with Retry and Remove.
-    @MainActor private func needsYou(_ appearance: String, _ size: String) {
-        launch(appearance, size, ["-showActionTray", "needs-you"])
-        let resume = app.buttons["action-tray.continue"].firstMatch
-        XCTAssertTrue(resume.waitForExistence(timeout: 60), "\(appearance) \(size): Continue on the interrupted row:\n\(app.debugDescription)")
-        sleep(2)
-        shot("needs-you-\(appearance)-\(size)")
-        let retry = app.buttons["action-tray.retry"].firstMatch
-        reveal(retry, in: "action-tray.needs-you")
-        XCTAssertTrue(retry.exists, "\(appearance) \(size): Retry on the failed start's row")
-        // why in plain words; the raw error ("rpc: connection closed") is only in the task's details
-        XCTAssertTrue(labelled("和这台电脑的连接断了").exists, "\(appearance) \(size): the failed start's reason in plain words")
-        XCTAssertFalse(labelled("rpc: connection closed").exists, "\(appearance) \(size): the raw error on the row")
-        XCTAssertTrue(app.buttons["action-tray.remove"].firstMatch.exists, "\(appearance) \(size): Remove on the failed start's row")
-        shot("needs-you-failed-\(appearance)-\(size)")
-    }
-
     /// Account-sealed native Codex compaction is permanent even when the node gives no recognizable raw explanation
     /// (#10399, AC3). Four distinct task/session fixtures isolate kind-only, code-only, legacy raw-only and an ordinary
     /// retryable interruption in one launch, so cached state cannot make one variant stand in for another.
@@ -156,7 +139,7 @@ final class QuietReceiptsUITests: XCTestCase {
             launch(appearance, size, ["-showActionTray", "needs-you"])
             var heights: [String: CGFloat] = [:]
             for mode in ["kind", "code", "sealed"] {
-                let row = app.trayTasks.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 " + mode)).firstMatch
+                let row = app.trayRows.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 " + mode)).firstMatch
                 XCTAssertTrue(row.waitForExistence(timeout: 60), "\(appearance) \(size) \(mode): invalid row:\n\(app.debugDescription)")
                 guard row.exists else { continue }
                 reveal(row, in: "action-tray.needs-you")
@@ -179,12 +162,14 @@ final class QuietReceiptsUITests: XCTestCase {
             XCTAssertEqual(kindHeight, rawHeight, accuracy: 1, "turn_error_kind guidance is truncated to one line")
             XCTAssertEqual(codeHeight, rawHeight, accuracy: 1, "turn_error_code guidance is truncated to one line")
 
-            let ordinary = app.trayTasks.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 ordinary")).firstMatch
+            let ordinary = app.trayRows.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 ordinary")).firstMatch
             XCTAssertTrue(ordinary.waitForExistence(timeout: 60), "ordinary interrupted release row:\n\(app.debugDescription)")
+            // Needs You's rows fold to a line (#25010): Continue is in the opened row.
+            app.expandTrayRows()
             let resumes = app.buttons.matching(identifier: "action-tray.continue")
             XCTAssertTrue(resumes.firstMatch.waitForExistence(timeout: 10), "an ordinary interrupted turn must remain retryable")
             XCTAssertEqual(resumes.count, 1, "only the ordinary interruption may offer Continue")
-            let invalid = app.trayTasks.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 kind")).firstMatch
+            let invalid = app.trayRows.matching(NSPredicate(format: "label CONTAINS %@", "整理发布说明 kind")).firstMatch
             reveal(invalid, in: "action-tray.needs-you")
             shot("invalid-conversation-\(appearance)-\(size)")
         }

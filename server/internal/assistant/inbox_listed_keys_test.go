@@ -32,6 +32,7 @@ var listedDrops = map[string]string{
 	"rules":                   "the item's own triage rules, from its connector",
 	"triage_rev":              "bookkeeping: the tier criteria's revision it was sorted under",
 	"rule_of":                 "bookkeeping: Last when the rules gave the tier",
+	"group_summary_pending":   "bookkeeping: fallback appends await a summary for their rule-tiered activity",
 	"settled_of":              "bookkeeping: the evidence it was filed on as handled elsewhere",
 	"task_event_marks":        "bookkeeping: per-task dedup keys for terminal task events",
 	"owner_response":          "bookkeeping: the owner's reply or reaction a connector reported, waiting for the settle pass",

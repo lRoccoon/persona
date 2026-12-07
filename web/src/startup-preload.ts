@@ -1,7 +1,7 @@
 // The inline <head> script vite.config.ts's startup-preload plugin writes into index.html, the brotli copies it
 // writes of the files that script and the page load, and its checks of the startup namespaces and the first screen's
-// size. It lives here, with no imports of the client code, so the config
-// can load it and a test can check it against src/i18n/index.ts: the languages it has catalogs for (LANGS) and how it
+// size. The config can load it without pulling in the client runtime. A test checks it against src/i18n/index.ts:
+// the languages it has catalogs for (LANGS) and how it
 // picks one (preferredLanguage) must stay the same as the client's.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
@@ -13,6 +13,7 @@ import { brotliCompress, constants, gzip as gzipCompress } from "node:zlib";
 import { startupMatcher } from "./i18n/startup-keys";
 import { MODULE_SWITCH_KEY } from "./core/module-switch";
 import { MODULE_HUB_KEY_PREFIX } from "./core/module-hub-storage";
+import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_VERSION, DEV_MODE_KEY, MANAGER_CHOICE_KEY, MANAGER_HEADER, READ_TIMEOUT_MS } from "./lib/early-contract";
 
 /** The languages under `dir` (src/i18n/locales): code → the language subtags its _meta.json matches. Build time only. */
 export function localeDirs(dir: string): Record<string, string[]> {
@@ -60,8 +61,63 @@ export function preloadAfterBase(html: string, script: string): string {
   return `${html.slice(0, end)}\n    <script>${script}</script>${html.slice(end)}`;
 }
 
-/** The script: it adds a modulepreload (or style preload) link for the preferred language's catalog and the page's files. */
-export function preloadScript(files: PreloadFiles): string {
+/** Start the main conversation's read while the document is still being parsed. The module checks the inputs again. */
+export function earlyAssistantScript(): string {
+  const client = JSON.stringify(CLIENT_PLATFORM + "/" + CLIENT_VERSION);
+  const clients = CLIENT_HEADERS.map((header) => JSON.stringify(header) + ": " + client).join(", ");
+  return `(function () {
+    if (own) return;
+    var apiBase = base.replace(/\\/+$/, "");
+    var pathname = location.pathname;
+    if (apiBase && (pathname === apiBase || pathname.indexOf(apiBase + "/") === 0)) {
+      pathname = pathname.slice(apiBase.length) || "/";
+    }
+    if (apiBase.indexOf("//") === 0 || !/^\\/(?:persona\\/?)?$/.test(pathname) ||
+        /^#\\/?authorize-browser(?:\\?|$)/.test(location.hash) ||
+        new URLSearchParams(location.search).has("token") ||
+        new URLSearchParams(location.hash.slice(1)).has("token")) return;
+    try {
+      var token = localStorage.getItem("persona.token");
+      if (!token || localStorage.getItem(${JSON.stringify(DEV_MODE_KEY)}) !== null) return;
+      var manager = localStorage.getItem(${JSON.stringify(MANAGER_CHOICE_KEY)} + (apiBase ? ":" + apiBase : "")) || "";
+      var instance = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
+      var headers = {
+        "Authorization": "Bearer " + token,
+        "Accept-Language": lang,
+        ${clients},
+        ${JSON.stringify(CLIENT_HEADERS[0] + "-Instance")}: instance,
+        "X-Persona-Features": ${JSON.stringify(CLIENT_FEATURES.join(","))}
+      };
+      if (manager) headers[${JSON.stringify(MANAGER_HEADER)}] = manager;
+      var url = apiBase + "/api/v1/assistant";
+      var controller = new AbortController();
+      var abort = function () { controller.abort(); };
+      var at = Date.now();
+      var timer = setTimeout(abort, ${READ_TIMEOUT_MS});
+      var answer = (async function () {
+        try {
+          var res = await fetch(url, { headers: headers, redirect: "manual", cache: "no-store", signal: controller.signal });
+          var text = await res.text();
+          return {
+            status: res.status, type: res.type, redirected: res.redirected,
+            contentType: res.headers.get("Content-Type") || "", etag: res.headers.get("ETag"), text: text
+          };
+        } catch (e) {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      window.__personaEarlyReads = {
+        v: 1, instance: instance, token: token, lang: lang, manager: manager, base: apiBase,
+        assistant: { url: url, at: at, answer: answer, abort: abort }
+      };
+    } catch (e) {}
+  })();`;
+}
+
+/** Add a modulepreload (or style preload) link for the preferred language's catalog and the page's files. */
+export function preloadScript(files: PreloadFiles, { earlyAssistant = false } = {}): string {
   return `(function () {
   var files = ${JSON.stringify(files)};
   function add(href) {
@@ -98,6 +154,7 @@ export function preloadScript(files: PreloadFiles): string {
       if (valid && kept.indexOf("module." + own.module) < 0) own = null;
     } catch (e) {}
   }
+  ${earlyAssistant ? earlyAssistantScript() : ""}
   [files.catalogs[lang]].concat(files.shared, own ? own.files : files.app).forEach(add);
 })();`;
 }

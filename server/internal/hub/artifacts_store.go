@@ -257,6 +257,15 @@ func (h *Hub) removeArtifactBlob(sha256Hex string) {
 	}
 }
 
+func (h *Hub) clearArtifactViews(artifactID string) {
+	if artifactID == "" {
+		return
+	}
+	h.artifacts.viewsMu.Lock()
+	delete(h.artifacts.views, artifactID)
+	h.artifacts.viewsMu.Unlock()
+}
+
 func (h *Hub) recordArtifactView(artifactID string, now time.Time) {
 	if artifactID == "" {
 		return

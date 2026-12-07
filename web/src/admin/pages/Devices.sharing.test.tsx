@@ -363,4 +363,38 @@ describe("Devices sharing owner enrollment", () => {
     expect(rowOf("Legacy Browser")!.textContent).toContain("未登记分享");
     expect(findButton(rowOf("Legacy Browser")!, "允许分享")).toBeTruthy();
   });
+
+  it("shows automatic QR enrollment badge and approving device on Devices page", async () => {
+    const subjects: OwnerSubject[] = [{ owner_subject: "sub-sole", label: "我", revision: 1 }];
+    const devices: Device[] = [
+      {
+        id: "d-web-auto",
+        name: "Work Browser",
+        kind: "web",
+        role: "full",
+        sharing_owner: {
+          owner_subject: "sub-sole",
+          binding_revision: 1,
+          revoked: false,
+          enrollable: false,
+          auto_enrolled: true,
+          approved_by_device_name: "Owner iPhone",
+        },
+      },
+    ];
+    setTransport(async (url) => {
+      if (url === "/api/v1/admin/devices") return new Response(JSON.stringify({ devices }), { status: 200 });
+      if (url === "/api/v1/admin/owner-subjects") return new Response(JSON.stringify({ subjects }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+
+    await act(async () => root.render(<Devices />));
+    await flush();
+
+    const row = rowOf("Work Browser")!;
+    expect(row).toBeTruthy();
+    expect(row.textContent).toContain("可分享 · 我");
+    expect(row.textContent).toContain("自动登记");
+    expect(row.textContent).toContain("由「Owner iPhone」扫码批准");
+  });
 });

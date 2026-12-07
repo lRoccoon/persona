@@ -19,6 +19,8 @@ func TestOwnerWordsProgress(t *testing.T) {
 		{ID: "todo_login", Title: "Fix the login page", ItemType: ItemTypeTask, CreatedAt: base, UpdatedAt: base, Quiet: true},
 		{ID: "todo_docs", Title: "Write the docs", ItemType: ItemTypeTask, CreatedAt: base, UpdatedAt: base.Add(time.Minute)},
 		{ID: "todo_personal", Title: "Buy milk", ItemType: ItemTypePersonal, CreatedAt: base, UpdatedAt: base},
+		// a to-do from before item_type was kept (none): most of the owner's work (#25158)
+		{ID: "todo_legacy", Title: "Renew the server", CreatedAt: base.Add(-time.Hour), UpdatedAt: base.Add(-time.Hour)},
 	} {
 		if err := d.CreateTodo(ctx, todo); err != nil {
 			t.Fatal(err)
@@ -58,7 +60,7 @@ func TestOwnerWordsProgress(t *testing.T) {
 	sort(u, "unsure", nil, nil)
 
 	tasks, err := d.ProgressTasks(ctx, 10)
-	if err != nil || len(tasks) != 2 || tasks[0].ID != "todo_docs" || tasks[1].ID != "todo_login" {
+	if err != nil || len(tasks) != 3 || tasks[0].ID != "todo_docs" || tasks[1].ID != "todo_login" || tasks[2].ID != "todo_legacy" {
 		t.Fatalf("open tasks: %+v %v", tasks, err)
 	}
 	docs, login := tasks[0], tasks[1]

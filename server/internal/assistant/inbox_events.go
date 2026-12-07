@@ -517,17 +517,20 @@ func (it *InboxItem) status() string {
 	return StatusAction
 }
 
-// handled: a processing conversation works on the event or waits on what it did (looking, agent, waiting), or a
-// suggestion of its waits for the user: what comes into it goes to that conversation, not to triage again.
-func (it *InboxItem) handled() bool {
-	if it.Suggestion != nil {
-		return true
+// handled protects active work and pending decisions when filing or applying rules.
+func (it *InboxItem) handled() bool { return it.Suggestion != nil || it.handlingActive() }
+
+func (it *InboxItem) handlingActive() bool {
+	h := it.Handling
+	return h != nil && (h.State == HandlingLooking || h.State == HandlingAgent || h.State == HandlingWaiting)
+}
+
+// handlesNewMessages requires a processing owner. A pending suggestion alone can only wait for the user.
+func (it *InboxItem) handlesNewMessages() bool {
+	a := it.Agent
+	if a != nil && a.SessionID == "" && a.State == AgentDrafted && it.Handling != nil && it.Handling.State == HandlingLooking {
+		return false // an older reply mirror took over the queue before it had a session
 	}
-	if h := it.Handling; h != nil {
-		switch h.State {
-		case HandlingLooking, HandlingAgent, HandlingWaiting:
-			return true
-		}
-	}
-	return false
+	return it.handlingActive() || a != nil && a.SessionID != "" &&
+		(it.Suggestion != nil || it.Handling == nil && (a.State == AgentRunning || a.State == AgentDrafted))
 }

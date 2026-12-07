@@ -6,7 +6,14 @@ import "testing"
 // the words are the service's. Text that only mentions such a line after other content, or holds one inside JSON, is
 // still an answer.
 func TestCLIErrorKind(t *testing.T) {
+	const thirdParty = "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 5h38m11s."
 	for _, c := range []struct{ text, kind, words string }{
+		{"⚠ " + thirdParty, CLIErrorQuota, thirdParty},
+		{"\n⚠️ " + thirdParty + "\n", CLIErrorQuota, thirdParty},
+		{"⚠️ RESOURCE_EXHAUSTED (code 429): " + thirdParty, CLIErrorQuota, thirdParty},
+		{"RESOURCE_EXHAUSTED (code 429): " + thirdParty, CLIErrorQuota, thirdParty},
+		{"⚠ RESOURCE_EXHAUSTED (code 429): " + thirdParty, CLIErrorQuota, thirdParty},
+		{"⚠ Individual quota reached. Resets in 5h.", CLIErrorQuota, "Individual quota reached. Resets in 5h."},
 		{"⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 118h.", CLIErrorQuota, "Individual quota reached. Resets in 118h."},
 		{"\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 30h.\n", CLIErrorQuota, "Individual quota reached. Resets in 30h."},
 		{"⚠ FAILED_PRECONDITION (code 400): The quota for this project is used up.", CLIErrorQuota, "The quota for this project is used up."},
@@ -33,6 +40,11 @@ func TestCLIErrorKind(t *testing.T) {
 		{"", "", ""},
 		{"OK", "", ""},
 		{"Here is the answer about quota planning.", "", ""},
+		{thirdParty, "", ""},
+		{"The CLI printed:\n⚠ " + thirdParty, "", ""},
+		{`{"message":"⚠ Third-party quota reached."}`, "", ""},
+		{"⚠ Third-party quota reached.\nHere is how I handled the error.", "", ""},
+		{"⚠ Individual quota reached a new high today.", "", ""},
 		{`{"texts":["⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached."]}`, "", ""},
 		{"Done.\n⚠ RESOURCE_EXHAUSTED (code 429): Slow down.", "", ""},
 		{"⚠ Careful: this deletes files.", "", ""},

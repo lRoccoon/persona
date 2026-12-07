@@ -2,8 +2,10 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentLanguage } from "../i18n";
-import { api, credentialOwner, getToken, handleUnauthorized, sessionPath, setToken } from "./api";
+import { api, ApiError, credentialOwner, getToken, handleUnauthorized, sessionPath, setToken } from "./api";
+import { clientInstance } from "./device-id";
 import { noteItemsRead, PAGE, startEarlyReads, takeEarlyAssistant, takeEarlyItems } from "./early-reads";
+import type { EarlyWire, PersonaEarlyReads } from "./early-reads-global";
 import { reloadForSignIn } from "./edge-auth";
 import { feedCacheScope, writeFeedCache } from "./feed-cache";
 import { chooseManager, chosenManager, MANAGER_HEADER, managerHeaderFor, noteItemManager, resetManagerChoice, setRosterDefault } from "./manager-choice";
@@ -31,6 +33,17 @@ const context = () => ({
   route: managerHeaderFor("/assistant") ?? "",
 });
 
+const wire: EarlyWire = {
+  status: 200, type: "basic", redirected: false, contentType: "application/json", etag, text: JSON.stringify(body),
+};
+
+function preload(answer = Promise.resolve<EarlyWire | null>(wire)): PersonaEarlyReads {
+  return window.__personaEarlyReads = {
+    v: 1, instance: clientInstance, token: getToken(), lang: currentLanguage(), manager: "", base: "",
+    assistant: { url: "/api/v1/assistant", at: Date.now(), answer, abort: vi.fn() },
+  };
+}
+
 beforeEach(() => {
   history.replaceState(null, "", "/");
   localStorage.setItem("persona.language", currentLanguage());
@@ -41,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.__personaEarlyReads;
   takeEarlyAssistant(context());
   takeEarlyItems(mainPath, credentialOwner());
   takeEarlyItems(cachedPath, credentialOwner());
@@ -49,6 +63,126 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("takes over the existing assistant response and its validator without another request", async () => {
+  const existing = preload();
+  startEarlyReads();
+  await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+  expect(existing.assistant.abort).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("drops the global immediately so it can only be taken once", async () => {
+  preload();
+  startEarlyReads();
+  expect(Object.hasOwn(window, "__personaEarlyReads")).toBe(false);
+  await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+  startEarlyReads();
+  expect(fetcher).toHaveBeenCalledOnce();
+  await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+});
+
+it("aborts the preloaded request after another tab changes the token", async () => {
+  const existing = preload();
+  localStorage.setItem("persona.token", "replacement-token");
+  startEarlyReads();
+  expect(existing.assistant.abort).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("Authorization")).toBe("Bearer replacement-token");
+  await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+});
+
+it.each(["lang", "manager", "base", "instance", "url"] as const)(
+  "aborts the preloaded request and starts a module read when %s differs", async (field) => {
+    const existing = preload();
+    if (field === "url") existing.assistant.url = "/api/v1/other";
+    else existing[field] = "different";
+    startEarlyReads();
+    expect(existing.assistant.abort).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledOnce();
+    await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+  },
+);
+
+it("aborts a preload older than 15 seconds and starts a module read", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const existing = preload();
+  clock.mockReturnValue(16_001);
+  startEarlyReads();
+  expect(existing.assistant.abort).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledOnce();
+  await expect(takeEarlyAssistant(context())).resolves.toEqual({ body, etag });
+});
+
+it("keeps the preload's original send time when checking the answer's age", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const existing = preload();
+  clock.mockReturnValue(16_000);
+  startEarlyReads();
+  expect(existing.assistant.abort).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+  clock.mockReturnValue(16_001);
+  expect(takeEarlyAssistant(context())).toBeUndefined();
+});
+
+it.each([
+  { address: "/settings" },
+  { address: "/#authorize-browser" },
+  { address: "/?token=new" },
+  { address: "/#token=new" },
+  { address: "/", signOut: true },
+  { address: "/", devMode: true },
+])("aborts the preload without a new request on $address ($signOut $devMode)", ({ address, signOut, devMode }) => {
+  const existing = preload();
+  history.replaceState(null, "", address);
+  if (signOut) setToken("");
+  if (devMode) localStorage.setItem("persona.devMode", "");
+  startEarlyReads();
+  expect(existing.assistant.abort).toHaveBeenCalledOnce();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(window.__personaEarlyReads).toBeUndefined();
+  expect(takeEarlyAssistant(context())).toBeUndefined();
+});
+
+it.each([
+  { name: "network failure", answer: null, response: () => Response.json(body) },
+  { name: "JSON 401", answer: { ...wire, status: 401 }, status: 401, response: () => Response.json({}, { status: 401 }), unauthorized: true },
+  { name: "JSON 403", answer: { ...wire, status: 403 }, status: 403, response: () => Response.json({}, { status: 403 }) },
+  {
+    name: "opaque redirect", answer: { ...wire, status: 0, type: "opaqueredirect" as const }, status: 401, reload: true,
+    response: () => Object.defineProperties(new Response(), { type: { value: "opaqueredirect" }, status: { value: 0 } }),
+  },
+  {
+    name: "HTML 200", answer: { ...wire, contentType: "text/html", text: "<html></html>" }, status: 200, reload: true,
+    response: () => new Response("<html></html>", { headers: { "Content-Type": "text/html" } }),
+  },
+])("leaves $name to the ordinary read", async ({ answer, status, response, unauthorized, reload }) => {
+  const onUnauthorized = vi.fn();
+  const restore = handleUnauthorized(onUnauthorized);
+  try {
+    preload(Promise.resolve(answer));
+    startEarlyReads();
+    const early = takeEarlyAssistant(context());
+    if (status === undefined) await expect(early).rejects.toThrow();
+    else {
+      await expect(early).rejects.toBeInstanceOf(ApiError);
+      await expect(early).rejects.toMatchObject({ status });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(reloadForSignIn).not.toHaveBeenCalled();
+
+    fetcher.mockResolvedValueOnce(response());
+    const ordinary = api("/assistant", { cache: "no-store" });
+    if (status === undefined) await expect(ordinary).resolves.toEqual(body);
+    else await expect(ordinary).rejects.toMatchObject({ status });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(onUnauthorized).toHaveBeenCalledTimes(unauthorized ? 1 : 0);
+    expect(reloadForSignIn).toHaveBeenCalledTimes(reload ? 1 : 0);
+  } finally {
+    restore();
+  }
 });
 
 it.each(["/settings", "/persona/chat-id", "/#authorize-browser?code=example", "/?token=new", "/#token=new", "/?token="])(

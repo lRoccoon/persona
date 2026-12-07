@@ -9,6 +9,7 @@ import XCTest
 /// same send and deliver it once, so a screen that reused one would silently drop every later message. This runs a
 /// screen in the Loom runtime with the host's `hub.clientID` (`HubClient.newClientID`), not a mock.
 final class SendIDTests: XCTestCase {
+    @MainActor
     private func spin(until condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(2)
         while !condition() && Date() < deadline {
@@ -16,8 +17,9 @@ final class SendIDTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testTwoSendsFromOneScreenCarryDifferentClientMessageIDs() throws {
-        let profile = try PersonaProfile.bundled()
+        let profile = try loadBundledProfile()
         let libs = profile.libraries()
         var posts: [(String, [String: Value])] = []
         libs.implement("hub.clientID") { _ in .string(HubClient.newClientID()) }
@@ -52,6 +54,6 @@ final class SendIDTests: XCTestCase {
         }
         XCTAssertEqual(ids.count, 2)
         XCTAssertFalse(ids.contains(""))
-        XCTAssertNotEqual(ids[0], ids[1])
+        XCTAssertEqual(Set(ids).count, ids.count, "Each send needs a distinct client message ID")
     }
 }

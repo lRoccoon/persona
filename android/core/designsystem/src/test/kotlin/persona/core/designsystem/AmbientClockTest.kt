@@ -2,6 +2,7 @@ package persona.core.designsystem
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -154,5 +155,62 @@ class AmbientClockTest {
         waiter.join()
         // While moving it does not wait at all.
         clock.awaitActivity()
+    }
+
+    @Test
+    fun scrollingParksTheLightAcrossConsecutiveFlings() = runTest {
+        val now = { testScheduler.currentTime * 1_000_000L + boot }
+        val clock = AmbientClock(now = now)
+        val scrolling = MutableStateFlow(false)
+        backgroundScope.launch { clock.trackScroll(scrolling) }
+        val published = mutableListOf<Double>()
+        var frames = 0
+        val frame: suspend ((Long) -> Unit) -> Unit = { draw -> delay(16); frames++; draw(now()) }
+        backgroundScope.launch { driveLight(clock, frame) { published += it } }
+
+        advanceTimeBy(500)
+        scrolling.value = true
+        runCurrent()
+        val paused = clock.activeNanos(now())
+        val publishedBeforeScroll = published.size
+        advanceTimeBy(20)
+        val framesDuringScroll = frames
+        advanceTimeBy(6_000)
+        clock.touch()
+        scrolling.value = false
+        advanceTimeBy(GlassScrollSettleMillis - 1)
+        assertTrue(clock.isScrolling)
+        scrolling.value = true
+        advanceTimeBy(500)
+        assertEquals(paused, clock.activeNanos(now()))
+        assertEquals(publishedBeforeScroll, published.size)
+        assertEquals(framesDuringScroll, frames)
+
+        scrolling.value = false
+        advanceTimeBy(GlassScrollSettleMillis)
+        runCurrent()
+        assertFalse(clock.isScrolling)
+        assertEquals(paused, clock.activeNanos(now()))
+        advanceTimeBy(500)
+        assertTrue(published.size > publishedBeforeScroll)
+        assertTrue(clock.activeNanos(now()) > paused)
+    }
+
+    @Test
+    fun removingOneObserverKeepsAnotherScrollPausedUntilItSettles() = runTest {
+        val now = { testScheduler.currentTime * 1_000_000L + boot }
+        val clock = AmbientClock(now = now)
+        val first = backgroundScope.launch { clock.trackScroll(MutableStateFlow(true)) }
+        val scrolling = MutableStateFlow(true)
+        backgroundScope.launch { clock.trackScroll(scrolling) }
+        runCurrent()
+        first.cancel()
+        runCurrent()
+        assertTrue(clock.isScrolling)
+
+        scrolling.value = false
+        advanceTimeBy(GlassScrollSettleMillis)
+        runCurrent()
+        assertFalse(clock.isScrolling)
     }
 }

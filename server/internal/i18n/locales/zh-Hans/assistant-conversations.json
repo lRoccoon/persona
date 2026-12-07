@@ -14,5 +14,9 @@
   "started_on": "运行配置为 {run}。",
   "pick_save_failed": "无法为后续对话保存模型选择：{error}",
   "pin_requested": "首轮结束后，Persona 会请你确认是否将这段对话设为常驻。",
-  "pin_save_failed": "未能保存将这段对话设为常驻的请求。"
+  "pin_save_failed": "未能保存将这段对话设为常驻的请求。",
+  "main_chat": "主对话",
+  "relay_setup_held_title": "消息已暂停：启动器不可用",
+  "relay_setup_held_launcher": "发往「{conversation}」的消息已暂停，因为启动器「{launcher}」缺失或不可用。请修复该启动器或为这段对话更换其他启动器以恢复投递。",
+  "relay_setup_held_generic": "发往「{conversation}」的消息已暂停，修复对应电脑或启动器设置后会自动恢复投递。"
 }

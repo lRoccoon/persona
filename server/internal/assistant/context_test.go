@@ -52,7 +52,7 @@ func TestSnapshotTaskListHintFollowsTaskKernel(t *testing.T) {
 		name, heading, tool string
 		setting             labsPreference
 	}{
-		{"default", "开放待办", "todo_list", labsPreference{}},
+		{"default", "开放任务", "task_list", labsPreference{}},
 		{"enabled", "开放任务", "task_list", labsPreference{state: labsOn}},
 		{"disabled", "开放待办", "todo_list", labsPreference{state: labsOff}},
 	} {
