@@ -191,6 +191,9 @@ func TestGuestConversationTools(t *testing.T) {
 	ft := newFleetTest(t) // the nodes' requests are the fleet's
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
+	// The ordinary-list sanity assertion expects the legacy catalog (including the S2 tool computer_run); pin the
+	// explicit-off folding path. Guest isolation itself is unchanged by ST4 and is the subject of this test (#23568).
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
 	ext := &guestExt{}
 	s.SetExtensions(ext)
 	ctx := context.Background()

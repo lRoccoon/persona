@@ -342,6 +342,9 @@ func TestLauncherImportToolCommitHideOriginals(t *testing.T) {
 	s, _ := hideTestHub(t, []models.ZshrcAlias{hideAlias}, map[string][]proto.Launcher{
 		"m1": {{Name: "acc", BaseURL: "https://a.example.com", Model: "a1"}},
 	})
+	// launcher_import is an S2 tool; this fixture exercises the commit/approval/hide flow, so pin the explicit-off
+	// folding path (the ST4 S2 baseline is covered by its own subpackage suites), matching launcherImportToolService.
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
 	result := runManagedProfileTool(t, s, "launcher_import", map[string]any{
 		"action": "commit", "machine": "m1", "names": []string{"acc"}, "hide_originals": true,
 	}, true, nil, nil)

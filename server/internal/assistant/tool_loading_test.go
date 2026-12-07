@@ -32,6 +32,10 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
+	// This test locks the pre-ST4 legacy DeferLoading marks across the ordinary/guest/agent roles; run it on the
+	// explicit-off folding path. The ST4 default-on marks and the S2 baseline are covered by the toolfold/foldadapt/
+	// mcpserver suites (#23568).
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
 	s.SetExtensions(deferringExt{&guestExt{}}) // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
 	ctx := context.Background()
 	if err := s.guestSet(ctx, "mac", "g1", []string{"lark_agent_reply", "lark_chats"}); err != nil {

@@ -20,6 +20,9 @@ func TestGoldenMCPDiscoveryLanguages(t *testing.T) {
 	needsHealthModule(t)                                     // the goldens list health_intake, the Health module's tool
 	ft := newFleetTest(t, personalModuleID, taskWorkspaceID) // the shared catalog captures discovery with the optional task modules off
 	ft.f.hello.Assistant.MachineID = "mac"
+	// The goldens snapshot the legacy catalog marks and localized descriptions; pin the explicit-off folding path so
+	// the ST4 default-on projection (covered by the toolfold/mcpserver impact suites) does not rewrite these fixtures.
+	setSettings(t, ft.s, func(v *Settings) { v.ToolFolding = ptr(false) })
 	ctx := i18n.With(context.Background(), i18n.En) // request locale must not replace the owner's
 	var originalNames []string
 	for _, lang := range []string{"zh-Hans", "en", "ja", "zh-Hans"} {
