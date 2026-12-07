@@ -3,13 +3,14 @@
 // kept fresh while the panel shows them (lib/fs-live.ts). The open folders are remembered per session. Pictures,
 // PDFs, videos and documents show the machine's thumbnail instead of their glyph (#2907, lib/file-thumbs.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText, isAbort } from "../../../lib/api";
+import { api, ApiError, enc, errorText, isAbort } from "../../../lib/api";
 import { t } from "../../../i18n";
 import { entryPayload, ENTRY_DRAG_TYPE } from "../../../lib/entry-drag";
 import { FILE_THUMB_FEATURE, markThumbFailed, thumbFailed, thumbSlots, thumbSrc } from "../../../lib/file-thumbs";
 import { thumbable, type FsEntry, type FsListing, type GitStatus } from "../../../lib/files";
 import { markFor } from "../../../lib/git-marks";
-import { expandedKey, listingCache, readExpanded, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, writeExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
+import { listingCache, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
+import { keepOpen, keptOpen } from "../../../lib/panel-memory";
 import { hubHas, useStore } from "../../../lib/store";
 import { useFsLive } from "../../../lib/use-fs-live";
 import { Button, cx, Loading, Spinner } from "../../../ui/atoms";
@@ -30,6 +31,7 @@ export function FilesTree({
   reloads,
   onOpenFile,
   onShowHidden,
+  onRootGone,
   rowOps,
 }: {
   mid: string;
@@ -47,14 +49,16 @@ export function FilesTree({
   reloads: number;
   onOpenFile: (path: string) => void;
   onShowHidden: () => void;
+  /** The top folder is not on the computer (404 not_found): the panel goes elsewhere instead of saying so. */
+  onRootGone?: () => void;
   /** Selecting, a row's menu, where dropped files go (files/FileOps.tsx). */
   rowOps?: RowOps;
 }) {
   const cache = useMemo(() => listingCache(mid, cwd), [mid, cwd]);
   const thumbs = useStore((s) => hubHas(s.features, FILE_THUMB_FEATURE));
-  const storeKey = expandedKey(mid, sid);
-  const [open, setOpen] = useState<string[]>(() => withExpanded(readExpanded(localStorage, storeKey), reveal));
-  useEffect(() => writeExpanded(localStorage, storeKey, open), [storeKey, open]);
+  // the open folders are the session's, kept in this browser (lib/panel-memory.ts)
+  const [open, setOpen] = useState<string[]>(() => withExpanded(keptOpen(mid, sid), reveal));
+  useEffect(() => void keepOpen(mid, sid, open), [mid, sid, open]);
   useEffect(() => setOpen((o) => withExpanded(o, reveal)), [reveal]);
 
   // What was listed before shows at once; each folder is listed again once per mount (stale while revalidating).
@@ -67,6 +71,10 @@ export function FilesTree({
     return seed;
   });
   const asked = useRef(new Set<string>());
+  const rootGone = useRef({ root, onRootGone });
+  useEffect(() => {
+    rootGone.current = { root, onRootGone };
+  });
   const aborts = useRef(new Set<AbortController>());
   const generation = useRef(new Map<string, number>());
   useEffect(() => {
@@ -89,7 +97,9 @@ export function FilesTree({
         })
         .catch((e) => {
           if (isAbort(e) || generation.current.get(dir) !== n) return;
-          setLists((m) => ({ ...m, [dir]: { listing: m[dir]?.listing, error: errorText(e) } }));
+          const top = rootGone.current;
+          if (top.onRootGone && dir === top.root && e instanceof ApiError && e.status === 404 && e.code === "not_found") top.onRootGone();
+          else setLists((m) => ({ ...m, [dir]: { listing: m[dir]?.listing, error: errorText(e) } }));
         })
         .finally(() => aborts.current.delete(ac));
     },

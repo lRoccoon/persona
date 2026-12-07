@@ -47,7 +47,7 @@ describe("homeNeedsYouDecisions", () => {
     ]);
   });
 
-  it("excludes closed, cancelled, dismissed, can_wait, user_check, working, and plain agent_asks to-dos", () => {
+  it("excludes closed, cancelled, dismissed, user_check, working, and plain agent_asks to-dos", () => {
     const todos: Todo[] = [
       makeTodo("closed", {
         done_at: t2,
@@ -95,6 +95,12 @@ describe("homeNeedsYouDecisions", () => {
       }),
     ];
 
-    expect(homeNeedsYouDecisions(todos)).toEqual([]);
+    expect(homeNeedsYouDecisions(todos).map(t => t.id)).toEqual(["legacy-for-briefing"]);
   });
 });
+
+ it("shows and counts a deferred decision from the server without creating another question", () => {
+  const todo=makeTodo("deferred",{supervision:{supervisor:"direction",state:"needs_user"},ask:{outcome:"decide",verdict:"Choose a date",asked_at:t2,for_briefing:true},view:{phase:"needs_you",section:"needs_you",reason:"can_wait",can_wait:true,rank:0}});
+  expect(homeNeedsYouDecisions([todo])).toEqual([todo]);
+  expect(homeNeedsYouDecisions([{...todo,done_at:t3}])).toEqual([]);
+ });

@@ -6,13 +6,14 @@
 // `manager`; none means the hub's own, `assistant`) are left out. No imports from api.ts: it reads this.
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { BASE } from "./base";
+import { MANAGER_CHOICE_KEY, MANAGER_HEADER } from "./early-contract";
 
-export const MANAGER_HEADER = "X-Persona-Manager";
+export { MANAGER_HEADER } from "./early-contract";
 /** The id of the assistant the hub runs itself: what a message without `manager` comes from. */
 export const BUILTIN_MANAGER = "assistant";
 
 /** Where this browser keeps the pick: one hub per origin, and per proxy prefix where several share an origin. */
-export const CHOICE_KEY = `persona.currentManager${BASE ? `:${BASE}` : ""}`;
+export const CHOICE_KEY = `${MANAGER_CHOICE_KEY}${BASE ? `:${BASE}` : ""}`;
 
 function storedChoice(): string | null {
   try {

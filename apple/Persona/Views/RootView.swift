@@ -24,6 +24,10 @@ struct RootView: View {
         #endif
     }
     @Environment(\.horizontalSizeClass) private var widthClass
+    /// This window's composer picks (`AssistantStarterPicks`, #24916): the Assistant page and Health's own place, which
+    /// in the Tab Bar layout is pushed inside More, read one set. Held here so a window has one, and two windows
+    /// (visionOS, which declares several scenes) do not share it.
+    @State private var starterPicks = AssistantStarterPicks()
     #if os(iOS)
     /// The Agents page's New Session sheet (`\.newAgentShown`), here so a fold or an unfold keeps it (#2836).
     @State private var newAgentShown = false
@@ -162,6 +166,7 @@ struct RootView: View {
         #if DEBUG && os(iOS)
         .background { InnerWidthProbe() } // below the held width class, across the branches
         #endif
+        .environment(starterPicks)
         .task(id: model.checklistPending && model.hubFeatures.contains(AssistantReadiness.feature)) {
             if model.checklistPending { await model.refreshReadiness() }
         }
@@ -252,6 +257,9 @@ struct RootView: View {
         // sheets too: drawn here, the tabs' Saved to Photos was under the image viewer and the share card (#1492). Where
         // there is no such window they are drawn here: a pairing link that failed on the welcome page said nothing (#4273).
         .overlay(alignment: .top) { if overlayToasts { ToastOverlay().padding(.top, toastClearance) } }
+        // Persistent Demo Mode strip (#25136, Guideline 2.1(a)): labels the bundled sample data on every screen and
+        // offers one-tap exit back to the pairing page. Demo Mode is only reachable from the unpaired WelcomeView.
+        .modifier(DemoStripAbove(shown: model.isDemo))
         // Settings › Appearance › Light & Dark on this scene's window (and any other open one) as it first shows.
         .onAppear {
             model.colorScheme.apply()
@@ -920,3 +928,26 @@ struct InnerWidthChanges: Encodable, Equatable {
 }
 #endif
 #endif
+
+/// The Demo Mode strip over the whole app, taking its own room (#25371): everything below it starts below it.
+///
+/// Not `.safeAreaInset(edge: .top)`, which is what this was and which reserves room nothing in the shell takes: a
+/// page draws its top bar as an `.overlay(alignment: .top)` on the conversation (`AssistantView.conversationPage`),
+/// and an overlay aligns to its container's edge rather than to the safe area inside it, so the strip landed on the
+/// face and the Assistant | Agents switch. The room has to come out of the container, as the tab bar's does at the
+/// foot (`ShellView.room`, #25140).
+///
+/// The stack is always there, so turning Demo Mode on and off does not rebuild the app under it; the strip is drawn
+/// over its neighbour (`zIndex`), because a page below is free to spread its own background into the safe area.
+private struct DemoStripAbove: ViewModifier {
+    let shown: Bool
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            if shown {
+                DemoModeBanner().zIndex(1)
+            }
+            content
+        }
+    }
+}

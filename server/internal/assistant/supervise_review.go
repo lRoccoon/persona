@@ -372,7 +372,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	var returnedCriteria []db.TodoCriterion
 	if returned {
-		returnedCriteria = t.Supervision.Criteria
+		returnedCriteria = make([]db.TodoCriterion, len(t.Supervision.Criteria))
+		for i, prior := range t.Supervision.Criteria {
+			returnedCriteria[i] = criterionView(t, prior)
+		}
 	}
 	checks, hasDeployArtifact, err := taskapp.PrepareReviewChecks(a.Checks, returnedCriteria, func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
 		return cleanCriterionArtifacts(t, artifacts)
@@ -920,7 +923,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return fmt.Sprintf("Task %s is accepted by you and remains open awaiting the owner's verification (user_check). "+
 				"Its Agent stays available. The owner's \"Pass\" completes it; change feedback returns it to ongoing work. "+
-				"They can find the verification under Needs you in Persona. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deliveryNote + deferredScopeAdvisory, nil
+				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deliveryNote + deferredScopeAdvisory, nil
 		}
 		reason, closed := closing.reason, closing.closed
 		carded := false

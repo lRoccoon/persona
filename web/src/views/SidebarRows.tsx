@@ -491,7 +491,9 @@ type SessionRowProps = { menuLabel?: string; /** The mark at the start of a row 
   /** Quiet fallback subtitle (e.g. Highlights reason label) shown only when no draft or active rowLine is present. */
   subline?: string;
   /** Session-pinned indicator shown alongside row trailing metadata (used by Highlights). */
-  pinned?: boolean };
+  pinned?: boolean;
+  /** Disable native anchor/split drag so an outer draggable header owns drag-and-drop reordering. */
+  noNativeDrag?: boolean };
 
 // Every sessions push re-renders the sidebar and the Agents list, while lib/sessions-delta.ts keeps the object of each
 // session that did not change: a row renders again only when one of its props did. The props compare by identity
@@ -507,7 +509,7 @@ export function isSplitStagePath(pathname: string, base?: string): boolean {
   return parse(stripBase(pathname, base)).name === "split";
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, subline, pinned = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, subline, pinned = false, noNativeDrag = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -700,7 +702,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       go(to)(event);
     },
   } : {};
-  const splitDragProps = !row.assistant && to ? {
+  const splitDragProps = !noNativeDrag && !row.assistant && to ? {
     draggable: true,
     onDragStart: (event: React.DragEvent) => {
       startSplitDrag(
@@ -711,7 +713,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
     onDragEnd: () => {
       endSplitDrag();
     },
-  } : {};
+  } : noNativeDrag ? { draggable: false } : {};
   const link = (
     <RowTag
       ref={unified ? undefined : regRow}

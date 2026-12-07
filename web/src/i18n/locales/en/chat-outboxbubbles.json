@@ -7,5 +7,6 @@
   "checking": "Checking…",
   "delete": "Delete",
   "deleted": "Message deleted",
-  "undo": "Undo"
+  "undo": "Undo",
+  "waiting_compaction": "Queued: it will be sent when compaction finishes"
 }

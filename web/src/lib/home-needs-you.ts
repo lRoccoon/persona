@@ -23,7 +23,6 @@ export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: read
     .filter((t) => {
       if (t.done_at || isCancelled(t) || decisionDismissed(t)) return false;
       const a = openAsk(t);
-      if (a?.for_briefing) return false;
       const ok = reviewState(t) === "needs_user" || a?.outcome === "decide" || a?.outcome === "cannot";
       const v = t.view;
       if (!v) return ok;

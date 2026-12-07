@@ -5,6 +5,7 @@ import { useCanDeleteConversation } from "../lib/conversation-delete";
 import { canFileSessionToDirection, useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree } from "../lib/direction-tree";
 import { CLEAR_MAIN_FEATURE, clearMainContext, useMainClearing } from "../lib/main-clear";
+import { leaderOrderAfterStep, saveLeaderOrder } from "../lib/leader-order-save";
 import { navigate, routeAt, type Route } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
 import { getState, hubHas, useStore } from "../lib/store";
@@ -113,6 +114,8 @@ export interface ConversationRowMenuDeps {
   deleteDialogDeps?: DeleteConversationDialogDeps;
   /** Controlled dependencies forwarded to `NewMainDialog` when confirming a new main chat. */
   newMainDialogDeps?: NewMainDialogDeps;
+  /** Optional override for saving pinned direction leader order in tests. */
+  saveLeaderOrder?: (order: string[]) => Promise<void>;
   /** Custom outer view renderer (defaults to `<ConversationRowMenuView>`). */
   renderView?: (props: ConversationRowMenuViewProps) => ReactNode;
   renderMenu?: ConversationRowMenuViewProps["renderMenu"];
@@ -131,6 +134,8 @@ export interface ConversationRowMenuProps {
   /** The ordinary conversations this one is ordered among (the sidebar's Recent): Move up / Move down / Use activity
    *  time, the keyboard's and a finger's way to what a press and hold does (hold-arrange.ts). */
   order?: readonly Session[];
+  /** Visible pinned direction IDs when reordering a pinned direction from the menu (#25389). */
+  leaderOrder?: readonly string[];
   onEditTagGroups?: () => void;
   onNavigate?: () => void;
   deps?: ConversationRowMenuDeps;
@@ -619,7 +624,7 @@ function ConversationRowMenuBody({
 }
 
 /** The menu of a row (`at`: where a right click opened it; without it, beside `anchor`). */
-export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onClose, order, onEditTagGroups, onNavigate, deps }: ConversationRowMenuProps) {
+export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onClose, order, leaderOrder, onEditTagGroups, onNavigate, deps }: ConversationRowMenuProps) {
   const trackedScope = useTrackedScope(deps?.scopeKey, deps?.subscribeScopeKey);
   const rowScope = JSON.stringify([trackedScope.token, s.machine_id, s.session_id, s.manager ?? "", main, Boolean(builtIn)]);
   const [scope, setScope] = useState<{ key: string; epoch: number }>(() => ({ key: rowScope, epoch: 1 }));
@@ -808,7 +813,9 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
 
   const p = at ?? { anchor };
   const hasCustomItems = deps?.items !== undefined;
-  const orderItems = useOrderItems(s, order);
+  const recentOrderItems = useOrderItems(s, order);
+  const pinnedOrderItems = useLeaderOrderItems(s, leader, main, builtIn, leaderOrder, () => depsRef.current?.saveLeaderOrder ?? saveLeaderOrder);
+  const orderItems = recentOrderItems.length ? recentOrderItems : pinnedOrderItems;
   const hasEditTagGroups = Boolean(onEditTagGroups);
   const renderBody = (canDelete: boolean, mainCaps: MainCapabilities, canMoveToDirection: boolean) => (
     <ConversationRowMenuBody
@@ -887,3 +894,26 @@ function useOrderItems(s: Session, order: readonly Session[] | undefined): MenuI
 }
 
 const NO_ROWS: readonly Session[] = [];
+
+/** Move up / Move down for pinned direction chats (#25389): keyboard and touch fallback for direct drag reordering. */
+function useLeaderOrderItems(
+  s: Session,
+  leader: boolean | undefined,
+  main: boolean,
+  builtIn: boolean | undefined,
+  leaderOrder: readonly string[] | undefined,
+  getSave: () => (order: string[]) => Promise<void>,
+): MenuItem[] {
+  if (!leader || main || builtIn || !leaderOrder || leaderOrder.length < 2) return [];
+  const index = leaderOrder.indexOf(s.session_id);
+  if (index < 0) return [];
+  const tip = t("conversation-order.drag_pinned_hint");
+  const moveBy = (by: -1 | 1) => {
+    const next = leaderOrderAfterStep(leaderOrder, getState().assistant?.leaders, s.session_id, by);
+    void getSave()(next).catch(() => {});
+  };
+  return [
+    { key: "leader-move-up", label: t("conversation-order.menu_move_up"), icon: "up", tip, disabled: index === 0, onSelect: () => moveBy(-1) },
+    { key: "leader-move-down", label: t("conversation-order.menu_move_down"), icon: "arrowDown", tip, disabled: index === leaderOrder.length - 1, onSelect: () => moveBy(1) },
+  ];
+}

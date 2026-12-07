@@ -109,6 +109,17 @@ kb_history_resume
 todo_split
 todo_merge
 todo_external_run
+task_list
+task_get
+task_create
+task_update
+task_complete
+task_reopen
+task_delete
+task_gates
+task_links
+task_decisions
+task_external_run
 subscription_list
 subscription_get
 subscription_sources

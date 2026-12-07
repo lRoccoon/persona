@@ -344,7 +344,8 @@ struct HomeWidgetTests {
         #expect(HomeChoices.computers(s).map(\.id) == ["studio", "air", "hub", "mini"])
         #expect(HomeChoices.computers(s).first?.name == "Studio")
         #expect(HomeChoices.accounts(s).map(\.name) == ["Claude Max", "Codex Pro"])
-        #expect(HomeChoices.computers(nil).isEmpty && HomeChoices.accounts(HomeSnapshot()).isEmpty)
+        #expect(HomeChoices.conversations(s).map(\.id) == ["travel", "weekly"])
+        #expect(HomeChoices.computers(nil).isEmpty && HomeChoices.accounts(HomeSnapshot()).isEmpty && HomeChoices.conversations(nil).isEmpty)
         #expect(HomeChoices.filter("") == nil && HomeChoices.filter(nil) == nil && HomeChoices.filter("air") == "air")
     }
 
@@ -369,7 +370,9 @@ struct HomeWidgetTests {
         func score(_ kind: HomeKind, _ snapshot: HomeSnapshot = s, at date: Date = now) -> Float {
             HomeRelevance.score(kind, HomeContext(snapshot: snapshot, date: date))
         }
-        #expect(score(.agents) == 100 && score(.computers) == 100 && score(.inbox) == 100)
+        #expect(score(.attention) == 100 && score(.agents) == 100 && score(.computers) == 100 && score(.inbox) == 100)
+        #expect(score(.attention, HomeSamples.calm()) == 10 && score(.attention, HomeSamples.quiet()) == 10)
+        #expect(score(.attention, HomeSamples.stale()) == 0 && score(.attention, HomeSamples.unpaired) == 0)
         #expect(score(.record, HomeSamples.recording()) == 90)
         #expect(score(.today) == 10) // the review starts in 40 minutes
         #expect(score(.today, at: now.addingTimeInterval(30 * 60)) == 70) // and now in 10

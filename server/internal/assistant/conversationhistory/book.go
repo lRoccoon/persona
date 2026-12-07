@@ -86,7 +86,7 @@ func (b *Book[T]) read(ctx context.Context, st BookStore, deleted func(ctx conte
 	rows := make([]proto.Session, 0, len(ids))
 	for _, id := range ids {
 		o := origins[id]
-		if spaces[id] != "" {
+		if o.Origin == "subagent" || spaces[id] != "" {
 			continue
 		}
 		if _, gone, err := deleted(ctx, o.MachineID, id); err != nil || gone {

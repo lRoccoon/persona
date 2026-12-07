@@ -274,7 +274,9 @@ function PRSection({ title, right, children }: { title: React.ReactNode; right?:
         <h3 className="flex-1">{title}</h3>
         {right}
       </div>
-      <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">{children}</div>
+      {/* #25169: overflow-clip rounds the card without making it a scroll box, so code heads in review comments stick
+          to the session scroll area instead of this section. */}
+      <div className="divide-y divide-line overflow-clip rounded-card bg-surface shadow-card">{children}</div>
     </section>
   );
 }

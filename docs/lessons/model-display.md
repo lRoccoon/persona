@@ -42,3 +42,25 @@ Persona, Space and New Agent start paths, including fresh drafts. Carry `runtime
 request and typed bus start DTO, then preserve their canonical spec for subsequent turns; an unknown JSON field can
 otherwise disappear without an error. Codex also has two start boundaries: terminal arguments and a shared daemon's
 `thread/start` parameters. A placeholder guard at only one leaves the other able to send an invalid model.
+
+## Third-party price lists say less than they seem to (#25200)
+
+OpenRouter's model list (`GET /api/v1/models`) is not a list of makers' prices. Checked against the makers' price pages
+on 2026-12-07:
+
+- For an open-weight model (`is_open_weight: true`) the top-level `pricing` is the cheapest of its hosts, often a
+  quantized one: `z-ai/glm-5.3` listed 0.0697 / 1.4 per million where Z.AI charges 1.4 / 4.4, `moonshotai/kimi-k3`
+  0.192 / 15.9 where Moonshot charges 3 / 15. The maker's own price is only on that model's endpoints list
+  (`/api/v1/models/<slug>/endpoints`, the endpoint tagged with the maker's name). The reference prices skip open-weight
+  entries rather than read 150 endpoint lists a day.
+- A field can mean something else per vendor. Google's `input_cache_write` (0.0833 for Gemini 4 Neon, input 3) is the
+  cache's storage price for five minutes (1.00 per million per hour ÷ 12); Google charges a cache write as input, so
+  reading it as a write price underestimates a Gemini turn's writes about 36 times. OpenAI's is its 30-minute write
+  (12-hour writes are not listed).
+- The top-level prices are the default tier; `overrides` hold the long-prompt tiers (GPT-6.x above 272K tokens, Haiku
+  5.5 above 100K). A turn total cannot tell which tier each request hit, so a default-tier estimate runs low for long
+  prompts.
+- Closed models matched the makers' pages exactly (all 15 Claude models, Gemini 4, GPT-6.x and Codex), except
+  `gemini-3.8-flash`, listed 10% above Google's promotional price.
+
+Before trusting a field from a price list, compare a few entries with the makers' own pages, per vendor.

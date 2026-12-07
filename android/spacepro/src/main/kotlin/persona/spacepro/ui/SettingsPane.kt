@@ -43,6 +43,7 @@ import persona.spacepro.state.SettingsSection
 import persona.spacepro.state.SpatialAppearance
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.WorkspaceMode
+import persona.spacepro.tunnel.SshTunnelForm
 
 @Composable
 fun SettingsPane(
@@ -64,6 +65,8 @@ fun SettingsPane(
     onSelectAppearance: (SpatialAppearance) -> Unit = {},
     onLaunchSystemQr: () -> Unit,
     onOpenVoiceOrb: () -> Unit,
+    sshTunnel: SshTunnelForm = SshTunnelForm(),
+    sshActions: SshTunnelActions? = null,
 ) {
     val palette = LocalSpatialPalette.current
     Column(
@@ -120,6 +123,8 @@ fun SettingsPane(
                         onScanQr = onScanQr,
                         onReconnect = onReconnect,
                         onExitDemo = onExitDemo,
+                        sshTunnel = sshTunnel,
+                        sshActions = sshActions,
                     )
                     SettingsSection.SpatialHooks -> HubParityWebPane(
                         destination = HubWebDestination.Settings,
@@ -157,6 +162,8 @@ private fun ConnectionSettingsCard(
     onScanQr: () -> Unit,
     onReconnect: () -> Unit,
     onExitDemo: () -> Unit,
+    sshTunnel: SshTunnelForm,
+    sshActions: SshTunnelActions?,
 ) {
     val palette = LocalSpatialPalette.current
     val live = state.workspaceMode as? WorkspaceMode.Live
@@ -368,6 +375,11 @@ private fun ConnectionSettingsCard(
                     }
                 }
             }
+        }
+
+        // Under the pairing form: a headset with no other way to the hub sets the tunnel up before it pairs.
+        if (sshActions != null && state.workspaceMode != WorkspaceMode.Demo) item(key = "ssh-tunnel") {
+            SshTunnelSection(form = sshTunnel, actions = sshActions)
         }
     }
 }

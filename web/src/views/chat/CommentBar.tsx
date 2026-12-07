@@ -13,7 +13,7 @@ import { enterSends, hasFinePointer, NO_HOVER, PHONE, useMedia } from "../../lib
 import { Button, copyText, cx, EASE, IconButton } from "../../ui/atoms";
 import { AttachmentTray } from "../../ui/AttachmentTray";
 import { Icon } from "../../ui/icons";
-import { NumberDot } from "./CommentCard";
+import { NumberDot } from "./CommentNumber";
 import { t } from "../../i18n";
 
 export interface CommentBarAnchor {

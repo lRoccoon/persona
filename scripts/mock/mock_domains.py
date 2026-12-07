@@ -130,6 +130,8 @@ DOMAINS = [
     "refusal_answering_mock",  # after an upstream refusal the fallback model answers (#24276), MOCK_MODEL_FALLBACK=answering
     "home_terminal_mock",  # each computer's home space, My terminals (POST …/panes {home}, #24421), MOCK_HOME_TERMINAL
     "put_in_terminal_mock",  # replies with commands to put in a terminal, a chat in a folder (#24423), MOCK_PUT_IN_TERMINAL
+    "code_bar_mock",  # a reply with a code block much taller than a screen (#25186), MOCK_CODE_BAR
+    "model_prices_mock",  # prices from OpenRouter's model list, an exchange on another model (#25200), MOCK_REFERENCE_PRICES, MOCK_TURN_USAGE_MODEL
     "card_actions_mock",  # a task decision's card as the hub declares it (#24224), MOCK_CARD_ACTIONS
     "withdrawn_turn_mock",  # a message Claude Code took back on Esc before answering it (#24231), MOCK_WITHDRAWN
     "core_tasks_mock",  # Core Task reads, idle tasks saying why they are idle (#24266), MOCK_CORE_TASKS

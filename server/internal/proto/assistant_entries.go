@@ -150,6 +150,98 @@ type AssistantEntryScope struct {
 	Personal bool     `json:"personal"`
 }
 
+// AssistantEntryApplicabilityMode is the three-way value of one applicability
+// dimension of a memory extension entry (H1; schema/extension/memory.schema.json
+// "MemoryApplicabilityMode"): limited names the places, actors or window the
+// entry is for; any states the dimension is unrestricted; unstated means the
+// entry never says how far it reaches, so the hub neither narrows it to its
+// origin nor widens it to global.
+type AssistantEntryApplicabilityMode string
+
+const (
+	AssistantEntryApplicabilityLimited  AssistantEntryApplicabilityMode = "limited"
+	AssistantEntryApplicabilityAny      AssistantEntryApplicabilityMode = "any"
+	AssistantEntryApplicabilityUnstated AssistantEntryApplicabilityMode = "unstated"
+)
+
+// Valid reports whether m is one of the three applicability modes. Unknown
+// strings still decode and re-encode unchanged: Valid only classifies, and the
+// memory source's per-entry validation drops an entry whose block uses one.
+func (m AssistantEntryApplicabilityMode) Valid() bool {
+	switch m {
+	case AssistantEntryApplicabilityLimited, AssistantEntryApplicabilityAny, AssistantEntryApplicabilityUnstated:
+		return true
+	}
+	return false
+}
+
+// AssistantEntryPlaceKind is one level of the wide-to-narrow applicability
+// line: the product/system, a space, a project or workspace, or one task.
+type AssistantEntryPlaceKind string
+
+const (
+	AssistantEntryPlaceSystem  AssistantEntryPlaceKind = "system"
+	AssistantEntryPlaceSpace   AssistantEntryPlaceKind = "space"
+	AssistantEntryPlaceProject AssistantEntryPlaceKind = "project"
+	AssistantEntryPlaceTask    AssistantEntryPlaceKind = "task"
+)
+
+// Valid reports whether k names a place level.
+func (k AssistantEntryPlaceKind) Valid() bool {
+	switch k {
+	case AssistantEntryPlaceSystem, AssistantEntryPlaceSpace, AssistantEntryPlaceProject, AssistantEntryPlaceTask:
+		return true
+	}
+	return false
+}
+
+// AssistantEntryPlaceID names one place on the applicability line (a system,
+// space slug, project/workspace or task id). Opaque: never parsed.
+type AssistantEntryPlaceID string
+
+// AssistantEntryPlace is one place on the applicability line. ID is the stable
+// slug or id the assembly compares against the conversation's facts; Name is the
+// human-readable name rendered with the entry.
+type AssistantEntryPlace struct {
+	Kind AssistantEntryPlaceKind `json:"kind"`
+	ID   AssistantEntryPlaceID   `json:"id"`
+	Name string                  `json:"name,omitempty"`
+}
+
+// AssistantEntryWhere is the "where" applicability block: Mode is the three-way
+// value, Places the set of places the entry was said in or used at, and
+// Excluded the places the owner corrected as not applicable.
+type AssistantEntryWhere struct {
+	Mode     AssistantEntryApplicabilityMode `json:"mode"`
+	Places   []AssistantEntryPlace           `json:"places,omitempty"`
+	Excluded []AssistantEntryPlace           `json:"excluded,omitempty"`
+}
+
+// AssistantEntryWho is the "who" applicability block: the actor roles the entry
+// is for (main conversation, direction supervisor, dispatched worker,
+// background processing).
+type AssistantEntryWho struct {
+	Mode      AssistantEntryApplicabilityMode `json:"mode"`
+	Executors []string                        `json:"executors,omitempty"`
+}
+
+// AssistantEntryWhenEnd is the end of a validity window: a calendar date at
+// day/month/year precision, or an event that closes the window (todo_closed).
+type AssistantEntryWhenEnd struct {
+	Date  string `json:"date,omitempty"`
+	Event string `json:"event,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Label string `json:"label,omitempty"`
+}
+
+// AssistantEntryWhen is the "when" applicability block: the entry's own
+// validity window with a start and an optional end.
+type AssistantEntryWhen struct {
+	Mode  AssistantEntryApplicabilityMode `json:"mode"`
+	Start string                          `json:"start,omitempty"`
+	End   *AssistantEntryWhenEnd          `json:"end,omitempty"`
+}
+
 // AssistantEntryDecision keeps unknown reversibility distinct from an explicit no.
 type AssistantEntryDecision struct {
 	Options    []string `json:"options"`
@@ -187,6 +279,14 @@ type AssistantEntry struct {
 	Fact *AssistantFactEntry `json:"fact,omitempty"`
 	// ExtID is the publishing extension's own id for the entry (a managed rulebook entry's stable reference).
 	ExtID AssistantEntryExtID `json:"ext_id,omitempty"`
+	// Where, Who and When are the optional applicability triple of a memory
+	// extension entry (H1 protocol layer; schema/extension/memory.schema.json).
+	// Absent on every legacy entry, so the zero wire and every entry that does
+	// not carry the blocks encode byte-identically; the assembler does not
+	// filter or rewrite on them until the H2 assembly check.
+	Where *AssistantEntryWhere `json:"where,omitempty"`
+	Who   *AssistantEntryWho   `json:"who,omitempty"`
+	When  *AssistantEntryWhen  `json:"when,omitempty"`
 }
 
 // MarshalJSON keeps the ledger entry's original wire bytes: every field in
@@ -217,6 +317,9 @@ func (e AssistantEntry) MarshalJSON() ([]byte, error) {
 		Rule        *AssistantEntryRule     `json:"rule,omitempty"`
 		Fact        *AssistantFactEntry     `json:"fact,omitempty"`
 		ExtID       AssistantEntryExtID     `json:"ext_id,omitempty"`
+		Where       *AssistantEntryWhere    `json:"where,omitempty"`
+		Who         *AssistantEntryWho      `json:"who,omitempty"`
+		When        *AssistantEntryWhen     `json:"when,omitempty"`
 	}
 	var expires *time.Time
 	if !e.ExpiresAt.IsZero() {
@@ -244,6 +347,9 @@ func (e AssistantEntry) MarshalJSON() ([]byte, error) {
 		Rule:        e.Rule,
 		Fact:        e.Fact,
 		ExtID:       e.ExtID,
+		Where:       e.Where,
+		Who:         e.Who,
+		When:        e.When,
 	})
 }
 

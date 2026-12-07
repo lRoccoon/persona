@@ -60,6 +60,21 @@ it("shows the linked task and current business Agent, and both links actually na
   act(() => links[1].click()); expect(location.pathname).toBe("/s/worker/current");
 });
 
+it("reads a missing legacy task title by ID from the item's assistant", async () => {
+  const older = { ...todo, id: "closed-21", title: "Older completed task", agents: [], lineage: [], done_at: "2026-01-01T00:00:00Z" };
+  todos = [];
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) =>
+    Response.json(url === "/api/v1/todos/closed-21" ? { todo: older } : {}));
+  vi.stubGlobal("fetch", fetcher);
+  const linkedItem = { ...item, manager: "other", agent: { ...item.agent!, todo_id: older.id } };
+  await act(async () => root.render(<InboxTaskLinks item={linkedItem} />));
+
+  const reads = fetcher.mock.calls.filter(([url]) => url.startsWith("/api/v1/todos"));
+  expect(reads.map(([url]) => url)).toEqual(["/api/v1/todos/closed-21"]);
+  expect(new Headers(reads[0]?.[1]?.headers).get("X-Persona-Manager")).toBe("other");
+  expect(host.querySelector("[data-inbox-task-links] a")?.textContent).toContain(older.title);
+});
+
 it("keeps the task link while its Agent is starting and never substitutes an old worker", () => {
   todos = [{ ...todo, lineage: [{ todo_id: todo.id, current: true, started: "" }] }];
   draw();

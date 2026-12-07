@@ -392,10 +392,11 @@ describe("PendingCards", () => {
     expect(first?.[1]).toBeDefined();
     expect(first![1].split(/\s+/)).not.toContain("overflow-hidden");
     expect(box).toMatch(/data-card-actions="[^"]*" class="sticky -bottom-1 /);
-    // the folded one (2 more) still clips: it is closed
+    // the folded one (2 more) still clips: it is closed; #25169 uses overflow-clip so the clip is not a scroller
     const folds = [...box.matchAll(/<div class="grid [^"]*"[^>]*><div class="([^"]*)"/g)].map((m) => m[1]);
     expect(folds).toHaveLength(2);
-    expect(folds[1]).toContain("overflow-hidden");
+    expect(folds[1]).toContain("overflow-clip");
+    expect(folds[1]).not.toContain("overflow-hidden");
   });
 });
 
@@ -562,7 +563,7 @@ describe("QueuePanel (#5327, cindy's pending queue)", () => {
     const onlyRelayed = panel({ session: { ...persona, queued_relayed: 2 }, persona: "Nova" });
     expect(onlyRelayed).not.toContain("data-send-now");
     // no own rows: no own list and no hairline on the relayed group
-    expect(onlyRelayed).not.toContain("px-1 pt-1.5");
+    expect(onlyRelayed).not.toContain("px-1.5 pt-1.5 pb-1.5");
     expect(onlyRelayed).not.toMatch(/data-queue-relayed-group="true" class="[^"]*border-t/);
   });
 

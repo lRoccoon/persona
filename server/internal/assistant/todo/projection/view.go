@@ -504,8 +504,8 @@ func (r *reading) ownAsk() (assistantwire.OwnerAsk, *Ask) {
 // canWaitDecision: a decision that can wait for the briefing.
 func canWaitDecision(a *Ask) bool { return a.Outcome == outcomeDecide && a.ForBriefing }
 
-// canWaitAsk reports whether decision ask a stays in the Can wait fold at r.now.
-// Under todos_v2, non-critical can_wait decisions age into active Needs you after the configured SLA
+// canWaitAsk reports whether decision ask a retains deferred urgency at r.now.
+// Owner decisions are always visible; under todos_v2 they lose deferred urgency after the configured SLA
 // (default 48h; disabled when CanWaitSLADisabled is true).
 func (r *reading) canWaitAsk(a *Ask) bool {
 	if !canWaitDecision(a) {
@@ -575,11 +575,12 @@ func (r *reading) ownerDecides() (placement, bool) {
 
 // ---- row 4: it can wait ----
 
-// canWait: a decision marked for the briefing (Persona may take its recommendation at its deadline), or a run that
-// ended on a plain-text question; listed under Needs you's fold, not counted.
+// canWait keeps deferred owner decisions visible and counted, with their urgency marker intact.
+// A run awaiting a plain-text reply stays in the uncounted fold.
 func (r *reading) canWait() (placement, bool) {
 	if a, src := r.ownAsk(); src != nil && a.CanWait {
-		p := r.at(assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionCanWait, assistantwire.TodoReasonCanWait)
+		p := r.at(assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonCanWait)
+		p.CanWait = true
 		p.Line = line(assistantwire.TodoLineKeyDecision, "text", a.Text, "recommend", a.Recommend)
 		if !a.DefaultAt.IsZero() {
 			p.Line = line(assistantwire.TodoLineKeyDecisionDefault, "text", a.Text, "recommend", a.Recommend, assistantwire.TodoLineArgDefaultAt, stamp(a.DefaultAt))

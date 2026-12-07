@@ -309,7 +309,9 @@ internal fun failureText(code: String?): UiText = UiText.Res(when (code) {
     "creation_uncertain", "creation_already_committed", "idempotency_conflict" -> R.string.chat_agent_share_lost
     "revision_conflict", "share_changed", "snapshot_changed", "not_found" -> R.string.chat_agent_share_conflict
     "authority_changed", "authority_unavailable", "session_conflict", "manager_selector_conflict" -> R.string.chat_agent_share_authority
-    "ownership_unbound", "owner_enrollment_required", "not_owner" -> R.string.chat_agent_share_ownership
+    "ownership_unbound" -> R.string.chat_agent_share_unbound
+    "owner_enrollment_required" -> R.string.chat_agent_share_enrollment
+    "not_owner" -> R.string.chat_agent_share_not_owner
     "source_unsupported", "source_incomplete", "source_limit", "manager_unsupported" -> R.string.chat_agent_share_source
     "preview_required", "preview_changed", "insecure_transport_ack_required" -> R.string.chat_agent_share_preview_required
     "invalid_expiry" -> R.string.chat_agent_share_expiry_past

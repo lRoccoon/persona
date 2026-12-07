@@ -22,6 +22,11 @@ struct MoreTab: View {
         .onChange(of: path.count, initial: true) { _, depth in shell?.moreDepth = depth }
         // Choosing More again, while a page it opened is in front, goes back to the cards (`ShellState.showMore`).
         .onChange(of: shell?.moreBackToRoot ?? 0) { _, _ in path = NavigationPath() }
+        // A page routed here from outside the cards (Health, #24916), on the cards it was just put back to. On appear
+        // too: it was asked for as this tab came up, before it existed.
+        .onChange(of: shell?.moreRoute, initial: true) { _, _ in
+            if let route = shell?.takeMoreRoute() { path.append(route) }
+        }
     }
 }
 
@@ -102,8 +107,8 @@ struct MorePage: View {
     }
 
     private func grid(_ list: [Card]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: Theme.Space.m), GridItem(.flexible(), spacing: Theme.Space.m)],
-                  spacing: Theme.Space.m) {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: Theme.Space.m, alignment: .top), count: 2)
+        return LazyVGrid(columns: columns, spacing: Theme.Space.m) {
             ForEach(list) { card in
                 MoreCard(card: card) { go(card.target) }
             }
@@ -117,13 +122,6 @@ struct MorePage: View {
         #if os(iOS) && canImport(PersonaNavigationSchedules)
         case .todos(let page): SidebarNavigationCatalog.openTodosSide(page) { open(.todos) }
         #endif
-        case .health:
-            // Health's home shares the Assistant page's composer and start (`AssistantView.healthPage`): it opens
-            // there, on the strip, and not in More's own stack. So More steps aside first — it lies over the strip,
-            // and without this the page opened behind it and the card looked dead (#24865's review).
-            shell?.leaveMore()
-            shell?.select(0, animated: false)
-            shell?.show(.health)
         }
     }
 
@@ -131,7 +129,9 @@ struct MorePage: View {
     /// "Sidebar icon colors"), and a count (`needs`: something waits on the user, drawn as needs-you).
     struct Card: Identifiable, Equatable {
         enum Target: Equatable {
-            case route(ShellRoute), health
+            /// A place of the shell, pushed inside More's own stack. Health is one since #24916, so there is no
+            /// target of its own for it any more.
+            case route(ShellRoute)
             #if os(iOS) && canImport(PersonaNavigationSchedules)
             /// A side of the To-dos place, once To-dos has split (#24893): its page key, opened by the catalog.
             case todos(NavigationPageID)
@@ -159,6 +159,10 @@ struct MorePage: View {
             main.append(Card(id: "published-pages", title: String(localized: "Published Pages [Web Publishing]"),
                              symbol: Theme.Icon.web, color: Theme.Hue.blue, target: .route(.publishedPages)))
         }
+        if model.supportsHomeTerminal {
+            main.append(Card(id: "terminal", title: String(localized: "Terminal"), symbol: Theme.Icon.terminal,
+                             color: Theme.Hue.slate, target: .route(.terminal)))
+        }
         var away: [Card] = []
         #if os(iOS) && canImport(PersonaNavigationSchedules)
         let nav = SidebarNavigationController.shared
@@ -168,7 +172,8 @@ struct MorePage: View {
             hasMessages: false, // a tab of its own while it is on
             hasStarred: StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
-            todosSplit: TodosSplit.isOn(features: model.hubFeatures),
+            todosSplit: TodosSplit.isOn(in: model),
+            hasPersonalTodos: TodosSplit.hasPersonalTodos(in: model),
             hasHealth: Modules.registry.shellPage(id: SidebarRoute.healthPage) != nil,
             extensionPages: places
         )
@@ -208,7 +213,7 @@ struct MorePage: View {
         case SidebarNavigationCatalog.knowledge:
             return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.indigo, target: .route(.knowledge))
         case SidebarNavigationCatalog.health:
-            return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.pink, target: .health)
+            return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.pink, target: .route(.health))
         case SidebarNavigationCatalog.machines:
             return Card(id: id, title: page.title, symbol: page.symbol, color: Theme.Hue.teal, target: .route(.machines))
         default:

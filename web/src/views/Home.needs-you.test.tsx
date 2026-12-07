@@ -115,6 +115,16 @@ describe("Home cross-direction needs_user decisions", () => {
       fake.todos = [];
     }
   });
+  it("shows a for_briefing owner decision and its count immediately without an interaction", async () => {
+    await loadPages();
+    fake.interactions=[];
+    fake.todos=[{id:"held-owner-decision",title:"Pick the release window",origin:"release",created_at:at,updated_at:at,supervision:{supervisor:"release",state:"needs_user"},ask:{outcome:"decide",asked_at:at,verdict:"Pick a window",for_briefing:true},view:{phase:"needs_you",section:"needs_you",reason:"can_wait",can_wait:true,rank:0}}];
+    try {
+      const html=renderToStaticMarkup(<Home onToggleSidebar={()=>{}} />);
+      expect(html).toContain(t("overview-morning.needs",{count:1}));
+      expect(html).toContain('data-overview-decision="held-owner-decision"');
+    } finally {fake.todos=[];fake.interactions=[];}
+  });
 
   it("keeps the headline follow-up count amber while Needs-you keeps the system blue", async () => {
     await loadPages();

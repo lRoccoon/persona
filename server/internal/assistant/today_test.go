@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -252,7 +251,8 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 	if n := planReads(); n != 0 {
 		t.Fatalf("the second POST read %d plans, want none", n)
 	}
-	if made || again.ID != it.ID || !bytes.Equal(again.Body, it.Body) {
+	var againBody, firstBody any
+	if err := json.Unmarshal(again.Body, &againBody); err != nil || json.Unmarshal(it.Body, &firstBody) != nil || made || again.ID != it.ID || !reflect.DeepEqual(againBody, firstBody) {
 		t.Fatalf("second POST: %+v new=%v, want the first card %+v", again, made, it)
 	}
 }

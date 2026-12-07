@@ -212,8 +212,8 @@ func TestTodosV2CriticalPathCanWaitBoundaryAndTieBreak(t *testing.T) {
 	views := Views(list, testNow)
 	byID := viewByID(list, views)
 
-	if byID["todo_can_wait"].Section != assistantwire.TodoListSectionCanWait || !byID["todo_can_wait"].CanWait {
-		t.Fatalf("can_wait item left can_wait section: %+v", byID["todo_can_wait"])
+	if byID["todo_can_wait"].Section != assistantwire.TodoListSectionNeedsYou || !byID["todo_can_wait"].CanWait {
+		t.Fatalf("can_wait decision is not visible: %+v", byID["todo_can_wait"])
 	}
 	if byID["todo_active"].Section != assistantwire.TodoListSectionNeedsYou {
 		t.Fatalf("active item left needs_you section: %+v", byID["todo_active"])

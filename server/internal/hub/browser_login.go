@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
@@ -146,6 +147,35 @@ func browserConflict(w http.ResponseWriter, code string, err error, state string
 	writeErrorBody(w, http.StatusConflict, body)
 }
 
+type ownerAutoEnrollStore interface {
+	AutoEnrollSingleOwnerBrowserDevice(ctx context.Context, issuer, newDeviceID, approverID string) (*db.OwnerBinding, error)
+}
+
+func (h *Hub) ownerAutoEnrollStore() ownerAutoEnrollStore {
+	s, _ := h.store.(ownerAutoEnrollStore)
+	return s
+}
+
+func (h *Hub) autoEnrollBrowserLogin(ctx context.Context, deviceID string, approver *db.DeviceToken) {
+	if h.isMember() || h.hubID() == "" || deviceID == "" || approver == nil || approver.ID == "" {
+		return
+	}
+	store := h.ownerAutoEnrollStore()
+	if store == nil {
+		return
+	}
+	enrollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	binding, err := store.AutoEnrollSingleOwnerBrowserDevice(enrollCtx, h.hubID(), deviceID, approver.ID)
+	if err != nil {
+		h.logf("browser sign-in auto-enroll skipped for %s: %v", deviceID, err)
+		return
+	}
+	if binding != nil {
+		h.logf("device token %s auto-enrolled to sole sharing owner via QR approval from device %s %q", deviceID, approver.ID, approver.Name)
+	}
+}
+
 // browserIssue answers an approved request with its credential, creating it the first time. The same browser can
 // retry a lost response without creating another device. Called with h.browserLogin.mu held.
 func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLoginFlow) {
@@ -174,6 +204,11 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 				return
 			}
 		}
+		// Auto-enroll on single-owner hubs after 2-digit confirmation and before
+		// replacing any prior web credential (so replacing approver's own token
+		// still verifies the live approver, and unenrolled approvers never inherit
+		// enrollment from f.Replaces).
+		h.autoEnrollBrowserLogin(r.Context(), f.DeviceID, approver)
 		f.Issued = true
 		h.logf("device token %s for %q (web, full) by browser sign-in, approved by device %s %q", f.DeviceID, f.Name, approver.ID, approver.Name)
 		// Only a web credential, as in POST /auth/tokens: an id a browser kept cannot take a phone, a watch or a link off.

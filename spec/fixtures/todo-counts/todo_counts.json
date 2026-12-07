@@ -424,17 +424,17 @@
       "expected": {
         "counts": {
           "open": 7,
-          "needs_you": 1,
+          "needs_you": 2,
           "in_progress": 2,
           "sections": {
-            "needs_you": 2,
-            "can_wait": 1,
-            "working": 1,
-            "waiting": 1,
-            "todo": 1,
+            "can_wait": 0,
+            "done": 1,
             "just_finished": 2,
+            "needs_you": 3,
             "someday": 1,
-            "done": 1
+            "todo": 1,
+            "waiting": 1,
+            "working": 1
           }
         },
         "places": {
@@ -443,7 +443,7 @@
               "id": "all",
               "kind": "all",
               "title": "",
-              "needs_you": 1
+              "needs_you": 2
             },
             {
               "id": "today",
@@ -462,7 +462,7 @@
               "kind": "project",
               "title": "Home",
               "project": "home",
-              "needs_you": 0
+              "needs_you": 1
             },
             {
               "id": "project:kyoto-trip",
@@ -474,46 +474,44 @@
           ],
           "counts": {
             "open": 7,
-            "needs_you": 1,
+            "needs_you": 2,
             "in_progress": 2,
             "sections": {
-              "needs_you": 2,
-              "can_wait": 1,
-              "working": 1,
-              "waiting": 1,
-              "todo": 1,
+              "can_wait": 0,
+              "done": 1,
               "just_finished": 2,
+              "needs_you": 3,
               "someday": 1,
-              "done": 1
+              "todo": 1,
+              "waiting": 1,
+              "working": 1
             }
           }
         },
         "order": {
-          "needs_you": [
-            "todo_a1",
-            "todo_b1"
-          ],
-          "can_wait": [
-            "todo_e1"
-          ],
-          "working": [
-            "todo_g1"
-          ],
-          "waiting": [
-            "todo_h1"
-          ],
-          "todo": [
-            "todo_p1"
+          "done": [
+            "todo_m1"
           ],
           "just_finished": [
             "todo_i1",
             "todo_l1"
           ],
+          "needs_you": [
+            "todo_e1",
+            "todo_a1",
+            "todo_b1"
+          ],
           "someday": [
             "todo_n1"
           ],
-          "done": [
-            "todo_m1"
+          "todo": [
+            "todo_p1"
+          ],
+          "waiting": [
+            "todo_h1"
+          ],
+          "working": [
+            "todo_g1"
           ]
         }
       }
@@ -1554,17 +1552,17 @@
       "expected": {
         "counts": {
           "open": 18,
-          "needs_you": 4,
+          "needs_you": 6,
           "in_progress": 6,
           "sections": {
-            "needs_you": 4,
-            "can_wait": 2,
-            "working": 2,
-            "waiting": 4,
-            "todo": 6,
+            "can_wait": 0,
+            "done": 2,
             "just_finished": 2,
+            "needs_you": 6,
             "someday": 3,
-            "done": 2
+            "todo": 6,
+            "waiting": 4,
+            "working": 2
           }
         },
         "places": {
@@ -1573,7 +1571,7 @@
               "id": "all",
               "kind": "all",
               "title": "",
-              "needs_you": 4
+              "needs_you": 6
             },
             {
               "id": "today",
@@ -1590,40 +1588,41 @@
           ],
           "counts": {
             "open": 18,
-            "needs_you": 4,
+            "needs_you": 6,
             "in_progress": 6,
             "sections": {
-              "needs_you": 4,
-              "can_wait": 2,
-              "working": 2,
-              "waiting": 4,
-              "todo": 6,
+              "can_wait": 0,
+              "done": 2,
               "just_finished": 2,
+              "needs_you": 6,
               "someday": 3,
-              "done": 2
+              "todo": 6,
+              "waiting": 4,
+              "working": 2
             }
           }
         },
         "order": {
+          "done": [
+            "todo_rk_d2",
+            "todo_rk_d1"
+          ],
+          "just_finished": [
+            "todo_rk_j2",
+            "todo_rk_j1"
+          ],
           "needs_you": [
             "todo_rk_n1",
+            "todo_rk_c2",
+            "todo_rk_c1",
             "todo_rk_n3",
             "todo_rk_n2",
             "todo_rk_n4"
           ],
-          "can_wait": [
-            "todo_rk_c2",
-            "todo_rk_c1"
-          ],
-          "working": [
-            "todo_rk_w2",
-            "todo_rk_w1"
-          ],
-          "waiting": [
-            "todo_rk_p3",
-            "todo_rk_p2",
-            "todo_rk_p1",
-            "todo_rk_p4"
+          "someday": [
+            "todo_rk_s3",
+            "todo_rk_s1",
+            "todo_rk_s2"
           ],
           "todo": [
             "todo_rk_t1",
@@ -1633,18 +1632,15 @@
             "todo_rk_t5",
             "todo_rk_t6"
           ],
-          "just_finished": [
-            "todo_rk_j2",
-            "todo_rk_j1"
+          "waiting": [
+            "todo_rk_p3",
+            "todo_rk_p2",
+            "todo_rk_p1",
+            "todo_rk_p4"
           ],
-          "someday": [
-            "todo_rk_s3",
-            "todo_rk_s1",
-            "todo_rk_s2"
-          ],
-          "done": [
-            "todo_rk_d2",
-            "todo_rk_d1"
+          "working": [
+            "todo_rk_w2",
+            "todo_rk_w1"
           ]
         }
       }
@@ -2475,17 +2471,17 @@
       "expected": {
         "counts": {
           "open": 5,
-          "needs_you": 1,
+          "needs_you": 2,
           "in_progress": 1,
           "sections": {
-            "needs_you": 1,
-            "can_wait": 1,
-            "working": 1,
-            "waiting": 0,
-            "todo": 1,
+            "can_wait": 0,
+            "done": 0,
             "just_finished": 1,
+            "needs_you": 2,
             "someday": 0,
-            "done": 0
+            "todo": 1,
+            "waiting": 0,
+            "working": 1
           }
         },
         "places": {
@@ -2494,7 +2490,7 @@
               "id": "all",
               "kind": "all",
               "title": "",
-              "needs_you": 1
+              "needs_you": 2
             },
             {
               "id": "today",
@@ -2513,7 +2509,7 @@
               "kind": "project",
               "title": "Kyoto trip",
               "project": "kyoto-trip",
-              "needs_you": 1
+              "needs_you": 2
             },
             {
               "id": "project:travel-admin",
@@ -2525,35 +2521,33 @@
           ],
           "counts": {
             "open": 5,
-            "needs_you": 1,
+            "needs_you": 2,
             "in_progress": 1,
             "sections": {
-              "needs_you": 1,
-              "can_wait": 1,
-              "working": 1,
-              "waiting": 0,
-              "todo": 1,
+              "can_wait": 0,
+              "done": 0,
               "just_finished": 1,
+              "needs_you": 2,
               "someday": 0,
-              "done": 0
+              "todo": 1,
+              "waiting": 0,
+              "working": 1
             }
           }
         },
         "order": {
+          "just_finished": [
+            "todo_cw_live"
+          ],
           "needs_you": [
+            "todo_cw_wait",
             "todo_cw_real"
-          ],
-          "can_wait": [
-            "todo_cw_wait"
-          ],
-          "working": [
-            "todo_cw_sup_fail"
           ],
           "todo": [
             "todo_cw_merged"
           ],
-          "just_finished": [
-            "todo_cw_live"
+          "working": [
+            "todo_cw_sup_fail"
           ]
         }
       }

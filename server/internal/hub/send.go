@@ -642,6 +642,9 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			if status, body, ok := h.keepUndeliveredWithBody(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body), f.body); ok {
 				f.status, f.body, outcome = status, body, sendLater
 			}
+		} else if f.status == http.StatusConflict && apierr.IsNodeBusyRefusal(keepCode) {
+			// A busy or compacting refusal goes back to the app as an error: say why it was not kept (#25317).
+			h.logf("send to %s/%s: %s refusal not kept (strict=%v assistant=%v message=%v)", m.cfg.ID, sid, keepCode, strict, assistantConv, asSent != nil)
 		}
 		if f.status == http.StatusOK && outcome == sendDelivered {
 			shareTurnDelivered = true

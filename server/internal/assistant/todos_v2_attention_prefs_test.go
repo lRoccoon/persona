@@ -390,25 +390,25 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 
 	// todos_v2=false: never escalates even after 200h.
 	legacy := projection.View(makeFacts(false, 24, false), base.Add(200*time.Hour))
-	if legacy.Section != assistantwire.TodoListSectionCanWait || !legacy.CanWait {
-		t.Fatalf("todos_v2=false can_wait = %+v, want can_wait", legacy)
+	if legacy.Section != assistantwire.TodoListSectionNeedsYou || !legacy.CanWait {
+		t.Fatalf("todos_v2=false can_wait = %+v, want needs_you with deferred urgency", legacy)
 	}
 
 	// todos_v2=true, SLA=0 (disabled): never auto-escalates even after 200h.
 	never := projection.View(makeFacts(true, 0, true), base.Add(200*time.Hour))
-	if never.Section != assistantwire.TodoListSectionCanWait || !never.CanWait {
-		t.Fatalf("SLA=0 can_wait = %+v, want can_wait", never)
+	if never.Section != assistantwire.TodoListSectionNeedsYou || !never.CanWait {
+		t.Fatalf("SLA=0 can_wait = %+v, want needs_you with deferred urgency", never)
 	}
 	if !never.NextChangeAt.IsZero() {
 		t.Fatalf("SLA=0 can_wait next_change_at = %v, want zero", never.NextChangeAt)
 	}
 
-	// todos_v2=true, SLA=24/48/72h: stays in can_wait before deadline, ages into needs_you at deadline.
+	// todos_v2=true, SLA=24/48/72h: stays visible and loses deferred urgency at the deadline.
 	for _, hours := range []int{24, 48, 72} {
 		f := makeFacts(true, hours, false)
 		before := projection.View(f, base.Add(time.Duration(hours)*time.Hour-time.Minute))
-		if before.Section != assistantwire.TodoListSectionCanWait || !before.CanWait {
-			t.Fatalf("SLA=%dh before deadline: got %+v, want can_wait", hours, before)
+		if before.Section != assistantwire.TodoListSectionNeedsYou || !before.CanWait {
+			t.Fatalf("SLA=%dh before deadline: got %+v, want needs_you with deferred urgency", hours, before)
 		}
 		wantChange := base.Add(time.Duration(hours) * time.Hour)
 		if !before.NextChangeAt.Equal(wantChange) {
@@ -452,37 +452,30 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sectionOf := func() assistantwire.TodoListSection {
+	checkView := func(wantCanWait bool) {
 		t.Helper()
-		return s.todoProjectionOf(ctx, rows, now).byID()[td.ID].Section
+		view := s.todoProjectionOf(ctx, rows, now).byID()[td.ID]
+		if view.Section != assistantwire.TodoListSectionNeedsYou || view.CanWait != wantCanWait {
+			t.Fatalf("can_wait projection = %+v, want needs_you with CanWait=%t", view, wantCanWait)
+		}
 	}
 
 	// 30h old can_wait decision:
 	// - todos_v2=false (even with SLA=24 saved) -> stays can_wait
 	setSLA(false, 24)
-	if got := sectionOf(); got != assistantwire.TodoListSectionCanWait {
-		t.Fatalf("todos_v2=false 30h can_wait section = %q, want can_wait", got)
-	}
+	checkView(true)
 	// - todos_v2=true, SLA=48 -> stays can_wait
 	setSLA(true, 48)
-	if got := sectionOf(); got != assistantwire.TodoListSectionCanWait {
-		t.Fatalf("todos_v2=true SLA=48 30h can_wait section = %q, want can_wait", got)
-	}
-	// - todos_v2=true, SLA=24 -> escalates to needs_you
+	checkView(true)
+	// - todos_v2=true, SLA=24 -> loses deferred urgency
 	setSLA(true, 24)
-	if got := sectionOf(); got != assistantwire.TodoListSectionNeedsYou {
-		t.Fatalf("todos_v2=true SLA=24 30h can_wait section = %q, want needs_you", got)
-	}
+	checkView(false)
 	// - todos_v2=true, SLA=0 -> never escalates (can_wait)
 	setSLA(true, 0)
-	if got := sectionOf(); got != assistantwire.TodoListSectionCanWait {
-		t.Fatalf("todos_v2=true SLA=0 30h can_wait section = %q, want can_wait", got)
-	}
+	checkView(true)
 	// - todos_v2=false rollback -> stays can_wait
 	setSLA(false, 24)
-	if got := sectionOf(); got != assistantwire.TodoListSectionCanWait {
-		t.Fatalf("rollback todos_v2=false can_wait section = %q, want can_wait", got)
-	}
+	checkView(true)
 }
 
 func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {

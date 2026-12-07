@@ -19,13 +19,13 @@ import (
 // reads), or working, starting or with background work; one
 // with a card waiting or queued input; one the manager is to wake or continue (session_work); one linked to an open
 // to-do; one the owner filed under a current direction (direction_sessions_keep.go, #11515); an assistant
-// conversation; a review's reviewer; a subagent's row; a session another tool lists live (an app-server's row); a
-// desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the user's here
-// takes it off, #3304); with no to-do, one whose last words ask the user something.
+// conversation; a review's reviewer; a subagent's row; a session another tool lists live (an app-server's row); the
+// Claude desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the user's
+// here takes it off, #3304, #8408); with no to-do, one whose last words ask the user something.
 //
-// A closed Codex thread (codex_history) or runtime session is archived like the rest. Every automatic archive is
-// Persona's alone (personaOnly): the tool that owns the session is not asked to archive it (agent_archive_native.go),
-// nor to restore it when the archive is lifted. Only the user's archive changes another tool (#25036).
+// A closed Codex thread (codex_history, the Codex App's too, #25286) or runtime session is archived like the rest. Every
+// automatic archive is Persona's alone (personaOnly): the tool that owns it is not asked to archive it (#25036,
+// agent_archive_native.go), nor to restore it when the archive is lifted. Only the user's archive changes another tool.
 
 const (
 	// defaultArchiveClosedDays is archive_closed_days when unset; 0 turns the pass off.
@@ -141,9 +141,9 @@ func autoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 		return false
 	case c.Assistant || c.IsSubagent || !autoArchiveSource(c.SourceKind):
 		return false
-	case c.AgentSurface == transcript.SurfaceDesktop:
-		// The node sets source_kind only while the app has the session open; the rows it lists offline as the app's
-		// sidebar does (node/sessions_offline.go) say just the surface.
+	case c.AgentSurface == transcript.SurfaceDesktop && c.SourceKind == "":
+		// The Claude desktop app's offline rows (node/sessions_offline.go) say just the surface; a Codex App thread
+		// says codex_history and goes like a command-line one, Persona-only, its sidebar untouched (#25286).
 		return false
 	case !sessionClosed(c) || c.UpdatedAt.IsZero():
 		return false

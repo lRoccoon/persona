@@ -98,11 +98,25 @@ type TodoOutcome struct {
 
 func RenderTodoOutcome(d TodoOutcome) string { return render("todo/outcome", d) }
 
-// TodoOutcomeInput is the task as it was handed out and what its agents said when they stopped (todo/outcome_input).
+// TodoOutcomeInput is the task as it was handed out and what its agents said when they stopped (todo/outcome_input):
+// their last replies, the done report sent to the supervisor ("" none), and the review that accepted it (nil none).
 type TodoOutcomeInput struct {
 	Language      string
 	Title, Prompt string
 	Replies       []TodoOutcomeReply
+	Report        string
+	Review        *TodoOutcomeReview
+}
+
+// TodoOutcomeReview is the review that accepted a task: its note and each met criterion's evidence (#25023).
+type TodoOutcomeReview struct {
+	Note   string
+	Checks []TodoOutcomeCheck
+}
+
+// TodoOutcomeCheck is one criterion the accepting review found met, with its evidence.
+type TodoOutcomeCheck struct {
+	Criterion, Evidence string
 }
 
 // TodoOutcomeReply is one agent's last reply: the machine's name and the directory it worked in.

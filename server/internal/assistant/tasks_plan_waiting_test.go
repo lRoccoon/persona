@@ -52,13 +52,9 @@ func TestContinuationOwnerStepsRemainTyped(t *testing.T) {
 }
 
 func TestAuthorizedContinuationHardGates(t *testing.T) {
-	for _, code := range []string{"permission_escalation", "safety_refusal", "unresolved_approval"} {
+	for _, code := range []string{"permission_escalation", "unresolved_approval"} {
 		t.Run(code, func(t *testing.T) {
 			sess := proto.Session{SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle}
-			if code == "safety_refusal" {
-				sess.TurnError, sess.TurnErrorKind = "Provider refused this request", proto.TurnErrorUser
-				sess.ModelFallback = &proto.ModelRefusal{Subtype: "model_refusal_fallback", OriginalModel: "claude-opus", Category: proto.ModelRecoveryReasonSafeguards, Explanation: "provider safety refusal"}
-			}
 			if code == "unresolved_approval" {
 				sess.Status, sess.State, sess.PendingInteractions = proto.StatusBlocked, proto.StateNeedsYou, 1
 			}

@@ -36,7 +36,7 @@ import { Icon } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
 import { onSegmentKey } from "../../ui/Segmented";
 import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
-import { DraftWarningsBox, expiryChoiceLabel, networkHint, networkLabel, NetworkBadge, versionKindLabel } from "./artifact-labels";
+import { ArtifactOriginLine, DraftWarningsBox, expiryChoiceLabel, networkHint, networkLabel, NetworkBadge, versionKindLabel } from "./artifact-labels";
 
 type StatusFilter = "all" | "active" | "expired" | "revoked";
 
@@ -138,7 +138,7 @@ export function PublishedPages({
       const st = effectiveStatus(a);
       if (statusFilter !== "all" && st !== statusFilter) return false;
       if (!terms.length) return true;
-      const hay = searchNorm(`${a.title}\n${a.summary ?? ""}\n${a.artifact_id}`);
+      const hay = searchNorm(`${a.title}\n${a.summary ?? ""}\n${a.source_session_title ?? ""}\n${a.source_machine_name ?? ""}\n${a.source_todo_title ?? ""}\n${a.artifact_id}`);
       return terms.every((term) => hay.includes(term));
     });
   }, [artifacts, query, statusFilter]);
@@ -276,6 +276,7 @@ export function PublishedPages({
                             </span>
                           </div>
                           {d.summary && <p className="mt-0.5 truncate text-xs text-ink-2">{d.summary}</p>}
+                          <ArtifactOriginLine origin={d} variant="draft" className="mt-1" />
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <Button size="sm" tone="quiet" onClick={() => void declinePendingDraft(d)}>
@@ -623,6 +624,7 @@ function ArtifactCard({
               )}
             </div>
             {artifact.summary && <p className="mt-1 text-xs text-ink-2">{artifact.summary}</p>}
+            <ArtifactOriginLine origin={artifact} variant="published" className="mt-1.5" />
             <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
               <span>{t("artifacts.files_and_size", { count: artifact.file_count, size: formatArtifactBytes(artifact.total_bytes) })}</span>
               <span>{t("artifacts.views_count", { count: artifact.view_count })}</span>
@@ -1007,6 +1009,7 @@ function UploadDraftDialog({
         </div>
       ) : draft ? (
         <div className="flex flex-col gap-3">
+          <ArtifactOriginLine origin={draft} variant="draft" className="rounded-control border border-line bg-inset px-2.5 py-1.5" />
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
             <span className="font-semibold text-ink">{draft.title}</span>
             <NetworkBadge level={draft.network_level} />
@@ -1238,6 +1241,7 @@ function ReviewDraftDialog({
         </div>
       ) : (
         <div className="flex flex-col gap-3">
+          <ArtifactOriginLine origin={draft} variant="draft" className="rounded-control border border-line bg-inset px-2.5 py-1.5" />
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
             <NetworkBadge level={draft.network_level} />
             <span>{t("artifacts.files_and_size", { count: draft.file_count, size: formatArtifactBytes(draft.total_bytes) })}</span>
@@ -1279,8 +1283,16 @@ function ReviewDraftDialog({
                   className="mt-0.5 size-3.5 rounded accent-accent-ink"
                 />
                 <span>
-                  <span className="font-medium text-ink">{t("artifacts.auto_update_opt_in")}</span>
-                  <span className="mt-0.5 block text-label text-ink-2">{t("artifacts.auto_update_opt_in_hint")}</span>
+                  <span className="font-medium text-ink">
+                    {draft.source_kind === "agent_session"
+                      ? t("artifacts.auto_update_opt_in_agent")
+                      : t("artifacts.auto_update_opt_in")}
+                  </span>
+                  <span className="mt-0.5 block text-label text-ink-2">
+                    {draft.source_kind === "agent_session"
+                      ? t("artifacts.auto_update_opt_in_agent_hint")
+                      : t("artifacts.auto_update_opt_in_hint")}
+                  </span>
                 </span>
               </label>
             )}

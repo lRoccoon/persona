@@ -215,6 +215,11 @@ type Node struct {
 	files   map[string]*transcript.File // session id -> parsed transcript
 	paths   map[string]string           // session id -> transcript path
 	pathsAt map[string]time.Time        // when a path was last reported or chosen (transcriptPath looks again after 30 s)
+	// compactDoneSnapshots keeps recent Compaction=Done rows for assistant conversations that have neither a live
+	// process nor a transcript file (the first-turn context-overflow heal removes the only JSONL, #24951). The
+	// ordinary row sources then have no row for the id, so without this snapshot the done state never reaches
+	// clients waiting on the compaction. Guarded by mu; entries expire and are skipped once a real row exists.
+	compactDoneSnapshots map[string]compactDoneSnapshot
 	// agyShown: agy pane row -> the conversation it showed when it was last listed (agyaliases.go).
 	agyShown map[string]agyShown
 	// agyStopped: agy conversation -> the pane the user closed or stopped it in, and when (agystopped.go).
@@ -272,6 +277,7 @@ type Node struct {
 	listRows            atomic.Int32                      // rows the last sessionList gathered before its keep pass: the next one's size
 	lastRevs            map[string]int64                  // session id -> rev as last pushed (sessions.changed or sessions.revs)
 	metas               map[string]quickMeta              // transcript path -> cached meta; deleted ones leave it (meta_prune.go)
+	orcaHeads           orcaWorkerHeads                   // transcripts that open with Orca's dispatch preamble (orcaworkers.go)
 	goneDirs            map[string]time.Time              // cwd -> newest mtime of a deleted transcript pruned from metas (dirsByUse)
 	bgScans             map[string]*bgScan                // transcript path -> incremental background-task scan
 	panePIDs            map[string]panePID                // pane -> its claude pid (machines without herdr's claude integration)

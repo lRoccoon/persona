@@ -8,7 +8,7 @@
   "delivery_pr_missing": "This task is in review or deployment but has no delivery PR. Link its delivery PR or confirm that no PR is required.",
   "quota_preview": "Current route estimate. {route}",
   "quota_detour": "Using {selected} instead. {preferred} is expected to recover in about {wait}.",
-  "quota_no_account": "No configured account is available. The earliest known recovery is in about {wait}.",
+  "quota_no_account": "No configured account is available. The earliest known recovery is in about {wait} ({at}).",
   "quota_wait_minutes": "{n} min",
   "quota_wait_hours": "{n} hr",
   "workers_accepted": "All {count} workers were accepted. Their leader has stopped. Review the parent and its recorded decisions for the remaining work.",

@@ -455,11 +455,14 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 				}
 			}
 		},
-		// A node's new connection gets its own settings and the launchers added in Persona, with their keys
-		// (models_launchers_push.go). Not one waiting to be confirmed: it gets them when it is (trustChanged,
-		// machine_trust.go).
+		// A new connection gets its settings and Persona's launchers (models_launchers_push.go), and is asked for its Agents'
+		// lines (#25219); one waiting to be confirmed gets them when it is (trustChanged, machine_trust.go).
 		NodeCalls: func(ctx context.Context, machine string) []devicewire.NodeCall {
-			return svc.models().NodeConnectCalls(ctx, machine)
+			calls := svc.models().NodeConnectCalls(ctx, machine)
+			if c, ok := svc.ownerWords().NodeConfigureCall(machine, svc.physicalDevices()); ok && !svc.machinePending(ctx, machine) {
+				calls = append(calls, c)
+			}
+			return calls
 		},
 		DialRelay: func(ctx context.Context, query string) (*websocket.Conn, error) {
 			return bus.DialAt(ctx, hub, token, httpClient, devicewire.RelayPath, query)

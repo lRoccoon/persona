@@ -5,18 +5,20 @@ import { t } from "../../i18n";
 import type { DraftQuote } from "../../lib/drafts";
 import { cx, EASE } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { goToComment, NumberDot, whereOf } from "./CommentCard";
+import { whereOf } from "./CommentCard";
+import { NumberDot } from "./CommentNumber";
 
 const POPOVER_MAX_W = 340;
 const EDGE = 8;
 const GAP = 6;
 
-export function CommentsPopover({ draftKey, comments, chipRef, popRef, onEdit, onRemove, onClose }: {
+export function CommentsPopover({ draftKey, comments, chipRef, popRef, onJump, onEdit, onRemove, onClose }: {
   draftKey?: string;
   comments: readonly DraftQuote[];
   chipRef: RefObject<HTMLButtonElement | null>;
   popRef: RefObject<HTMLDivElement | null>;
-  onEdit: (quote: DraftQuote, n: number, context: string) => void;
+  onJump: (quote: DraftQuote) => void;
+  onEdit: (quote: DraftQuote, n: number) => void;
   onRemove: (id: string) => void;
   onClose: () => void;
 }) {
@@ -62,7 +64,6 @@ export function CommentsPopover({ draftKey, comments, chipRef, popRef, onEdit, o
         const n = idx + 1;
         const c = q.comment!;
         const where = whereOf(c);
-        const firstWords = where || q.text.replace(/\s+/g, " ").trim();
         const note = c.body.trim();
         return (
           <div
@@ -75,20 +76,15 @@ export function CommentsPopover({ draftKey, comments, chipRef, popRef, onEdit, o
               data-comment-jump={n}
               title={t("chat-comments.jump")}
               onClick={() => {
-                if (draftKey) {
-                  const [mid, ...sid] = draftKey.split("/");
-                  goToComment(q, { mid, sid: sid.join("/") });
-                } else {
-                  goToComment(q);
-                }
+                onJump(q);
                 onClose();
               }}
               className="flex min-w-0 flex-1 items-start gap-2 rounded-[6px] px-1 py-0.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
             >
               <NumberDot n={n} className="mt-0.5" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={cx("truncate text-label leading-[1.35] text-ink-2", where && "font-mono text-submeta")}>{firstWords}</span>
-                {note && <span className="truncate text-tree-row leading-[1.35] text-ink">{note}</span>}
+                <span className={cx("text-label leading-[1.35] whitespace-pre-wrap text-accent-ink [overflow-wrap:anywhere]", where && "font-mono text-submeta")}>{where || q.text}</span>
+                {note && <span className="text-tree-row leading-[1.35] whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{note}</span>}
               </span>
             </button>
             {draftKey && q.id && (
@@ -97,7 +93,7 @@ export function CommentsPopover({ draftKey, comments, chipRef, popRef, onEdit, o
                 data-comment-edit={n}
                 aria-label={t("chat-comments.edit")}
                 title={t("chat-comments.edit")}
-                onClick={() => onEdit(q, n, firstWords)}
+                onClick={() => onEdit(q, n)}
                 className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink"
               >
                 <Icon name="pencil" size={12} />

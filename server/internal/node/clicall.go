@@ -49,7 +49,15 @@ func (n *Node) assistantCaller(c net.Conn) (string, bool) {
 // It walks pid's lineage nearest-first and stops at any tracked runtime worker (closed, revoked, or unbound) so a
 // descendant of a closed/unbound guest or inbox worker can never escalate to an outer assistant process.
 func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool) {
-	line := lineage(pid, parent)
+	id, _, ok := n.assistantOriginInLine(lineage(pid, parent), parent)
+	return id, ok
+}
+
+// assistantOriginInLine resolves the nearest assistant conversation in process lineage line, reporting whether it
+// belongs to a local assistantProc (local=true) rather than an attested runtime worker. It stops at any tracked
+// runtime worker (closed, revoked, or unbound) so a descendant of a runtime worker can never escalate to an outer
+// local assistant process.
+func (n *Node) assistantOriginInLine(line []int, parent func(int) (int, error)) (id string, local bool, ok bool) {
 	localRoots := n.localAssistantRoots()
 	activeBound := map[int]string{}
 	allTracked := map[int]struct{}{}
@@ -67,16 +75,16 @@ func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool
 	}
 	for _, p := range line {
 		if id, ok := localRoots[p]; ok {
-			return id, true
+			return id, true, true
 		}
 		if id, ok := activeBound[p]; ok {
-			return id, true
+			return id, false, true
 		}
 		if _, tracked := allTracked[p]; tracked {
-			return "", false
+			return "", false, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // assistantIn is the assistant conversation whose process is one of pids, the first one found.
@@ -604,15 +612,18 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			// worker can never spoof another pane or Codex thread via request parameters. Non-A2A agent
 			// callerTools (task_plan, todo_decisions, …) stay unrouted here so they hit the assistant
 			// refusal below (#12096) instead of borrowing a forged pane.
-			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
+			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || req.Name == assistantwire.ArtifactToolName || strings.HasPrefix(req.Name, "resource_") {
 				session, assistant = n.a2aCaller(ctx, c, req, "")
 				if session == "" {
 					return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
 				}
+				if assistant && req.Name == assistantwire.ArtifactToolName {
+					session = n.canonicalAssistantSession(session)
+				}
 			}
 		} else {
 			session = n.cliAgentCaller(req)
-			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
+			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || req.Name == assistantwire.ArtifactToolName || strings.HasPrefix(req.Name, "resource_") {
 				claimed := req.SessionID
 				if claimed == "" && req.CodexThreadID != "" {
 					claimed = session

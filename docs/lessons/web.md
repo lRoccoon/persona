@@ -1,5 +1,17 @@
 # Lessons: web UI and interactions
 
+## Keep a scroll position while scrolling, not on the way out (#25359)
+
+A view that saves where it was scrolled in an effect's cleanup reads a detached element: React runs passive cleanups
+after the DOM is gone, so `scrollTop` is 0 and the saved place is the top. Record the position as the user scrolls
+(rAF-throttled, `useKeepScroll` in `views/session/files/FileView.tsx`) and only write the last one on the way out. Rendered
+Markdown with `content-visibility: auto` changes its block heights as they come into view, so keep its place as a block
+and an offset into it, never as a pixel `scrollTop`.
+
+State moved from React into the panel descriptor (`lib/panel.ts`) so it comes back with the panel: an outside open
+(the chat opening the same edit again) replaces the descriptor without it. Keep it in React too and mirror it into the
+descriptor (the Changes panel's scope), or the outside open silently resets what the user chose.
+
 ## Clamp Markdown to whole lines, never to a height in `lh` (#23466)
 
 A relayed message folded its Markdown body with `max-height: 3lh`. A paragraph's margin pushed the third line across
@@ -287,6 +299,13 @@ and test with real streamed responses (#9405).
 with Vite's `normalizePath` before comparing allowlisted module IDs or removing build-machine paths from a graph.
 Keep the isolation rules strict: verify the actual public viewer build on Windows, its relative graph paths, and
 the rejection of an injected module outside the allowed graph.
+
+The Vite 8 chunk plan repeated it (#25293): `vite.config.ts` `src()` gave `web/src/chunk-groups.ts` backslash roots,
+so on Windows App's group matched nothing and the idle pages' groups took App's code. Only the Windows desktop build
+saw it: the palette, the extension chart and Files find on the first screen (en 534 KB against 446 KB elsewhere), which
+startup-preload reported as unlisted first-screen keys. Listing those namespaces (#25235) hid the symptom. A plan root
+the graph does not hold now stops the build. When a Windows-only build reports first-screen keys that macOS and Linux
+builds do not, compare the module ids before adding keys: simulate by making `src()` return backslashes.
 
 ## Translate the full item, not the page's preview (#8650)
 

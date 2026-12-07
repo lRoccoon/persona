@@ -101,10 +101,23 @@
         },
         {
           "type": "row",
+          "title": "Book a dentist appointment",
+          "subtitle": "From 2 of your messages; a task only once you add it",
+          "badge": {
+            "text": "Suggested",
+            "color": "purple"
+          },
+          "action": {
+            "id": "a6",
+            "open": "persona://session/mac-hub/main-1"
+          }
+        },
+        {
+          "type": "row",
           "title": "“the logout too?”",
           "subtitle": "Not sure which task this belongs to",
           "action": {
-            "id": "a6",
+            "id": "a7",
             "open": "persona://session/mac-hub/main-1"
           }
         },
@@ -112,7 +125,7 @@
           "type": "button",
           "title": "Review and confirm",
           "action": {
-            "id": "a7",
+            "id": "a8",
             "push": {
               "page": "confirm",
               "title": "Confirm"
@@ -124,7 +137,7 @@
       "icon_color": "purple"
     }
   ],
-  "fallback": "How your matters stand\nReading 2 tasks…\nWaiting for your decision: 1\nYour messages with no answer: 1\nDone, waiting for you to look: 1\nIn progress: 1\nNew tasks and unsure sorting: 2",
+  "fallback": "How your matters stand\nReading 2 tasks…\nWaiting for your decision: 1\nYour messages with no answer: 1\nDone, waiting for you to look: 1\nIn progress: 1\nNew tasks and unsure sorting: 3",
   "pages": {
     "confirm": {
       "title": "Confirm",
@@ -133,7 +146,7 @@
           "items": [
             {
               "type": "text",
-              "text": "Keep the new tasks or say which are not tasks, and put each unsure message where it belongs.",
+              "text": "Add the suggested tasks you want, keep the new tasks or say which are not tasks, and put each unsure message where it belongs.",
               "style": "caption"
             },
             {
@@ -146,6 +159,27 @@
                 {
                   "value": "keep",
                   "title": "Keep"
+                },
+                {
+                  "value": "not_task",
+                  "title": "Not a task"
+                }
+              ]
+            },
+            {
+              "type": "field",
+              "label": "Book a dentist appointment",
+              "value": "skip",
+              "name": "suggest:5",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "skip",
+                  "title": "Leave it"
+                },
+                {
+                  "value": "add",
+                  "title": "Add as a task"
                 },
                 {
                   "value": "not_task",
@@ -226,7 +260,7 @@
     },
     {
       "label": "To sort",
-      "count": 2,
+      "count": 3,
       "color": "purple"
     }
   ],

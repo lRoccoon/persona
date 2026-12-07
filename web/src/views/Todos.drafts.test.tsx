@@ -233,7 +233,7 @@ it.each(["success", "failure"])("handles a late %s for the original task without
   expect(field("notes").value).toBe("New task draft");
   const next = vi.mocked(fetch).mock.calls.slice(reads).map(([url]) => String(url));
   expect(next.sort()).toEqual(result === "success"
-    ? ["/api/v1/todos/todo-other", "/api/v1/todos?closed_limit=50&fields=list"]
+    ? ["/api/v1/todos/todo-other", "/api/v1/todos?closed_limit=20&fields=list"]
     : []);
   if (result === "failure") expect(document.body.textContent).toContain("Old task failed");
   await blur("notes");

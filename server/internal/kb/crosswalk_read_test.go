@@ -92,6 +92,13 @@ func TestStoreDayFileSizes(t *testing.T) {
 	if err != nil || d != 11 || r != 10 {
 		t.Fatalf("regular sizes = (%d, %d, %v), want (11, 10, nil)", d, r, err)
 	}
+	log := `{"gen":0,"entries":{"ids":{"new":"2026-12-01T00:00:00Z"}}}` + "\n"
+	if err := os.WriteFile(st.path(KindChat, chatID, ingestReceiptLog), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d, r, err := st.DayFileSizes(chatID, day); err != nil || d != 11 || r != 10+int64(len(log)) {
+		t.Fatalf("sizes with receipt delta = (%d, %d, %v), want (11, %d, nil)", d, r, err, 10+len(log))
+	}
 	// Symlink day file is rejected.
 	if err := os.Remove(msgPath); err != nil {
 		t.Fatal(err)

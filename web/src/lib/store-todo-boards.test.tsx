@@ -125,7 +125,7 @@ it("fills a legacy scoped board and rejects its reply after an atomic projection
   await act(async () => root.render(<BoardProbe id="assistant" />));
   await act(async () => vi.waitFor(() => expect(getState().scopedTodoBoard?.board?.counts.todo).toBe(1)));
   const scoped = reads.mock.calls.find(([, init]) => new Headers(init?.headers).has(MANAGER_HEADER));
-  expect(scoped?.[0]).toBe("/api/v1/todos?closed_limit=50&fields=list");
+  expect(scoped?.[0]).toBe("/api/v1/todos?closed_limit=20&fields=list");
   expect(rendered.at(-1)).toEqual({ id: "assistant", rows: [a.id], entries: [a.id] });
 
   pending = deferred<Response>();

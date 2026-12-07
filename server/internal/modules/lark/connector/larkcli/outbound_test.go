@@ -1123,3 +1123,147 @@ func TestLarkCLIOutboundPrepareMentionDegradationHints(t *testing.T) {
 		t.Fatalf("sanitizeLarkCLIMentionLabel(>80 runes) = %q, want %q", longLabel, want)
 	}
 }
+
+func TestLarkCLIOutboundAndInboxReplyCard2Rendering(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "outbound-card.log")
+	bin := writeFakeOutboundCLI(t, logPath)
+	c := NewWithRunner(adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 2 * time.Second}))
+
+	structured := "@Alice Chen\n# Daily Summary\n\n**空数据边界：**当前全部通过\n- [Check PR](https://example.com/pr/1)" // i18n-ignore: CJK bold fixture
+	mentions := []connectorwire.OutboundMention{{Ref: "ou_synthetic_alice", Name: "Alice Chen"}}
+
+	// 1. Bot SendOutbound with structured Markdown renders Card JSON 2.0 with mention footer.
+	res, err := c.SendOutbound(context.Background(), connectorwire.OutboundSend{
+		Channel:    "larkcli",
+		OptionKey:  "bot",
+		Target:     "oc_example_group",
+		Text:       structured,
+		Mentions:   mentions,
+		RequestKey: "req_card_send_1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(bot card) = (%+v, %v)", res, err)
+	}
+
+	// 2. Bot SendOutbound reply-in-thread with structured Markdown uses +messages-reply --msg-type interactive.
+	res, err = c.SendOutbound(context.Background(), connectorwire.OutboundSend{
+		Channel:       "larkcli",
+		OptionKey:     "bot",
+		Target:        "oc_example_group",
+		ReplyTo:       "om_example_parent_1",
+		ReplyInThread: true,
+		Text:          structured,
+		Mentions:      mentions,
+		RequestKey:    "req_card_reply_1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(bot card reply) = (%+v, %v)", res, err)
+	}
+
+	// 3. User SendOutbound with identical structured Markdown stays plain text.
+	res, err = c.SendOutbound(context.Background(), connectorwire.OutboundSend{
+		Channel:    "larkcli",
+		OptionKey:  "user",
+		Target:     "oc_example_group",
+		Text:       structured,
+		Mentions:   mentions,
+		RequestKey: "req_card_user_1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(user text) = (%+v, %v)", res, err)
+	}
+
+	// 4. Bot Inbox ReplyRef with structured Markdown renders Card JSON 2.0; plain chat stays text.
+	if _, err := c.ReplyRef(context.Background(), connectorwire.InboxReply{
+		Thread:   "larkcli:chat:oc_example_group:thread:omt_1",
+		Last:     "om_example_parent_1",
+		Text:     structured,
+		ClientID: "cid_inbox_card_1",
+		Mentions: []connectorwire.InboxMention{{ID: "ou_synthetic_alice", Name: "Alice Chen"}},
+	}); err != nil {
+		t.Fatalf("ReplyRef(bot card) err = %v", err)
+	}
+	if _, err := c.ReplyRef(context.Background(), connectorwire.InboxReply{
+		Thread:   "larkcli:chat:oc_example_group:thread:omt_1",
+		Last:     "om_example_parent_1",
+		Text:     "Sounds good, thanks!",
+		ClientID: "cid_inbox_plain_1",
+	}); err != nil {
+		t.Fatalf("ReplyRef(bot plain) err = %v", err)
+	}
+
+	// 5. Oversized structured Markdown (> 30,000 bytes) falls back cleanly to plain text in one send.
+	oversized := "# Huge Report\n\n" + strings.Repeat("a", 31000)
+	res, err = c.SendOutbound(context.Background(), connectorwire.OutboundSend{
+		Channel:    "larkcli",
+		OptionKey:  "bot",
+		Target:     "oc_example_group",
+		Text:       oversized,
+		RequestKey: "req_card_over_1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(bot oversized) = (%+v, %v)", res, err)
+	}
+
+	// 6. Leading space-joined mentions before an H1 heading strip cleanly into the footer
+	//    so H1 promotes to heading-2 even when followed only by plain prose.
+	leadingSpaceH1 := "@Alice Chen @Bob # Weekly Digest\n\nPlease ask @Alice Chen to confirm."
+	res, err = c.SendOutbound(context.Background(), connectorwire.OutboundSend{
+		Channel:    "larkcli",
+		OptionKey:  "bot",
+		Target:     "oc_example_group",
+		Text:       leadingSpaceH1,
+		Mentions:   []connectorwire.OutboundMention{{Ref: "ou_synthetic_alice", Name: "Alice Chen"}, {Ref: "ou_synthetic_bob", Name: "Bob"}},
+		RequestKey: "req_card_leading_space_h1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(bot leading space h1) = (%+v, %v)", res, err)
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(rawLog)
+	checks := []struct {
+		name string
+		want string
+	}{
+		{"bot send interactive", "+messages-send --chat-id oc_example_group --msg-type interactive --content "},
+		{"bot send idempotency", "--idempotency-key req_card_send_1 --as bot"},
+		{"bot reply interactive", "+messages-reply --message-id om_example_parent_1 --msg-type interactive --content "},
+		{"bot reply idempotency", "--idempotency-key req_card_reply_1 --reply-in-thread --as bot"},
+		{"user send plain text", "--idempotency-key req_card_user_1 --as user"},
+		{"inbox reply interactive", "--idempotency-key cid_inbox_card_1 --reply-in-thread --as bot"},
+		{"inbox reply plain text", `--msg-type text --content {"text":"Sounds good, thanks!"} --idempotency-key cid_inbox_plain_1`},
+		{"oversized fallback text", "--idempotency-key req_card_over_1 --as bot"},
+		{"heading promoted", `"content":"Daily Summary","tag":"markdown","text_size":"heading-2"`},
+		{"cjk bold repaired", `**空数据边界**：当前全部通过`}, // i18n-ignore: CJK bold assertion
+		{"footer mention bound", `<font color='grey'><at id=ou_synthetic_alice></at></font>`},
+	}
+	for _, chk := range checks {
+		if !strings.Contains(logStr, chk.want) {
+			t.Fatalf("log missing %s (%q):\n%s", chk.name, chk.want, logStr)
+		}
+	}
+	// Verify user send and oversized send specifically used --msg-type text (not interactive).
+	for _, line := range strings.Split(strings.TrimSpace(logStr), "\n") {
+		if strings.Contains(line, "req_card_user_1") && !strings.Contains(line, "--msg-type text") {
+			t.Fatalf("user send did not use text: %s", line)
+		}
+		if strings.Contains(line, "req_card_over_1") && !strings.Contains(line, "--msg-type text") {
+			t.Fatalf("oversized bot send did not fall back to text: %s", line)
+		}
+		if strings.Contains(line, "cid_inbox_card_1") && !strings.Contains(line, "--msg-type interactive") {
+			t.Fatalf("inbox structured reply did not use interactive: %s", line)
+		}
+		if strings.Contains(line, "req_card_leading_space_h1") {
+			if !strings.Contains(line, "--msg-type interactive") ||
+				!strings.Contains(line, `"content":"Weekly Digest","tag":"markdown","text_size":"heading-2"`) ||
+				!strings.Contains(line, `"content":"Please ask @Alice Chen to confirm."`) ||
+				!strings.Contains(line, `<font color='grey'><at id=ou_synthetic_alice></at> <at id=ou_synthetic_bob></at></font>`) {
+				t.Fatalf("leading space H1 card rendering unexpected: %s", line)
+			}
+		}
+	}
+}

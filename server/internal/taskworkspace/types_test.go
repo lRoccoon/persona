@@ -113,3 +113,27 @@ func TestValidateReadyHandlesTruncatedAndReorderedSourceRepositories(t *testing.
 		t.Fatalf("extra source repository: got %v, want task_workspace_result_mismatch", err)
 	}
 }
+
+// current_branch is additive: an older Node omits it and an older Manager
+// ignores it, so a rolling upgrade keeps reading the same instance.
+func TestInstanceCurrentBranchIsAdditive(t *testing.T) {
+	var legacy Instance
+	if err := json.Unmarshal([]byte(`{"repo_id":"web","task_branch":"persona/todo_example","current_head":"abc","dirty":false}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.CurrentBranch != "" || legacy.CurrentHead != "abc" {
+		t.Fatalf("legacy instance: %+v", legacy)
+	}
+	if encoded, err := json.Marshal(legacy); err != nil || strings.Contains(string(encoded), "current_branch") {
+		t.Fatalf("empty current_branch was encoded: %s, %v", encoded, err)
+	}
+	feature := Instance{RepoID: "web", TaskBranch: "persona/todo_example", CurrentBranch: "feat/example"}
+	encoded, err := json.Marshal(feature)
+	if err != nil || !strings.Contains(string(encoded), `"current_branch":"feat/example"`) {
+		t.Fatalf("feature branch encoding: %s, %v", encoded, err)
+	}
+	var decoded Instance
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.CurrentBranch != "feat/example" {
+		t.Fatalf("feature branch round trip: %+v, %v", decoded, err)
+	}
+}

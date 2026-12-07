@@ -223,11 +223,8 @@ func supervisorDecisionSettlement(ctx context.Context) bool {
 }
 
 func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t Todo, a *acceptAsk, row db.TodoDecisionRow, relayText, answer string) (acceptResult, string, error) {
-	// The send used to perform this guard before any durable write. Re-read the todo now: the owner may have closed or
-	// reopened it while the session lookup was in flight, after the caller's earlier snapshot.
-	// Perform the potentially slow Agent lookup before committing, then re-read the round. The relay repeats its own
-	// guard immediately before typing; this preflight closes the usual close/reopen-during-lookup window so a stale
-	// answer is not inserted and only then refused.
+	// Perform the potentially slow Agent lookup before committing, then re-read the round: the owner may have closed
+	// or reopened the to-do while the lookup was in flight, so a stale answer is not inserted and only then refused.
 	s.taskAgents(ctx, t)
 	cur, ok := s.todoNow(id)
 	if !ok {
@@ -313,13 +310,15 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 			return cur.DoneAt == nil && !acceptAskStale(a, cur)
 		})
 	}
-	if sendErr == nil {
-		receipt.Delivery, receipt.LastError, receipt.FeedItemID = decisionAnswerSent, "", item.ID
+	if sendErr == nil || writeDelivered(sendErr) == "yes" {
+		if sendErr != nil {
+			s.logf("task %s: conclusion to agent after recorded answer: %v", id, sendErr)
+		}
+		receipt.Delivery, receipt.NeedsReconcile, receipt.LastError, receipt.FeedItemID = decisionAnswerSent, false, "", item.ID
 		if err := s.updateDecisionAnswerDelivery(ctx, id, askedAt, receipt); err != nil {
 			return acceptResult{}, err
 		}
-		result := acceptSucceeded()
-		return result, nil
+		return acceptSucceeded(), nil
 	}
 	s.logf("task %s: conclusion to agent after recorded answer: %v", id, sendErr)
 	if decisionWaitsForSupervisor(sendErr) {

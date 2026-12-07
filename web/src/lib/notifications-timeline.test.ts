@@ -197,7 +197,7 @@ describe("buildUnifiedNotifications", () => {
         supervision: { supervisor: "dir-release", state: "needs_user", reviews: [{ at: "2026-12-01T12:55:00Z", verdict: "needs_user", reason: "Waiting on permission" }] },
         view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 },
       },
-      // Held for_briefing to-do: still waiting, so not drawn, and must NOT appear as handled.
+      // Deferred owner decision: visible in Needs you, never duplicated in History while pending.
       {
         id: "todo_briefing",
         title: "Defer cleanup",

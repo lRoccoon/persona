@@ -32,7 +32,7 @@ export function PanelHeader({
       <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-2">
         <Icon name={icon} size={14} />
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1" data-header-title>
         <div className="truncate text-[13.5px] font-semibold text-ink">{title}</div>
         {subtitle && <div className="truncate text-[11.5px] text-ink-3">{subtitle}</div>}
       </div>

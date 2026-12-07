@@ -14,5 +14,7 @@
   "safeguards": "The model's safeguards flagged this message",
   "conversation_invalid": "Conversation invalid: its compacted context belongs to another account. Start a new conversation to continue.",
   "invalid_label": "Invalid conversation",
-  "images_too_large": "This conversation has too many or too large pictures."
+  "images_too_large": "This conversation has too many or too large pictures.",
+  "context_too_long": "This conversation has grown beyond the model's context limit.",
+  "context_too_long_hint": "Persona can compact the earlier messages and resend your last message."
 }

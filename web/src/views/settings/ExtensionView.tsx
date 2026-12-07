@@ -48,8 +48,9 @@ import { HEALTH_INTAKE_UI, STRENGTH_EVENT } from "../../lib/health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "../../lib/subscriptions-ui";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
 
-const inputClass =
-  "h-8 w-full rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const fieldBaseClass =
+  "h-8 rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const inputClass = `w-full ${fieldBaseClass}`;
 
 /**
  * Draws again while the view is on screen (docs/extensions/extensions.md "Refresh"): `delay` ms after it was last drawn, never while the
@@ -1213,7 +1214,7 @@ function SearchFilterBar({
           value={filterValue}
           disabled={!!busy}
           onChange={(e) => onFilter(e.target.value)}
-          className={cx(inputClass, "w-auto max-w-[200px] shrink-0")}
+          className={cx(fieldBaseClass, "w-auto max-w-[200px] shrink-0")}
         >
           {filter.choices.map((c) => (
             <option key={c.value} value={c.value}>

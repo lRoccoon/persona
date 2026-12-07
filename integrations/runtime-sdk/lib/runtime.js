@@ -234,7 +234,7 @@ case"session.send":case"session.send_unseen":{need(driver.send,"send"),drivenBy(
   const binding = inputBindings.get(id)
   await need(driver.close, "close")(params)
   if (inputBindings.get(id) === binding && inputBindings.delete(id)) bindingRevision++
-  schedulePush()
+  schedulePush(0)
   return { ok: true }
 }case"session.archive":case"session.unarchive":return typeof driver.archive=="function"&&typeof driver.unarchive=="function"||need(void 0,"archive"),await(method==="session.archive"?driver.archive:driver.unarchive)(params),schedulePush(),{ok:!0};case"launchers.check":return need(driver.check,"check")(params);case"launchers.models":return need(driver.models,"models")(params);case"runtime.binary_update":return need(driver.updateBinary,"binary_update")(params);case"session.modes":{const r=await need(driver.modes,"modes")(params);return schedulePush(),r?.permission_mode?{ok:!0,permission_mode:r.permission_mode}:{ok:!0}}case "session.start": {
   let timeoutMs

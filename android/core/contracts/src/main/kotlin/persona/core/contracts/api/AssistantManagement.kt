@@ -258,6 +258,38 @@ interface AssistantManagement {
         input: persona.core.contracts.ConversationTopicPatchInput,
     ): persona.core.contracts.ConversationTopicsRead =
         throw UnsupportedOperationException("Conversation topics unavailable")
+
+    /** Remembered task-start approval kinds for the current assistant (GET /api/v1/task-trust). */
+    suspend fun taskTrust(): List<TaskTrustKind> = throw UnsupportedOperationException("Task trust unavailable")
+    /** Forgets one remembered task-start approval kind (DELETE /api/v1/task-trust?key=...). */
+    suspend fun revokeTaskTrust(key: String): Unit = throw UnsupportedOperationException("Task trust unavailable")
+    /** Directions / leader conversations and their owner notes (GET /api/v1/assistant/leaders). */
+    suspend fun leaders(): List<DirectionLeader> = throw UnsupportedOperationException("Leaders unavailable")
+    /**
+     * Writes owner notes for direction [id] (PUT /api/v1/assistant/directions/{id}/notes).
+     * Throws [DirectionNotesConflictException] on 409 `notes_changed` with the hub's current notes & timestamp.
+     */
+    suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult =
+        throw UnsupportedOperationException("Direction notes unavailable")
+    /** Bound repositories for this assistant (GET /api/v1/assistant/repositories). */
+    suspend fun repositories(): RepositoryCatalog = throw UnsupportedOperationException("Repositories unavailable")
+    /** Available repository providers (GET /api/v1/assistant/repositories/providers); 404 falls back to built-ins. */
+    suspend fun repositoryProviders(): List<RepositoryProvider> = DefaultRepositoryProviders
+    /** Previews and normalizes a repository URL before saving (POST /api/v1/assistant/repositories/preview). */
+    suspend fun previewRepository(url: String, provider: String = ""): RepositoryPreview =
+        throw UnsupportedOperationException("Repositories unavailable")
+    /** Binds a new repository (POST /api/v1/assistant/repositories). */
+    suspend fun createRepository(input: RepositoryInput): RepositoryBinding =
+        throw UnsupportedOperationException("Repositories unavailable")
+    /** Updates a bound repository (PUT /api/v1/assistant/repositories/{id}). */
+    suspend fun updateRepository(id: String, input: RepositoryInput): RepositoryBinding =
+        throw UnsupportedOperationException("Repositories unavailable")
+    /** Removes a bound repository and returns a short-lived undo receipt (DELETE /api/v1/assistant/repositories/{id}). */
+    suspend fun deleteRepository(id: String): RepositoryRemoval =
+        throw UnsupportedOperationException("Repositories unavailable")
+    /** Restores a recently removed repository using its undo receipt (POST /api/v1/assistant/repositories/{id}/restore). */
+    suspend fun restoreRepository(id: String, receipt: String): RepositoryBinding =
+        throw UnsupportedOperationException("Repositories unavailable")
 }
 
 /** One message a chat was found by (`docs/protocol/protocol.md` "Assistant chat search"). `ranges` are UTF-16 `[start, end)` in [snippet]. */

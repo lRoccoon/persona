@@ -9,24 +9,26 @@ import PersonaMacKit
 /// and the JSON bridge round-trips hub payloads. The screens' behaviour tests (`*.test.loom`) run with
 /// `loomc test --profile Sources/PersonaMacLoom/Profile` on macOS.
 final class ScreenTests: XCTestCase {
+    @MainActor
     func testEveryScreenCompiles() throws {
-        let profile = try PersonaProfile.bundled()
+        let profile = try loadBundledProfile()
         XCTAssertGreaterThanOrEqual(profile.screens.count, 15)
+        XCTAssertEqual(profile.screens, profile.screens.sorted())
+        XCTAssertThrowsError(try profile.source(of: "sidebar.test"))
         for screen in profile.screens {
             XCTAssertNoThrow(try profile.compile(screen), screen)
         }
     }
 
-    func testStringTablesMatchAndCoverTheScreens() throws {
-        let profile = try PersonaProfile.bundled()
+    func testStringTablesMatchAndCoverTheScreens() async throws {
+        let profile = try await PersonaProfile.bundled()
         let english = Set((profile.strings["en"] ?? [:]).keys)
         for language in PersonaProfile.languages {
             XCTAssertEqual(Set((profile.strings[language] ?? [:]).keys), english, language)
         }
         let pattern = try NSRegularExpression(pattern: #"l10n\("([A-Za-z0-9_.]+)""#)
-        for screen in profile.screens + ["../Profile/prelude"] {
-            let url = profile.screensRoot.appendingPathComponent("\(screen).loom")
-            let text = try String(contentsOf: url, encoding: .utf8)
+        let sources = try profile.screens.map { ($0, try profile.source(of: $0)) }
+        for (screen, text) in sources + [("prelude", profile.prelude)] {
             for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                 guard let range = Range(match.range(at: 1), in: text) else { continue }
                 let key = String(text[range])
@@ -47,8 +49,8 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(profile.errorCode("unreachable"), "unreachable")
     }
 
-    func testLanguageFallback() throws {
-        let profile = try PersonaProfile.bundled()
+    func testLanguageFallback() async throws {
+        let profile = try await PersonaProfile.bundled()
         XCTAssertEqual(profile.strings(for: ["zh-Hans-CN"])["Nav.Todos"], "待办")
         XCTAssertEqual(profile.strings(for: ["ja-JP"])["Nav.Settings"], "設定")
         XCTAssertEqual(profile.strings(for: ["fr"])["Nav.Settings"], "Settings")

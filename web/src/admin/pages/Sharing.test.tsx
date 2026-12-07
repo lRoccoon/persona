@@ -812,4 +812,110 @@ describe("Sharing Admin page", () => {
     const bobRadio = dlg.querySelector<HTMLInputElement>(`input[type="radio"][value="${subB}"]`)!;
     expect(bobRadio?.checked).toBe(true);
   });
+
+  it("shows self-claimed session provenance, auto-enrolled device badges, and recent audit activity", async () => {
+    const now = new Date().toISOString();
+    const overview: AdminOwnerOverviewResponse = {
+      subjects: [
+        {
+          owner_subject: "sub-sole",
+          label: "我",
+          revision: 1,
+          devices: [
+            {
+              credential_id: "dev-phone",
+              name: "Owner iPhone",
+              kind: "phone",
+              role: "full",
+              status: "active",
+              binding_revision: 1,
+              last_seen: now,
+            },
+            {
+              credential_id: "dev-web",
+              name: "Work Browser",
+              kind: "web",
+              role: "full",
+              status: "active",
+              binding_revision: 1,
+              last_seen: now,
+              auto_enrolled: true,
+              approved_by_device_name: "Owner iPhone",
+            },
+          ],
+          sessions: [
+            {
+              machine_id: "m1",
+              machine_name: "Workstation",
+              session_id: "desktop-agy-1",
+              title: "Local Desktop Debugging",
+              updated_at: now,
+              owner_revision: 1,
+              attributed_at: now,
+              attribution_actor_kind: "owner_self_claim",
+              attribution_device_name: "Work Browser",
+            },
+          ],
+          shares: [],
+        },
+      ],
+      managers: [],
+      enrollment_audits: [
+        {
+          audit_id: "ea-1",
+          owner_subject: "sub-sole",
+          owner_label: "我",
+          credential_id: "dev-web",
+          device_name: "Work Browser",
+          approving_credential_id: "dev-phone",
+          approving_device_name: "Owner iPhone",
+          revision: 1,
+          action: "auto_enrolled",
+          actor_kind: "auto",
+          reason: "Automatically enrolled via QR sign-in approved by Owner iPhone (dev-phone)",
+          created_at: now,
+        },
+      ],
+      attribution_audits: [
+        {
+          audit_id: "aa-1",
+          machine_id: "m1",
+          machine_name: "Workstation",
+          session_id: "desktop-agy-1",
+          session_title: "Local Desktop Debugging",
+          owner_subject: "sub-sole",
+          owner_label: "我",
+          actor_kind: "owner_self_claim",
+          credential_id: "dev-web",
+          device_name: "Work Browser",
+          binding_revision: 1,
+          reason: "owner_self_claimed",
+          created_at: now,
+        },
+      ],
+    };
+
+    setTransport(async (url) => {
+      if (url === "/api/v1/admin/owner-subjects/overview") return new Response(JSON.stringify(overview), { status: 200 });
+      if (url === "/api/v1/admin/machines") return new Response(JSON.stringify({ machines: SAMPLE_MACHINES, tls: false, restart: { required: false, reasons: [] } }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+
+    await act(async () => root.render(<Sharing />));
+    await flush();
+
+    // Device row shows auto-enrolled badge & approving device name; session row shows self-claimed badge.
+    expect(host.textContent).toContain("自动登记");
+    expect(host.textContent).toContain("由「Owner iPhone」扫码批准");
+    expect(host.textContent).toContain("自助认领");
+
+    // Recent audit activity card renders both automatic QR enrollment and owner self-claim entries.
+    const auditLog = host.querySelector("[data-sharing-audit-log]");
+    expect(auditLog).toBeTruthy();
+    expect(auditLog!.textContent).toContain("Work Browser");
+    expect(auditLog!.textContent).toContain("Owner iPhone");
+    expect(auditLog!.textContent).toContain("Local Desktop Debugging");
+    expect(auditLog!.textContent).toContain("自助认领");
+    expect(auditLog!.textContent).toContain("自动登记");
+  });
 });

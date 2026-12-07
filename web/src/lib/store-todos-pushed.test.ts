@@ -134,7 +134,7 @@ describe("to-do pushes", () => {
     await answerAll("after the burst");
     expect(getState().todos.map((t) => t.title)).toEqual(["after the burst"]);
     expect(todoReads() - before).toBe(1);
-    expect(calls("/todos").slice(before).map(([url]) => url)).toEqual(["/api/v1/todos?closed_limit=50&fields=list"]);
+    expect(calls("/todos").slice(before).map(([url]) => url)).toEqual(["/api/v1/todos?closed_limit=20&fields=list"]);
   });
 
   it("a push during the revision check is checked again after it", async () => {

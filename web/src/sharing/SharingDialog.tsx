@@ -295,10 +295,11 @@ function CandidateClaimPanel({ model }: { model: SharingModel }) {
   const p = s.claimPreview;
   const ackID = useId();
   const expired = !!p && Date.parse(p.expires_at) <= Date.now();
+  const claimKind = s.catalog?.claim_kind === "single_owner" ? "single_owner" : "candidate";
   return (
-    <section className="share-stack share-box" data-sharing-claim>
+    <section className="share-stack share-box" data-sharing-claim data-sharing-claim-kind={claimKind}>
       <h3>{label("claim_title")}</h3>
-      <p className="share-label share-text">{label("claim_intro")}</p>
+      <p className="share-label share-text">{label(claimKind === "single_owner" ? "claim_intro_single_owner" : "claim_intro")}</p>
       {!p ? (
         <div className="share-buttons">
           <Button tone="primary" disabled={s.busy} onClick={() => void model.loadClaimPreview()}>

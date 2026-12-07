@@ -13,7 +13,7 @@ import { t } from "../i18n";
 import { ApiError, errorText, isAbort } from "../lib/api";
 import { useShownManager } from "../lib/manager-choice";
 import { isOpen, reconnectNow, refreshAssistant } from "../lib/store";
-import { PERSONAL_TODOS_PAGE, syncPersonalTodosModuleView } from "../lib/todos-split";
+import { PERSONAL_TODOS_PAGE } from "../lib/todos-split";
 import { Button, IconButton, Spinner } from "../ui/atoms";
 import { Empty } from "../ui/Empty";
 import { getAssistantModules, isAssistantModulesUnsupported, isModuleSavedEnabled, restartManager, restartManagerError, setAssistantModuleState } from "./settings/assistant-modules";
@@ -52,17 +52,15 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     if (isOpen()) reconnectNow();
   }, []);
 
-  /** Waits for the restarted assistant to have Personal To-dos, saying so if it does not within START_TIMEOUT_MS. */
+  /** Waits for the restarted assistant to load Personal To-dos. */
   const waitForStart = useCallback(async (mine: number) => {
     setPhase({ k: "starting" });
-    const until = Date.now() + START_TIMEOUT_MS;
-    while (run.current === mine && Date.now() < until) {
+    while (run.current === mine) {
       await wait(START_POLL_MS);
       if (run.current !== mine) return;
       try {
         const view = await getAssistantModules(manager, { dedupe: false });
         if (run.current !== mine) return;
-        syncPersonalTodosModuleView(manager, view);
         if (view.loaded.includes(PERSONAL_TODOS_PAGE)) {
           serverLoaded.current = true;
           if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) return setPhase({ k: "hidden" });
@@ -72,7 +70,6 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
         if (!offline(e) && !isAbort(e)) return setPhase({ k: "failed", why: errorText(e) });
       }
     }
-    if (run.current === mine) setPhase({ k: "failed", why: t("todos-split.start_timeout") });
   }, [manager, loaded]);
 
   const restart = useCallback(async () => {
@@ -94,8 +91,7 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
     setPhase({ k: "starting" });
     try {
-      const view = await setAssistantModuleState(manager, PERSONAL_TODOS_PAGE, "enabled");
-      syncPersonalTodosModuleView(manager, view);
+      await setAssistantModuleState(manager, PERSONAL_TODOS_PAGE, "enabled");
       if (run.current === mine) await restart();
     } catch (e) {
       if (run.current === mine && !isAbort(e)) setPhase({ k: "failed", why: errorText(e) });
@@ -117,7 +113,6 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     try {
       const view = await getAssistantModules(manager, { dedupe: false });
       if (run.current !== mine) return;
-      syncPersonalTodosModuleView(manager, view);
       if (view.loaded.includes(PERSONAL_TODOS_PAGE)) {
         serverLoaded.current = true;
         if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) return setPhase({ k: "hidden" });
@@ -137,6 +132,15 @@ export function PersonalTodosStarting({ onToggleSidebar }: { onToggleSidebar?: (
     void check();
     return () => void run.current++;
   }, [check]);
+
+  useEffect(() => {
+    if (phase.k !== "starting") return;
+    const timeout = setTimeout(() => {
+      run.current++;
+      setPhase({ k: "failed", why: t("todos-split.start_timeout") });
+    }, START_TIMEOUT_MS);
+    return () => clearTimeout(timeout);
+  }, [phase.k]);
 
   useEffect(() => {
     if (!serverLoaded.current) return;

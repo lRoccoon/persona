@@ -78,6 +78,36 @@ func (h *Hub) todoRevisionFeatures() []string {
 	return []string{featureTodoRevision}
 }
 
+func (h *Hub) todoListNotesFeatures() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, id := range h.listManagers(ctx) {
+		if h.archiveManagerHas(id, assistantwire.CapabilityTodoListNotes) != http.StatusOK {
+			return nil
+		}
+	}
+	return []string{assistantwire.CapabilityTodoListNotes}
+}
+
+// A manager can downgrade after hello. Pass its rejection through so the client retries the complete fleet.
+func writeUnsupportedTodoNotes(w http.ResponseWriter, answers []listAnswer) bool {
+	for _, answer := range answers {
+		if answer.status != http.StatusBadRequest {
+			continue
+		}
+		var failure struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer.body, &failure) == nil && failure.Code == assistantwire.CodeInvalidTodoFields {
+			copyHeader(w.Header(), answer.header)
+			w.WriteHeader(answer.status)
+			_, _ = w.Write(answer.body)
+			return true
+		}
+	}
+	return false
+}
+
 // todoAsksFeatures is todo_asks while every manager whose to-dos the list merges is connected and names it, as
 // todoViewFeatures lists the view's: an answer goes to the manager that holds the to-do, and a client that answers
 // through the route before every manager has it would get 404 for the others' asks.
@@ -621,16 +651,4 @@ func (h *Hub) mergeTodoPlaces(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusNotFound, errors.New(http.StatusText(http.StatusNotFound)))
 	}
-}
-
-// todoCriterionReviewFeatures requires every owning manager to support the route, and this hub to relay it.
-func (h *Hub) todoCriterionReviewFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityCriterionReview) != http.StatusOK {
-			return nil
-		}
-	}
-	return []string{assistantwire.CapabilityCriterionReview}
 }

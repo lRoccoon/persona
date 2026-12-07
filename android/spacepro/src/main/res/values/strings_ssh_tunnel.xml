@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings › Connection › SSH tunnel (docs/android/pico-space-pro.md "Connecting through an SSH tunnel"). -->
+<resources>
+    <string name="spacepro_ssh_title">SSH tunnel</string>
+    <string name="spacepro_ssh_not_set">Not set</string>
+    <string name="spacepro_ssh_summary_always">%1$s · Always</string>
+    <string name="spacepro_ssh_summary_fallback">%1$s · Fallback</string>
+    <string name="spacepro_ssh_intro">If this headset can\'t reach the hub\'s address (another network, no VPN), it can go through an SSH server that can reach the hub. Set it up before pairing and pairing goes through it too.</string>
+    <string name="spacepro_ssh_device_key">This headset\'s public key</string>
+    <string name="spacepro_ssh_copy_line">Copy authorized_keys line</string>
+    <string name="spacepro_ssh_show_qr">Show QR code</string>
+    <string name="spacepro_ssh_hide_qr">Hide QR code</string>
+    <string name="spacepro_ssh_qr_description">QR code of the authorized_keys line</string>
+    <string name="spacepro_ssh_qr_hint">Scan it with your phone\'s camera to get the line, then add it on the SSH server.</string>
+    <string name="spacepro_ssh_copied">Copied</string>
+    <string name="spacepro_ssh_key_footer">Add the authorized_keys line to this user\'s ~/.ssh/authorized_keys on the SSH server. It carries restrict and permitopen, so this key can only forward to the tunnel target below and can\'t open a shell. The private key is kept encrypted on this headset only.</string>
+    <string name="spacepro_ssh_key_unavailable">Can\'t read this headset\'s SSH key right now. Try again later.</string>
+    <string name="spacepro_ssh_server">SSH server</string>
+    <string name="spacepro_ssh_host">Host</string>
+    <string name="spacepro_ssh_username_hint">user or user:target</string>
+    <string name="spacepro_ssh_server_footer">An SSH server this headset can reach and that can reach the hub. For bastion hosts like Warpgate, write the username as user:target.</string>
+    <string name="spacepro_ssh_target">Tunnel target</string>
+    <string name="spacepro_ssh_target_footer">The hub\'s address as seen from the SSH server. If the hub runs on that server, use 127.0.0.1:18660.</string>
+    <string name="spacepro_ssh_fingerprint">Server fingerprint</string>
+    <string name="spacepro_ssh_verified_algorithm">%1$s · Verified</string>
+    <string name="spacepro_ssh_always">Always use SSH</string>
+    <string name="spacepro_ssh_always_footer">When off, the headset connects to the hub directly first and only uses the SSH tunnel if that fails, then checks every 2 minutes whether the direct connection works again. The tunnel retries automatically after it disconnects.</string>
+    <string name="spacepro_ssh_test_save">Test connection and save</string>
+    <string name="spacepro_ssh_testing">Testing…</string>
+    <string name="spacepro_ssh_test_footer">Signs in to the SSH server with the settings above and opens one forward to the tunnel target.</string>
+    <string name="spacepro_ssh_delete">Delete SSH tunnel</string>
+    <string name="spacepro_ssh_delete_title">Delete SSH tunnel?</string>
+    <string name="spacepro_ssh_delete_body">Persona stops using this SSH server to reach the hub. You\'ll need to remove the authorized_keys line on the server yourself.</string>
+    <string name="spacepro_ssh_delete_confirm">Delete</string>
+    <string name="spacepro_ssh_saved">SSH tunnel saved</string>
+    <string name="spacepro_ssh_save_failed">Couldn\'t save. Try again later.</string>
+    <string name="spacepro_ssh_verify_title">Verify SSH server fingerprint</string>
+    <string name="spacepro_ssh_verify_body">%1$s %2$s
+
+On the server, run ssh-keygen -lf on its host public key and trust it only if the fingerprints match. If the fingerprint changes later, the connection is refused.</string>
+    <string name="spacepro_ssh_trust_save">Trust and save</string>
+    <string name="spacepro_ssh_changed_title">SSH server fingerprint changed</string>
+    <string name="spacepro_ssh_changed_body">Pinned: %1$s
+Now: %2$s
+
+The server may have been reinstalled or changed its key, or someone may be in the middle. Trust it only after confirming the server changed its key.</string>
+    <string name="spacepro_ssh_trust_new">Trust new fingerprint</string>
+    <string name="spacepro_ssh_status_connected">Connected to the hub via SSH tunnel</string>
+    <string name="spacepro_ssh_status_connecting">Connecting via SSH tunnel…</string>
+    <string name="spacepro_ssh_status_not_in_use">Not in use: direct connection to the hub works</string>
+    <string name="spacepro_ssh_status_not_connected">Not connected</string>
+    <string name="spacepro_ssh_last_failure">Last failure: %1$s</string>
+    <string name="spacepro_ssh_problem_unreachable">Can\'t reach %1$s:%2$s (%3$s). Check the address and port, and whether this headset can reach it.</string>
+    <string name="spacepro_ssh_problem_host_key_unknown">The server\'s fingerprint needs confirming first</string>
+    <string name="spacepro_ssh_problem_host_key_changed">The server\'s fingerprint changed, so the connection was refused</string>
+    <string name="spacepro_ssh_problem_not_authorized">The SSH server didn\'t accept this headset\'s public key. Add the line from Copy authorized_keys line to ~/.ssh/authorized_keys for %1$s on the server, then try again.</string>
+    <string name="spacepro_ssh_problem_handshake">SSH handshake failed (%1$s). Check that the server supports Ed25519, ECDSA or RSA-SHA2 host keys.</string>
+    <string name="spacepro_ssh_problem_target_refused">Signed in, but the server couldn\'t open a forward to %1$s (%2$s). Check the tunnel target, that the hub is on that port, and that the permitopen address in authorized_keys matches this one.</string>
+    <string name="spacepro_ssh_problem_timed_out">The SSH connection timed out</string>
+    <string name="spacepro_ssh_problem_stopped">The tunnel was closed while it was starting. Try again.</string>
+    <string name="spacepro_pair_error_ssh_tunnel">Couldn\'t reach the hub through the SSH tunnel. Details are under SSH tunnel below.</string>
+</resources>

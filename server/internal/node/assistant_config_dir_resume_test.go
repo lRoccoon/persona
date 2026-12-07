@@ -35,7 +35,7 @@ func resumeTest(t *testing.T) (*cliFixture, string) {
 	if err := os.WriteFile(filepath.Join(real, "bin", "claude"), []byte("#!/bin/sh\n"+resumeCLI), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "home")
+	link := filepath.Join(shortTempDir(t), "home") // short: the data directory below holds the runner's sockets
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}

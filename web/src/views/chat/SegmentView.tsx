@@ -246,7 +246,7 @@ export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterSt
     const remaining = inline?.remaining ?? contexts;
     const bubble = <BubbleText text={text} quotes={split?.quotes} forwards={forwards} blocks={displayContexts} fromCard={fromCard?.view} side={side}
       ts={pending || starting ? undefined : msg.ts} mid={mid} sid={sid} own={own} dimmed={Boolean(dimmed && !starting)}
-      gutterState={starting ? undefined : gutterState} gutterProcessing={feedback === "processing"} inline={inline} />;
+      gutterState={starting ? undefined : gutterState} gutterProcessing={feedback === "processing"} inline={inline} images={msg.images} />;
     const imageOnlyRewind = !editNode && !displayText && forwards.length === 0 && msg.images.length > 0 && !pending && !starting && !onDelete && Boolean(chat?.rewind?.editInPlace) && !chat?.viewingHistory;
     const imageStrip = msg.images.length > 0 && <MessagePictures items={msg.images} mid={mid} sid={sid} />;
     return (
@@ -293,10 +293,10 @@ export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterSt
 /** The bubble's words, folded to ten lines past fourteen; the fold scrolls (the wheel, a trackpad, a finger), fading
  *  each edge that has more past it (fold-scroll.tsx). `dimmed` (offline waiting or failed/in-doubt): 0.6 opacity,
  *  the same fold. A leading `> ` block ("Quote") is a folded quote card at its top instead of `>` lines (Quote.tsx). */
-function BubbleText({ text, quotes, forwards, blocks, fromCard, side, ts, mid, sid, own, dimmed, gutterState, gutterProcessing, inline }: {
+function BubbleText({ text, quotes, forwards, blocks, fromCard, side, ts, mid, sid, own, dimmed, gutterState, gutterProcessing, inline, images }: {
   text: string; quotes?: string[]; forwards: Context[]; blocks: Context[]; fromCard?: string; side?: SideRequest;
   ts?: string; mid: string; sid: string; own: boolean; dimmed?: boolean; gutterState?: SendGutterState;
-  gutterProcessing?: boolean; inline?: InlineBubbleContent;
+  gutterProcessing?: boolean; inline?: InlineBubbleContent; images: Item[];
 }) {
   const fill = own ? "bg-user-bubble" : "bg-neutral-bubble";
   const ref = useRef<HTMLDivElement>(null);
@@ -335,7 +335,7 @@ function BubbleText({ text, quotes, forwards, blocks, fromCard, side, ts, mid, s
       {quotes || forwards.length ? (
         <div className={`flex max-w-full flex-col gap-1.5 rounded-[12px] ${fill} px-4 py-2.5 text-ink ${dimmed ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
           {forwards.length > 1 ? <ForwardCards blocks={blocks} count={forwards.length} /> : forwards.map((c, i) => <ForwardBlock key={i} c={c} />)}
-          {quotes && <QuoteStack blocks={quotes} mid={mid} sid={sid} />}
+          {quotes && <QuoteStack blocks={quotes} mid={mid} sid={sid} images={images} />}
           {words}
         </div>
       ) : (

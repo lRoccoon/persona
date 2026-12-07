@@ -77,11 +77,10 @@ type gatewayAligner struct {
 	walkFail bool                  // the crosswalk could not be read: L2 only, and nothing is written over it
 }
 
-// gatewayDay is one gateway day file's message lines, kept while the file is unchanged.
+// gatewayDay is one gateway day's lines, kept while its day file and receipt files are unchanged.
 type gatewayDay struct {
-	mod   time.Time
-	size  int64
-	lines []gatewayLine
+	day, receipts, receiptLog metaStamp
+	lines                     []gatewayLine
 }
 
 // gatewayLine is one archived message as the aligner compares it.
@@ -272,25 +271,43 @@ func alignDays(at time.Time, zone *time.Location) []string {
 	return out
 }
 
-// day is gateway chat id's lines of day, parsed again only when its file changed.
+// day is gateway chat id's lines of day, with exact times from the receipts.
 func (a *gatewayAligner) day(id, day string) []gatewayLine {
+	a.s.mu.Lock()
 	p := a.s.path(KindChat, id, "messages", day+".md")
 	st, err := os.Stat(p)
 	if err != nil {
+		a.s.mu.Unlock()
 		return nil
 	}
+	stamp := func(name string) (metaStamp, error) {
+		info, err := os.Stat(a.s.path(KindChat, id, name))
+		if os.IsNotExist(err) {
+			return metaStamp{}, nil
+		}
+		if err != nil {
+			return metaStamp{}, err
+		}
+		return stampOf(info), nil
+	}
+	dayStamp := stampOf(st)
+	receiptsStamp, receiptsErr := stamp(ingestReceipts)
+	logStamp, logErr := stamp(ingestReceiptLog)
+	cacheable := receiptsErr == nil && logErr == nil
 	key := id + "/" + day
-	if d, ok := a.days[key]; ok && d.mod.Equal(st.ModTime()) && d.size == st.Size() {
+	if d, ok := a.days[key]; ok && cacheable && d.day == dayStamp && d.receipts == receiptsStamp && d.receiptLog == logStamp {
+		a.s.mu.Unlock()
 		return d.lines
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
+		a.s.mu.Unlock()
 		return nil
 	}
-	zone := a.s.Zone()
+	zone := a.s.zoneLocked()
 	// The exact times: the receipts bound to a line by its minute and its rendered text (as DayWithIdentity does).
-	var r messageReceipts
-	_, _ = readJSON(a.s.path(KindChat, id, ingestReceipts), &r)
+	r, _, receiptErr := a.s.readReceipts(id)
+	a.s.mu.Unlock()
 	exact := map[string][]time.Time{}
 	for ref, line := range r.Lines {
 		at, ok := r.IDs[ref]
@@ -330,7 +347,9 @@ func (a *gatewayAligner) day(id, day string) []gatewayLine {
 	if len(a.days) >= alignDaysMost {
 		clear(a.days)
 	}
-	a.days[key] = gatewayDay{mod: st.ModTime(), size: st.Size(), lines: lines}
+	if cacheable && receiptErr == nil {
+		a.days[key] = gatewayDay{day: dayStamp, receipts: receiptsStamp, receiptLog: logStamp, lines: lines}
+	}
 	return lines
 }
 
@@ -915,7 +934,9 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 	}
 	zone := s.Zone()
 	days := s.Days(id)
+	s.mu.Lock()
 	ledger, hasLedger, lerr := s.readLedger(id)
+	s.mu.Unlock()
 	s.chatMu.Unlock()
 
 	type boundRef struct {
@@ -1048,18 +1069,11 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 		}
 		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: r, Meta: metaRaw}
 		if hasLedger && lerr == nil && ledgerChanged {
-			if lraw, err := json.MarshalIndent(ledger, "", "  "); err == nil {
-				in.Retention = append(lraw, '\n')
+			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
+				in.Retention = lraw
 			}
 		}
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		if err := s.writeIngest(s.path(KindChat, id, ingestJournal), raw); err != nil {
-			return err
-		}
-		if err := s.finishIngestLocked(&in); err != nil {
+		if err := s.installIngestLocked(&in); err != nil {
 			return err
 		}
 		for _, d := range emptyDays {
@@ -1165,7 +1179,9 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 		return err
 	}
 	zone := s.Zone()
+	s.mu.Lock()
 	ledger, hasLedger, lerr := s.readLedger(id)
+	s.mu.Unlock()
 
 	// Group repairs by day file so each day is read and rewritten at most once.
 	type dayState struct {
@@ -1340,18 +1356,11 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 		}
 		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: r, Meta: metaRaw}
 		if hasLedger && lerr == nil && ledgerChanged {
-			if lraw, err := json.MarshalIndent(ledger, "", "  "); err == nil {
-				in.Retention = append(lraw, '\n')
+			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
+				in.Retention = lraw
 			}
 		}
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		if err := s.writeIngest(s.path(KindChat, id, ingestJournal), raw); err != nil {
-			return err
-		}
-		if err := s.finishIngestLocked(&in); err != nil {
+		if err := s.installIngestLocked(&in); err != nil {
 			return err
 		}
 		for _, d := range emptyDays {

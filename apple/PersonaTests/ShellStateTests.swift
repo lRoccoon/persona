@@ -221,3 +221,63 @@ struct ShellStateTests {
         #expect(n.pill == nil)
     }
 }
+
+/// The strip is ordered the way the navigation reads (#24480, beta 343): the Separate layout's switch is Assistant |
+/// Agents and the Tab Bar layout's bar is Agents · Assistant · Messages, so a place's slot on the strip — what decides
+/// which way a tap slides and which way a drag goes — differs between them while `page` and the app's tab do not.
+@MainActor
+struct ShellStripOrderTests {
+    @Test func theStripKeepsTheSwitchsOrderWithoutTheBar() {
+        let shell = ShellState(pageCount: 3)
+        for page in 0..<3 { #expect(shell.slot(for: page) == page) }
+        for slot in 0..<3 { #expect(shell.page(atSlot: slot) == slot) }
+    }
+
+    @Test func theBarPutsAgentsLeftOfAssistant() {
+        let shell = ShellState(pageCount: 3)
+        shell.tabBar = true
+        #expect(shell.slot(for: 1) == 0, "Agents is the leftmost place on the bar")
+        #expect(shell.slot(for: 0) == 1, "Assistant sits beside it")
+        #expect(shell.slot(for: 2) == 2, "Messages stays at the far end")
+        // Slot and page say the same thing from either side, so a drag that settles lands on the place it stopped at.
+        for page in 0..<3 { #expect(shell.page(atSlot: shell.slot(for: page)) == page) }
+    }
+
+    @Test func theStripSlidesToThePlacesSlot() {
+        let shell = ShellState(pageCount: 3)
+        shell.tabBar = true
+        shell.select(1, animated: false)
+        #expect(shell.page == 1)
+        #expect(shell.pager.page == 0, "tapping Agents must slide to the leftmost slot, so it comes in from the left")
+        shell.select(0, animated: false)
+        #expect(shell.pager.page == 1)
+        shell.select(2, animated: false)
+        #expect(shell.pager.page == 2)
+    }
+
+    @Test func theOrderChangesUnderThePlaceInFront() {
+        let shell = ShellState(pageCount: 3)
+        shell.select(1, animated: false)
+        #expect(shell.pager.page == 1, "Agents is to the right on the switch")
+        shell.tabBar = true
+        #expect(shell.page == 1, "the place in front does not change with the layout")
+        #expect(shell.pager.page == 0, "it is the leftmost place on the bar, and the strip rests there")
+        shell.tabBar = false
+        #expect(shell.pager.page == 1)
+    }
+
+    /// A drag that settles reports the slot it stopped at: the shell selects the place resting there, not the page
+    /// with that number. Agents' slot is 0 on the bar, and taking that for a page would have landed on Assistant.
+    @Test func aDragThatSettlesSelectsThePlaceInThatSlot() {
+        let model = AppModel()
+        let shell = ShellState(pageCount: 3)
+        shell.tabBar = true
+        shell.attach(to: model)
+        defer { shell.detach(from: model) }
+        shell.select(0, animated: false)
+        shell.pager.dragBegan()
+        shell.pager.letGo(velocity: 600) // to the right: the slot to the left, where Agents rests
+        #expect(shell.page == 1, "a drag to the right went to the place the bar puts on the left")
+        #expect(model.selectedTab == .chats)
+    }
+}

@@ -2,8 +2,10 @@
   "menu_move_up": "Move up",
   "menu_move_down": "Move down",
   "hold_hint": "Or press and hold a row, then drag it",
+  "drag_pinned_hint": "Or drag a pinned chat to reorder",
   "order_reset": "Use activity time",
   "order_reset_done": "Chats are ordered by activity time again",
   "order_undo_stale": "A newer arrangement is already in place",
-  "order_save_failed": "Couldn't save the chat order: {error}"
+  "order_save_failed": "Couldn't save the chat order: {error}",
+  "leader_order_save_failed": "Couldn't save the pinned chat order: {error}"
 }

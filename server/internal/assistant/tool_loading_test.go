@@ -32,7 +32,8 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
-	s.SetExtensions(deferringExt{&guestExt{}}) // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
+	setSettings(t, s, func(v *Settings) { v.TasksKernel.state = labsOff }) // the compatibility catalog
+	s.SetExtensions(deferringExt{&guestExt{}})                             // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
 	ctx := context.Background()
 	if err := s.guestSet(ctx, "mac", "g1", []string{"lark_agent_reply", "lark_chats"}); err != nil {
 		t.Fatal(err)
@@ -223,6 +224,7 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 	setSettings(t, s, func(v *Settings) {
 		v.Main = "main0001"
 		v.Leaders = []string{"lead0001", "main0001"} // main is still main even if present here
+		v.TasksKernel.state = labsOff                // pin the legacy role lists
 	})
 	wantLeader := []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
 	if !slices.Equal(toolfold.LegacyLeaderCoreTools, wantLeader) {

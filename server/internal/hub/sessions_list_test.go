@@ -131,6 +131,61 @@ func TestRuntimeAgentsOnly(t *testing.T) {
 	}
 }
 
+func TestRuntimeSessionSummaryOmitsUsageDetails(t *testing.T) {
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "demo"})
+	h.machines, h.byID["demo"] = []*Machine{m}, m
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const outputTokens = 2400
+	breakdown := &proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated, Conversation: proto.Int(120000)}
+	s := proto.Session{
+		MachineID: "demo", SessionID: "chat", State: proto.StateIdle, UpdatedAt: at,
+		ContextTokens: 120000, ContextWindow: 200000,
+		Hierarchy: &proto.SessionHierarchy{
+			FoldedUnder: "parent", Children: &proto.SessionChildren{Total: 1}, StartedAt: at,
+			ContextBreakdown: breakdown, ContextSampleAt: at, OutputTokens: outputTokens,
+			PromptCache: proto.NewPromptCache(at, proto.PromptCacheTTLFiveMinutes, 120000),
+		},
+	}
+	m.sessions = []proto.Session{s}
+	read := func(query string) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.listSessions(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions?"+query, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, w.Code, w.Body)
+		}
+		var page struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Sessions) != 1 || page.Sessions[0]["session_id"] != s.SessionID {
+			t.Fatalf("%s: expected the chat row, got %s", query, w.Body)
+		}
+		return page.Sessions[0]
+	}
+	summary := read("summary=1&limit=1")
+	full := read("summary=0&machine_id=demo&session_id=chat")
+	for _, key := range []string{"context_breakdown", "context_sample_at", "output_tokens"} {
+		if _, ok := summary[key]; ok {
+			t.Errorf("summary includes %s", key)
+		}
+		if full[key] == nil {
+			t.Errorf("exact lookup missing %s", key)
+		}
+	}
+	for _, key := range []string{"folded_under", "children", "started_at", "context_tokens", "context_window", "prompt_cache"} {
+		if full[key] == nil || !reflect.DeepEqual(summary[key], full[key]) {
+			t.Errorf("%s: summary has %v, exact lookup has %v", key, summary[key], full[key])
+		}
+	}
+	if s.ContextBreakdown() != breakdown || !s.ContextSampleTime().Equal(at) || s.OutputTokensValue() != outputTokens {
+		t.Fatal("summary changed the source hierarchy")
+	}
+}
+
 func TestRuntimeExactLookupFullRow(t *testing.T) {
 	h := newTestHub(t)
 	m := newMachine(h, MachineConfig{ID: "demo"})

@@ -1,10 +1,12 @@
 // Pure helpers for Personal To-dos views (List / Board / Calendar) and custom section ordering,
 // validation (64-rune backend cap), and lightweight local persistence of empty custom sections (#19908 P4-15d).
+import { parseDayKey, startOfDay, type CalendarMode } from "../../lib/todo-calendar";
 import { PERSONAL_TODO_SECTION_MAX, type PersonalTodo } from "./api";
 
 export type PersonalTodoViewMode = "list" | "board" | "calendar";
 
 const VIEW_STORAGE_KEY = "persona.personal-todos.view";
+const CALENDAR_MODE_KEY = "persona.personal-todos.calendar-mode";
 const SECTIONS_STORAGE_PREFIX = "persona.personal-todos.sections.";
 
 function storage(): Storage | undefined {
@@ -272,4 +274,39 @@ export function buildListSectionGroups(
   }
 
   return groups;
+}
+
+/** Whether `item` matches a search (D2, #24893): its title, notes, section or a checklist step has the query, case
+ *  ignored, the query's ends trimmed. An empty query matches everything. As the To-dos page, it only narrows what the
+ *  current filter shows; the filters' counts stay whole. */
+export function matchesPersonalSearch(item: PersonalTodo, query: string): boolean {
+  const q = query.trim().toLocaleLowerCase();
+  if (!q) return true;
+  const has = (text: string | undefined) => (text ?? "").toLocaleLowerCase().includes(q);
+  return has(item.title) || has(item.notes) || has(item.section) || (item.checklist ?? []).some((step) => has(step.title));
+}
+
+const CALENDAR_MODES: readonly CalendarMode[] = ["day", "week", "month", "year"];
+const isCalendarMode = (v: string | undefined | null): v is CalendarMode => CALENDAR_MODES.includes(v as CalendarMode);
+
+/** The calendar's level (D3, #24893): the address's (`/personal-todos/calendar/<mode>`), else the one last used, else
+ *  the month. */
+export function calendarModeAt(path: readonly string[]): CalendarMode {
+  if (path[0] === "calendar" && isCalendarMode(path[1])) return path[1];
+  const saved = storage()?.getItem(CALENDAR_MODE_KEY);
+  return isCalendarMode(saved) ? saved : "month";
+}
+
+/** The calendar's day: the address's (`/personal-todos/calendar/<mode>/<YYYY-MM-DD>`), else today. */
+export function calendarDayAt(path: readonly string[], now = Date.now()): number {
+  const day = path[0] === "calendar" && path[2] ? parseDayKey(path[2]) : undefined;
+  return day ?? startOfDay(now);
+}
+
+export function saveCalendarMode(mode: CalendarMode): void {
+  try {
+    storage()?.setItem(CALENDAR_MODE_KEY, mode);
+  } catch {
+    // the level is only a preference
+  }
 }

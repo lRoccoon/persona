@@ -200,9 +200,24 @@ persona-link ── WSS /api/v1/link ──▶ hub TLS port (public.tls_listen)
 Both sides ignore a message type they don't know.
 
 **Route selection**
-- Candidate addresses are ordered "LAN → public IPv6 → domain → public IPv4", with manually added addresses first within their category.
-- Starts trying the next candidate every 300 ms, several concurrently; the first connection wins and late successes are closed. Each candidate has an 8-second timeout.
-- Away from home, even if LAN addresses fail or hang, it waits only another 300 ms before trying the next. These are configured values, not measured results.
+- The initial order is "LAN → public IPv6 → domain → public IPv4", with manually added addresses first within their category.
+- Link gives an automatically supplied public address up to 200 ms before trying the next address in the same group.
+  An authenticated WebSocket upgrade and pong verify each racing connection. After the first verified result, Link compares
+  attempts already under way in that group for up to another 200 ms and keeps the quickest. LAN and manual entries retain
+  their ranked positions and the existing 300 ms stagger and first-success behavior. Each candidate has an 8-second
+  timeout, and unused connections are closed.
+- Reconnects start with the last verified preference within each eligible automatic group for the current network. Link
+  uses smoothed round-trip times to rank known routes and still verifies every connection. This history stays in memory,
+  scoped to the pairing, active interfaces and their usable addresses. An IPv6 privacy address change within the same
+  prefix keeps the history.
+- While connected through an automatic public address with an equivalent alternative, Link checks the current and
+  alternative addresses every five minutes. It uses small, unauthenticated HTTPS health requests with the pairing's TLS
+  policy and checks the response against the configured hub ID, either directly or through the mesh center. Link switches
+  when the same alternative is at least 50 ms and 25% faster on both the latest and smoothed measurements in two consecutive
+  checks. It also switches when the active route fails both checks and the same alternative verifies both times. Link keeps
+  the current connection until the replacement completes an authenticated WebSocket upgrade and answers a ping. Heartbeat
+  and reconnect backoff continue to handle actual connection loss.
+- A lone direct address goes straight to its WebSocket upgrade. Single-use pairing token redemption retains its existing 300 ms stagger.
 - With an optional SSH tunnel (`ssh` in `link.json`, see "[SSH tunnel](#ssh-tunnel)" below): **Always use SSH** dials only the tunnel; otherwise direct candidates are raced first and the tunnel is used if all fail (and tried first on the next reconnect when the tunnel was the last working route, while probing direct candidates every 2 minutes to switch back).
 - With an outbound HTTP(S) proxy (`proxy` in `link.json`, or `HTTPS_PROXY` / `ALL_PROXY`, see "[Outbound proxy](#outbound-proxy)" below): when every direct candidate fails, the candidates are raced through the proxy, before the SSH tunnel; it is sticky and switches back to direct the same way. With **Always use the proxy** (`proxy_always`), only the proxy route is dialed.
 
@@ -282,6 +297,8 @@ Both sides ignore a message type they don't know.
   - If still present, ping immediately (3 seconds, or the hub-configured heartbeat timeout if longer), reconnecting on failure;
   - If already disconnected, retry immediately.
 - Linux: persona-link watches address changes itself with netlink (`internal/netaddr`); Windows: with `NotifyIpInterfaceChange` (same package).
+- After a detected network change on an eligible direct link, a fresh route check follows any in-flight check.
+  Measurements from the previous network do not count toward a switch.
 - **Reconnect now** is `SIGUSR2`. Windows has no such signals: there `persona-link reconnect` and the pairing flow set the corresponding named events ([windows.md](windows.md), "Install and start at logon"). Waiting for pong blocks neither this nor the network-change check: on a slow link, ping may wait the hub's entire configured timeout.
 
 **Forwarding**

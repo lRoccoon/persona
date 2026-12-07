@@ -81,6 +81,62 @@ nonisolated enum WebPublishing {
         }
     }
 
+    enum SourceKind: String, Decodable, Sendable {
+        case ownerUpload = "owner_upload"
+        case assistantTool = "assistant_tool"
+        case agentSession = "agent_session"
+        case unknown
+
+        init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    /// Provenance metadata describing where a draft or published page originated.
+    struct Origin: Equatable, Sendable {
+        let sourceKind: SourceKind?
+        let machineID: String?
+        let machineName: String?
+        let sessionID: String?
+        let sessionTitle: String?
+        let todoID: String?
+        let todoTitle: String?
+
+        var isAgentSession: Bool {
+            sourceKind == .agentSession
+        }
+
+        var trimmedSessionTitle: String? {
+            Self.trimmed(sessionTitle)
+        }
+
+        var trimmedMachineName: String? {
+            Self.trimmed(machineName)
+        }
+
+        var trimmedTodoTitle: String? {
+            Self.trimmed(todoTitle)
+        }
+
+        var trimmedTodoID: String? {
+            Self.trimmed(todoID)
+        }
+
+        /// Returns the owning Agent `SessionKey` when this origin is an Agent session with both machine and session IDs.
+        func agentSessionKey(group: String = "") -> SessionKey? {
+            guard isAgentSession,
+                  let machineID = Self.trimmed(machineID),
+                  let sessionID = Self.trimmed(sessionID)
+            else { return nil }
+            return SessionKey(group: group, machineID: machineID, sessionID: sessionID)
+        }
+
+        private static func trimmed(_ value: String?) -> String? {
+            guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }
+    }
+
     struct Config: Decodable, Equatable, Sendable {
         let enabled: Bool
         let publicOrigin: String
@@ -191,7 +247,16 @@ nonisolated enum WebPublishing {
         let contentSHA256: String
         let totalBytes: Int64
         let fileCount: Int
+        let sourceKind: SourceKind?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
         let autoUpdateEnabled: Bool
+        let autoUpdateSourceKind: SourceKind?
+        let autoUpdateMachineID: String?
         let autoUpdateConversation: String?
         let canToggleAutoUpdate: Bool
         let expiresAt: Date?
@@ -207,10 +272,28 @@ nonisolated enum WebPublishing {
         let createdAt: Date
         let updatedAt: Date
 
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
+
         var effectiveStatus: EffectiveStatus {
             if status == .revoked { return .revoked }
             if expired { return .expired }
             return .active
+        }
+
+        /// Permanent deletion is allowed only after the page has already been taken down (`status == .revoked`).
+        /// Live pages and expired-but-unrevoked pages do not expose permanent deletion.
+        var canPermanentDelete: Bool {
+            status == .revoked
         }
 
         func validatedURL(config: Config, appURL: URL) -> URL? {
@@ -228,7 +311,16 @@ nonisolated enum WebPublishing {
             case contentSHA256 = "content_sha256"
             case totalBytes = "total_bytes"
             case fileCount = "file_count"
+            case sourceKind = "source_kind"
+            case sourceMachineID = "source_machine_id"
+            case sourceMachineName = "source_machine_name"
+            case sourceSessionID = "source_session_id"
+            case sourceSessionTitle = "source_session_title"
+            case sourceTodoID = "source_todo_id"
+            case sourceTodoTitle = "source_todo_title"
             case autoUpdateEnabled = "auto_update_enabled"
+            case autoUpdateSourceKind = "auto_update_source_kind"
+            case autoUpdateMachineID = "auto_update_machine_id"
             case autoUpdateConversation = "auto_update_conversation"
             case canToggleAutoUpdate = "can_toggle_auto_update"
             case expiresAt = "expires_at"
@@ -254,6 +346,18 @@ nonisolated enum WebPublishing {
         }
     }
 
+    struct PermanentDeleteResult: Decodable, Equatable, Sendable {
+        let artifactID: ArtifactID
+        let deleted: Bool
+        let auditID: String
+
+        enum CodingKeys: String, CodingKey {
+            case deleted
+            case artifactID = "artifact_id"
+            case auditID = "audit_id"
+        }
+    }
+
     struct Draft: Decodable, Equatable, Identifiable, Sendable {
         enum Status: String, Decodable, Sendable {
             case pending, published, declined, withdrawn, expired, unknown
@@ -263,15 +367,7 @@ nonisolated enum WebPublishing {
             }
         }
 
-        enum Source: String, Decodable, Sendable {
-            case ownerUpload = "owner_upload"
-            case assistantTool = "assistant_tool"
-            case unknown
-
-            init(from decoder: Decoder) throws {
-                self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-            }
-        }
+        typealias Source = SourceKind
 
         enum FallbackReason: String, Decodable, Sendable {
             case globallyPaused = "globally_paused"
@@ -302,8 +398,14 @@ nonisolated enum WebPublishing {
         }
 
         let id: DraftID
-        let sourceKind: Source
+        let sourceKind: SourceKind
         let sourceConversation: String?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
         let allowAutoUpdateOptIn: Bool
         let targetArtifactID: ArtifactID?
         let status: Status
@@ -327,11 +429,29 @@ nonisolated enum WebPublishing {
         let createdAt: Date
         let updatedAt: Date
 
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
+
         enum CodingKeys: String, CodingKey {
             case status, title, summary, warnings, revision, files
             case id = "draft_id"
             case sourceKind = "source_kind"
             case sourceConversation = "source_conversation"
+            case sourceMachineID = "source_machine_id"
+            case sourceMachineName = "source_machine_name"
+            case sourceSessionID = "source_session_id"
+            case sourceSessionTitle = "source_session_title"
+            case sourceTodoID = "source_todo_id"
+            case sourceTodoTitle = "source_todo_title"
             case allowAutoUpdateOptIn = "allow_auto_update_opt_in"
             case targetArtifactID = "target_artifact_id"
             case networkLevel = "network_level"
@@ -395,6 +515,25 @@ nonisolated enum WebPublishing {
         let totalBytes: Int64
         let fallbackReason: Draft.FallbackReason?
         let warnings: [Warning]
+        let sourceKind: SourceKind?
+        let sourceMachineID: String?
+        let sourceMachineName: String?
+        let sourceSessionID: String?
+        let sourceSessionTitle: String?
+        let sourceTodoID: String?
+        let sourceTodoTitle: String?
+
+        var origin: Origin {
+            Origin(
+                sourceKind: sourceKind,
+                machineID: sourceMachineID,
+                machineName: sourceMachineName,
+                sessionID: sourceSessionID,
+                sessionTitle: sourceSessionTitle,
+                todoID: sourceTodoID,
+                todoTitle: sourceTodoTitle
+            )
+        }
 
         var hasRawPreviewURL: Bool {
             !rawPreviewURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -424,12 +563,25 @@ nonisolated enum WebPublishing {
             self.totalBytes = draft.totalBytes
             self.fallbackReason = draft.fallbackReason
             self.warnings = draft.warnings
+            self.sourceKind = draft.sourceKind
+            self.sourceMachineID = draft.sourceMachineID
+            self.sourceMachineName = draft.sourceMachineName
+            self.sourceSessionID = draft.sourceSessionID
+            self.sourceSessionTitle = draft.sourceSessionTitle
+            self.sourceTodoID = draft.sourceTodoID
+            self.sourceTodoTitle = draft.sourceTodoTitle
         }
 
         init?(toolInput: JSONValue?) {
             func rawString(_ value: JSONValue?) -> String? {
                 if case .string(let text) = value { return text }
                 return nil
+            }
+            func nonEmptyString(_ value: JSONValue?) -> String? {
+                guard let text = rawString(value)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                    return nil
+                }
+                return text
             }
             guard case .object(let obj) = toolInput,
                   let draftID = rawString(obj["draft_id"]), !draftID.isEmpty,
@@ -470,6 +622,7 @@ nonisolated enum WebPublishing {
                     message: rawString(w["message"])
                 )
             }
+            let sourceKind = nonEmptyString(obj["source_kind"]).map { SourceKind(rawValue: $0) ?? .unknown }
 
             self.draftID = DraftID(draftID)
             self.revision = revision
@@ -486,6 +639,13 @@ nonisolated enum WebPublishing {
             self.totalBytes = totalBytes
             self.fallbackReason = fallback
             self.warnings = warnings
+            self.sourceKind = sourceKind
+            self.sourceMachineID = nonEmptyString(obj["source_machine_id"])
+            self.sourceMachineName = nonEmptyString(obj["source_machine_name"])
+            self.sourceSessionID = nonEmptyString(obj["source_session_id"])
+            self.sourceSessionTitle = nonEmptyString(obj["source_session_title"])
+            self.sourceTodoID = nonEmptyString(obj["source_todo_id"])
+            self.sourceTodoTitle = nonEmptyString(obj["source_todo_title"])
         }
     }
 
@@ -508,6 +668,8 @@ nonisolated enum WebPublishing {
             case owner, restore, unknown
             case assistantConfirmed = "assistant_confirmed"
             case assistantAuto = "assistant_auto"
+            case agentConfirmed = "agent_confirmed"
+            case agentAuto = "agent_auto"
 
             init(from decoder: Decoder) throws {
                 self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown

@@ -4,11 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import { brotliCompressSync, brotliDecompressSync, constants, gzipSync } from "node:zlib";
 import { LANG_MATCHES, LANGS, preferredLanguage } from "./i18n";
 import { rememberHubModules } from "./core/module-hub-storage";
+import { assetsIn } from "./lib/sw-routes";
 import {
-  brotliCopies, BROTLI_MIN_SIZE, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes,
+  brotliCopies, BROTLI_MIN_SIZE, earlyAssistantScript, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes,
   HASH_PLACEHOLDER, idleImports, localeDirs, nameHashes, placeholderExportNames, placeholderHashes, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus,
 } from "./startup-preload";
 
@@ -59,6 +61,199 @@ describe("preload insertion", () => {
   it("preserves the script source verbatim", () => {
     const script = "\nconst substitutions = \"$& $$ $1 $` $'\";\n";
     expect(preloadAfterBase('<head><base href="/">\n</head>', script)).toContain(`<script>${script}</script>`);
+  });
+});
+
+describe("inline assistant read", () => {
+  const script = preloadScript(files, { earlyAssistant: true });
+  const runInline = () => new Function(script)();
+
+  afterEach(() => {
+    delete window.__personaEarlyReads;
+    history.replaceState(null, "", "/");
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const normalCases = ["/", "/example/hub/"].flatMap(base =>
+    ["", "picked"].flatMap(manager =>
+      ["", "ja"].map(lang => ({
+        address: base, base, store: {
+          "persona.token": "saved-token",
+          ...(manager && { [`persona.currentManager${base === "/" ? "" : ":" + base.slice(0, -1)}`]: manager }),
+          ...(lang && { "persona.language": lang }),
+        },
+      })),
+    ),
+  );
+
+  it.each([...normalCases,
+    { address: "/persona", base: "/", store: { "persona.token": "saved-token" } },
+    { address: "/example/hub/persona/", base: "/example/hub/", store: { "persona.token": "saved-token" } },
+    { address: "/example/hub", base: "/example/hub/", store: { "persona.token": "saved-token" } },
+  ])("matches the module request for $address with $store", async ({ address, base, store }) => {
+    document.head.innerHTML = `<base href="${base}" />`;
+    history.replaceState(null, "", address);
+    for (const [key, value] of Object.entries(store)) localStorage.setItem(key, value);
+    vi.spyOn(navigator, "languages", "get").mockReturnValue(["zh-TW"]);
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ conversations: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    runInline();
+    expect(fetcher).toHaveBeenCalledOnce();
+    const preload = window.__personaEarlyReads!;
+    await expect(preload.assistant.answer).resolves.toMatchObject({ status: 200 });
+
+    // Initialize the module graph with this document's base, manager choice and client instance.
+    vi.resetModules();
+    const { startEarlyReads } = await import("./lib/early-reads");
+    delete window.__personaEarlyReads;
+    startEarlyReads();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const shape = ([url, options]: Parameters<typeof fetch>) => ({
+      url,
+      method: options?.method ?? "GET",
+      headers: [...new Headers(options?.headers).entries()],
+      redirect: options?.redirect,
+      cache: options?.cache,
+    });
+    expect(shape(fetcher.mock.calls[0])).toEqual(shape(fetcher.mock.calls[1]));
+  });
+
+  it.each([
+    { address: "/settings" },
+    { address: "/persona/other-chat" },
+    { address: "/screen/example" },
+    { address: "/#authorize-browser?code=example" },
+    { address: "/#/authorize-browser" },
+    { address: "/?token=" },
+    { address: "/#token=example" },
+    { address: "/", devMode: "", token: "saved-token" },
+    { address: "/", token: "", moduleToken: null },
+    { address: "/", token: "", legacy: "legacy-token", moduleToken: "legacy-token" },
+    { address: "/", token: "", view: "jv_example", moduleToken: "jv_example" },
+  ])("leaves $address with $token $devMode $legacy $view to the module", async ({
+    address, token = "saved-token", devMode, legacy, view, moduleToken,
+  }) => {
+    document.head.innerHTML = '<base href="/" />';
+    history.replaceState(null, "", address);
+    if (token) localStorage.setItem("persona.token", token);
+    if (devMode !== undefined) localStorage.setItem("persona.devMode", devMode);
+    if (legacy) localStorage.setItem("jarvis.token", legacy);
+    if (view) sessionStorage.setItem("persona.viewToken", view);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const removeItem = vi.spyOn(Storage.prototype, "removeItem");
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ conversations: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    runInline();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(window.__personaEarlyReads).toBeUndefined();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+
+    vi.resetModules();
+    const { startEarlyReads } = await import("./lib/early-reads");
+    startEarlyReads();
+    if (moduleToken) {
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("Authorization")).toBe(`Bearer ${moduleToken}`);
+    } else {
+      expect(fetcher).not.toHaveBeenCalled();
+    }
+  });
+
+  it("makes one assistant request across document parsing and module startup", async () => {
+    document.head.innerHTML = '<base href="/" />';
+    localStorage.setItem("persona.token", "saved-token");
+    localStorage.setItem("persona.language", "zh-Hans");
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ conversations: [] }, { headers: { ETag: '"inline"' } }));
+    vi.stubGlobal("fetch", fetcher);
+    runInline();
+
+    vi.resetModules();
+    const { startEarlyReads, takeEarlyAssistant } = await import("./lib/early-reads");
+    const { credentialOwner } = await import("./lib/api");
+    startEarlyReads();
+    await expect(takeEarlyAssistant({ owner: credentialOwner(), token: "saved-token", page: "", route: "" }))
+      .resolves.toEqual({ body: { conversations: [] }, etag: '"inline"' });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("fetches from the script after the base and before appending the first modulepreload", async () => {
+    const head = '<head><base href="/example/"><script type="module" src="./assets/main.js"></script></head>';
+    document.head.innerHTML = preloadAfterBase(head, script).slice("<head>".length, -"</head>".length);
+    const inline = document.head.querySelector("base + script:not([type])");
+    expect(inline).not.toBeNull();
+    history.replaceState(null, "", "/example/");
+    localStorage.setItem("persona.token", "saved-token");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const removeItem = vi.spyOn(Storage.prototype, "removeItem");
+    const append = vi.spyOn(document.head, "appendChild");
+    const response = new Response("plain text", { headers: { ETag: '"preloaded"' } });
+    const readBody = vi.spyOn(response, "text");
+    const fetcher = vi.fn<typeof fetch>(async () => response);
+    vi.stubGlobal("fetch", fetcher);
+    new Function(inline!.textContent!)();
+    const firstPreload = append.mock.calls.findIndex(([node]) => (node as HTMLLinkElement).rel === "modulepreload");
+    expect(firstPreload).toBeGreaterThanOrEqual(0);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith("/example/api/v1/assistant", expect.anything());
+    expect(fetcher.mock.invocationCallOrder[0]).toBeLessThan(append.mock.invocationCallOrder[firstPreload]);
+    await expect(window.__personaEarlyReads?.assistant.answer).resolves.toMatchObject({ text: "plain text", etag: '"preloaded"' });
+    expect(readBody).toHaveBeenCalledOnce();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+  });
+
+  it("leaves the service worker's shell assets unchanged and cannot close its script tag", () => {
+    const html = '<head><base href="/"><script type="module" src="./assets/main.js"></script></head>';
+    const withoutRead = assetsIn(preloadAfterBase(html, preloadScript(files)));
+    expect(withoutRead).toContain("/assets/main.js");
+    expect(withoutRead).toContain("/assets/App.js");
+    expect(assetsIn(preloadAfterBase(html, script))).toEqual(withoutRead);
+    expect(earlyAssistantScript()).not.toMatch(/<\/script/i);
+  });
+
+  it("resolves a network failure without an unhandled rejection even when no module takes the answer", async () => {
+    document.head.innerHTML = '<base href="/" />';
+    localStorage.setItem("persona.token", "saved-token");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network failure")));
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      runInline();
+      await setImmediate();
+      expect(unhandled).not.toHaveBeenCalled();
+      await expect(window.__personaEarlyReads?.assistant.answer).resolves.toBeNull();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it.each(["manual", "timeout"])("resolves an in-flight body to null on %s abort", async (how) => {
+    document.head.innerHTML = '<base href="/" />';
+    localStorage.setItem("persona.token", "saved-token");
+    vi.useFakeTimers();
+    const response = new Response();
+    const fetcher = vi.fn<typeof fetch>(async (_url, options) => {
+      vi.spyOn(response, "text").mockReturnValue(new Promise((_resolve, reject) => {
+        options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason), { once: true });
+      }));
+      return response;
+    });
+    vi.stubGlobal("fetch", fetcher);
+    runInline();
+    const preload = window.__personaEarlyReads!;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(response.text).toHaveBeenCalledOnce();
+    if (how === "manual") preload.assistant.abort();
+    else {
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await expect(preload.assistant.answer).resolves.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

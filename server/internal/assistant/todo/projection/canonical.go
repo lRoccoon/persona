@@ -18,7 +18,7 @@ var canonicalListSections = map[string]struct {
 	"todo":           {assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo, assistantwire.TodoReasonRest},
 	"working":        {assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning},
 	"needs_you":      {assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides},
-	"can_wait":       {assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionCanWait, assistantwire.TodoReasonCanWait},
+	"can_wait":       {assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonCanWait},
 	"waiting":        {assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoReasonParked},
 	"pending_review": {assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonPersonaWorking},
 	"someday":        {assistantwire.TodoPhaseSomeday, assistantwire.TodoListSectionSomeday, assistantwire.TodoReasonDeferred},
@@ -59,6 +59,11 @@ func (r *reading) canonicalPlace() placement {
 	}
 	p := r.at(display.phase, display.section, display.reason)
 	p.boardSection = section
+	if section == "can_wait" {
+		// Deferring notification does not defer visibility of an owner decision.
+		p.CanWait = true
+		p.boardSection = "needs_you"
+	}
 	if len(f.Steps) > 0 {
 		p.Steps = &assistantwire.TodoStepCount{Total: len(f.Steps)}
 		for i := range f.Steps {

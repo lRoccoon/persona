@@ -58,7 +58,8 @@ function Answers({ item }: { item: UnifiedNotificationItem }) {
 function Raw({ raw }: { raw: string }) {
   return (
     <div className="min-w-0">
-      <div className="flex items-center justify-between gap-2">
+      {/* #25169: the label and Copy stay pinned to the details scroll area while a long raw payload passes under. */}
+      <div className="code-sticky-head bg-surface flex items-center justify-between gap-2">
         <p className="text-label text-ink-3">{t("notifications.details_raw")}</p>
         <IconButton
           icon="copy"

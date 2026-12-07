@@ -856,6 +856,12 @@ type fleetTest struct {
 	cancel context.CancelFunc
 }
 
+func (s *Service) fleetTakeSnapshot(snap Snapshot) {
+	if finish := s.fleetKeepSnapshot(snap); finish != nil {
+		finish()
+	}
+}
+
 // newFleetTest is a manager carrying the machine "mac" (named "Mac") with a store, on a fake hub.
 func newFleetTest(t *testing.T, modulesOff ...string) *fleetTest {
 	t.Helper()

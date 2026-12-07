@@ -120,16 +120,16 @@ func TestProjectionCanWaitAgingGatedByTodosV2(t *testing.T) {
 		},
 	}
 
-	// todos_v2 == false: stays in can_wait even past 48h, with no aging next_change_at.
+	// todos_v2 == false: stays visible with can_wait urgency even past 48h, with no aging next_change_at.
 	legacy72h := View(base, askedAt.Add(72*time.Hour))
-	if legacy72h.Section != assistantwire.TodoListSectionCanWait || !legacy72h.CanWait || !legacy72h.NextChangeAt.IsZero() {
+	if legacy72h.Section != assistantwire.TodoListSectionNeedsYou || !legacy72h.CanWait || !legacy72h.NextChangeAt.IsZero() {
 		t.Fatalf("legacy 72h: got section=%q can_wait=%t next_change_at=%v", legacy72h.Section, legacy72h.CanWait, legacy72h.NextChangeAt)
 	}
-	if counts := Counts([]Facts{base}, []assistantwire.TodoSummary{legacy72h}); counts.NeedsYou != 0 {
-		t.Fatalf("legacy 72h: needs_you=%d, want 0", counts.NeedsYou)
+	if counts := Counts([]Facts{base}, []assistantwire.TodoSummary{legacy72h}); counts.NeedsYou != 1 {
+		t.Fatalf("legacy 72h: needs_you=%d, want 1", counts.NeedsYou)
 	}
 
-	// todos_v2 == true: stays in can_wait <48h with next_change_at at +48h, then ages into active needs_you.
+	// todos_v2 == true: stays visible with can_wait urgency <48h with next_change_at at +48h, then ages into active needs_you.
 	v2 := base
 	v2.TodosV2 = true
 	wantAgeAt := askedAt.Add(48 * time.Hour).UTC()
@@ -142,8 +142,8 @@ func TestProjectionCanWaitAgingGatedByTodosV2(t *testing.T) {
 		{"just_before_48h", askedAt.Add(48*time.Hour - time.Second)},
 	} {
 		v := View(v2, tc.at)
-		if v.Phase != assistantwire.TodoPhaseNeedsYou || v.Section != assistantwire.TodoListSectionCanWait || !v.CanWait {
-			t.Fatalf("todos_v2 %s: got phase=%q section=%q can_wait=%t, want needs_you/can_wait/true", tc.name, v.Phase, v.Section, v.CanWait)
+		if v.Phase != assistantwire.TodoPhaseNeedsYou || v.Section != assistantwire.TodoListSectionNeedsYou || !v.CanWait {
+			t.Fatalf("todos_v2 %s: got phase=%q section=%q can_wait=%t, want needs_you/needs_you/true", tc.name, v.Phase, v.Section, v.CanWait)
 		}
 		if len(v.Asks) != 1 || !v.Asks[0].CanWait {
 			t.Fatalf("todos_v2 %s: asks=%+v, want single can_wait ask", tc.name, v.Asks)
@@ -151,8 +151,8 @@ func TestProjectionCanWaitAgingGatedByTodosV2(t *testing.T) {
 		if !v.NextChangeAt.Equal(wantAgeAt) {
 			t.Fatalf("todos_v2 %s: next_change_at=%v, want %v", tc.name, v.NextChangeAt, wantAgeAt)
 		}
-		if counts := Counts([]Facts{v2}, []assistantwire.TodoSummary{v}); counts.NeedsYou != 0 {
-			t.Fatalf("todos_v2 %s: needs_you=%d, want 0", tc.name, counts.NeedsYou)
+		if counts := Counts([]Facts{v2}, []assistantwire.TodoSummary{v}); counts.NeedsYou != 1 {
+			t.Fatalf("todos_v2 %s: needs_you=%d, want 1", tc.name, counts.NeedsYou)
 		}
 	}
 

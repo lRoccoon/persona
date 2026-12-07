@@ -1,0 +1,19 @@
+{
+  "name": "task_create",
+  "description": "记录一条独立任务。需要执行时，将返回的 ID 填入 task_plan 的 todo_id。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title"
+    ],
+    "properties": {
+      "title": {
+        "type": "string"
+      },
+      "notes": {
+        "type": "string"
+      }
+    }
+  }
+}

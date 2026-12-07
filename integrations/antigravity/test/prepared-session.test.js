@@ -222,6 +222,30 @@ test('closed, malformed, and differently scoped markers do not resurrect empty s
   assert.deepEqual(second.node.last('runtime.sessions').sessions, [])
   await assert.rejects(second.node.peer.call('session.send', { session_id: closed, text: 'Must stay closed.' }), /closed/)
   assert.equal(f.calls().some((call) => call.method === 'session/prompt'), false)
+  // Closed sessions with transcripts on disk remain readable via session.items and explicitly advertise closed:true.
+  const closedPage = await second.node.peer.call('session.items', { session_id: closed, limit: 1 })
+  assert.equal(closedPage.closed, true)
+})
+
+test('session.items marks closed sessions with closed:true while open sessions omit closed', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const open = (await f.prepare(first.node)).session.session_id
+  await first.node.peer.call('session.send', { session_id: open, text: 'First turn.', client_msg_id: 'open-1' })
+  await until('open session finishes turn', () => f.calls().some((call) => call.ended === open.slice(4)))
+
+  const openPage = await first.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.notEqual(openPage.closed, true)
+
+  await first.node.peer.call('session.close', { session_id: open })
+  const closedPage = await first.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.equal(closedPage.closed, true)
+
+  await first.runtime.stop()
+  const second = await f.launch()
+  assert.equal(second.node.last('runtime.sessions').sessions.some((s) => s.session_id === open), false)
+  const restartedPage = await second.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.equal(restartedPage.closed, true)
 })
 
 test('a saved channel routes through fresh node credentials instead of silently resuming on native OAuth', { timeout: 15_000 }, async (t) => {

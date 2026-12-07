@@ -10,6 +10,8 @@ struct WebPublishConfirmCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.cardFormCap) private var formCap
     @Environment(\.shell) private var shell
+    @Environment(\.pushInboxChat) private var pushChat
+    @Environment(\.shownAsSheet) private var shownAsSheet
     var interaction: Interaction
 
     @State private var cardModel: WebPublishConfirmModel?
@@ -36,9 +38,11 @@ struct WebPublishConfirmCard: View {
                         if let active {
                             WebPublishDraftDetailBody(
                                 model: active,
+                                group: interaction.group,
                                 onOpenPreview: { target in previewTarget = target },
                                 onCopyLink: copyPublishedLink,
-                                onManagePages: openPublishedPages
+                                onManagePages: openPublishedPages,
+                                onOpenSession: openAgentSession
                             )
                         } else {
                             ProgressView()
@@ -78,8 +82,11 @@ struct WebPublishConfirmCard: View {
             }
             .sheet(isPresented: $showManageSheet) {
                 NavigationStack {
-                    PublishedPagesView()
-                        .sheetDone { showManageSheet = false }
+                    PublishedPagesView(onOpenAgent: { key in
+                        showManageSheet = false
+                        openAgentSession(key)
+                    })
+                    .sheetDone { showManageSheet = false }
                 }
             }
         } else {
@@ -103,6 +110,13 @@ struct WebPublishConfirmCard: View {
             showManageSheet = true
         }
     }
+
+    private func openAgentSession(_ key: SessionKey) {
+        Haptics.tap()
+        if model.visibleSession == key { return }
+        let push = shownAsSheet ? nil : conversationAgentPush(pushChat)
+        model.openInPage(key, push: push)
+    }
 }
 
 /// Reusable modal sheet for reviewing and publishing a pending or freshly uploaded draft
@@ -112,8 +126,10 @@ struct WebPublishDraftReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let initialPreview: WebPublishing.DraftPreview
     let config: WebPublishing.Config
+    var group: String = ""
     let onPublished: (WebPublishing.Artifact) -> Void
     let onDeclined: (WebPublishing.DraftID) -> Void
+    var onOpenAgent: ((SessionKey) -> Void)? = nil
 
     @State private var confirmModel: WebPublishConfirmModel?
     @State private var previewTarget: WebPublishingPreviewTarget?
@@ -126,6 +142,7 @@ struct WebPublishDraftReviewSheet: View {
                         VStack(alignment: .leading, spacing: Theme.Space.l) {
                             WebPublishDraftDetailBody(
                                 model: confirmModel,
+                                group: group,
                                 onOpenPreview: { target in previewTarget = target },
                                 onCopyLink: { url in
                                     #if canImport(UIKit)
@@ -134,7 +151,13 @@ struct WebPublishDraftReviewSheet: View {
                                     Haptics.success()
                                     appModel.toast = Toast(String(localized: "Public link copied [Web Publishing]"), style: .success)
                                 },
-                                onManagePages: { dismiss() }
+                                onManagePages: { dismiss() },
+                                onOpenSession: onOpenAgent.map { open in
+                                    { key in
+                                        dismiss()
+                                        open(key)
+                                    }
+                                }
                             )
                             if confirmModel.phase == .pending || confirmModel.isBusy {
                                 WebPublishConfirmFooter(
@@ -189,9 +212,11 @@ struct WebPublishDraftReviewSheet: View {
 /// auto-update opt-in, and post-publish / declined states.
 struct WebPublishDraftDetailBody: View {
     @Bindable var model: WebPublishConfirmModel
+    var group: String = ""
     var onOpenPreview: (WebPublishingPreviewTarget) -> Void
     var onCopyLink: (String) -> Void
     var onManagePages: () -> Void
+    var onOpenSession: ((SessionKey) -> Void)? = nil
 
     var body: some View {
         switch model.phase {
@@ -220,6 +245,16 @@ struct WebPublishDraftDetailBody: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+            if model.payload.origin.isAgentSession {
+                WebPublishOriginRow(
+                    origin: model.payload.origin,
+                    context: .draft,
+                    group: group,
+                    accessibilityID: "web-publish.origin",
+                    onOpenSession: onOpenSession
+                )
             }
 
             FlowLayoutRow(spacing: Theme.Space.xs) {
@@ -352,13 +387,13 @@ struct WebPublishDraftDetailBody: View {
             if model.payload.allowAutoUpdateOptIn {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Toggle(isOn: $model.autoUpdate) {
-                        Text("Auto-update later edits from this conversation [Web Publishing]")
+                        Text(WebPublishingText.autoUpdateOptInTitle(for: model.payload.origin))
                             .font(Theme.Font.secondaryMedium)
                             .foregroundStyle(Theme.primaryText)
                     }
                     .disabled(model.isBusy)
                     .accessibilityIdentifier("web-publish.auto-update-toggle")
-                    Text("Each auto-update records a version you can roll back. Switching conversations, widening network access, enabling downloads, or triggering a secret warning will ask for confirmation again. [Web Publishing]")
+                    Text(WebPublishingText.autoUpdateOptInHint(for: model.payload.origin))
                         .font(Theme.Font.label)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -380,6 +415,17 @@ struct WebPublishDraftDetailBody: View {
                     .foregroundStyle(Theme.positive)
             }
             .accessibilityIdentifier("web-publish.published-banner")
+
+            let publishedOrigin = artifact.origin.isAgentSession ? artifact.origin : model.payload.origin
+            if publishedOrigin.isAgentSession {
+                WebPublishOriginRow(
+                    origin: publishedOrigin,
+                    context: .published,
+                    group: group,
+                    accessibilityID: "web-publish.published-origin",
+                    onOpenSession: onOpenSession
+                )
+            }
 
             if let rawURL = artifact.url, !rawURL.isEmpty {
                 Text(rawURL)

@@ -2766,6 +2766,13 @@ struct ChatView: View {
         chrome.fold(to: up ? chrome.maxCollapse : 0, animation: Theme.Motion.layout)
     }
 
+    /// Where a long code block's title bar stays while the block scrolls under the header (`ReplyCodeBlock`, #25186): under
+    /// the Agents header as it is folded now, read where the bar is drawn; under the others' room, which does not fold.
+    private var codeBarTop: CodeBarTop {
+        if backgroundActivity { return .room(0) }
+        return style == .dev && !sideBars ? .header : .room(headerRoom)
+    }
+
     /// The custom header's full height (Agents; the assistant's floating bar): the other panes sit below it, the chat
     /// list scrolls under it.
     private var headerRoom: CGFloat {
@@ -4033,9 +4040,11 @@ struct ChatView: View {
             message: m,
             canManage: !m.heldForComputer || target != nil,
             retryDisabled: model.heldRetryDisabled(offer),
+            stoppingBackground: m.isBackgroundBlocked && model.isStoppingBackgroundUndelivered(key),
             animatesTransition: false,
             retry: { Task { await model.retryUndelivered(key, m.id, shown: offer) } },
-            discard: { Task { await model.deleteUndelivered(key, m.id, target: target) } }
+            discard: { Task { await model.deleteUndelivered(key, m.id, target: target) } },
+            stopBackgroundAndSend: m.isBackgroundBlocked ? { Task { await model.stopBackgroundTasksAndSend(key, m.id) } } : nil
         )
             .chatMark("chat.undelivered.\(m.state).\(m.id)")
             .flippedBack()
@@ -4056,6 +4065,9 @@ struct ChatView: View {
         // Two statements: as one expression Swift 6.2 could not type-check it in time.
         let list = ScrollView {
             chatRows(store: store, lines: lines, pending: pending, questionLayout: questionLayout)
+                // A long code block's title bar stays under the header while the block scrolls (#25186).
+                .environment(\.codeBarTop, codeBarTop)
+                .environment(chrome)
         }
         .id(listBuild) // built again after a fold that left it drawing nothing (`listBuild`)
         // Side margins as scroll content margins, not padding: jumping to a row aligns its leading edge with the
@@ -4080,6 +4092,7 @@ struct ChatView: View {
             #endif
         }
         .flippedBack() // the scroll view itself upside down; every row above is flipped back
+        .coordinateSpace(.named(CodeBarTop.list)) // the list's frame, margins and all: where a pinned code bar's line starts
         // Safe areas would land on the wrong ends of a flipped scroll view: ignore them and add the room ourselves.
         // (Content top = the composer side on screen, content bottom = the navigation side.) The newest end has the
         // room that says the conversation ends there (`endRoom`); it scrolls with the rows, so a little way up they still
@@ -7305,7 +7318,8 @@ struct Composer: View, Equatable {
                     ? (model.readiness.failure != nil || model.readiness.homeCardStep != nil
                        || model.readiness.probeError != nil || model.readiness.probe != nil)
                     : (session?.assistant == true && model.readiness.failure != nil),
-                pendingConfirmation: !model.interactions(for: key).isEmpty
+                pendingConfirmation: !model.interactions(for: key).isEmpty,
+                backgroundTasksBlocked: session?.undelivered?.contains(where: \.isBackgroundBlocked) == true
             ),
             advisories: .init(
                 modelFallback: showsModelFallback,
@@ -7323,6 +7337,7 @@ struct Composer: View, Equatable {
         return VStack(spacing: Theme.Space.s) {
             // Critical prompts below are never gated or suppressed by advisory arbitration.
             SessionLiveRetryNote(key: key)
+            BackgroundTasksBlockerBanner(key: key)
             if offlineManager == nil, let session, let away = model.offlineAgent(session) {
                 Text(verbatim: away.line)
                     .font(Theme.Font.caption).foregroundStyle(.secondary)
@@ -7622,6 +7637,16 @@ struct Composer: View, Equatable {
             try? await Task.sleep(for: .seconds(3))
             let have = contexts.wrappedValue
             contexts.wrappedValue += ContextRef.samples.filter { s in !have.contains { $0.url == s.url } } // the task may run again
+        }
+        .task(id: key) { // `-showSampleBackgroundBlockerError YES`: preview an inline refusal on the background-blocker banner (#25101, screenshots)
+            guard UserDefaults.standard.bool(forKey: "showSampleBackgroundBlockerError") else { return }
+            for _ in 0..<40 where model.session(key)?.undelivered?.contains(where: \.isBackgroundBlocked) != true {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            guard model.session(key)?.undelivered?.contains(where: \.isBackgroundBlocked) == true else { return }
+            model.stopBackgroundUndeliveredErrors[key] = UndeliveredMessage.stopBackgroundTasksRefusalMessage(
+                for: APIError(status: 409, message: "unknown method assistant.stop_background_tasks", fields: ["code": "unknown_method"])
+            )
         }
         #if os(iOS)
         .task { // `-showSampleComments YES`: a review's two code comments and a page's element over the box (#151, screenshots)
@@ -9329,6 +9354,10 @@ final class ChatChrome {
     /// The list's offset (0 = newest), kept for deciding where to settle.
     @ObservationIgnored var offset: CGFloat = 0
     var maxCollapse: CGFloat { Self.folds ? max(0, height - Self.compactHeight) : 0 }
+    /// How tall the header is drawn as it is folded now (`ChromeHeaderStack`); 0 until it is measured.
+    var shownHeight: CGFloat {
+        height > 0 ? max(height - min(max(collapse, 0), maxCollapse), Self.compactHeight) : 0
+    }
     /// The header's height once a landing has settled: the slim bar, or all of it where it does not fold.
     var settledHeight: CGFloat { Self.folds ? Self.compactHeight : height }
 
@@ -9481,7 +9510,7 @@ private struct ChromeHeaderStack<Full: View, Compact: View>: View {
                     .opacity(Double(max(0, (p - 0.5) * 2)))
             }
         }
-        .frame(height: chrome.height > 0 ? max(chrome.height - c, ChatChrome.compactHeight) : nil, alignment: .top)
+        .frame(height: chrome.height > 0 ? chrome.shownHeight : nil, alignment: .top)
         .clipped()
     }
 }

@@ -70,9 +70,9 @@ func readCrosswalk(t *testing.T, s *Store) map[string]string {
 
 func receiptIDs(t *testing.T, s *Store, chat string) map[string]time.Time {
 	t.Helper()
-	var r messageReceipts
-	if _, err := readJSON(s.path(KindChat, chat, ingestReceipts), &r); err != nil {
-		t.Fatal(err)
+	r, ok, err := s.readReceipts(chat)
+	if err != nil || !ok {
+		t.Fatalf("read receipts for %s: %v, %v", chat, ok, err)
 	}
 	return r.IDs
 }
@@ -385,6 +385,17 @@ func TestIngestRepairsPre15486SenderNamesAndIsIdempotent(t *testing.T) {
 	}); err != nil || n != 1 {
 		t.Fatalf("seed dm: %d, %v", n, err)
 	}
+	const grpID = "larksync-oc_grp"
+	gen := moveReceiptToDelta(t, e.Store, grpID, "om_keep")
+	if err := writeJSON(e.Store.ledgerPath(grpID), retentionLedger{Version: 1, Gen: 4, Rule: RuleGroup}); err != nil {
+		t.Fatal(err)
+	}
+	keptAt := at.Add(30 * time.Second)
+	zone := e.Store.Zone()
+	day := keptAt.In(zone).Format("2006-01-02")
+	line := Line{At: keptAt, Sender: unknownSender, Text: "Sync only line"}
+	oldKey := lineKey(strings.TrimSuffix(line.Format(zone), "\n"))
+	writeDeltaFixture(t, e.Store.path(KindChat, grpID, retentionLog), 4, map[string]map[string]string{day: {oldKey: RuleMentions}})
 
 	// Now enable the gateway aligner and replay repair batches with resolved SenderNames.
 	e.Align = NewGatewayAligner(e.Store)
@@ -406,6 +417,18 @@ func TestIngestRepairsPre15486SenderNamesAndIsIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(grpText, "Example Bob: Sync only line") || strings.Contains(grpText, "?: Sync only line") {
 		t.Fatalf("sender name not repaired in grp:\n%s", grpText)
+	}
+	assertDeltaRemoved(t, e.Store, grpID, ingestReceiptLog)
+	assertDeltaRemoved(t, e.Store, grpID, retentionLog)
+	r, err := e.Store.receipts("larksync", grp.ID, grpID)
+	line.Sender = "Example Bob"
+	newKey := lineKey(strings.TrimSuffix(line.Format(zone), "\n"))
+	if err != nil || r.Gen != gen+1 || r.Lines["om_keep"].Hash != receiptLineHash(line) {
+		t.Fatalf("receipt after sender repair: %+v, %v", r, err)
+	}
+	l, ok, err := e.Store.readLedger(grpID)
+	if err != nil || !ok || l.Gen != 5 || len(l.Lines[day]) != 1 || l.Lines[day][newKey] != RuleMentions {
+		t.Fatalf("ledger after sender repair: %+v, present %v, %v", l, ok, err)
 	}
 	if c, _ := e.Store.Chat("larksync-oc_grp"); c.Messages != 1 {
 		t.Fatalf("grp Messages = %d, want 1", c.Messages)

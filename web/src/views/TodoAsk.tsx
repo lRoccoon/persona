@@ -1,4 +1,3 @@
-import { CriterionReviewActions } from "./assistant/CriterionReviewActions";
 import { GoalReturn } from "./assistant/TaskGoal";
 // What a to-do waits on from the user (#2056, docs/assistant/todos.md "Waiting for the owner"), where the to-do is shown:
 // the verdict line its Lark card says, the option a decision recommends, and one button that answers it through
@@ -273,7 +272,7 @@ function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelPr
                 {takeLabel(what, false)}
               </Button>
             ))}
-          {taking === "idle" && (todo.goal_review ? <GoalReturn todo={todo} disabled={replyBusy || replyUncertain} /> : !ask.outcome ? <CriterionReviewActions todo={todo} disabled={replyBusy || replyUncertain || taking !== "idle"} admission={admission} onBusyChange={(busy) => setReplyBusyRound(busy ? ask.asked_at : null)} /> : <VerificationFollowUp todo={todo} />)}
+          {taking === "idle" && (!ask.outcome ? <GoalReturn todo={todo} disabled={replyBusy || replyUncertain} onBusyChange={(busy) => setReplyBusyRound(busy ? ask.asked_at : null)} /> : <VerificationFollowUp todo={todo} />)}
           {controlledConversation && (
             <Button icon="chat" onClick={() => controlledConversation(todo, ask)}>{t("todos.ask_answer")}</Button>
           )}

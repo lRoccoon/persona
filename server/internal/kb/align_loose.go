@@ -311,8 +311,10 @@ func (e *Engine) settleSuperseded(syncID string) {
 		return
 	}
 	delete(s.superseded, syncID)
-	var r messageReceipts
-	if ok, err := readJSON(s.path(KindChat, syncID, ingestReceipts), &r); err != nil || !ok {
+	s.mu.Lock()
+	r, ok, err := s.readReceipts(syncID)
+	s.mu.Unlock()
+	if err != nil || !ok {
 		return
 	}
 	drops := map[string]map[string]bool{}

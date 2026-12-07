@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { api, credentialOwner, enc, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
+import { api, ApiError, credentialOwner, enc, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
 import { defaultManager, sameManager, useKnownDefault, stampedHeaders } from "../../lib/manager-choice";
+import { getState } from "../../lib/store";
 import type { CriterionStatus, Supervision, TaskReview } from "../../lib/supervision";
 import { timeMs } from "../../lib/times";
 import { onTodoReadsChanged } from "../../lib/todo-read-changes";
@@ -202,6 +203,8 @@ function noteKey(todo: Pick<Todo, "manager" | "id">, fallback: string) {
   return JSON.stringify([todo.manager || fallback, todo.id]);
 }
 
+type TodoNotesAnswer = { todos: Pick<Todo, "id" | "manager" | "notes">[] };
+
 /** Read the normal bounded window once for search, then fetch missing full notes individually. */
 export function useTodoSearchNotes(todos: readonly Todo[], searching: boolean) {
   const owner = useTodoReadOwner();
@@ -209,9 +212,19 @@ export function useTodoSearchNotes(todos: readonly Todo[], searching: boolean) {
   const auth = useCallback(() => owner === credentialOwner(), [owner]);
   const projected = useMemo(() => searching ? todos.filter((todo) => todo.notes === undefined && todo.notes_preview) : [], [todos, searching]);
   const load = useCallback(async (signal: AbortSignal) => {
-    const answer = await api<{ todos: Todo[] }>("/todos", {
-      query: { closed_limit: "50" }, signal, isAuthContextCurrent: auth,
-    });
+    const options = { signal, isAuthContextCurrent: auth };
+    const query = { closed_limit: "50" };
+    async function readWindow() {
+      if (getState().features.includes("todo_list_notes")) {
+        try {
+          return await api<TodoNotesAnswer>("/todos", { ...options, query: { ...query, fields: "notes" } });
+        } catch (error) {
+          if (signal.aborted || !(error instanceof ApiError) || error.status !== 400 || error.code !== "invalid_todo_fields") throw error;
+        }
+      }
+      return api<TodoNotesAnswer>("/todos", { ...options, query });
+    }
+    const answer = await readWindow();
     return new Map((answer.todos ?? []).map((todo) => [noteKey(todo, fallback), todo.notes ?? ""]));
   }, [auth, fallback]);
   const { data: windowNotes, error, loading } = useSearchRead(projected.length ? JSON.stringify([owner, fallback]) : undefined, load);

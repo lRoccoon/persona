@@ -112,7 +112,7 @@ session, access scope, JSON write checks and `X-Persona-CSRF` protection.
 | Administrative request | JSON fields / result |
 | --- | --- |
 | `GET /api/v1/admin/owner-subjects` | `{subjects:[{owner_subject,label,revision}]}` |
-| `GET /api/v1/admin/owner-subjects/overview` | `{subjects:[{owner_subject,label,revision,devices,sessions,shares}],managers:[{id,name,online,sharing_capable,owner_subject,owner_label?,binding_revision,bound_at?}],inventory_partial?}`; batch overview across Hub DB and connected sharing-capable managers; share entries carry `target_kind`, `revision`, status and expiry metadata only, never bodies, tokens or token hashes |
+| `GET /api/v1/admin/owner-subjects/overview` | `{subjects:[{owner_subject,label,revision,devices,sessions,shares}],managers:[{id,name,online,sharing_capable,owner_subject,owner_label?,binding_revision,bound_at?,auto_bound?}],enrollment_audits?,attribution_audits?,inventory_partial?}`; batch overview across Hub DB and connected sharing-capable managers; devices carry optional `auto_enrolled`/`approved_by_device_name`, sessions carry optional `attribution_actor_kind`/`attribution_device_name`, audit feeds stay bounded without raw admin hashes, and share entries carry `target_kind`, `revision`, status and expiry metadata only, never bodies, tokens or token hashes |
 | `POST /api/v1/admin/owner-subjects` | `{label,reason}` → 201 `{owner_subject,revision,label}` |
 | `PUT /api/v1/admin/owner-subjects/{subject}` | `{label,expected_revision,reason}` → `{owner_subject,label,revision}`; advances revision and records an append-only `subject_renamed` audit entry |
 | `GET /api/v1/admin/managers/{id}/owner` | `{manager_id,owner_subject:null or UUID,binding_revision,bound_at?}` (see [assistant-sharing.md](assistant-sharing.md)) |
@@ -122,7 +122,7 @@ session, access scope, JSON write checks and `X-Persona-CSRF` protection.
 | `GET /api/v1/admin/devices/{credential_id}/owner` | `{credential_id,owner_subject:null or UUID,binding_revision,revoked}` |
 | `PUT /api/v1/admin/devices/{credential_id}/owner` | `{owner_subject,expected_revision,reason}` → binding |
 | `DELETE /api/v1/admin/devices/{credential_id}/owner` | `{expected_revision,reason}` → retired binding; credential revoked atomically |
-| `GET /api/v1/admin/sessions?machine_id={mid}&q={query}&limit={n}` | `{machine?,sessions:[{machine_id,machine_name,session_id,title,agent?,status?,cwd?,updated_at?,owner_subject,owner_label?,owner_revision,attributed_at?,claim_candidate_subject?,claim_candidate_label?,claim_recorded_at?}],total,inventory_partial?}`; single batch ownership and pending-claim candidate lookup per manager |
+| `GET /api/v1/admin/sessions?machine_id={mid}&q={query}&limit={n}` | `{machine?,sessions:[{machine_id,machine_name,session_id,title,agent?,status?,cwd?,updated_at?,owner_subject,owner_label?,owner_revision,attributed_at?,attribution_actor_kind?,attribution_device_name?,claim_candidate_subject?,claim_candidate_label?,claim_recorded_at?}],total,inventory_partial?}`; single batch ownership and pending-claim candidate lookup per manager |
 | `GET /api/v1/admin/sessions/{mid}/{sid}/ownership-inspection` | `{verification_id,verification_version,incarnation,owner_subject,owner_revision,source_kind,complete,message_count,preview,expires_at}` |
 | `POST /api/v1/admin/sessions/{mid}/{sid}/owner` | `{verification_id,verification_version,owner_subject,expected_owner_revision:0,confirmed:true,reason}` → `{owner_subject,owner_revision,incarnation,audit_id}` |
 
@@ -134,6 +134,34 @@ revision. Every existing SQL credential-revocation path retires its binding.
 Replacement during token exchange never inherits the replaced credential's subject.
 Multiple explicitly enrolled credentials can share a subject; revoking one does
 not revoke the subject's publications or the other credentials.
+
+### Single-owner QR browser auto-enrollment
+
+On a primary hub with **exactly one** verified `owner_subject`, when an actively
+enrolled ordinary `full` device approves a browser sign-in via QR
+(`POST /api/v1/auth/browser-login/approve`) and the browser completes the two-digit
+confirmation (`POST /api/v1/auth/browser-login/confirm`), the hub atomically enrolls
+the newly issued `kind: web`, `role: full` credential to that same sole
+`owner_subject` (`AutoEnrollSingleOwnerBrowserDevice` in
+`server/internal/db/owner_subjects.go`):
+
+- **Strict gating**: runs only after the two-digit confirmation succeeds and live
+  `approver` verification passes, and before `replaceDeviceToken` revokes any prior
+  web credential named in `replaces`. It never runs on `/approve`, on wrong-code
+  voids, on denied or revoked approvers, on member hubs, on zero-owner hubs, on
+  multi-owner hubs, or when the approving device is unenrolled or non-ordinary.
+  Unenrolled approvers never inherit enrollment from `replaces`.
+- **Race safety**: acquires `LOCK TABLE owner_subjects IN SHARE MODE` followed by
+  deterministic-order `device_tokens` row locks (`FOR SHARE` on the approver,
+  `FOR UPDATE` on the new web credential), re-verifies sole ownership and live
+  enrollment inside the transaction, and uses `ON CONFLICT (credential_id) DO NOTHING`
+  so concurrent owner creation, approver withdrawal, or confirmation retries cannot
+  race or duplicate audit rows.
+- **Audit trail**: records an append-only `owner_enrollment_audit` row with
+  `action = 'auto_enrolled'`, `administrator = 'system:auto'`,
+  `approving_credential_id`, and a sanitized reason naming the approving device.
+  Hub Admin surfaces automatic enrollment provenance on both **Devices** and
+  **Sharing** (`auto_enrolled`, `approved_by_device_name`, and the audit feed).
 
 Owner subjects can be created and renamed (with `expected_revision` and an audit
 reason), but **retirement and merging of owner subjects are intentionally not
@@ -153,14 +181,19 @@ refuse mutations with `409 member_hub` and direct administrators to the primary
 hub):
 
 - **Hub Admin › `Devices`** (`web/src/admin/pages/Devices.tsx`): shows per-device
-  sharing enrollment status, enrolls eligible full-access credentials, and
-  withdraws enrollment (revoking the credential).
+  sharing enrollment status (including `Auto-enrolled` provenance and approving
+  device name for single-owner QR sign-ins), enrolls eligible full-access
+  credentials, and withdraws enrollment (revoking the credential).
 - **Hub Admin › `Sharing`** (`web/src/admin/pages/Sharing.tsx`):
   - **Sharing owners**: lists registered assistants with one-time owner binding
     controls (bind, change owner, unbind), lists every owner subject with its
-    bound devices (active and revoked), attributed sessions (computer and
-    title), and tokenless sharing links for both Agent sessions and assistant
-    conversations (status, kind, and expiry only), provides create and audited
+    bound devices (active, revoked, and automatic QR enrollment provenance),
+    attributed sessions (computer, title, and attribution provenance such as
+    `Self-claimed`, `Confirmed by owner`, or `Claimed by admin`), tokenless
+    sharing links for both Agent sessions and assistant conversations (status,
+    kind, and expiry only), and a bounded **Recent audit activity** feed showing
+    enrollment audits (including automatic QR enrollments) and session
+    attribution audits (including owner self-claims). Provides create and audited
     rename dialogs, and allows administrators to revoke any active link after
     entering a mandatory reason (audited and delivered to the link owner without
     exposing link bodies or secrets; administrators cannot create, preview, or
@@ -258,18 +291,58 @@ Tool results inside a verified human turn (a prompt-injection surface) can at
 most produce a Step 1 **candidate**, never direct ownership.
 
 Only the matching enrolled candidate on the primary hub sees `"can_claim": true`
-in `GET /api/v1/sessions/{mid}/{sid}/share-catalog`. Confirming ownership
-requires loading a sealed preview checkpoint (`GET /api/v1/sessions/{mid}/{sid}/ownership-claim`,
-which enforces `Inspect: false` strict incarnation matching) and explicitly
-submitting `POST /api/v1/sessions/{mid}/{sid}/ownership-claim`. Confirmation
-enforces the same write boundary as `POST /api/v1/agent-shares` (CSRF/Origin,
-bearer scope, single `X-Persona-Manager`, and `409 member_hub` refusal on
-member hubs), live re-verifies `issuer`, `owner_subject`,
-`assignment_generation`, device non-revocation, and unchanged session
-incarnation, promotes the candidate atomically to immutable
+(with `"claim_kind": "candidate"`) in `GET /api/v1/sessions/{mid}/{sid}/share-catalog`.
+Confirming ownership requires loading a sealed preview checkpoint
+(`GET /api/v1/sessions/{mid}/{sid}/ownership-claim`, which enforces `Inspect: false`
+strict incarnation matching) and explicitly submitting
+`POST /api/v1/sessions/{mid}/{sid}/ownership-claim`. Confirmation enforces the same
+write boundary as `POST /api/v1/agent-shares` (CSRF/Origin, bearer scope, single
+`X-Persona-Manager`, and `409 member_hub` refusal on member hubs), live re-verifies
+`issuer`, `owner_subject`, `assignment_generation`, device non-revocation, and
+unchanged session incarnation, promotes the candidate atomically to immutable
 `session_share_ownership`, and records an audit entry with
 `actor_kind = 'candidate_device'`. Non-candidates receive `404`, and existing
 ownership can never be overwritten.
+
+### Single-owner self-claim of unattributed sessions
+
+On a primary hub with **exactly one** verified `owner_subject`, that sole owner
+can also self-claim an unattributed Agent session (for example, started from a
+local CLI, Antigravity Desktop, or before device enrollment, with no pending-claim
+candidate) directly in the Share dialog from any actively enrolled ordinary `full`
+device, reusing the same sanitized preview-and-confirm `ownership-claim` flow:
+
+- **Catalog advertisement**: `GET /api/v1/sessions/{mid}/{sid}/share-catalog`
+  returns `can_share: false`, `reason: "ownership_unbound"`, `can_claim: true`,
+  and `claim_kind: "single_owner"` only when the primary hub verified sole ownership
+  for the admitted caller (`IsSoleOwnerSubject` in `server/internal/db/owner_subjects.go`).
+  If the connected node lacks `share_projection.v1` (or `share_projection_agy.v1`
+  for Antigravity sessions), `share-catalog` returns `reason: "node_outdated"`
+  without `can_claim`.
+- **Preview and safety parity**: `GET /api/v1/sessions/{mid}/{sid}/ownership-claim`
+  enforces every safety check applied by Hub Admin claim—the machine must belong
+  directly to this primary hub (mesh/derived machines fail with
+  `409 mesh_machine_unsupported`), assistant conversations fail with
+  `409 source_unsupported`, node capability and compatibility are verified
+  (`409 node_outdated` / `409 manager_unsupported` / `503 machine_offline`),
+  the session must exist and produce a complete sanitized preview (`Inspect: true`,
+  matching Hub Admin inspection), and the 5-minute sealed checkpoint is bound to
+  the caller's `(issuer, credential_id, binding_revision)`.
+- **Race-safe confirmation and audit**: `POST /api/v1/sessions/{mid}/{sid}/ownership-claim`
+  uses `AdmitOwnerWithSingleOwnerFence` (`server/internal/db/owner_subjects.go`)
+  to hold `LOCK TABLE owner_subjects IN SHARE MODE` alongside `device_tokens FOR SHARE`
+  across the bounded relay so a concurrent `CreateOwnerSubject` cannot race with
+  confirmation. The manager re-verifies unchanged projection and incarnation,
+  commits immutable `session_share_ownership` under the session advisory lock
+  (`ConfirmOwnerSelfClaim` in `server/internal/db/session_share_claims.go`), and
+  writes an append-only `session_attribution_audit` entry with
+  `actor_kind = 'owner_self_claim'`, `reason = 'owner_self_claimed'`,
+  `credential_id`, and `binding_revision`. Existing ownership is immutable
+  (`409 ownership_conflict`).
+- **Multi-owner hubs unchanged**: when two or more `owner_subjects` exist,
+  `SingleOwnerSelfClaim` is never set; unattributed sessions without a Step 1
+  candidate stay administrator-only (`404` on `/ownership-claim`, no `can_claim`
+  on `/share-catalog`).
 
 ### Step 2: Owner-started task plan cards (direct ownership)
 

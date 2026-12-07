@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,11 +33,15 @@ import (
 // (turning a rule off only stops new writes), and with every days null each line is kept text_days and each
 // attachment the source's attachment days, exactly as Store.PruneBySource does.
 
-const retentionFile = "retention.json"
+const (
+	retentionFile = "retention.json"
+	retentionLog  = ".retention.log"
+)
 
 // retentionLedger is chats/<id>/retention.json.
 type retentionLedger struct {
-	Version int `json:"version"`
+	Version int    `json:"version"`
+	Gen     uint64 `json:"gen,omitempty"`
 	// Rule: what a line without an entry has (the chat's usual rule when the ledger began; never changes after).
 	Rule string `json:"rule"`
 	// Lines: day ("2006-01-02") → line key (lineKey) → its deciding rule (Decision.Rule).
@@ -52,17 +57,57 @@ func lineKey(msg string) string {
 
 func (s *Store) ledgerPath(id string) string { return s.path(KindChat, id, retentionFile) }
 
-// readLedger reads a chat's ledger; false when there is none.
+// readLedger reads a chat's baseline and replays its log. The baseline owns the default rule.
 func (s *Store) readLedger(id string) (retentionLedger, bool, error) {
 	var l retentionLedger
 	ok, err := readJSON(s.ledgerPath(id), &l)
 	if err != nil {
 		return retentionLedger{}, false, fmt.Errorf("retention ledger of %s: %w", id, err)
 	}
-	if ok && l.Version != 1 {
+	if !ok {
+		return l, false, nil
+	}
+	if l.Version != 1 {
 		return retentionLedger{}, false, fmt.Errorf("retention ledger of %s: version %d", id, l.Version)
 	}
-	return l, ok, nil
+	if err := replayArchiveDeltas(s.path(KindChat, id, retentionLog), l.Gen, func(entries map[string]map[string]string) {
+		if len(entries) > 0 && l.Lines == nil {
+			l.Lines = make(map[string]map[string]string)
+		}
+		for day, rules := range entries {
+			if len(rules) == 0 {
+				continue
+			}
+			if l.Lines[day] == nil {
+				l.Lines[day] = make(map[string]string)
+			}
+			maps.Copy(l.Lines[day], rules)
+		}
+	}); err != nil {
+		return retentionLedger{}, false, fmt.Errorf("retention ledger of %s: %w", id, err)
+	}
+	return l, true, nil
+}
+
+func marshalLedgerBaseline(l retentionLedger) ([]byte, error) {
+	l.Gen++
+	raw, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func (s *Store) replaceLedgerBaseline(id string, raw []byte, write func(string, []byte) error) error {
+	return replaceArchiveBaseline(s.ledgerPath(id), s.path(KindChat, id, retentionLog), raw, write)
+}
+
+func (s *Store) writeLedgerBaseline(id string, l retentionLedger) error {
+	raw, err := marshalLedgerBaseline(l)
+	if err != nil {
+		return err
+	}
+	return s.replaceLedgerBaseline(id, raw, archiveWrite)
 }
 
 // ruleOf is the rule of a line by its day and key.
@@ -151,11 +196,7 @@ func (s *Store) applyLedger(id, usual string, notes []ledgerNote) ([]byte, error
 	if !changed {
 		return nil, nil
 	}
-	raw, err := json.MarshalIndent(l, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(raw, '\n'), nil
+	return marshalLedgerBaseline(l)
 }
 
 // dayLine is one line of a day file as pruning sees it: a message (its row and continuation rows) or a loose row (a
@@ -330,9 +371,7 @@ func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut fu
 	}
 	ledger.Rule = usual
 	if hasLedger && ledgerChanged {
-		if raw, err := json.MarshalIndent(ledger, "", "  "); err == nil {
-			_ = writeFile(s.ledgerPath(id), append(raw, '\n'))
-		}
+		_ = s.writeLedgerBaseline(id, ledger)
 	}
 	_ = s.pruneReceipts(id, cut(minText), zone)
 

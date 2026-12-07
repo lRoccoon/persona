@@ -30,6 +30,8 @@
   "sharing_note_body": "Only Claude or Codex sessions newly started from the app after enrollment are automatically attributed to this device; earlier sessions must be claimed separately.",
   "sharing_enrolled_named": "Sharing · {owner}",
   "sharing_enrolled": "Enrolled for sharing",
+  "sharing_auto_enrolled": "Auto-enrolled",
+  "sharing_auto_enrolled_by": "QR approved by {device}",
   "sharing_not_enrolled": "Not enrolled",
   "sharing_ineligible": "Sharing unavailable",
   "sharing_allow": "Allow sharing",

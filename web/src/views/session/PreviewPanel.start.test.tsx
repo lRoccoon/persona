@@ -37,6 +37,7 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 
 import { t } from "../../i18n";
 import { toast } from "../../ui/atoms";
+import { keptPreview } from "../../lib/panel-memory";
 import { PreviewPanel } from "./PreviewPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,6 +51,7 @@ beforeEach(() => {
   hub.reads = [];
   visibility = "visible";
   sessionStorage.clear();
+  localStorage.clear();
   vi.mocked(toast).mockClear();
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -104,7 +106,7 @@ describe("PreviewPanel while a started server comes up", () => {
     expect(host.textContent).toContain(t("preview.choose"));
     expect(host.textContent).not.toContain("localhost:5173");
     expect(host.querySelector("[data-preview-canvas]")).toBeNull();
-    expect(sessionStorage.getItem("persona.preview.m1/s1")).toBeNull();
+    expect(keptPreview("m1", "s1")).toBeNull();
   });
 
   it("stays on the server list when the check out at Cancel fails", async () => {
@@ -144,7 +146,7 @@ describe("PreviewPanel while a started server comes up", () => {
     await act(async () => hub.reads[1].answer(true));
     await flush();
     expect(host.textContent).toContain("box · localhost:5173");
-    expect(sessionStorage.getItem("persona.preview.m1/s1")).toBe(JSON.stringify({ port: 5173, path: "/" }));
+    expect(keptPreview("m1", "s1")).toEqual({ port: 5173, path: "/" });
   });
 
   it("does not check while the tab is hidden", async () => {

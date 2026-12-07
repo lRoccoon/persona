@@ -589,6 +589,12 @@ const (
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
+	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
+	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing
+	// overflow turn from the Claude Code transcript before a compaction. Like images_too_large it is a user error
+	// with no automatic Continue or retry.
+	TurnErrorContextTooLong = "context_too_long"
 	// TurnErrorRuntimeStepDesync: the agent runtime itself cancelled the turn's queued tool steps and then failed on them
 	// (agy 1.5.19's "expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED" when another agy
 	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself

@@ -59,29 +59,6 @@ export interface CriterionArtifact {
   version_changed_at?: string;
 }
 
-export type CriterionAction = "pass" | "return";
-export const CRITERION_ACTIONS: readonly CriterionAction[] = ["pass", "return"];
-
-/** A CriterionAction this app does not know, kept as it came. */
-export interface UnknownCriterionAction {
-  unknown: string;
-}
-
-/** A raw CriterionAction: one this app knows, or UnknownCriterionAction with the raw value. */
-export function parseCriterionAction(raw: string): CriterionAction | UnknownCriterionAction {
-  const known = CRITERION_ACTIONS.find((value) => value === raw);
-  if (known !== undefined) {
-    return known;
-  }
-  const unknown: UnknownCriterionAction = { unknown: raw };
-  return unknown;
-}
-
-export interface CriterionReview {
-  revision: string;
-  actions: CriterionAction[];
-}
-
 /**
  * Read-only task products, with task-bound ended-turn sources to supplement missing file/image registrations. Final
  * words supply preview paths and links, never acceptance or live provider facts.

@@ -1,7 +1,9 @@
 // A sent message's leading `> ` block becomes a compact card that opens to the whole passage. A task quote
 // includes its title and what the Agent said last. Pending quotes in the input use ComposerQuoteBars.
 import { Suspense, useLayoutEffect, useRef, useState } from "react";
-import { parseQuote, parseQuotes } from "../../lib/drafts";
+import { parseQuote } from "../../lib/drafts";
+import { isCommentHead } from "../../lib/comments";
+import type { Item } from "../../lib/types";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -11,15 +13,22 @@ import { t } from "../../i18n";
 
 const SentQuoteComments = lazyPage(() => import("./SentQuoteComments").then((m) => m.SentQuoteComments));
 
-/** A sent message's leading quote blocks (splitQuotes): the quote card, and one "N comments" chip where its comments
- *  begin, whose card shows each in full (SentCommentsChip). `mid`/`sid` let a file or code comment open its source again. */
-export function QuoteStack({ blocks, mid, sid }: { blocks: readonly string[]; mid?: string; sid?: string }) {
-  const quotes = parseQuotes(blocks);
-  const commentQuotes = quotes.filter((q) => q.comment);
-  const chipAt = quotes.findIndex((q) => q.comment);
+/** A sent message's leading quote blocks, with comment previews at the first comment. */
+export function QuoteStack({ blocks, mid, sid, images, imageOwner }: {
+  blocks: readonly string[]; mid?: string; sid?: string; images?: readonly Item[]; imageOwner?: string;
+}) {
+  const first = blocks[0];
+  if (first === undefined) return null;
+  // splitQuotes allows one regular quote before the comment blocks.
+  const plain = !isCommentHead(first.split("\n", 1)[0]);
   return (
     <>
-      {quotes.map((q, i) => (q.comment ? i === chipAt && <Suspense key={i} fallback={null}><SentQuoteComments quotes={commentQuotes} mid={mid} sid={sid} /></Suspense> : <QuoteBlock key={i} text={blocks[i]} />))}
+      {plain && <QuoteBlock text={first} />}
+      {(!plain || blocks.length > 1) && (
+        <Suspense fallback={null}>
+          <SentQuoteComments blocks={plain ? blocks.slice(1) : blocks} mid={mid} sid={sid} images={images} imageOwner={imageOwner} />
+        </Suspense>
+      )}
     </>
   );
 }

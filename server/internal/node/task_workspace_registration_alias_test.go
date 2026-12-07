@@ -10,12 +10,17 @@ import (
 )
 
 func TestBackendWorkspaceInspectsRegistrationThroughParentAlias(t *testing.T) {
-	for _, drift := range []bool{false, true} {
-		name := "ready"
-		if drift {
-			name = "branch_drift"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		move  []string
+		drift bool
+	}{
+		{name: "ready"},
+		// An Agent's own feature branch in the same checkout is still task work.
+		{name: "feature_branch", move: []string{"checkout", "-b", "changed-branch"}},
+		{name: "detached_drift", move: []string{"checkout", "--detach"}, drift: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			home := workspaceTemp(t)
 			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 			repo := workspaceRemote(t, "trunk")
@@ -42,11 +47,11 @@ func TestBackendWorkspaceInspectsRegistrationThroughParentAlias(t *testing.T) {
 			if listed := workspaceGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(listed, "worktree "+registered+"\n") {
 				t.Fatalf("fixture did not register the alias: %s", listed)
 			}
-			if drift {
-				workspaceGit(t, plan.RootPath, "checkout", "-b", "changed-branch")
+			if tc.move != nil {
+				workspaceGit(t, plan.RootPath, tc.move...)
 			}
 			got := workspaceCall(t, n, "inspect", req)
-			if drift {
+			if tc.drift {
 				if got.Error == nil || got.Error.Code != "workspace_drift" {
 					t.Fatalf("registration alias hid recoverable branch drift: %+v", got)
 				}

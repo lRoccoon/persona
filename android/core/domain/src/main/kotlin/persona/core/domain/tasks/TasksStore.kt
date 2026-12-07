@@ -56,7 +56,11 @@ import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.LauncherRetryUnsupportedException
 import persona.core.contracts.api.PhoneQuickResults
+import persona.core.contracts.api.RepositoryCatalog
+import persona.core.contracts.api.RepositoryLinkInput
 import persona.core.contracts.api.RequestManager
+import persona.core.contracts.api.TaskRepositoryInput
+import persona.core.contracts.api.TaskRepositorySet
 import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.api.TasksApi
@@ -160,7 +164,7 @@ class TasksStore(
     private val maxFeedVersions: Int = MAX_FEED_VERSIONS,
     private val maxFeedItemsPerConversation: Int = MAX_FEED_ITEMS_PER_CONVERSATION,
     private val maxFeedTextChars: Long = MAX_FEED_TEXT_CHARS,
-) : TodoDecisionsSource, TodoImagesSource, TodoCausalTraceSource {
+) : TodoDecisionsSource, TodoImagesSource, TodoCausalTraceSource, TodoRepositoriesSource {
     /** Created calendar event id → its Undo state, for as long as this store lives (iOS `TasksStore.undone`). */
     private val _quickResultUndos = MutableStateFlow<Map<Long, QuickResultUndo>>(emptyMap())
     val quickResultUndos: StateFlow<Map<Long, QuickResultUndo>> = _quickResultUndos.asStateFlow()
@@ -801,6 +805,30 @@ class TasksStore(
 
     override suspend fun addDecision(todoId: String, question: String, choice: String, reason: String, supersedesId: String) =
         api.addTodoDecision(todoId, question, choice, reason, supersedesId)
+
+    override suspend fun todoRepositories(todo: Todo): TaskRepositorySet? =
+        withContext(RequestManager(todo.manager.orEmpty())) { api.todoRepositories(todo.id) }
+
+    override suspend fun assistantRepositories(todo: Todo): RepositoryCatalog? =
+        withContext(RequestManager(todo.manager.orEmpty())) { api.assistantRepositories() }
+
+    override suspend fun setTodoRepositories(
+        todo: Todo,
+        expectedRevision: Long,
+        expectedCatalogRevision: Long,
+        repositories: List<TaskRepositoryInput>,
+    ): TaskRepositorySet = withContext(RequestManager(todo.manager.orEmpty())) {
+        api.setTodoRepositories(todo.id, expectedRevision, expectedCatalogRevision, repositories)
+    }.also { reloadTodos() }
+
+    override suspend fun setTodoRepositoryLinks(
+        todo: Todo,
+        repoId: String,
+        expectedRevision: Long,
+        links: List<RepositoryLinkInput>,
+    ): TaskRepositorySet = withContext(RequestManager(todo.manager.orEmpty())) {
+        api.setTodoRepositoryLinks(todo.id, repoId, expectedRevision, links)
+    }.also { reloadTodos() }
 
     override suspend fun submitDecisionBatch(items: List<TodoDecisionBatchItem>): TodoDecisionBatchResponse {
         if (items.isEmpty()) return TodoDecisionBatchResponse()

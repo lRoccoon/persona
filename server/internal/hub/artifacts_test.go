@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestArtifactsExactCSPHeadersPerNetworkLevel(t *testing.T) {
@@ -1932,6 +1933,266 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != "manager_owner_unbound" || !strings.Contains(re.Message, "Hub Admin › Sharing › Sharing owners › Assistants") {
 		t.Fatalf("unbound draft submit err = %v, want manager_owner_unbound with Hub Admin path", err)
+	}
+}
+
+func TestArtifactsAgentSessionEndToEndProvenanceAndAutoUpdateIsolation(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.dir = t.TempDir()
+	h.cfg.PublicURL = "https://app.example.com"
+	h.cfg.Artifacts = &ArtifactsConfig{PublicOrigin: "https://pages.example.com"}
+	h.public.mu.Lock()
+	h.public.id = randomToken()
+	h.public.mu.Unlock()
+	setAdmin(h, AdminConfig{Access: accessAny})
+	issuer := h.hubID()
+
+	subA, err := store.CreateOwnerSubject(ctx, issuer, "Owner AG", "admin-1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerTok := "jd_" + randomToken()
+	devID := "dev_" + randomHex(6)
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: devID, Name: "iphone", Kind: "ios", Role: roleFull}, hashToken(ownerTok)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, issuer, devID, subA.Subject, "admin-1", "enroll", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "assistant"}, hashToken("asst-ag-tok-"+randomHex(4))); err != nil {
+		t.Fatalf("SaveBusIdentity: %v", err)
+	}
+	if _, err := store.BindManagerOwner(ctx, issuer, assistantwire.AssistantID, subA.Subject, "admin-1", "bind", 0); err != nil {
+		t.Fatalf("BindManagerOwner: %v", err)
+	}
+	mgrConn := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager}}
+
+	uploadHTML := func(body string) assistantwire.ArtifactFileEntry {
+		raw := []byte(body)
+		sum := sha256.Sum256(raw)
+		digest := hex.EncodeToString(sum[:])
+		if _, err := h.busArtifactsBlobPut(ctx, mgrConn, assistantwire.ArtifactBlobPutParams{
+			SHA256: digest, TotalBytes: int64(len(raw)), Offset: 0, Data: raw, Done: true,
+		}); err != nil {
+			t.Fatalf("blob put: %v", err)
+		}
+		return assistantwire.ArtifactFileEntry{
+			Path: "index.html", SHA256: digest, SizeBytes: int64(len(raw)),
+			ContentType: assistantwire.ArtifactMIME("text/html; charset=utf-8"),
+		}
+	}
+
+	f1 := uploadHTML("<!doctype html><html><body>Agent v1</body></html>")
+	sub, err := h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		SourceKind:           assistantwire.ArtifactSourceAgentSession,
+		MachineID:            "mac-dev",
+		SourceMachineName:    "Dev Mac",
+		ConversationID:       "ag-sess-1",
+		SourceSessionTitle:   "Build Landing Page",
+		SourceTodoID:         "todo_77",
+		SourceTodoTitle:      "Ship launch site",
+		Interactive:          true,
+		AllowAutoUpdateOptIn: true,
+		Title:                "Launch Preview",
+		Summary:              "Drafted by coding agent",
+		Files:                []assistantwire.ArtifactFileEntry{f1},
+	})
+	if err != nil {
+		t.Fatalf("busArtifactsDraftSubmit: %v", err)
+	}
+	if sub.Status != assistantwire.ArtifactSubmitPendingConfirmation || !sub.AllowAutoUpdateOptIn {
+		t.Fatalf("first Agent submit must require owner confirmation: %+v", sub)
+	}
+
+	// GET /api/v1/artifact-drafts exposes stable provenance fields for Web & iOS.
+	reqDrafts := httptest.NewRequest(http.MethodGet, "https://app.example.com/api/v1/artifact-drafts", nil)
+	reqDrafts.Host = "app.example.com"
+	reqDrafts.Header.Set("Authorization", "Bearer "+ownerTok)
+	wd := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(wd, reqDrafts)
+	if wd.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/artifact-drafts = %d %s", wd.Code, wd.Body.String())
+	}
+	var draftsOut struct {
+		Drafts []artifactDraftDTO `json:"drafts"`
+	}
+	if err := json.Unmarshal(wd.Body.Bytes(), &draftsOut); err != nil || len(draftsOut.Drafts) != 1 {
+		t.Fatalf("drafts decode: %+v err=%v", draftsOut, err)
+	}
+	d0 := draftsOut.Drafts[0]
+	if d0.SourceKind != string(assistantwire.ArtifactSourceAgentSession) ||
+		d0.SourceMachineID != "mac-dev" || d0.SourceMachineName != "Dev Mac" ||
+		d0.SourceSessionID != "ag-sess-1" || d0.SourceSessionTitle != "Build Landing Page" ||
+		d0.SourceTodoID != "todo_77" || d0.SourceTodoTitle != "Ship launch site" {
+		t.Fatalf("draft DTO provenance mismatch: %+v", d0)
+	}
+
+	// Owner confirms publish with auto_update=true via human-only HTTP endpoint.
+	pubBody, _ := json.Marshal(map[string]any{
+		"expected_revision": sub.Revision,
+		"content_sha256":    sub.ContentSHA256,
+		"confirmed":         true,
+		"expires_in_days":   7,
+		"auto_update":       true,
+	})
+	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+string(sub.DraftID)+"/publish", bytes.NewReader(pubBody))
+	pubReq.Host = "app.example.com"
+	pubReq.Header.Set("Authorization", "Bearer "+ownerTok)
+	pubReq.Header.Set("Content-Type", "application/json")
+	wp := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(wp, pubReq)
+	if wp.Code != http.StatusOK {
+		t.Fatalf("publish draft = %d %s", wp.Code, wp.Body.String())
+	}
+	var pubOut struct {
+		Artifact artifactDTO `json:"artifact"`
+	}
+	if err := json.Unmarshal(wp.Body.Bytes(), &pubOut); err != nil {
+		t.Fatalf("decode publish: %v", err)
+	}
+	art := pubOut.Artifact
+	if art.SourceKind != assistantwire.ArtifactSourceAgentSession ||
+		art.SourceMachineID != "mac-dev" || art.SourceMachineName != "Dev Mac" ||
+		art.SourceSessionID != "ag-sess-1" || art.SourceSessionTitle != "Build Landing Page" ||
+		art.SourceTodoID != "todo_77" || art.SourceTodoTitle != "Ship launch site" ||
+		!art.AutoUpdateEnabled || art.AutoUpdateSourceKind != assistantwire.ArtifactSourceAgentSession ||
+		art.AutoUpdateMachineID != "mac-dev" || art.AutoUpdateConversation != "ag-sess-1" {
+		t.Fatalf("published artifact DTO provenance/auto-update mismatch: %+v", art)
+	}
+
+	artID := assistantwire.ArtifactID(art.ArtifactID)
+
+	// Same Agent session auto-updates silently when no boundary widened.
+	f2 := uploadHTML("<!doctype html><html><body>Agent v2</body></html>")
+	autoRes, err := h.busArtifactsDraftSubmit(ctx, mgrConn, assistantwire.ArtifactDraftSubmitParams{
+		SourceKind:       assistantwire.ArtifactSourceAgentSession,
+		MachineID:        "mac-dev",
+		ConversationID:   "ag-sess-1",
+		Interactive:      true,
+		TargetArtifactID: artID,
+		Title:            "Launch Preview",
+		Files:            []assistantwire.ArtifactFileEntry{f2},
+	})
+	if err != nil {
+		t.Fatalf("same agent session auto-update: %v", err)
+	}
+	if autoRes.Status != assistantwire.ArtifactSubmitAutoUpdated || autoRes.Version != 2 {
+		t.Fatalf("expected auto_updated v2, got %+v", autoRes)
+	}
+
+	// Assistant conversation OR different Agent session OR network/download escalation MUST fall back to confirmation.
+	f3 := uploadHTML("<!doctype html><html><body>Agent v3</body></html>")
+	for _, tc := range []struct {
+		name       string
+		params     assistantwire.ArtifactDraftSubmitParams
+		wantReason string
+	}{
+		{
+			name: "assistant_cannot_inherit_agent_auto_update",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAssistantTool, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview", Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "conversation_changed",
+		},
+		{
+			name: "other_agent_session_cannot_auto_update",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-other",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview", Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "conversation_changed",
+		},
+		{
+			name: "agent_cannot_widen_network",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview",
+				NetworkLevel: artifactNetOpen, Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "network_escalated",
+		},
+		{
+			name: "agent_cannot_enable_downloads",
+			params: assistantwire.ArtifactDraftSubmitParams{
+				SourceKind: assistantwire.ArtifactSourceAgentSession, MachineID: "mac-dev", ConversationID: "ag-sess-1",
+				Interactive: true, TargetArtifactID: artID, Title: "Launch Preview",
+				DownloadsPolicy: assistantwire.ArtifactDownloadsAllow, Files: []assistantwire.ArtifactFileEntry{f3},
+			},
+			wantReason: "downloads_escalated",
+		},
+	} {
+		out, err := h.busArtifactsDraftSubmit(ctx, mgrConn, tc.params)
+		if err != nil {
+			t.Fatalf("%s: unexpected err=%v", tc.name, err)
+		}
+		if out.Status != assistantwire.ArtifactSubmitPendingConfirmation || out.FallbackReason != tc.wantReason {
+			t.Errorf("%s: got status=%q reason=%q, want pending_confirmation/%q", tc.name, out.Status, out.FallbackReason, tc.wantReason)
+		}
+	}
+
+	// Conversation list honors source_kind when computing SameConversation.
+	listSame, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || len(listSame.Artifacts) != 1 || !listSame.Artifacts[0].SameConversation || listSame.Artifacts[0].SourceKind != assistantwire.ArtifactSourceAgentSession {
+		t.Fatalf("listSame = %+v err=%v", listSame, err)
+	}
+	listWrongKind, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAssistantTool,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || len(listWrongKind.Artifacts) != 1 || listWrongKind.Artifacts[0].SameConversation {
+		t.Fatalf("listWrongKind must not match SameConversation: %+v err=%v", listWrongKind, err)
+	}
+
+	if listSame.Artifacts[0].SourceSessionID != wireids.SessionID("ag-sess-1") || listSame.Artifacts[0].SourceTodoID != wireids.TodoID("todo_77") {
+		t.Fatalf("list provenance mismatch: %+v", listSame.Artifacts[0])
+	}
+
+	// Agent list is scoped to the caller's own (agent_session, machine, session): another Agent session
+	// sees neither ag-sess-1's published artifact nor its pending drafts, and cannot withdraw them.
+	listOtherAgent, err := h.busArtifactsConversationList(ctx, mgrConn, assistantwire.ArtifactConversationListParams{
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-other",
+	})
+	if err != nil {
+		t.Fatalf("listOtherAgent: %v", err)
+	}
+	if len(listOtherAgent.Artifacts) != 0 {
+		t.Fatalf("other Agent session must not enumerate unrelated artifacts: %+v", listOtherAgent.Artifacts)
+	}
+	// Earlier fallback test created one pending draft for ag-sess-other and two for ag-sess-1 (plus one for assistant_tool).
+	for _, dr := range listOtherAgent.Drafts {
+		if dr.SourceKind != assistantwire.ArtifactSourceAgentSession || dr.SourceMachineID != "mac-dev" || dr.SourceSessionID != "ag-sess-other" {
+			t.Fatalf("other Agent session listed foreign draft: %+v", dr)
+		}
+	}
+	if len(listSame.Drafts) == 0 {
+		t.Fatalf("expected ag-sess-1 to see its own pending drafts")
+	}
+	agSess1DraftID := listSame.Drafts[0].DraftID
+	if _, err := h.busArtifactsDraftWithdraw(ctx, mgrConn, assistantwire.ArtifactDraftWithdrawParams{
+		DraftID:        agSess1DraftID,
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-other",
+	}); err == nil {
+		t.Fatalf("other Agent session must not withdraw ag-sess-1's draft")
+	}
+	wdRes, err := h.busArtifactsDraftWithdraw(ctx, mgrConn, assistantwire.ArtifactDraftWithdrawParams{
+		DraftID:        agSess1DraftID,
+		SourceKind:     assistantwire.ArtifactSourceAgentSession,
+		MachineID:      "mac-dev",
+		ConversationID: "ag-sess-1",
+	})
+	if err != nil || !wdRes.Withdrawn {
+		t.Fatalf("owner Agent session withdraw own draft = %+v err=%v", wdRes, err)
 	}
 }
 

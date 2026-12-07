@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -164,8 +165,8 @@ const (
 	input = "owner_input"
 )
 
-// A round sorts each line as the model says when its answer holds: attached to an open task, a new task created
-// through the host's create path (with an id of the line's, and its lane), a line joining that new task, not a task;
+// A round sorts each line as the model says when its answer holds: attached to an open task, a new task suggested (for
+// the owner to confirm), a line joining that suggestion, not a task;
 // each with the model's reason, the model's name and the prompt's version; and the Task Workspace's links.
 func TestARoundSortsEachLineIntoTheWorkspace(t *testing.T) {
 	w := newWorld(t, func(in prompts.OwnerWordsTriageInput) string {
@@ -188,13 +189,12 @@ func TestARoundSortsEachLineIntoTheWorkspace(t *testing.T) {
 	if want := (modapi.OwnerUtteranceTriageReport{Attached: 2, Opened: 1, NotTask: 1}); report != want {
 		t.Errorf("report = %+v, want %+v", report, want)
 	}
-	created := w.host.Created()
-	if len(created) != 1 || created[0].Title != "Write the release notes" || created[0].Project != "web" ||
-		created[0].Notes != "Please write the release notes for 2.4." || !strings.HasPrefix(created[0].ID, "todo_") {
-		t.Fatalf("created %+v, want the release notes task with the owner's words", created)
+	// The new task is a suggestion the owner confirms on the progress card (#25296): nothing is created, the line keeps
+	// its title and the line about the same matter joins it; neither is on any task yet.
+	if created := w.host.Created(); len(created) != 0 {
+		t.Fatalf("a round created tasks: %+v", created)
 	}
-	opened := created[0].ID
-	for id, want := range map[int64]string{a: "task:todo_login", b: "new:" + opened, c: "task:" + opened, d: "not_task"} {
+	for id, want := range map[int64]string{a: "task:todo_login", b: "suggest:Write the release notes", c: "joins:" + strconv.FormatInt(b, 10), d: "not_task"} {
 		r := w.row(id)
 		if r.TriageState != db.UtteranceStateSorted || r.Triage != want || r.TriageModel != "fake-model" ||
 			r.TriagePromptVersion != triage.PromptVersion || r.TriageReason == "" {
@@ -202,16 +202,11 @@ func TestARoundSortsEachLineIntoTheWorkspace(t *testing.T) {
 				r.TriagePromptVersion, r.TriageReason, want)
 		}
 	}
-	links := w.st.Links()
-	if links[a].TaskID != "todo_login" || links[b].TaskID != opened || !links[b].Opened || links[c].TaskID != opened ||
-		links[c].Opened || len(links) != 3 {
-		t.Errorf("links = %+v", links)
+	if links := w.st.Links(); links[a].TaskID != "todo_login" || len(links) != 1 {
+		t.Errorf("links = %+v, want only the line on the login task", links)
 	}
-	if seen, ok := w.st.Opened()[opened]; !ok || seen {
-		t.Errorf("the opened task is not new: %v", w.st.Opened())
-	}
-	if m, s := w.st.OpenedLane(opened); m != "mac-1" || s != "agent-1" {
-		t.Errorf("lane = %s/%s, want the line's own Agent session", m, s)
+	if opened := w.st.Opened(); len(opened) != 0 {
+		t.Errorf("the triage opened tasks: %v", opened)
 	}
 }
 
@@ -371,7 +366,7 @@ func TestTriageRequiresOptIn(t *testing.T) {
 				t.Fatal("the pending line is not due after enabling triage")
 			}
 			if got, err := w.t.Now(ctx); err != nil || got.Opened != 1 || len(w.model.calls()) != 1 ||
-				len(w.host.Created()) != 1 || w.row(id).TriageState != db.UtteranceStateSorted {
+				len(w.host.Created()) != 0 || w.row(id).TriageState != db.UtteranceStateSorted {
 				t.Fatalf("Now after enabling triage = %+v, %v", got, err)
 			}
 		})
@@ -429,39 +424,6 @@ func (w *world) pending() int {
 		}
 	}
 	return n
-}
-
-// A new task is created once: a round that stopped after creating it finds it by the line's id; one whose creation
-// failed leaves the line pending, and the lines that join it.
-func TestANewTaskIsCreatedOnce(t *testing.T) {
-	answer := func(in prompts.OwnerWordsTriageInput) string {
-		return rows(`{"id":"`+in.Lines[0].ID+`","outcome":"new","title":"Plan the trip","reason":"New."}`,
-			`{"id":"`+in.Lines[1].ID+`","outcome":"attach","task":"new:`+in.Lines[0].ID+`","reason":"Same trip."}`)
-	}
-	w := newWorld(t, answer)
-	w.run(t)
-	a, b := w.put(2*time.Minute, "s", "Plan a trip to the coast.", chat), w.put(time.Minute, "s", "Book the hotel too.", chat)
-	w.host.CreateErr = errors.New("the task store is down")
-	if _, err := w.t.Now(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if w.row(a).TriageState != db.UtteranceStatePending || w.row(b).TriageState != db.UtteranceStatePending {
-		t.Fatal("a line whose task was not created, or one joining it, was sorted")
-	}
-	w.host.CreateErr, w.st.FailSorts = nil, 2 // the task is created, then both writes fail
-	if _, err := w.t.Now(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.t.Now(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if created := w.host.Created(); len(created) != 1 {
-		t.Fatalf("created %d tasks, want one", len(created))
-	}
-	opened := w.host.Created()[0].ID
-	if w.row(a).Triage != "new:"+opened || w.row(b).Triage != "task:"+opened {
-		t.Errorf("lines %q and %q, want the task opened and joined", w.row(a).Triage, w.row(b).Triage)
-	}
 }
 
 // The model reads the batch as data: the lines oldest first with their place, the turns around a conversation's line,

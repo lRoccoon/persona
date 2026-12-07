@@ -51,6 +51,7 @@ import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.TodoCausalTraceSource
 import persona.core.domain.tasks.TodoDecisionsSource
 import persona.core.domain.tasks.TodoImagesSource
+import persona.core.domain.tasks.TodoRepositoriesSource
 import persona.core.domain.tasks.buildTodoRequestGraphFor
 import persona.core.domain.tasks.checksAsOpen
 import persona.core.domain.tasks.planTaskOf
@@ -143,6 +144,8 @@ fun TodoDetailScreen(
     imagesSource: TodoImagesSource? = tasks,
     /** Where on-demand causal audit trace reads from (#16433); defaults to [tasks]. */
     causalTraceSource: TodoCausalTraceSource? = tasks,
+    /** Where the Repositories & Links section reads and writes; defaults to [tasks]. */
+    repositoriesSource: TodoRepositoriesSource? = tasks,
 ) {
     val todo = todos.firstOrNull { it.id == todoId }
     if (todo == null) {
@@ -154,6 +157,7 @@ fun TodoDetailScreen(
     val res = agentResources()
     val decisionsState = remember(decisions) { TodoDecisionsState(decisions) }
     val extrasState = rememberTodoDetailExtrasState(todo, imagesSource, causalTraceSource)
+    val repositoriesState = rememberTodoRepositoriesState(repositoriesSource, todo)
     // The hub moves the to-do's updated_at when a decision is written, here or anywhere (an answered card too).
     LaunchedEffect(decisionsState, todoId, todo.updatedAt) {
         decisionsState.select(todoId)
@@ -226,6 +230,7 @@ fun TodoDetailScreen(
             }
         }
     }
+    TodoRepositoriesEditorHost(repositoriesState, todo, onError)
 
     if (menuOpen) {
         JActionSheet(
@@ -565,6 +570,10 @@ fun TodoDetailScreen(
             )
             // Decisions made on it, under the notes as on iOS and the web (#1618)
             todoDecisionsSection(decisionsState, todo, sessionLookup, now)
+            // Bound repositories and Issue/PR links, with older-hub read-only prUrl fallback
+            todoRepositoriesSection(repositoriesState, todo, { scope.launch { repositoriesState.load(todo) } }) {
+                scope.launch { repositoriesState.openEditor(todo) }
+            }
 
             // Projects (workspaces linked as a whole, iOS TodoSpacesSection)
             val spaces = todo.spaces.orEmpty().takeIf { tasks?.spacesSupported != false }.orEmpty()

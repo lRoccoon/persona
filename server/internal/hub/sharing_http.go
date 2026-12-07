@@ -26,6 +26,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -254,13 +255,43 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 		h.shareTransportError(w, r, 503, "authority_unavailable")
 		return
 	}
-	binding, release, err := s.AdmitOwner(ctx, h.hubID(), hashToken(strings.TrimPrefix(auth, "Bearer ")))
+	tokenHash := hashToken(strings.TrimPrefix(auth, "Bearer "))
+	var (
+		binding   db.OwnerBinding
+		release   func()
+		err       error
+		soleOwner bool
+	)
+	if !h.isMember() && r.Method == http.MethodPost && isShareClaimRoute(r) {
+		if fence := h.singleOwnerClaimStore(); fence != nil {
+			binding, soleOwner, release, err = fence.AdmitOwnerWithSingleOwnerFence(ctx, h.hubID(), tokenHash)
+		} else {
+			binding, release, err = s.AdmitOwner(ctx, h.hubID(), tokenHash)
+		}
+	} else {
+		binding, release, err = s.AdmitOwner(ctx, h.hubID(), tokenHash)
+	}
 	if err != nil {
 		h.shareTransportError(w, r, 403, "owner_enrollment_required")
 		return
 	}
 	defer release()
-	c := devicewire.Caller{Kind: devicewire.CallerKindDevice, Issuer: h.hubID(), CredentialID: devicewire.CredentialID(binding.CredentialID), OwnerSubject: *binding.Subject, BindingRevision: binding.Revision, AdmissionID: devicewire.AdmissionID(rand.Text())}
+	if !h.isMember() && r.Method == http.MethodGet && (isShareCatalogRoute(r) || isShareClaimRoute(r)) {
+		if fence := h.singleOwnerClaimStore(); fence != nil && binding.Subject != nil {
+			if ok, checkErr := fence.IsSoleOwnerSubject(ctx, h.hubID(), *binding.Subject); checkErr == nil {
+				soleOwner = ok
+			}
+		}
+	}
+	c := devicewire.Caller{
+		Kind:                 devicewire.CallerKindDevice,
+		Issuer:               h.hubID(),
+		CredentialID:         devicewire.CredentialID(binding.CredentialID),
+		OwnerSubject:         *binding.Subject,
+		BindingRevision:      binding.Revision,
+		AdmissionID:          devicewire.AdmissionID(rand.Text()),
+		SingleOwnerSelfClaim: soleOwner,
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
 		h.shareTransportError(w, r, 400, "invalid_request")
@@ -345,6 +376,16 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 		if h.machineOwner(machine) != id || m == nil {
 			h.shareTransportError(w, r, 409, "authority_unavailable")
 			return
+		}
+		if isShareClaimRoute(r) {
+			if m.isDerivedMachine() {
+				h.shareTransportError(w, r, 409, "mesh_machine_unsupported")
+				return
+			}
+			if h.isAssistantSession(machine, r.PathValue("sid")) {
+				h.shareTransportError(w, r, 409, "source_unsupported")
+				return
+			}
 		}
 		if !m.isDerivedMachine() {
 			store := h.shareRoutingStore()
@@ -710,6 +751,8 @@ type adminSessionRow struct {
 	OwnerLabel            string     `json:"owner_label,omitempty"`
 	OwnerRevision         int64      `json:"owner_revision"`
 	AttributedAt          *time.Time `json:"attributed_at,omitempty"`
+	AttributionActorKind  string     `json:"attribution_actor_kind,omitempty"`
+	AttributionDeviceName string     `json:"attribution_device_name,omitempty"`
 	ClaimCandidateSubject string     `json:"claim_candidate_subject,omitempty"`
 	ClaimCandidateLabel   string     `json:"claim_candidate_label,omitempty"`
 	ClaimRecordedAt       string     `json:"claim_recorded_at,omitempty"`
@@ -773,12 +816,20 @@ func (h *Hub) adminShareRoutes(mux *http.ServeMux) {
 			targets = h.machinesNow()
 		}
 
-		// Resolve owner labels in 1 Hub DB query.
+		// Resolve owner labels and device names in 1 Hub DB query each.
 		labelBySub := map[string]string{}
 		if auth := h.ownerAuthStore(); auth != nil && h.hubID() != "" {
 			if subs, err := auth.OwnerSubjects(ctx, h.hubID()); err == nil {
 				for _, s := range subs {
 					labelBySub[s.Subject] = s.Label
+				}
+			}
+		}
+		deviceNameByID := map[string]string{}
+		if h.store != nil {
+			if toks, err := h.store.DeviceTokens(ctx); err == nil {
+				for _, tok := range toks {
+					deviceNameByID[tok.ID] = tok.Name
 				}
 			}
 		}
@@ -853,6 +904,10 @@ func (h *Hub) adminShareRoutes(mux *http.ServeMux) {
 					row.OwnerLabel = labelBySub[sub]
 					row.OwnerRevision = o.OwnerRevision
 					row.AttributedAt = o.AttributedAt
+					row.AttributionActorKind = o.AttributionActorKind
+					if o.AttributionCredentialID != "" {
+						row.AttributionDeviceName = deviceNameByID[o.AttributionCredentialID]
+					}
 				} else if cand, ok := candidateByKey[key]; ok && cand.ClaimCandidateSubject != "" {
 					row.ClaimCandidateSubject = cand.ClaimCandidateSubject
 					row.ClaimCandidateLabel = labelBySub[cand.ClaimCandidateSubject]
@@ -873,18 +928,22 @@ func (h *Hub) adminShareRoutes(mux *http.ServeMux) {
 				mName = s.MachineID
 			}
 			row := adminSessionRow{
-				MachineID:     s.MachineID,
-				MachineName:   mName,
-				SessionID:     s.SessionID,
-				Title:         s.Title,
-				Agent:         s.Agent,
-				AgentLabel:    s.AgentLabel,
-				Status:        s.Status,
-				Cwd:           s.Cwd,
-				UpdatedAt:     s.UpdatedAt,
-				OwnerSubject:  s.OwnerSubject,
-				OwnerRevision: s.OwnerRevision,
-				AttributedAt:  s.AttributedAt,
+				MachineID:            s.MachineID,
+				MachineName:          mName,
+				SessionID:            s.SessionID,
+				Title:                s.Title,
+				Agent:                s.Agent,
+				AgentLabel:           s.AgentLabel,
+				Status:               s.Status,
+				Cwd:                  s.Cwd,
+				UpdatedAt:            s.UpdatedAt,
+				OwnerSubject:         s.OwnerSubject,
+				OwnerRevision:        s.OwnerRevision,
+				AttributedAt:         s.AttributedAt,
+				AttributionActorKind: s.AttributionActorKind,
+			}
+			if s.AttributionCredentialID != "" {
+				row.AttributionDeviceName = deviceNameByID[s.AttributionCredentialID]
 			}
 			if row.OwnerSubject != nil {
 				row.OwnerLabel = labelBySub[*row.OwnerSubject]

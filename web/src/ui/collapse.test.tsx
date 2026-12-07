@@ -27,15 +27,19 @@ describe("Collapse", () => {
 
   it("clips a sidebar fold at its outer grid and other folds at their inner track", () => {
     const boxes = (markup: string) => [...markup.matchAll(/<div class="([^"]*)"/g)].map((match) => match[1]);
-    const clip = "overflow-hidden [contain:layout_paint]";
+    // #25169: the clip must be `overflow-clip`, not `overflow-hidden`: the latter makes the fold box a scroll
+    // container, so a sticky code head inside a chat fold sticks to the fold instead of the chat scroller.
+    const clip = "overflow-clip [contain:layout_paint]";
 
     const normal = boxes(renderToStaticMarkup(<Collapse open><p>trace</p></Collapse>));
     expect(normal[0]).not.toContain(clip);
     expect(normal[1]).toContain(clip);
+    expect(normal[1]).not.toContain("overflow-hidden");
 
     const sidebar = boxes(renderToStaticMarkup(<Collapse open={false} sidebarFold><p>trace</p></Collapse>));
     expect(sidebar[0]).toContain(clip);
     expect(sidebar[1]).not.toContain(clip);
+    expect(sidebar[0]).not.toContain("overflow-hidden");
 
     const unclipped = boxes(renderToStaticMarkup(<Collapse open unclipped><p>trace</p></Collapse>));
     expect(unclipped[0]).not.toContain(clip);

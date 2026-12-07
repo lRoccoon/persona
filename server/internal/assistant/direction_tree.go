@@ -374,9 +374,8 @@ func (s *Service) buildDirectionTreeResult(ctx context.Context, now time.Time, g
 	return &result
 }
 
-// currentLeaders are the current leaders (assistant.leaders without the main conversation) in the order
-// GET /api/v1/assistant/leaders lists them (by when each became a direction, then id; one not recorded yet last), and
-// their names as it gives them.
+// currentLeaders are the current leaders (assistant.leaders without the main conversation) in Settings.Leaders order,
+// and their names as GET /api/v1/assistant/leaders gives them.
 func (s *Service) currentLeaders(ctx context.Context, cfg Settings) ([]string, map[string]string) {
 	pnames, pok := s.projectNames(ctx, s.directionProjects(ctx)...)
 	return s.currentLeadersNamed(ctx, cfg, pnames, pok)
@@ -384,39 +383,26 @@ func (s *Service) currentLeaders(ctx context.Context, cfg Settings) ([]string, m
 
 func (s *Service) currentLeadersNamed(ctx context.Context, cfg Settings, pnames map[string]string, pok bool) ([]string, map[string]string) {
 	titles, _ := s.conversationTitles()
-	type lead struct {
-		id   string
-		rec  bool
-		at   time.Time
-		name string
-	}
-	var list []lead
+	ids := make([]string, 0, len(cfg.Leaders))
+	names := make(map[string]string, len(cfg.Leaders))
 	b := &s.directions
 	b.mu.Lock()
 	loaded := s.directionsLocked(ctx)
 	for _, id := range cfg.Leaders {
-		if id == "" || id == cfg.Main || slices.ContainsFunc(list, func(l lead) bool { return l.id == id }) {
+		if id == "" || id == cfg.Main {
 			continue
 		}
-		l := lead{id: id, name: directionName(nil, titles[id].title, "")}
-		if d := b.m[id]; loaded && d != nil {
-			l.rec, l.at, l.name = true, d.At, nameOf(d, titles[id].title, pnames, pok)
+		if _, seen := names[id]; seen {
+			continue
 		}
-		list = append(list, l)
+		name := directionName(nil, titles[id].title, "")
+		if d := b.m[id]; loaded && d != nil {
+			name = nameOf(d, titles[id].title, pnames, pok)
+		}
+		ids = append(ids, id)
+		names[id] = name
 	}
 	b.mu.Unlock()
-	slices.SortFunc(list, func(a, b lead) int {
-		if a.rec != b.rec {
-			return cond(a.rec, -1, 1)
-		}
-		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.id, b.id))
-	})
-	ids := make([]string, 0, len(list))
-	names := make(map[string]string, len(list))
-	for _, l := range list {
-		ids = append(ids, l.id)
-		names[l.id] = l.name
-	}
 	return ids, names
 }
 

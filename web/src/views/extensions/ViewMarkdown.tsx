@@ -3,6 +3,7 @@ import { isHttps } from "../../lib/extension-ui-presentation";
 import { openLink } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
 import { MermaidPre } from "../../ui/Markdown";
+import { ReplyQuote } from "../../ui/ReplyBlocks";
 import remarkGfm from "../../ui/remark-gfm-parse";
 
 // markdown: only the safe part — headings, paragraphs, lists, emphasis, code, quotes and https links. No HTML, no
@@ -25,6 +26,7 @@ export function ViewMarkdown({ text }: { text: string }) {
         h2: ({ children }) => <h4>{children}</h4>,
         h3: ({ children }) => <h5>{children}</h5>,
         pre: MermaidPre,
+        blockquote: ({ children }) => <ReplyQuote foldable={false}>{children}</ReplyQuote>,
         a: ({ href, children }) =>
           href ? (
             <a

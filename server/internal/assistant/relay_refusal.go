@@ -2,154 +2,47 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A relay send that failed is classified once, by what the failure says, and every path that relays into an assistant
-// conversation asks the same function (#11393, docs/assistant/assistant.md "Between conversations"): conversation_send,
-// the queue's drain, supervision delivery, relayOrQueue (task ends, spawn notices, chat replies), the owner's card
-// answers, approval results and quiet tasks' notices. A message refused for good leaves delivery once, by its kind
-// (relayRefused), instead of being retried every relayRetryGap without end.
-
-// relayFailure is what a failed relay send says about its message.
-type relayFailure int
+// relayFailure classifies a failed relay send (#11393).
+type relayFailure = int
 
 const (
-	// relayFailedInDoubt: it may have gone in (the time ran out, the link dropped while it went; relayInDoubt). It is
-	// looked for in the conversation, then tried again under the same once_id (#10690).
-	relayFailedInDoubt relayFailure = iota
-	// relayFailedNotNow: the conversation could not take it now (its process did not start, its computer is away or its
-	// connection is reconnecting): a node error with no code, internal, machine_offline, node_reconnecting or
-	// node_closed. Queued, by conversation_send too (#10194).
-	relayFailedNotNow
-	// relayFailedBusy: not now either, by a code the node gives while the conversation is at work or away
-	// (relayBusyCodes). Queued; conversation_send still returns it to the sender (#11393, decision 1).
-	relayFailedBusy
-	// relayFailedSetup: the owner must fix the setup first (relaySetupCodes). Queued until it goes in; conversation_send
-	// returns it.
-	relayFailedSetup
-	// relayFailedGone: the conversation is gone (or the runtime reports not_found). Dropped; conversation_send returns it.
-	relayFailedGone
-	// relayFailedLocal: the manager's own refusal, with no code (a pick, model or connection that is gone or cannot be
-	// read). Queued, as before; conversation_send returns it.
-	relayFailedLocal
-	// relayFailedRefused: refused for good, any other code (assistant_supervision_runtime among them). It leaves
-	// delivery once, by its kind (relayRefused); conversation_send returns it.
-	relayFailedRefused
+	relayFailedInDoubt = supervisequeue.FailureInDoubt
+	relayFailedNotNow  = supervisequeue.FailureNotNow
+	relayFailedBusy    = supervisequeue.FailureBusy
+	relayFailedSetup   = supervisequeue.FailureSetup
+	relayFailedGone    = supervisequeue.FailureGone
+	relayFailedLocal   = supervisequeue.FailureLocal
+	relayFailedRefused = supervisequeue.FailureRefused
 )
 
-// relayBusyCodes are the refusals of a conversation that cannot take a message now and will later: its process is at
-// work (busy on a role change, adapter_busy on an external launcher), compacting, out of start attempts for now
-// (assistant_control_failed), waiting on its adapter or changed before it could start (adapter_timeout,
-// adapter_unavailable, adapter_revision_mismatch); its runtime is away or hands it to the runtime taking over
-// (runtime_away, handover); its node is restarting (node_restarting); or the call ran out of time with the node on it
-// (deadline). Read from the node's and the manager's devices layer's refusals on assistant.send, not observed: a code
-// missing here and in relaySetupCodes reads as refused for good.
-var relayBusyCodes = []string{assistantwire.CodeConversationBusy, "adapter_busy", assistantwire.CodeConversationCompacting, "runtime_away", "assistant_control_failed",
-	"adapter_timeout", "adapter_unavailable", "adapter_revision_mismatch", "handover", "node_restarting", devicewire.CodeDeadline}
+var (
+	relayBusyCodes         = supervisequeue.RelayBusyCodes
+	relayAdapterSetupCodes = supervisequeue.RelayAdapterSetupCodes
+	relaySetupCodes        = supervisequeue.RelaySetupCodes
+)
 
-// relaySetupCodes are the refusals the owner ends by fixing the setup, after which the message goes in: Claude Code or
-// the launcher missing on the computer, a computer the hub does not know, a node too old for what the message carries
-// (node_outdated, which the devices layer answers before the node is reached), a conversation's model pick that cannot
-// run there (out of the provider's scope, its own service, another agent kind, another launcher's private profile),
-// and an external launcher's connection that is off, unsigned, misconfigured or cannot serve this conversation
-// (relayAdapterSetupCodes).
-var relaySetupCodes = append([]string{proto.CodeClaudeMissing, proto.CodeLauncherMissing, assistantwire.CodeNoDevice,
-	proto.CodeNodeOutdated, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService, assistantwire.CodeLauncherOtherKind,
-	"assistant_launcher_profile_switch", "assistant_model_unresolved"}, relayAdapterSetupCodes...)
-
-// relayAdapterSetupCodes are an external launcher's refusals (node/external_assistant.go externalStderrCode) that its
-// connection's setup ends: the owner enables, signs in, reconfigures, updates or restores the connection, or picks
-// another model for the conversation. Its other refusals are in relayBusyCodes.
-var relayAdapterSetupCodes = []string{"adapter_disabled", "adapter_credentials_missing", "adapter_config_conflict",
-	"adapter_scope_required", "adapter_sandbox_unsupported", "adapter_probe_unsupported", "adapter_protocol_unsupported",
-	"adapter_runtime_unsupported", "adapter_purpose_unsupported", "adapter_platform_unsupported", "adapter_target_not_found",
-	"adapter_model_not_found", "adapter_inventory_invalid"}
-
-// relayFailureOf classifies err, the failure of a relay send (not nil).
 func relayFailureOf(err error) relayFailure {
-	if relayInDoubt(err) {
-		return relayFailedInDoubt
-	}
-	if strings.Contains(err.Error(), "is gone") {
-		return relayFailedGone
-	}
-	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) { // machine_offline or transport proved nothing went out
-		return relayFailedNotNow
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code == assistantwire.CodeConversationBusy {
-		var status struct {
-			Reason string `json:"reason"`
-		}
-		if json.Unmarshal(re.Data, &status) == nil && status.Reason == logicalSwitchingReason {
-			return relayFailedNotNow
-		}
-	}
 	code, coded := relayErrCode(err)
-	switch {
-	case !coded:
-		return relayFailedLocal
-	case code == "not_found":
-		return relayFailedGone
-	case code == "" || code == "internal" || code == CodeMachineOffline || code == devicewire.CodeNodeReconnecting || code == CodeNodeClosed:
-		return relayFailedNotNow
-	case slices.Contains(relayBusyCodes, code):
-		return relayFailedBusy
-	case slices.Contains(relaySetupCodes, code):
-		return relayFailedSetup
-	}
-	return relayFailedRefused
+	return relayFailure(supervisequeue.ClassifyRelayFailure(err, code, coded, logicalSwitchingReason, CodeMachineOffline, CodeNodeClosed))
 }
 
-// sendNotTaken: the failed send err (not nil) provably did not reach its conversation, so what it carried took no
-// effect there (a direction's notes block, direction_notes.go; #11392). What the node said decides (delivered);
-// without it, err is read through relayFailureOf, so an error the relays class anew is read anew here too, and only
-// what rules out its having gone in counts, which within three classes is narrower than the class:
-//   - a setup to fix (relayFailedSetup: node_outdated, which the manager's devices layer answers before the computer is
-//     reached; no_device) and a conversation that is gone;
-//   - the computer away or its connection reconnecting (relayFailedNotNow by apierr.ErrOffline, machine_offline or
-//     node_reconnecting, which the devices layer answers before anything was sent), but not the class's node error
-//     without a code or link closed with the send on it (node_closed), which may have gone in;
-//   - the manager's own refusal (relayFailedLocal: the bus down or suspended, a call cancelled before it was written),
-//     but not a cancel after the request was written;
-//   - of what relayFailureOf calls in doubt, only what the transport says was never written (rpc.ErrNotSent,
-//     rpc.ErrNotWritten: a deadline that ran out before it left, which relayFailureOf reads as any deadline).
-//
-// A conversation at work and a refusal for good (relayFailedBusy, relayFailedRefused) count as taken without the
-// node's word: the node says delivered "none" when it typed nothing, and the class holds a deadline with the node on it.
 func sendNotTaken(err error) bool {
-	switch nodeDelivered(err) {
-	case "none":
-		return true
-	case "unknown", "yes":
-		return false
-	}
-	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
-	switch relayFailureOf(err) {
-	case relayFailedSetup, relayFailedGone:
-		return true
-	case relayFailedNotNow:
-		code, _ := relayErrCode(err)
-		return unwritten || errors.Is(err, apierr.ErrOffline) || code == CodeMachineOffline || code == devicewire.CodeNodeReconnecting
-	case relayFailedLocal:
-		return unwritten || !errors.Is(err, context.Canceled)
-	case relayFailedInDoubt:
-		return unwritten
-	}
-	return false
+	code, _ := relayErrCode(err)
+	return supervisequeue.SendNotTaken(err, int(relayFailureOf(err)), code, CodeMachineOffline)
 }
 
 // relayErrCode is err's code as the node or the hub gave it: an rpc.Error's, or the one of an error the bus gave back
@@ -178,25 +71,7 @@ func refusedForGood(err error) bool {
 	return err != nil && relayFailureOf(err) == relayFailedRefused
 }
 
-// relayPermanentRPCError reports whether err is a permanent downstream RPC failure (archived Codex thread,
-// missing rollout, or JSON-RPC -32600 Invalid Request) that should back off exponentially and stop after
-// relayPermanentMaxRetries instead of spinning forever at relayRetryGap.
-func relayPermanentRPCError(err error) (code string, permanent bool) {
-	if err == nil {
-		return "", false
-	}
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "is archived"):
-		return "conversation_archived", true
-	case strings.Contains(msg, "no rollout found"):
-		return "rollout_missing", true
-	case strings.Contains(msg, "-32600"):
-		return "permanent_rpc_error", true
-	default:
-		return "", false
-	}
-}
+func relayPermanentRPCError(err error) (string, bool) { return supervisequeue.PermanentRPCError(err) }
 
 // approvalResultFrom starts the From of an approval result's relay message (approval_journal.go), which is otherwise a
 // card answer's (askAnswerTool).
@@ -291,8 +166,7 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 	if !s.relayLocked(context.Background()) {
 		return false
 	}
-	msg.TriedAt, msg.Looks, msg.LookAfter = time.Time{}, 0, time.Time{} // no try of it went to to
-	msg.DoubtedAt, msg.ConfirmFails, msg.DeliveryQueued = time.Time{}, 0, false
+	msg.clearAttemptState() // no try of it went to to
 	id := relayMsgID(to, msg)
 	q := b.st.Queue[to]
 	if slices.ContainsFunc(q, func(m relayMsg) bool { return relayMsgID(to, m) == id }) {
@@ -325,6 +199,34 @@ func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, cod
 	}
 	s.push(withCard(ctx, cardRelayRefusal), Notification{DeviceID: machine, SessionID: to,
 		Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"), Body: i18n.T(lang, relayRefusedBody(tool, code), args)})
+}
+
+// reportRelaySetupHeld notifies the owner once per (conversation, setup code) that queued messages are held until the
+// conversation's launcher or setup is fixed, naming the conversation and missing launcher when known.
+func (s *Service) reportRelaySetupHeld(ctx context.Context, machine, to, code string, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	lang, main := s.lang(ctx), s.settings(ctx).Main
+	name, launcher := short(to), supervisequeue.ExtractMissingLauncher(err, code)
+	if to == main && main != "" {
+		name = i18n.T(lang, "assistant-conversations.main_chat")
+	}
+	if c, ok := s.session(ctx, machine, to); ok {
+		if to != main {
+			if t := strings.TrimSpace(c.Title); t != "" && t != "Claude Code" && t != path.Base(c.Cwd) {
+				name = t
+			}
+		}
+		if launcher == "" {
+			launcher = strings.TrimSpace(c.Launcher)
+		}
+	}
+	if launcher == "" {
+		if pick, ok := s.models().ModelPickOf(ctx, machine, to); ok {
+			launcher = strings.TrimSpace(pick.Launcher)
+		}
+	}
+	s.push(withCard(ctx, cardRelayRefusal), supervisequeue.SetupHeldNotice(lang, machine, to, name, code, launcher))
 }
 
 // supervisionUnconfirmedTarget is who hears that a supervision send could not be confirmed. It reuses
@@ -364,20 +266,8 @@ func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to 
 	s.publish(ctx)
 }
 
-// relayRefusedBody is the key of the push's text when a message of kind tool is refused for good with code.
 func relayRefusedBody(tool, code string) string {
-	runtime := supervisionRefusalCode(code)
-	switch {
-	case code == assistantwire.CodeSupervisionAccount:
-		return "rpc-errors.assistant_supervision_account"
-	case tool == superviseTool && runtime:
-		return "assistant-conversations.supervision_delivery_failed"
-	case tool == superviseTool:
-		return "assistant-conversations.supervision_delivery_refused"
-	case runtime:
-		return "rpc-errors.assistant_supervision_runtime"
-	}
-	return "assistant-conversations.notice_delivery_refused"
+	return supervisequeue.RefusedBodyKey(tool, superviseTool, code, supervisionRefusalCode(code))
 }
 
 // relayRefusedTool marks the line that tells a conversation its message was refused for good (relayMsg.Tool);

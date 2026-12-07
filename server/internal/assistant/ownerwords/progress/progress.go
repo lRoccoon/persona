@@ -83,6 +83,7 @@ type Store interface {
 	ProgressTasks(ctx context.Context, limit int) ([]db.ProgressTask, error)
 	ProgressLines(ctx context.Context, tasks []string, since time.Time, perTask int) ([]db.ProgressLine, error)
 	UnsureOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error)
+	SuggestedOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error)
 	WriteProgress(ctx context.Context, w db.ProgressWrite) error
 	CorrectOwnerUtterance(ctx context.Context, c db.OwnerUtteranceCorrection) error
 	SeeTaskWordsTask(ctx context.Context, task string, at time.Time) error

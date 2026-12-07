@@ -644,7 +644,9 @@ function Card({ id, who, at, title, tone, url, children }: {
   return (
     <div className="flex gap-2.5">
       <Monogram name={who?.name ?? "?"} size={28} avatarURL={who?.avatar_url} src={who?.avatar ? mediaURL(id, who.avatar) : undefined} />
-      <div className="min-w-0 flex-1 overflow-hidden rounded-[12px] bg-surface shadow-card">
+      {/* #25169: overflow-clip keeps the rounded card's corner clip without creating a scroll container, so a long
+          markdown code block's sticky head stays with the thread's own scroller. */}
+      <div className="min-w-0 flex-1 overflow-clip rounded-[12px] bg-surface shadow-card">
         <div className="flex min-w-0 items-center gap-2 border-b border-line bg-inset px-3 py-1.5 text-[12px]">
           <span className={cx("min-w-0 truncate font-medium", tone ?? "text-ink")}>{title}</span>
           <span className="flex-1" />

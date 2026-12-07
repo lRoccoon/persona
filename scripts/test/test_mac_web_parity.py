@@ -2,8 +2,9 @@
 
 apple/Mac/parity.json lists every web route (web/src/lib/router.ts `Route`), every web module (web/src/modules) and how
 the Mac app covers each: native (a Loom screen), hybrid (a screen plus the web page for the rest), web (the hub's page)
-or none (with a reason). When the web gains a route, a module or a socket client feature (web/src/lib/api.ts
-`CLIENT_FEATURES`), this fails until the parity file says what the Mac does with it, so following the web is a checklist.
+or none (with a reason). When the web gains a route, a module or a socket client feature (`CLIENT_FEATURES`, defined in
+web/src/lib/early-contract.ts and re-exported by web/src/lib/api.ts), this fails until the parity file says what the Mac
+does with it, so following the web is a checklist.
 
 It also checks the parity file against the screens: a native or hybrid entry names a screen that exists, and a screen
 named after a route is listed as native or hybrid. And every literal `/api/v1/…` path a screen asks the hub for is
@@ -34,8 +35,12 @@ def web_modules():
 
 
 def web_features():
-    src = (ROOT / "web" / "src" / "lib" / "api.ts").read_text(encoding="utf-8")
-    line = re.search(r"export const CLIENT_FEATURES = \[([^\]]*)\]", src)
+    # Defined once in early-contract.ts (#25282), which api.ts and the inline preload script both read.
+    path = ROOT / "web" / "src" / "lib" / "early-contract.ts"
+    line = re.search(r"export const CLIENT_FEATURES = \[([^\]]*)\]", path.read_text(encoding="utf-8"))
+    if line is None:
+        raise AssertionError(f"no `export const CLIENT_FEATURES = [...]` in {path.relative_to(ROOT)}: "
+                             "point web_features() at where it is defined now")
     return set(re.findall(r'"([^"]+)"', line.group(1)))
 
 

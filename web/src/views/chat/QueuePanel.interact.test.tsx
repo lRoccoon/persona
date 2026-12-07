@@ -402,7 +402,7 @@ describe("QueuePanel relayed group", () => {
   const show = (queued: string[], relayed: number) => render(<QueuePanel session={persona(queued, relayed)} draftKey="qp-rg" canEdit persona="Nova" />);
   const group = () => host.querySelector<HTMLElement>("[data-queue-relayed-group]")!;
   const summary = () => host.querySelector<HTMLElement>("[data-queue-relayed-summary]")!;
-  const ownList = () => host.querySelector('[role="list"].px-1.pt-1\\.5');
+  const ownList = () => host.querySelector('[role="list"].px-1\\.5.pt-1\\.5');
   const toggle = (row: number) => within(row, "[data-queue-relayed-toggle]");
   const body = (row: number) => within(row, "[data-queue-row-body]");
 

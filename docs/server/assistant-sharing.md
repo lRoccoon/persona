@@ -80,6 +80,11 @@ than requiring per-conversation claims:
   administrator binds it again.
 - **Multi-owner or multi-manager hubs**: Unchanged; an administrator must bind each manager
   explicitly under **Hub Admin › Sharing › Sharing owners › Assistants**.
+- **Related single-owner ergonomics**: Single-owner hubs also automatically enroll
+  QR-approved browser credentials to the sole owner and let the sole owner self-claim
+  unattributed Agent sessions after sanitized preview confirmation (see
+  [agent-sharing.md](agent-sharing.md), "Single-owner QR browser auto-enrollment" and
+  "Single-owner self-claim of unattributed sessions").
 
 | Administrative request | Behavior |
 | --- | --- |

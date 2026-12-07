@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { findContextBlocks } from "../../lib/compatibility";
 import { contextBody } from "../../lib/context-body";
-import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, retryOutbox, type OutboxEntry } from "../../lib/outbox";
+import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, retryOutbox, waitsForCompaction, type OutboxEntry } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
 import { tagAttrs } from "../../lib/turns";
 import { toast } from "../../ui/atoms";
@@ -76,8 +76,8 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
         const target = e.dialogMachine && e.dialogSession
           ? { mid: e.dialogMachine, sid: e.dialogSession }
           : canUseCurrent ? { mid, sid } : undefined;
-        const dimmed = e.state === "failed" || (e.state === "sending" && !online);
-        const gutterState = e.state === "failed"
+        const dimmed = (e.state === "failed" && !waitsForCompaction(e)) || (e.state === "sending" && !online);
+        const gutterState = waitsForCompaction(e) ? "waiting" : e.state === "failed"
           ? (e.inDoubt ? "inDoubt" : "failed")
           : e.state === "sending"
             ? (online ? "sending" : "waiting")
@@ -87,7 +87,16 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
             <UserBubble msg={outboxMessage(e)} mid={mid} sid={sid} pending={e.state === "sending"} sendState={e.state}
               dimmed={dimmed} gutterState={gutterState}
               onDelete={e.state === "failed" ? () => deleteFailed(mid, sid, e.id) : undefined} />
-            {e.state === "failed" && (
+            {waitsForCompaction(e) && (
+              // refused only because the conversation was compacting: it goes again by itself when compaction ends (#25317)
+              <div role="status" data-waits-compaction="" className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">
+                <span className="min-w-0 break-words text-ink-3">{t("chat-outboxbubbles.waiting_compaction")}</span>
+                <button type="button" onClick={() => deleteFailed(mid, sid, e.id)} className="whitespace-nowrap text-ink-3 hover:text-ink-2">
+                  {t("chat-outboxbubbles.delete")}
+                </button>
+              </div>
+            )}
+            {e.state === "failed" && !waitsForCompaction(e) && (
               // An uncertain one is no failure: its reason alone, in the caution color ("not sent: not sure it arrived"
               // contradicted itself); a definite one says it did not go, in red
               <div role={e.inDoubt ? "status" : "alert"} data-in-doubt={e.inDoubt ? (heldOnComputer(e) ? "held" : "unknown") : undefined} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">

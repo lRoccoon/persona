@@ -17,16 +17,7 @@
   "acceptance_stale": "証拠が古くなりました。再確認が必要です",
   "acceptance_recorded_build": "確認時のビルド",
   "acceptance_user": "ユーザー確認済み",
-  "acceptance_pass_item": "この項目を承認",
-  "acceptance_return_item": "この項目を差戻し",
-  "acceptance_return_title": "検収項目を差し戻す",
-  "acceptance_return_scope": "この項目だけを修正します。他の結果と未回答の判断事項は保持されます。",
   "acceptance_reason": "理由",
-  "acceptance_passed": "この項目を承認しました。",
-  "acceptance_returned": "この項目をAgentへ差し戻しました。",
-  "acceptance_delivery_failed": "差戻しは記録されましたがAgentに届きませんでした。メイン会話でこの項目を続けてください。",
-  "acceptance_changed": "証拠が変更されました。ダイアログを閉じて再確認してください。理由は保持されています。",
-  "acceptance_failed": "確認できませんでした：{error}",
   "acceptance_current": "確認中：{criterion}",
   "acceptance_open_detail": "全文を開く",
   "acceptance_return_reason": "差戻し理由：{reason}",
@@ -34,10 +25,8 @@
   "goal_return_title": "このタスクを差し戻す",
   "goal_return_message": "次の指摘に従ってこのタスクをやり直してください：{reason}",
   "acceptance_observation_old": "最近の PR 状態を取得できていません。",
-  "acceptance_refresh": "状態を再取得",
   "acceptance_deploy_unpinned": "確認時の変更バージョンが未登録です。証拠を追加してください。",
   "acceptance_deploy_included": "確認時の変更は稼働中です。",
   "acceptance_deploy_removed": "確認時の変更は稼働していません。",
-  "acceptance_deploy_unverified": "確認時の変更が稼働中か確認できません。",
-  "acceptance_return_select": "手直しする項目"
+  "acceptance_deploy_unverified": "確認時の変更が稼働中か確認できません。"
 }

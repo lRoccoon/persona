@@ -31,7 +31,7 @@ func (d *DB) CreatePairToken(ctx context.Context, hash string, expiresAt time.Ti
 
 func (d *DB) PairTokenByHash(ctx context.Context, hash string) (*PairToken, error) {
 	var p PairToken
-	err := d.pool.QueryRow(ctx, `SELECT token_hash, created_at, expires_at, used_at, COALESCE(device_id, ''), COALESCE(machine_id, '')
+	err := d.pool.QueryRow(Control(ctx), `SELECT token_hash, created_at, expires_at, used_at, COALESCE(device_id, ''), COALESCE(machine_id, '')
 		FROM pair_tokens WHERE token_hash = $1`, hash).Scan(&p.Hash, &p.CreatedAt, &p.ExpiresAt, &p.UsedAt, &p.DeviceID, &p.MachineID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

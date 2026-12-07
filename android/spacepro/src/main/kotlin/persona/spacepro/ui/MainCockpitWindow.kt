@@ -83,6 +83,7 @@ import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.SubwindowTab
 import persona.spacepro.state.SubwindowMode
 import persona.spacepro.state.WorkspaceMode
+import persona.spacepro.tunnel.SshTunnelForm
 
 private enum class MainContentSlot {
     Connect,
@@ -207,7 +208,27 @@ private fun CockpitContent(
                                 onRetry = controller::probeLocalMacHub,
                                 onOtherMethods = controller::openManualPairingSettings,
                             )
-                            MainContentSlot.Settings -> SettingsPane(
+                            MainContentSlot.Settings -> {
+                                val sshTunnel by controller.sshTunnelView.collectAsState(initial = SshTunnelForm())
+                                val sshActions = remember(controller) {
+                                    SshTunnelActions(
+                                        onOpen = controller::loadSshKey,
+                                        onEdit = { field, value ->
+                                            when (field) {
+                                                SshField.Host -> controller.editSshTunnel(host = value)
+                                                SshField.Port -> controller.editSshTunnel(port = value)
+                                                SshField.User -> controller.editSshTunnel(user = value)
+                                                SshField.TargetHost -> controller.editSshTunnel(targetHost = value)
+                                                SshField.TargetPort -> controller.editSshTunnel(targetPort = value)
+                                            }
+                                        },
+                                        onAlways = controller::setSshAlways,
+                                        onTestAndSave = controller::testAndSaveSshTunnel,
+                                        onDismissQuestion = controller::dismissSshQuestion,
+                                        onDelete = controller::deleteSshTunnel,
+                                    )
+                                }
+                                SettingsPane(
                                 state = state,
                                 onSelectSection = controller::selectSettingsSection,
                                 onUpdateLink = controller::updatePairingLinkInput,
@@ -230,7 +251,10 @@ private fun CockpitContent(
                                     }
                                 },
                                 onOpenVoiceOrb = { PicoOsHooks.openVoiceOrbWindow(context) },
+                                sshTunnel = sshTunnel,
+                                sshActions = sshActions,
                             )
+                            }
 
                             MainContentSlot.WebParity -> {
                                 val dest = state.activeWebDestination ?: HubWebDestination.Inbox

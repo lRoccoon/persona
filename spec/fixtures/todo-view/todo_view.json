@@ -678,14 +678,14 @@
       "expected": {
         "view": {
           "phase": "needs_you",
-          "section": "can_wait",
+          "section": "needs_you",
           "reason": "can_wait",
           "line": {
             "key": "decision_default",
             "args": {
-              "text": "Which spot for the picnic?",
+              "default_at": "2026-11-13T09:00:00Z",
               "recommend": "Maruyama Park",
-              "default_at": "2026-11-13T09:00:00Z"
+              "text": "Which spot for the picnic?"
             }
           },
           "since": "2026-11-10T10:00:00Z",
@@ -2542,31 +2542,18 @@
         "view": {
           "phase": "needs_you",
           "section": "needs_you",
-          "reason": "agent_asks",
+          "reason": "can_wait",
           "line": {
-            "key": "agent_asks",
+            "key": "decision",
             "args": {
-              "run": "Guide booking",
-              "text": "Which guide should I book?",
-              "step": "Book the deer park guide"
+              "recommend": "Morning",
+              "text": "Go in the morning or the afternoon?"
             }
           },
-          "since": "2026-11-10T11:00:00Z",
+          "since": "2026-11-10T09:00:00Z",
           "rank": 0,
+          "can_wait": true,
           "asks": [
-            {
-              "id": "step:todo_sb2/run:m1/s-guide@2026-11-10T11:00:00Z",
-              "kind": "question",
-              "home": "run",
-              "text": "Which guide should I book?",
-              "run": {
-                "machine_id": "m1",
-                "session_id": "s-guide",
-                "title": "Guide booking"
-              },
-              "risk": "open",
-              "lockscreen": "open_only"
-            },
             {
               "id": "todo:decision@2026-11-10T09:00:00Z",
               "kind": "decision",
@@ -2587,6 +2574,19 @@
               "can_wait": true,
               "risk": "safe",
               "lockscreen": "answer"
+            },
+            {
+              "id": "step:todo_sb2/run:m1/s-guide@2026-11-10T11:00:00Z",
+              "kind": "question",
+              "home": "run",
+              "text": "Which guide should I book?",
+              "run": {
+                "machine_id": "m1",
+                "session_id": "s-guide",
+                "title": "Guide booking"
+              },
+              "risk": "open",
+              "lockscreen": "open_only"
             }
           ],
           "steps": {
@@ -2733,20 +2733,44 @@
       },
       "expected": {
         "view": {
-          "phase": "working",
-          "section": "working",
-          "reason": "agent_running",
+          "phase": "needs_you",
+          "section": "needs_you",
+          "reason": "can_wait",
           "line": {
-            "key": "working",
+            "key": "decision",
             "args": {
-              "run": "Dinner search",
-              "text": "comparing two izakaya",
-              "step": "Find a dinner place"
+              "recommend": "The 18:00 cruise",
+              "step": "Choose the river cruise",
+              "text": "The 18:00 or the 19:30 cruise?"
             }
           },
-          "since": "2026-11-10T11:30:00Z",
+          "since": "2026-11-10T10:00:00Z",
           "next_change_at": "2026-11-10T14:10:00Z",
           "rank": 0,
+          "can_wait": true,
+          "asks": [
+            {
+              "id": "step:todo_sw4/todo:decision@2026-11-10T10:00:00Z",
+              "kind": "decision",
+              "home": "todo",
+              "round": "2026-11-10T10:00:00Z",
+              "text": "The 18:00 or the 19:30 cruise?",
+              "recommend": "The 18:00 cruise",
+              "options": [
+                {
+                  "label": "The 18:00 cruise",
+                  "leads_to": "Back by 19:00, dinner after"
+                },
+                {
+                  "label": "The 19:30 cruise",
+                  "leads_to": "The lights on the river, a late dinner"
+                }
+              ],
+              "can_wait": true,
+              "risk": "safe",
+              "lockscreen": "answer"
+            }
+          ],
           "steps": {
             "done": 0,
             "total": 3

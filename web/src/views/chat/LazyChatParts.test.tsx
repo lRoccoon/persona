@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The sent-comment chip, the attached-photo block and the step photo grid load after the first screen
+// Sent comment previews, the attached-photo block and the step photo grid load after the first screen
 // (src/startup-preload.ts FIRST_SCREEN_BUDGET): before their chunk is in, the bubble draws its other words and nothing
 // else, and once it is in the same block appears.
 import { act } from "react";
@@ -24,12 +24,12 @@ afterEach(() => {
 });
 
 describe("chunks deferred from the first screen", () => {
-  it("draws a sent comment's chip once its chunk is in", async () => {
+  it("draws a sent comment's preview once its chunk is in", async () => {
     const comment = ["Comment 1", "Selected text:", "> The passage.", "", "A note."].map((l) => `> ${l}`).join("\n");
     const blocks = splitQuotes([comment, "What I typed."].join("\n\n"))!.quotes;
     act(() => root.render(<QuoteStack blocks={blocks} />));
-    expect(host.querySelector("[data-sent-comments-chip]")).toBeNull();
-    await vi_waitFor(() => host.querySelector("[data-sent-comments-chip]") !== null);
+    expect(host.querySelector("[data-sent-comment-rows]")).toBeNull();
+    await vi_waitFor(() => host.querySelector("[data-sent-comment-rows]") !== null);
   });
 
   it("draws attached photos and a step's photo grid once their chunks are in", async () => {

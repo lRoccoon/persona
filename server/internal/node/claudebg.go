@@ -302,6 +302,7 @@ func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePane
 			s.Title = c.Name
 		}
 		n.setSessionContext(&s, m)
+		n.orcaHeads.note(id, m.first, p) // a worker Orca dispatched (orcaworkers.go)
 		if m.agentIntroduced || (desktop != nil && desktop.scheduled[id]) ||
 			(transcript.ClaudeOneShot(c.Entrypoint) && source != proto.SourceClaudeDesktop) {
 			s.SetAgentIntroduced(true)

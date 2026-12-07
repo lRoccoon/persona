@@ -344,3 +344,41 @@ func TestSendersCompleteOnlyWhenEverythingWasRead(t *testing.T) {
 		t.Fatalf("the whole line: %+v", res)
 	}
 }
+
+// A lane that sends through its own wrapper script (a Bash call running a .sh file whose content runs herdr or tmux)
+// is a sender, the message inline in the call or written to a file there; a script that sends nothing, one that is
+// gone, and one named through a variable are not (#25394).
+func TestSendersThroughAWrapperScript(t *testing.T) {
+	home := t.TempDir()
+	projects := filepath.Join(home, "projects")
+	roots := senderRoots{claude: []string{projects}}
+	lane := filepath.Join(home, "lane")
+	sendersWrite(t, filepath.Join(lane, "send-main.sh"), "#!/bin/bash\npane=$(herdr agent list | pick)\nherdr agent prompt \"$pane\" \"$(cat \"$1\")\"\n")
+	sendersWrite(t, filepath.Join(home, "lane-send.sh"), "#!/bin/bash\nprintf '%s' \"$2\" | tmux load-buffer - && tmux paste-buffer -t \"$1\"\ntmux send-keys -t \"$1\" Enter\n")
+	sendersWrite(t, filepath.Join(lane, "notify.sh"), "#!/bin/bash\necho \"$*\" >> notes.log\n")
+	viaFile := "Lane cards: the rounded corners are merged, screenshots on the PR, please look."
+	inline := "pHT to p1: the dry run found more rows than expected, stopped as you asked."
+	notSent := "Lane logs: a note kept for myself only, written to a log and never sent."
+	gone := "Lane gone: this script was deleted, so nothing on disk says it sends."
+	sendersWrite(t, filepath.Join(projects, "-lane", "lane-a.jsonl"),
+		claudeToolLine(t, sendersT0.Add(-40*time.Second), lane, "Bash", map[string]any{"command": "cat > msg.txt <<'EOF'\n" + viaFile + "\nEOF\nbash send-main.sh msg.txt"}),
+		claudeToolLine(t, sendersT0.Add(-30*time.Second), lane, "Bash", map[string]any{"command": "bash " + filepath.Join(home, "lane-send.sh") + " p1 '" + inline + "'"}),
+		claudeToolLine(t, sendersT0.Add(-20*time.Second), lane, "Bash", map[string]any{"command": "./notify.sh '" + notSent + "'"}),
+		claudeToolLine(t, sendersT0.Add(-10*time.Second), lane, "Bash", map[string]any{"command": "bash /nowhere/send.sh p1 '" + gone + "'"}),
+	)
+	q := func(key, words string) proto.SenderQuery {
+		return proto.SenderQuery{Key: key, At: sendersT0, Session: "main", Windows: []string{sendersWindow(words)}, Lookback: 1800}
+	}
+	var x senderIndex
+	res := sendersQuery(t, &x, roots, q("file", viaFile), q("inline", inline), q("not sent", notSent), q("gone", gone))
+	for _, id := range []string{"file", "inline"} {
+		if got, ok := senderOf(res, id); !ok || got.Session != "lane-a" || got.Tool != "Bash" {
+			t.Errorf("%s: got %+v (found %v), want lane-a's Bash call", id, got, ok)
+		}
+	}
+	for _, id := range []string{"not sent", "gone"} {
+		if got, ok := senderOf(res, id); ok {
+			t.Errorf("%s: a call through a script that sends nothing is a sender: %+v", id, got)
+		}
+	}
+}

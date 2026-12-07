@@ -2,8 +2,10 @@
   "menu_move_up": "上移",
   "menu_move_down": "下移",
   "hold_hint": "也可以按住一行拖动",
+  "drag_pinned_hint": "也可以直接拖动置顶对话排序",
   "order_reset": "恢复按时间排序",
   "order_reset_done": "已恢复按活动时间排序",
   "order_undo_stale": "排序已有更新，本次撤销未生效",
-  "order_save_failed": "无法保存对话排序：{error}"
+  "order_save_failed": "无法保存对话排序：{error}",
+  "leader_order_save_failed": "无法保存置顶对话排序：{error}"
 }

@@ -201,7 +201,7 @@ func AllowsStartedCustomCwd(cwd, manager, machineHome, machineDataDir string) bo
 // a shared working directory. Another manager's directory, left on a machine moved away from it, is not
 // this one's (docs/assistant/managers.md "Directories on a computer").
 func IsAssistantSession(sess *proto.Session, dir, manager string) bool {
-	if sess == nil || sess.PaneID != "" || sess.Cwd == "" {
+	if sess == nil || sess.PaneID != "" || sess.Cwd == "" || sess.IsAgentIntroduced() {
 		return false
 	}
 	if IsMeetingRoomCwd(sess.Cwd) || sess.Origin == OriginMeeting {
@@ -217,7 +217,7 @@ func IsAssistantSession(sess *proto.Session, dir, manager string) bool {
 // IsStartedAssistantSession reports whether sess is a headless, non-guest conversation explicitly started
 // by manager (originByStart on the same machine) in an allowed working directory (including custom cwds).
 func IsStartedAssistantSession(sess *proto.Session, manager, machineHome, machineDataDir string, startedHere, isGuest bool) bool {
-	if sess == nil || sess.PaneID != "" || sess.Cwd == "" || !startedHere || isGuest {
+	if sess == nil || sess.PaneID != "" || sess.Cwd == "" || sess.IsAgentIntroduced() || !startedHere || isGuest {
 		return false
 	}
 	return AllowsStartedCustomCwd(sess.Cwd, manager, machineHome, machineDataDir)

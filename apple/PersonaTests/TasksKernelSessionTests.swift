@@ -292,10 +292,56 @@ struct TasksKernelSessionTests {
         #expect(!session.discoveryLoaded)
     }
 
-    @Test func labModelTogglesTasksKernelAndHandlesUnsupportedHub() async {
+    /// One switch splits To-dos (#24893, K1): turning it on turns Personal To-dos on and restarts the assistant, then
+    /// says it is ready once the module runs; one the owner turned off stays off and nothing restarts.
+    @Test(arguments: [false, true]) func labModelTurningOnStartsPersonalToDos(ownerTurnedItOff: Bool) async {
         let mock = MockHTTP()
         await mock.on("GET", "/api/v1/assistant", json: #"{"tasks_kernel":false}"#)
         await mock.on("PUT", "/api/v1/assistant", json: #"{"tasks_kernel":true}"#)
+        let restarted = Restarted()
+        await mock.on("GET", "/api/v1/assistant/modules") { _ in
+            let loaded = restarted.value ? #"["personal-todos"]"# : "[]"
+            let disabled = ownerTurnedItOff ? #"["personal-todos"]"# : "[]"
+            return (200, ["Content-Type": "application/json"], Data(#"{"enabled":[],"disabled":\#(disabled),"loaded":\#(loaded)}"#.utf8))
+        }
+        await mock.on("PUT", "/api/v1/assistant/modules", json: #"{"enabled":["personal-todos"],"loaded":[]}"#)
+        await mock.on("POST", "/api/v1/managers/assistant/restart") { _ in
+            restarted.set()
+            return (200, ["Content-Type": "application/json"], Data(#"{"ok":true,"manager":"assistant"}"#.utf8))
+        }
+        let lab = TasksKernelLabModel()
+        lab.configure(.init(
+            managerID: { TaskManagerID("assistant") },
+            makeTransport: { TaskTransport(baseURL: URL(string: "https://hub.example")!) { req in try await mock.handle(req) } },
+            toast: { _ in }
+        ))
+        await lab.load()
+        await lab.setEnabled(true)
+
+        let requests = await mock.requests.map { "\($0.method) \($0.url.path)" }
+        if ownerTurnedItOff {
+            #expect(lab.split == .idle)
+            #expect(!requests.contains("POST /api/v1/managers/assistant/restart"))
+            #expect(!requests.contains("PUT /api/v1/assistant/modules"))
+        } else {
+            #expect(lab.split == .ready)
+            #expect(requests.contains("PUT /api/v1/assistant/modules"))
+            #expect(requests.contains("POST /api/v1/managers/assistant/restart"))
+        }
+    }
+
+    /// Whether the mock assistant was restarted, read and set from the mock's handlers.
+    private final class Restarted: @unchecked Sendable {
+        private let lock = NSLock()
+        private var restarted = false
+        var value: Bool { lock.withLock { restarted } }
+        func set() { lock.withLock { restarted = true } }
+    }
+
+    @Test func labModelReadsDefaultOnAndCanOptOutWithoutStartingPersonalToDos() async {
+        let mock = MockHTTP()
+        await mock.on("GET", "/api/v1/assistant", json: #"{"tasks_kernel":true}"#)
+        await mock.on("PUT", "/api/v1/assistant", json: #"{"tasks_kernel":false}"#)
 
         let lab = TasksKernelLabModel()
         lab.configure(.init(
@@ -308,16 +354,19 @@ struct TasksKernelSessionTests {
 
         await lab.load()
         #expect(lab.isSupported)
-        #expect(!lab.isEnabled)
-
-        await lab.setEnabled(true)
         #expect(lab.isEnabled)
+
+        await lab.setEnabled(false)
+        #expect(!lab.isEnabled)
         #expect(lab.savedNotice)
+        #expect(lab.split == .idle)
 
-        let putReq = await mock.requests.first { $0.method == "PUT" && $0.url.path == "/api/v1/assistant" }
-        #expect(putReq?.managerHeader == "assistant")
+        let requests = await mock.requests
+        #expect(requests.map { "\($0.method) \($0.url.path)" } == ["GET /api/v1/assistant", "PUT /api/v1/assistant"])
+        #expect(requests.last?.managerHeader == "assistant")
+    }
 
-        // Older assistant omitting tasks_kernel reports unsupported.
+    @Test func labModelReportsUnsupportedWhenTheHubOmitsTheSetting() async {
         let oldMock = MockHTTP()
         await oldMock.on("GET", "/api/v1/assistant", json: #"{}"#)
         let oldLab = TasksKernelLabModel()

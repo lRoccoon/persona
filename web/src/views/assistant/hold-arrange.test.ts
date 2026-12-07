@@ -111,4 +111,18 @@ describe("press and hold to move a conversation", () => {
     pointer("pointerup", 400, 400);
     expect(saveOrder).not.toHaveBeenCalled();
   });
+
+  it("drops the move if the source becomes a temporary sidebar row during the hold", () => {
+    const source = row("a");
+    press("a");
+    vi.advanceTimersByTime(HOLD_MS);
+    under("b");
+    pointer("pointermove", 10, 35);
+    delete source.dataset.arrangeRow;
+    pointer("pointerup", 10, 35);
+    expect(saveOrder).not.toHaveBeenCalled();
+    expect(source.dataset.arrangeLifted).toBeUndefined();
+    expect(row("b").dataset.arrangeOver).toBeUndefined();
+    vi.advanceTimersByTime(1);
+  });
 });

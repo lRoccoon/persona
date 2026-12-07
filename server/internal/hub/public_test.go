@@ -187,9 +187,13 @@ func TestPublicTLSListenerAndRoutes(t *testing.T) {
 		resp.Body.Close()
 		t.Fatal("wrong pin was accepted")
 	}
+	const minIdleTimeout = 5 * time.Minute
 	for _, server := range []*http.Server{newHubHTTPServer(":0", h.routes()), h.public.server} {
-		if server.ReadHeaderTimeout == 0 || server.IdleTimeout == 0 || server.MaxHeaderBytes > 64<<10 || server.MaxHeaderBytes == 0 {
-			t.Fatal("missing HTTP header/idle limits")
+		if server.ReadHeaderTimeout == 0 || server.MaxHeaderBytes > 64<<10 || server.MaxHeaderBytes == 0 {
+			t.Fatal("missing HTTP header limits")
+		}
+		if server.IdleTimeout < minIdleTimeout {
+			t.Fatalf("HTTP idle timeout = %s, want at least %s", server.IdleTimeout, minIdleTimeout)
 		}
 		if server.ReadTimeout != 0 || server.WriteTimeout != 0 {
 			t.Fatal("whole-request timeout can interrupt WebSockets or uploads")

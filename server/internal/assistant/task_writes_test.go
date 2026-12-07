@@ -18,6 +18,7 @@ import (
 
 func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
 	e, st := topologyPostgres(t)
+	setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
 	const tasks = "/api/v1/tasks"
 	if w := e.do(http.MethodPost, tasks, `{"title":"Disabled task"}`); w.Code != http.StatusConflict {
 		t.Fatalf("disabled create: %d %s", w.Code, w.Body)
@@ -70,6 +71,7 @@ func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
 
 func TestCoreTaskWriteRoutesRequireTheKernel(t *testing.T) {
 	e := newTodoEnv(t, nil)
+	setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
 	for _, pattern := range assistantwire.TaskWriteRoutes {
 		method, path, _ := strings.Cut(pattern, " ")
 		path = strings.NewReplacer("{id}", "todo_example", "{ask}", "ask", "{did}", "dec_example",

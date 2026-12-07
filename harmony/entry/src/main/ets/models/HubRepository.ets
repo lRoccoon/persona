@@ -35,7 +35,8 @@ export interface HttpCallHeadersResponse {
 }
 
 export class HubRepository {
-  readonly transport: HubTransport;
+  private activeTransport: HubTransport;
+  get transport(): HubTransport { return this.activeTransport; }
   private owner: string;
   private defaultOwner: string;
   readonly mutations: MutationStore | undefined;
@@ -45,8 +46,14 @@ export class HubRepository {
   private pagedRead?: Promise<ResourceRow[]>;
   constructor(config: EndpointConfig, local?: LocalStore, changed: () => void = () => {}, defaultOwner: string = config.managerId,
     transport?: HubTransport) {
-    this.transport = transport || new HubTransport(config); this.owner = config.managerId; this.changed = changed; this.defaultOwner = defaultOwner;
+    this.activeTransport = transport || new HubTransport(config); this.owner = config.managerId; this.changed = changed; this.defaultOwner = defaultOwner;
     if (local) this.mutations = MutationStore.shared(local, JSON.stringify([config.hubId, config.managerId]));
+  }
+  /** Keep repository and transcript ownership when a verified socket for the same Hub takes over. */
+  replaceTransport(transport: HubTransport): void {
+    const previous = this.activeTransport;
+    this.activeTransport = transport;
+    previous.close();
   }
   private propagateCallFailure(error: Object): Error {
     if (error instanceof HttpFailure) {

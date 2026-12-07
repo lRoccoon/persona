@@ -158,8 +158,9 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 	if err != nil {
 		hasLedger = false // one that does not read stays as it is (pruning keeps such a chat's lines longest)
 	}
-	moved := retentionLedger{Version: 1, Rule: ledger.Rule}
-	both := retentionLedger{Version: 1, Rule: ledger.Rule, Lines: map[string]map[string]string{}}
+	// The final baseline advances from the generation installed before the swap.
+	moved := retentionLedger{Version: 1, Gen: ledger.Gen + 1, Rule: ledger.Rule}
+	both := retentionLedger{Version: 1, Gen: ledger.Gen, Rule: ledger.Rule, Lines: map[string]map[string]string{}}
 	for d, keys := range ledger.Lines {
 		both.Lines[d] = map[string]string{}
 		for k, r := range keys {
@@ -179,7 +180,7 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 		}
 	}
 	if hasLedger {
-		if err := writeJSON(s.ledgerPath(id), both); err != nil {
+		if err := s.writeLedgerBaseline(id, both); err != nil {
 			return false, err
 		}
 	}
@@ -206,7 +207,7 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 	}
 	_ = os.RemoveAll(old)
 	if hasLedger {
-		if err := writeJSON(s.ledgerPath(id), moved); err != nil {
+		if err := s.writeLedgerBaseline(id, moved); err != nil {
 			return true, err
 		}
 	}

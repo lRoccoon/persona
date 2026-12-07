@@ -17,7 +17,7 @@ import { cx } from "../../ui/atoms";
 import { scrollBehavior } from "../../ui/stream/motion";
 import type { CommentBarAnchor, CommentBarBounds } from "./CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "./CommentBarOverlay";
-import { NumberDot } from "./CommentCard";
+import { NumberDot } from "./CommentNumber";
 import { useChatActions } from "./chat-actions";
 import { currentLanguage, t } from "../../i18n";
 import { composing } from "../../lib/send-history";

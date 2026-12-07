@@ -84,6 +84,9 @@ const (
 	ownerLinesBatchBytes  = 1 << 20
 	ownerLinesSearchWait  = 20 * time.Second // how long one round's sender search may take
 	ownerLinesSearchTries = 10               // rounds a line waits for a complete search before it goes as incomplete
+	// ownerLinesSettleAfter: a search that found no sender settles a line only once it ran this long after the line
+	// arrived; the sending call may reach its transcript a moment after the line reaches its own (#25394).
+	ownerLinesSettleAfter = 10 * time.Second
 )
 
 var (
@@ -478,6 +481,8 @@ func (r *ownerLineReport) lookForSenders(round *ownerRound) {
 		case ok:
 			m.Key = string(e.Line.Item)
 			e.Line.Sender, e.Line.Search = &m, assistantwire.OwnerLineSearchComplete
+		case res.Stats.Complete && r.now().Sub(e.Line.At) < ownerLinesSettleAfter:
+			continue // too soon to call it no one's: looked for again the next round
 		case res.Stats.Complete:
 			e.Line.Search = assistantwire.OwnerLineSearchComplete
 		default:

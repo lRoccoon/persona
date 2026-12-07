@@ -3,7 +3,6 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 // what happened in the last hours, what is to be verified), as the hub worked it out when the run started; the same
 // rows as the Lark card, with an Accept button for each task to verify and a Handled button for each question that can wait
 // (docs/extensions/bots.md "Morning and evening briefings").
-import { CriterionReviewActions } from "./CriterionReviewActions";
 import { VerificationFollowUp } from "./VerificationFollowUp";
 import { EvidenceLinks } from "./EvidenceLink";
 import { leaveChat, openAgent, openTask } from "../../lib/handoff";
@@ -173,7 +172,7 @@ export function AcceptRow({ row, handled = false, manager, verification, stacked
         {verifyDrawerContent != null ? t("assistant-tasks.verify_pass") : button.label}
       </Button>
     ) : null}
-    {!settled && acceptance && (verification.goal_review ? <GoalReturn todo={verification} disabled={blocked || state !== "idle"} /> : <CriterionReviewActions todo={verification} disabled={blocked || state !== "idle"} admission={admitted} onBusyChange={(busy) => { setReturnBusy(busy); onBusyChange?.(busy); }} />)}
+    {!settled && acceptance && <GoalReturn todo={verification} disabled={blocked || state !== "idle"} onBusyChange={setReturnBusy} />}
   </>;
   if (verifyDrawerContent != null) return (
     <VerifyDrawerLayout actions={actions} footerStart={<>
@@ -213,9 +212,7 @@ export function AcceptRow({ row, handled = false, manager, verification, stacked
             <CardOption label={t("assistant-brief.accept")} detail={t("assistant-brief.accept_card_pass_detail")} recommended
               busy={state === "busy"} disabled={blocked || !row.asked_at || state === "finishing" || returnBusy} onClick={accept} testId="accept-pass" onFill />
           )}
-          {verification.goal_review
-            ? <GoalReturn todo={verification} disabled={blocked || state !== "idle"} option={{ detail: t("assistant-brief.accept_card_return_detail") }} />
-            : <CriterionReviewActions todo={verification} disabled={blocked || state !== "idle"} admission={admitted} onBusyChange={(busy) => { setReturnBusy(busy); onBusyChange?.(busy); }} option={{ detail: t("assistant-brief.accept_card_return_detail") }} />}
+          <GoalReturn todo={verification} disabled={blocked || state !== "idle"} onBusyChange={setReturnBusy} option={{ detail: t("assistant-brief.accept_card_return_detail") }} />
         </div>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

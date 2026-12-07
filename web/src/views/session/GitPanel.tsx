@@ -35,7 +35,7 @@ import { formatDate, t } from "../../i18n";
 import { BranchesView, CommitBox, PullButton, PushButton, StageAll, StageBox, StashesView, useGitWrite, type GitWriter } from "./GitWrite";
 import { PRCard, PRCreateView, PRView, useGitPR } from "./GitPR";
 
-// `at`: a line to show and mark when the view opens (a comment card's click, lib/comments.ts openSpot)
+// `at`: a line to show and mark when the view opens (a comment card's click, lib/open-comment-spot.ts)
 type View =
   | { kind: "diff"; file: GitFile; staged: boolean; at?: GitSpot }
   | { kind: "commit"; commit: GitCommit; at?: GitSpot }

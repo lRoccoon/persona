@@ -1152,13 +1152,22 @@ Merged as before, and the folded Duo keeps the side rail it was given (#4231).
   behind never meets the symbols.
 - **Its room**: the bar is drawn on the shell, whose foot is the screen's, and the strip's pages stand `tabBarHeight`
   shorter so the composer, the lists and More's search end above it. The room comes out of the frame the strip gives
-  each page, not from padding or a safe-area inset around it, and the bar does not ask for the home indicator a second
-  time (`docs/lessons/ios.md` "Room for a bar drawn on the window").
+  each page, and it is taken and given back **outside any animation** (`ShellView.room`): a page hangs its composer in
+  a bottom safe-area inset of its own, inside its own stack, which neither an inset nor padding on the strip reaches,
+  and a height that changes while something moves lays the page's content out for the height it is heading to — which
+  is what left a bare band at the foot for the length of every push (#25140). The bar does not ask for the home
+  indicator a second time (`docs/lessons/ios.md` "Room for a bar drawn on the window").
 - **Where it shows**: each place's own root only, and never while the keyboard is up, so the composer keeps its room.
-  A page pushed over a place (an Agent's chat, an Inbox item) has its own way back and no bar. A card of More opens
-  inside More's own stack and keeps the bar, except **Health**, whose home is not a route of its own but the Assistant
-  page's (`AssistantView.healthPage`): More steps aside and Health is pushed over that page, with its Back and no bar. Tapping a place switches
-  to it; the places do not page sideways (a system tab bar does not, and the drawer keeps the rightward drag).
+  A page pushed over a place (an Agent's chat, an Inbox item) has its own way back and no bar. Every card of More
+  opens inside More's own stack and keeps the bar, **Health** included since #24916 (`ShellRoute.health`,
+  `HealthPlacePage`); it was the one exception while its home was only the Assistant page's
+  (`AssistantView.healthPage`). Tapping a place switches
+  to it, and so does a drag across the middle of the page: the places lie side by side on the strip in the bar's own
+  order (Agents, Assistant, Messages — `ShellState.slot(for:)`), so both ways go the way the bar reads, the target on
+  the left coming in from the left. The drawer is the screen's left edge there (`DrawerPan.edgeOpens`, the band the
+  system's back gesture reads), ☰ and the face as always; a drag to the right across the middle of Agents, the
+  leftmost place, has nowhere to go and does nothing. A page pushed over a place keeps the system's back edge, which
+  is refused to the drawer before the edge is read.
 - **The top bars** lose the Assistant | Agents switch: the conversation keeps the drawer row (the face opens the
   drawer, the name holds its menu, New Chat on the right, `AssistantTopBar.drawerRow`), and the Agents page keeps the
   drawer button with its options menu and New Session.
@@ -1166,8 +1175,16 @@ Merged as before, and the folded Duo keeps the side rail it was given (#4231).
   (`SidebarNavigationCatalog`), each its name over its page's symbol in the web's sidebar color
   (`DESIGN_SYSTEM.md` "Sidebar icon colors"); a page this app does not have is passed over, and the pages put away on
   the web come last under **Put Away**, so none is lost on the phone. Search sits over the bar and Settings at the top
-  right. It keeps a stack of its own: a page opened from the cards comes back with Back, and choosing More again while
-  one is open goes back to the cards.
+  right. It keeps a stack of its own: a page opened from the cards is a place's root, so it carries ☰ and no Back
+  (`ShellPlaceRoot`, as the same page does on the other tabs), and choosing More again while one is open goes back to
+  the cards.
+- **Health inside More** (#24916): its card pushes `ShellRoute.health`, whose page is the `health` module's, as every
+  other card pushes its place. Its composer picks from the window's own set (`AssistantStarterPicks`, the set the
+  Assistant page's composer writes too, so the launcher picked on either is the one the conversation starts on), and
+  the first message is handed to the Assistant page to start (`ShellState.startInSpace`): the start, the message
+  drawn coming and a first message that did not start all belong there, wherever the composer that sent it was. The
+  place is left as the message goes, and More, chosen again, is back at its cards. A route to Health from anywhere
+  else in this layout (`-openShellPage health`, a deep link) lands in More too (`ShellState.openInMore`).
 - **The drawer** in this layout (the owner picked it on 2026-12-06 from two drafts): the bar's own places over the
   chats, in the bar's order and from the bar's own list (`ShellTabBar.Item.places`), so the two never drift; the place
   in front is shaded. No Main Chat row — Assistant is the way back to that conversation — and no pages, which are
@@ -3415,7 +3432,7 @@ Files mentioned in chats, tool rows and the chat's Files page all open in `FileV
 - **Not done**: a long-press menu on individual paths (copy path / open in Files) and Mac hover "path · Line N": links inside SwiftUI `Text` have no individual long-press or hover handling; message long-press opens the whole-message action bar. Copy path is in the file viewer's ⋯ menu.
 
 **Code blocks, inline code and quotes** (#2984, as Telegram draws them; `Views/Chat/ReplyBlocks.swift`, the `.persona` theme; the frozen Mac keeps its hover Copy and plain quotes):
-- **Code block** (`ReplyCodeBlock`): a title bar (`Theme.codeBar`) on top of the block with the fence's language (nothing when it names none) and Copy, which copies the whole block (trailing line breaks dropped) with a light haptic and the "Code copied" toast. The code under it is monospaced (`.fontDesign(.monospaced)`: the style's font design set on the root won over MarkdownUI's monospaced variant, so code blocks were drawn in the body font) and scrolls sideways as before, so a sideways drag on a wide block still goes to the code. A block still being written gets its bar at once.
+- **Code block** (`ReplyCodeBlock`): a title bar (`Theme.codeBar`) on top of the block with the fence's language (nothing when it names none) and Copy, which copies the whole block (trailing line breaks dropped) with a light haptic and the "Code copied" toast. The code under it is monospaced (`.fontDesign(.monospaced)`: the style's font design set on the root won over MarkdownUI's monospaced variant, so code blocks were drawn in the body font) and scrolls sideways as before, so a sideways drag on a wide block still goes to the code. A block still being written gets its bar at once. In a chat, the bar of a block taller than the screen stays right under the header while the block scrolls under it and leaves with the block's bottom edge, so Copy is in reach wherever the block is read (#25186; the web's since #25133): `PinnedCodeBar` offsets it in a `visualEffect` from the list's frame (`CodeBarTop.list`) and the block's (`ReplyCodeBlock.space`), under the Agents header as it is folded now (`ChatChrome.shownHeight`) or the Persona chat's bar room; the arithmetic is `CodeBarPin` (`CodeBarPinTests`). Nothing is measured into state, so pinning redraws nothing. The block clips to its rounded corners, so a pinned bar is square across it. A long press's lifted copy (`liftCopy`) keeps the bar at the block's top; the share card and the chat export draw code with their own theme. Mock: `MOCK_CODE_BAR=1`; test: `CodeBarPinUITests`.
 - **Inline code**: on no background (#9477), monospaced as the code blocks are, at 0.94 em (`ReplyMetrics.inlineCode`; SF Mono's x-height is the body's, its wider letters made it look larger), in `Theme.Reply.codeInk`, a step quieter than the body; words in an ink of their own (a quote, H4–H6, an agent's quiet words) keep theirs for their code, and code in a written link is the link's (`InlineCodeInk`). Chinese and Japanese inside it fall back to the body's system face (PingFang SC / TC / HK, Hiragino Sans), SF Mono's own cascade. Where a code span meets a Han, kana, Hangul or bopomofo letter directly, a thin space (U+2009, about 0.12 em) goes on that side before parsing (`InlineCodeGap` in PersonaKit, beside `CJKEmphasis`), none beside a space or CJK punctuation; Select Text's overlay adds the same room, which copies as nothing. The style's font design in the environment replaces every run's font, monospaced and named ones included, so the blocks that draw words (paragraphs, headings, table cells) clear it and give it to their runs as their family instead (`RunFonts`); body text keeps the style's design. In a chat a tap copies it ("Copied"): its spans are made links of their own (`persona-copy:`, `CodeCopyURL` / `CodeCopyMarkdown` in PersonaKit) that the chat's `openURL` answers; the code style is applied after the link's, so they keep the code's ink. Blue is for what opens: a path's code span that is there is linked as its words (`PathMarkdown.linked(plainCode:)`), not as code, so it stays a blue link that opens the file. A long press still lifts the message. The Mac keeps its inline code as it was.
 - **Quote** (`ReplyQuote`): the accent bar on the left of a faint accent card (`Theme.quoteBackground`), a quote mark at its top right (`Theme.Icon.quoteMark`); its words keep clear of the mark and the chevron by a room that grows with the text size. One more than a line taller than `Theme.Size.quoteFold` (about four lines, scaled with the text) is folded with its end faded: a tap on it opens it, its chevron folds it again. A reply still being written (`replyStreaming`) never folds its quotes.
 

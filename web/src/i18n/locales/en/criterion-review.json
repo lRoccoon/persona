@@ -17,16 +17,7 @@
   "acceptance_stale": "Evidence expired; check again",
   "acceptance_recorded_build": "Checked build",
   "acceptance_user": "Owner checked",
-  "acceptance_pass_item": "Pass this item",
-  "acceptance_return_item": "Return this item",
-  "acceptance_return_title": "Return this criterion",
-  "acceptance_return_scope": "Only this criterion will be reworked. Other results and pending decisions stay unchanged.",
   "acceptance_reason": "Reason",
-  "acceptance_passed": "This criterion passed.",
-  "acceptance_returned": "Returned this criterion to the Agent.",
-  "acceptance_delivery_failed": "Return recorded; Agent delivery failed. Open the main conversation to continue this item.",
-  "acceptance_changed": "Evidence changed. Close this dialog and check again; your reason is kept.",
-  "acceptance_failed": "Could not review: {error}",
   "acceptance_current": "Checking: {criterion}",
   "acceptance_open_detail": "Open full details",
   "acceptance_return_reason": "Return reason: {reason}",
@@ -34,10 +25,8 @@
   "goal_return_title": "Return this task",
   "goal_return_message": "Please rework this task based on my feedback: {reason}",
   "acceptance_observation_old": "No recent successful provider read.",
-  "acceptance_refresh": "Retry status",
   "acceptance_deploy_unpinned": "No checked change version was recorded; add evidence.",
   "acceptance_deploy_included": "The checked change is still deployed.",
   "acceptance_deploy_removed": "The checked change is no longer deployed.",
-  "acceptance_deploy_unverified": "Could not verify whether the checked change is still deployed.",
-  "acceptance_return_select": "Criterion to rework"
+  "acceptance_deploy_unverified": "Could not verify whether the checked change is still deployed."
 }

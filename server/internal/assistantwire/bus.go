@@ -135,6 +135,8 @@ const (
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
 	// merges names it; older and mixed fleets keep reading the complete list after a push.
 	CapabilityTodoRevision = "todo_revision"
+	// CapabilityTodoListNotes names support for the full-notes projection of GET /api/v1/todos.
+	CapabilityTodoListNotes = "todo_list_notes"
 	// TodoRevisionHeader carries the manager's or merged hub's lightweight to-do validator on GET /api/v1/todos and
 	// GET /api/v1/todos/revision. It is separate from the full body's ETag.
 	TodoRevisionHeader = "X-Persona-Todos-Revision"
@@ -147,8 +149,6 @@ const (
 	// only while every manager whose to-dos it merges names it; until then clients answer through the accept,
 	// decision-dismiss and retry routes. It gates the route alone: the to-do count unit rides on its own payload.
 	CapabilityTodoAsks = "todo_asks"
-	// CapabilityCriterionReview names revision-guarded per-item owner review.
-	CapabilityCriterionReview = "todo_criterion_review"
 	// CapabilityTodoTimeline: the manager answers GET /api/v1/todos/{id}/timeline, a to-do's conversation grouped into
 	// rounds (#10465, TodoTimeline), and GET /api/v1/todos/{id} carries the rounds the paper shows, how many there are,
 	// the to-do's results and what changed since the owner looked (TodoItemDetail). The hub lists the todo_timeline

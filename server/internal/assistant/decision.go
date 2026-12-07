@@ -194,32 +194,6 @@ const (
 	decisionSummaryMaxRunes       = 200
 )
 
-// cleanDecisionText normalizes line endings, trims each line, and collapses consecutive blank lines
-// to a single blank line so multi-paragraph decision text stays readable without flattening line breaks.
-func cleanDecisionText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	blank := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			if len(out) > 0 && !blank {
-				out = append(out, "")
-				blank = true
-			}
-			continue
-		}
-		out = append(out, trimmed)
-		blank = false
-	}
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	return strings.Join(out, "\n")
-}
-
 // readDecision checks a review's decision: every part there, the recommended option first among two to four. The
 // error names everything missing at once, and what to do when nothing needs the owner.
 func readDecision(why, reason, recommend, cost string, options []DecisionOption) (reviewDecision, error) {

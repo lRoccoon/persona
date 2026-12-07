@@ -104,7 +104,7 @@ func TestPromptRuntimeSlimSupervisionBoundary(t *testing.T) {
 	legacy := s.claudeMD(ctx, "server", false)
 	setSettings(t, s, func(v *Settings) { v.PromptRuntimeSlim = new(true) })
 	slim := s.claudeMD(ctx, "server", false)
-	const duplicated = "信号、卡片、启动补救、验收和取消跟随督办者"
+	const duplicated = "信号、卡片、启动补救、验收、取消跟随督办者"
 	if !strings.Contains(legacy, duplicated) || strings.Contains(slim, duplicated) {
 		t.Fatal("detailed supervision routing should occur only in the legacy baseline")
 	}

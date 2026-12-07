@@ -389,7 +389,7 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
   const unclippedNow = unclipped && shown && !moving;
   return (
     <div
-      className={`grid ${sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
+      className={`grid ${sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
       style={{
         gridTemplateRows: shown ? "1fr" : "0fr",
         opacity: sidebarFold || shown ? 1 : 0,
@@ -400,7 +400,9 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
       // inert once closed, not while it closes: switching a long trace inert is a full style pass (34 ms for 650 steps)
       inert={(!open && !moving) || undefined}
     >
-      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
+      {/* overflow-clip rather than overflow-hidden: the collapsing track is still masked, but clip does not create a
+          scroll container, so a sticky code head inside a fold sticks to the outer scroller instead of this box (#25169). */}
+      <div className={`min-h-0 min-w-0 ${!sidebarFold && !unclippedNow ? "overflow-clip [contain:layout_paint]" : ""} ${clipClassName}`}>{mounted && (missed ? <FoldMissed.Provider value={missed}>{children}</FoldMissed.Provider> : children)}</div>
     </div>
   );
 }

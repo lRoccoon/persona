@@ -1,0 +1,22 @@
+{
+ "data": [
+  {"id": "anthropic/claude-opus-5.5", "is_open_weight": false, "pricing": {"prompt": "0.000004", "completion": "0.00002", "input_cache_read": "0.0000002", "input_cache_write": "0.000005", "input_cache_write_1h": "0.000008"}},
+  {"id": "anthropic/claude-haiku-5.5", "is_open_weight": false, "pricing": {"prompt": "0.0000001", "completion": "0.0000005", "web_search": "0.01", "input_cache_read": "0.00000001", "input_cache_write": "0.000000125", "input_cache_write_1h": "0.0000002", "overrides": [{"min_prompt_tokens": 100000, "prompt": "0.0000005", "completion": "0.0000025", "input_cache_read": "0.00000005", "input_cache_write": "0.000000625", "input_cache_write_1h": "0.000001"}]}},
+  {"id": "google/gemini-4-neon", "is_open_weight": false, "pricing": {"prompt": "0.000003", "completion": "0.000015", "image": "0.000003", "internal_reasoning": "0.000015", "input_cache_read": "0.00000015", "input_cache_write": "0.0000000833333333333333"}},
+  {"id": "google/gemini-4-neon:batch", "is_open_weight": false, "pricing": {"prompt": "0.0000015", "completion": "0.0000075", "input_cache_read": "0.000000075"}},
+  {"id": "openai/gpt-5.5", "is_open_weight": false, "pricing": {"prompt": "0.000005", "completion": "0.00003", "input_cache_read": "0.0000005", "overrides": [{"min_prompt_tokens": 272000, "prompt": "0.00001", "completion": "0.000045", "input_cache_read": "0.000001"}]}},
+  {"id": "openai/gpt-6.2-sol", "is_open_weight": false, "pricing": {"prompt": "0.000002", "completion": "0.00001", "web_search": "0.01", "input_cache_read": "0.0000001", "input_cache_write": "0.0000025"}},
+  {"id": "openai/gpt-5.3-codex", "is_open_weight": false, "pricing": {"prompt": 0.00000175, "completion": 0.000014, "input_cache_read": 0.000000175}},
+  {"id": "z-ai/glm-5.3", "is_open_weight": true, "pricing": {"prompt": "0.0000000697", "completion": "0.0000014", "input_cache_read": "0.0000000689"}},
+  {"id": "z-ai/glm-5.4", "is_open_weight": true, "pricing": {"prompt": "0.0000014", "completion": "0.0000044", "input_cache_read": "0.00000026"}},
+  {"id": "acme/no-weight-field", "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+  {"id": "acme/free-model", "is_open_weight": false, "pricing": {"prompt": "0", "completion": "0"}},
+  {"id": "acme/half-priced", "is_open_weight": false, "pricing": {"prompt": "0.000001"}},
+  {"id": "acme/twin-1.2", "is_open_weight": false, "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+  {"id": "acme-labs/twin-1-2", "is_open_weight": false, "pricing": {"prompt": "0.000003", "completion": "0.000004"}},
+  {"id": "acme/same-2.0", "is_open_weight": false, "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+  {"id": "acme-labs/same-2-0", "is_open_weight": false, "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+  {"id": "openrouter/auto", "is_open_weight": false, "pricing": {"prompt": "-1", "completion": "-1"}},
+  {"id": "~anthropic/claude-opus-latest", "is_open_weight": false, "pricing": {"prompt": "0.000004", "completion": "0.00002"}}
+ ]
+}

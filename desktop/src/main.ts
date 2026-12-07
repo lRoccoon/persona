@@ -1,5 +1,6 @@
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { BrowserWindow, Menu, app, desktopCapturer, dialog, nativeTheme, protocol, screen, shell, powerMonitor, powerSaveBlocker, Notification } from "electron";
+import { BrowserWindow, Menu, app, desktopCapturer, dialog, nativeTheme, net, protocol, screen, shell, powerMonitor, powerSaveBlocker, Notification } from "electron";
 import { parseDeepLink, parseHubAddress, inHub, allowHubPermission } from "./urls.js";
 import { AdminWindow, keepNavigation, openNewWindowLink } from "./hub-links.js";
 import type { HubAddress } from "./urls.js";
@@ -8,6 +9,7 @@ import { parseConnectInput, usesViaPairing, withInitialToken } from "./connect-i
 import { classifyConnectError } from "./connect-errors.js";
 import {
   HubRouteController,
+  HubRoutePreferences,
   buildSavedHubRoute,
   isConnectivityFailureError,
   pairingCandidates,
@@ -38,6 +40,7 @@ import { appMenuTemplate } from "./app-menu.js";
 import { updateMenu } from "./update-state.js";
 import type { UpdateMenuItem } from "./update-state.js";
 import { hubPartition } from "./sessions.js";
+import { confirmRouteSession } from "./route-session.js";
 import { installSmokeCapture } from "./smoke.js";
 import { installAutoUpdate } from "./updater.js";
 import { HubWindowLifecycle, installHubBadgeReset } from "./hub-window-lifecycle.js";
@@ -61,6 +64,8 @@ let mainWindow: BrowserWindow | undefined;
 let hub: HubAddress | undefined;
 let hubRoute: SavedHubRoute | undefined;
 let routeController: HubRouteController | undefined;
+let controllerRoute: SavedHubRoute | undefined;
+const routePreferences = new WeakMap<SavedHubRoute, HubRoutePreferences>();
 let hubPins: Record<string, string> = {};
 const verifiedLinkPins = new Map<string, string>();
 let pendingInitialURL: { readonly origin: string; readonly href: string } | undefined;
@@ -205,39 +210,97 @@ function configuredHubAddress(): HubAddress | undefined {
 function stopRouteController(): void {
   routeController?.stop();
   routeController = undefined;
+  controllerRoute = undefined;
 }
 
-async function rerouteTo(target: HubAddress): Promise<boolean> {
-  if (quitting || !hubRoute || hub?.url.href === target.url.href) return false;
-  if (setupWindow && !setupWindow.isDestroyed()) return false;
-  const previousHub = hub;
-  try {
-    await replaceMainWindow(target, window => window.destroy());
-    if (quitting || (setupWindow && !setupWindow.isDestroyed())) return false;
-    hub = target;
-    const loaded = await showMain();
-    return Boolean(loaded && !loaded.isDestroyed());
-  } catch {
-    if (!quitting && previousHub && hub?.url.href === target.url.href) {
-      hub = previousHub;
-      await showMain().catch(() => {});
-    }
-    return false;
+/** Main-process hint for online and interface changes. It stays in memory and never authorizes a route. */
+function routeNetwork(): string {
+  const interfaces = Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
+    (addresses ?? []).filter(address => !address.internal).map(address => JSON.stringify([name, address.cidr ?? address.address])),
+  );
+  return JSON.stringify([net.isOnline(), ...interfaces.sort()]);
+}
+
+function preferencesFor(route: SavedHubRoute): HubRoutePreferences {
+  let preferences = routePreferences.get(route);
+  if (!preferences) {
+    preferences = new HubRoutePreferences();
+    routePreferences.set(route, preferences);
   }
+  return preferences;
+}
+
+async function pickSavedRoute(route: SavedHubRoute, signal?: AbortSignal): Promise<HubAddress | undefined> {
+  const candidates = routeCandidates(route, hubPins, { allowLoopbackHTTP: allowLoopbackVia() });
+  if (candidates.length === 1) return candidates[0]?.hub;
+  const preferences = preferencesFor(route);
+  const network = routeNetwork();
+  const options = { preferences, network: routeNetwork, ...(signal ? { signal } : {}) };
+  const picked = await pickRoute(candidates, options);
+  if (signal?.aborted || routeNetwork() === network) return picked?.hub;
+  return (await pickRoute(candidates, options))?.hub;
+}
+
+async function rerouteTo(target: HubAddress, signal: AbortSignal, reason: "latency" | "failure"): Promise<boolean> {
+  const route = hubRoute;
+  const previousHub = hub;
+  if (signal.aborted || quitting || !route || !previousHub || previousHub.url.href === target.url.href) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (setupWindow && !setupWindow.isDestroyed()) return false;
+  const network = routeNetwork();
+  if (reason === "latency") {
+    const owner = mainWindow;
+    if (!await confirmRouteSession(target, signal, applySessionPin).catch(() => false)) return false;
+    if (signal.aborted || quitting || hubRoute !== route || mainWindow !== owner || owner.isDestroyed() ||
+        !owner.isVisible() || screenLocked || live.busy() || (setupWindow && !setupWindow.isDestroyed()) ||
+        routeNetwork() !== network) return false;
+  }
+  const replacement = replaceMainWindow(target, window => window.destroy());
+  const generation = hubWindow.generation;
+  const ownsTarget = () => hubRoute === route && hubWindow.generation === generation && hub?.url.href === target.url.href;
+  try {
+    await replacement;
+    if (!ownsTarget() || quitting) return false;
+    if (!signal.aborted && (!setupWindow || setupWindow.isDestroyed())) {
+      const loaded = await showMain();
+      if (loaded && !loaded.isDestroyed() && ownsTarget() && !signal.aborted && routeNetwork() === network) return true;
+    }
+  } catch {
+    // Restore the previous route if the automatic handoff could not load.
+  }
+  if (!quitting && ownsTarget()) {
+    try {
+      const restore = replaceMainWindow(previousHub, window => window.destroy());
+      const restoredGeneration = hubWindow.generation;
+      await restore;
+      if (quitting || hubRoute !== route || hubWindow.generation !== restoredGeneration) return false;
+      hub = previousHub;
+      await showMain();
+    } catch { /* The regular connection recovery flow can retry the previous route. */ }
+  }
+  return false;
 }
 
 function syncRouteController(): void {
+  if (quitting || !hub || !hubRoute || !mainWindow || mainWindow.isDestroyed()) {
+    stopRouteController();
+    return;
+  }
+  if (routeController && controllerRoute === hubRoute) return;
   stopRouteController();
-  if (quitting || !hub || !hubRoute || !mainWindow || mainWindow.isDestroyed()) return;
   const candidates = routeCandidates(hubRoute, hubPins, { allowLoopbackHTTP: allowLoopbackVia() });
   if (candidates.length <= 1) return;
+  controllerRoute = hubRoute;
   routeController = new HubRouteController({
     route: hubRoute,
     active: hub,
     pins: hubPins,
     allowLoopbackHTTP: allowLoopbackVia(),
-    canRecheck: () => !quitting && !screenLocked && !live.busy() && Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
-    onReroute: async target => rerouteTo(target.hub),
+    preferences: preferencesFor(hubRoute),
+    network: routeNetwork,
+    canRecheck: () => !quitting && !screenLocked && !live.busy() && (!setupWindow || setupWindow.isDestroyed()) &&
+      Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+    onReroute: (target, signal, reason) => rerouteTo(target.hub, signal, reason),
   });
   routeController.start();
 }
@@ -257,7 +320,7 @@ function attachFailoverWatch(window: BrowserWindow, owner: HubAddress): void {
   });
   window.on("show", () => {
     if (window === mainWindow && !window.isDestroyed()) {
-      void routeController?.recheckPreferred();
+      void routeController?.refreshNetwork();
     }
   });
 }
@@ -721,12 +784,13 @@ async function showSetup(): Promise<void> {
 
       const candidates = pairingCandidates({ ...parsed, ...(verifiedPin ? { pin: verifiedPin } : {}) });
       if (candidates.length > 1) {
+        const preferences = new HubRoutePreferences();
         const probeAbort = new AbortController();
         const cancelProbe = () => probeAbort.abort();
         setup.once("closed", cancelProbe);
         let probed;
         try {
-          probed = await probePairing(candidates, { signal: probeAbort.signal });
+          probed = await probePairing(candidates, { signal: probeAbort.signal, preferences, network: routeNetwork });
         } finally {
           if (!setup.isDestroyed()) setup.removeListener("closed", cancelProbe);
         }
@@ -759,10 +823,17 @@ async function showSetup(): Promise<void> {
           ...(usesViaPairing(parsed) ? { via: parsed.via } : {}),
           ...(!probed.winner.center ? { answeredMember: probed.winner.hub } : {}),
         });
+        if (nextRoute) routePreferences.set(nextRoute, preferences);
       } else if (!parsed.autoSignIn && hubRoute && parsed.hub.url.href === hubRoute.primary) {
         nextRoute = hubRoute;
-        const picked = await pickRoute(routeCandidates(hubRoute, hubPins, { allowLoopbackHTTP: allowLoopbackVia() }));
-        if (picked) next = picked.hub;
+        const probeAbort = new AbortController();
+        const cancelProbe = () => probeAbort.abort();
+        setup.once("closed", cancelProbe);
+        try {
+          next = await pickSavedRoute(nextRoute, probeAbort.signal) ?? next;
+        } finally {
+          if (!setup.isDestroyed()) setup.removeListener("closed", cancelProbe);
+        }
       }
 
       const previous = connectQueue;
@@ -887,12 +958,13 @@ else {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       const presence = desktopPresence(powerMonitor.getSystemIdleTime(), screenLocked, Notification.isSupported());
       mainWindow.webContents.send("desktop:presence-changed", presence);
+      void routeController?.refreshNetwork();
     };
     powerMonitor.on("lock-screen", () => { screenLocked = true; publishPresence(); });
-    powerMonitor.on("unlock-screen", () => { screenLocked = false; publishPresence(); void routeController?.recheckPreferred(); });
+    powerMonitor.on("unlock-screen", () => { screenLocked = false; publishPresence(); });
     powerMonitor.on("suspend", () => { screenLocked = true; publishPresence(); });
     // Resume by itself is not proof that the person unlocked the computer; only unlock-screen restores presence.
-    powerMonitor.on("resume", () => { publishPresence(); void routeController?.recheckPreferred(); });
+    powerMonitor.on("resume", publishPresence);
     presenceTimer = setInterval(publishPresence, 30_000);
     const strings = await loadStrings(join(import.meta.dirname, "locales"), desktopLocale(app.getLocale()));
     liveLabels = {
@@ -940,8 +1012,7 @@ else {
       ? parseSavedHubRoute(saved?.hubRoute, { expectedPrimary: hub, allowLoopbackHTTP: allowLoopbackVia() })
       : undefined;
     if (hub && hubRoute) {
-      const picked = await pickRoute(routeCandidates(hubRoute, hubPins, { allowLoopbackHTTP: allowLoopbackVia() }));
-      if (picked) hub = picked.hub;
+      hub = await pickSavedRoute(hubRoute) ?? hub;
     }
     if (saved?.island === true) island.setEnabled(true);
     for (const scheme of ["persona", "jarvis"]) {

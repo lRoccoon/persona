@@ -36,6 +36,9 @@ enum HomeTimeline {
             let stale = Date(timeIntervalSince1970: snapshot.at + HomeSnapshot.staleAfter)
             if stale > now { dates.insert(stale) }
         }
+        if kind == .attention, let snapshot {
+            dates.formUnion(HomeAttentionTimeline.dates(snapshot, scope: first.attentionScope, after: now))
+        }
         if kind == .today {
             dates.insert(HomeDays.nextMidnight(after: now))
             if let back = HomeCalendarState.pickEnds(first.calendarSlot, after: now) { dates.insert(back) }
@@ -134,6 +137,10 @@ private extension WidgetConfiguration {
 }
 
 /// The widgets (#5664). Each kind is a type of its own: a `Widget` has no arguments.
+struct AttentionHomeWidget: Widget {
+    var body: some WidgetConfiguration { HomeWidgetConfiguration.make(.attention, editing: AttentionWidgetEdit.self) }
+}
+
 struct AgentsHomeWidget: Widget {
     var body: some WidgetConfiguration { HomeWidgetConfiguration.make(.agents, editing: AgentsWidgetEdit.self) }
 }

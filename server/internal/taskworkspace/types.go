@@ -107,10 +107,13 @@ type Instance struct {
 	ResolvedCommit string                           `json:"resolved_commit,omitempty"`
 	State          string                           `json:"state"`
 	CurrentHead    string                           `json:"current_head,omitempty"`
-	Dirty          bool                             `json:"dirty"`
-	Removed        bool                             `json:"removed"`
-	BranchDeleted  bool                             `json:"branch_deleted"`
-	Error          *Problem                         `json:"error,omitempty"`
+	// CurrentBranch is the branch the checkout had when it was last inspected:
+	// the task branch, or a feature branch an Agent switched to inside it.
+	CurrentBranch string   `json:"current_branch,omitempty"`
+	Dirty         bool     `json:"dirty"`
+	Removed       bool     `json:"removed"`
+	BranchDeleted bool     `json:"branch_deleted"`
+	Error         *Problem `json:"error,omitempty"`
 }
 type CleanupResult struct {
 	Removed       bool     `json:"removed"`

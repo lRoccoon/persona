@@ -12,6 +12,33 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
+const (
+	// Actor kinds recorded in session_attribution_audit.actor_kind.
+	AttributionActorAdmin           = "admin"
+	AttributionActorCandidateDevice = "candidate_device"
+	AttributionActorOwnerSelfClaim  = "owner_self_claim"
+
+	// Standard audit reasons for owner-confirmed session attribution.
+	AttributionReasonCandidateConfirmed = "candidate_confirmed"
+	AttributionReasonOwnerSelfClaimed   = "owner_self_claimed"
+)
+
+// SessionAttributionAudit is one append-only session ownership attribution or
+// claim audit entry. Raw administrator session hashes are deliberately omitted
+// from JSON serialization.
+type SessionAttributionAudit struct {
+	AuditID         string    `json:"audit_id"`
+	Machine         string    `json:"machine_id"`
+	SessionID       string    `json:"session_id"`
+	Issuer          string    `json:"-"`
+	Subject         string    `json:"owner_subject"`
+	ActorKind       string    `json:"actor_kind"`
+	CredentialID    string    `json:"credential_id,omitempty"`
+	BindingRevision int64     `json:"binding_revision,omitempty"`
+	Reason          string    `json:"reason"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 var (
 	ErrClaimNotFound = errors.New("claim candidate not found")
 	ErrClaimChanged  = errors.New("claim candidate changed")
@@ -183,8 +210,8 @@ func (d *DB) ConfirmSessionClaim(ctx context.Context, machine, session string, c
 		var auditID string
 		if err := tx.QueryRow(ctx,
 			`INSERT INTO session_attribution_audit(machine,session_id,issuer,subject,administrator,reason,checkpoint_digest,actor_kind,credential_id,binding_revision)
-			 VALUES($1,$2,$3,$4,'','candidate_confirmed',$5,'candidate_device',$6,$7) RETURNING id::text`,
-			machine, session, cand.Issuer, cand.CandidateSubject, checkpoint, string(caller.CredentialID), caller.BindingRevision).Scan(&auditID); err != nil {
+			 VALUES($1,$2,$3,$4,'',$5,$6,$7,$8,$9) RETURNING id::text`,
+			machine, session, cand.Issuer, cand.CandidateSubject, AttributionReasonCandidateConfirmed, checkpoint, AttributionActorCandidateDevice, string(caller.CredentialID), caller.BindingRevision).Scan(&auditID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
@@ -209,6 +236,101 @@ func (d *DB) ConfirmSessionClaim(ctx context.Context, machine, session string, c
 		return nil
 	})
 	return o, err
+}
+
+// ConfirmOwnerSelfClaim atomically binds an unattributed Agent session to the
+// sole hub owner's subject after sanitized preview confirmation from an enrolled
+// device, writing an owner_self_claim audit row. Serialized against
+// AttributeSession and ConfirmSessionClaim via the same session advisory lock.
+func (d *DB) ConfirmOwnerSelfClaim(ctx context.Context, machine, session string, caller devicewire.Caller, authority devicewire.ShareAuthority, incarnation, checkpoint string) (SessionShareOwnership, error) {
+	var o SessionShareOwnership
+	if caller.Kind != devicewire.CallerKindDevice || !caller.SingleOwnerSelfClaim ||
+		caller.Issuer == "" || caller.OwnerSubject == "" ||
+		caller.CredentialID == "" || caller.BindingRevision < 1 ||
+		authority.Issuer != caller.Issuer || authority.Machine != machine || authority.Generation == "" ||
+		incarnation == "" || checkpoint == "" {
+		return o, ErrOwnerAdmission
+	}
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, machine+"/"+session); err != nil {
+			return err
+		}
+		var owned bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM session_share_ownership WHERE machine_id=$1 AND session_id=$2)`, machine, session).Scan(&owned); err != nil {
+			return err
+		}
+		if owned {
+			return ErrEnrollmentConflict
+		}
+		var hasCandidate bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM session_share_claim_candidates WHERE machine_id=$1 AND session_id=$2)`, machine, session).Scan(&hasCandidate); err != nil {
+			return err
+		}
+		if hasCandidate {
+			return ErrClaimChanged
+		}
+		var auditID string
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO session_attribution_audit(machine,session_id,issuer,subject,administrator,reason,checkpoint_digest,actor_kind,credential_id,binding_revision)
+			 VALUES($1,$2,$3,$4,'',$5,$6,$7,$8,$9) RETURNING id::text`,
+			machine, session, caller.Issuer, caller.OwnerSubject, AttributionReasonOwnerSelfClaimed, checkpoint, AttributionActorOwnerSelfClaim, string(caller.CredentialID), caller.BindingRevision).Scan(&auditID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO session_share_ownership(machine_id,session_id,issuer,owner_subject,incarnation,assignment_generation,audit_id)
+			 VALUES($1,$2,$3,$4,$5,$6,$7)`,
+			machine, session, caller.Issuer, caller.OwnerSubject, incarnation, authority.Generation, auditID); err != nil {
+			return err
+		}
+		o = SessionShareOwnership{
+			Machine:     machine,
+			SessionID:   session,
+			Issuer:      caller.Issuer,
+			Subject:     caller.OwnerSubject,
+			Incarnation: incarnation,
+			Generation:  authority.Generation,
+			Revision:    1,
+			AuditID:     auditID,
+		}
+		return nil
+	})
+	return o, err
+}
+
+// AdminSessionAttributionAudits returns bounded recent session attribution and
+// self-claim audit rows for issuer (optionally filtered to one machine), ordered
+// newest first.
+func (d *DB) AdminSessionAttributionAudits(ctx context.Context, issuer, machine string) ([]SessionAttributionAudit, error) {
+	if issuer == "" {
+		return []SessionAttributionAudit{}, nil
+	}
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if machine != "" {
+		rows, err = d.pool.Query(ctx,
+			`SELECT id::text,machine,session_id,issuer,subject::text,actor_kind,credential_id,binding_revision,reason,created_at
+			 FROM session_attribution_audit
+			 WHERE issuer=$1 AND machine=$2
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT 100`, issuer, machine)
+	} else {
+		rows, err = d.pool.Query(ctx,
+			`SELECT id::text,machine,session_id,issuer,subject::text,actor_kind,credential_id,binding_revision,reason,created_at
+			 FROM session_attribution_audit
+			 WHERE issuer=$1
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT 100`, issuer)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SessionAttributionAudit, error) {
+		var a SessionAttributionAudit
+		err := r.Scan(&a.AuditID, &a.Machine, &a.SessionID, &a.Issuer, &a.Subject, &a.ActorKind, &a.CredentialID, &a.BindingRevision, &a.Reason, &a.CreatedAt)
+		return a, err
+	})
 }
 
 // PutTaskPlanShareOrigin records the verified owner who originated a task plan.

@@ -376,6 +376,9 @@ func isBoardOpenSection(section assistantwire.TodoBoardSectionKey) bool {
 // sub-section priority, respecting the server-computed todo_view when present.
 func classifyBoardSection(t listedTodo) (section assistantwire.TodoBoardSectionKey, subOrder int) {
 	if t.stateSection != "" {
+		if t.stateSection == "can_wait" && t.View != nil && t.View.Section == assistantwire.TodoListSectionNeedsYou && t.View.CanWait {
+			return boardSectionNeedsYou, 0
+		}
 		if t.stateSection == string(assistantwire.TodoListSectionWorking) {
 			return boardSectionInProgress, 0
 		}

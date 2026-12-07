@@ -62,6 +62,41 @@ func TestTodoListResponseCacheValidator(t *testing.T) {
 	}
 }
 
+func TestTodoListNotesCacheValidator(t *testing.T) {
+	env := newTodoEnv(t, repositorystore.New(todoTestDB(t)))
+	todoViewClock(env)
+	row := env.create("Draft")
+	const path = "/api/v1/todos?closed_limit=50"
+	read := func(fields, tag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path+fields, nil)
+		r.Header.Set(RoleHeader, roleFull)
+		r.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		env.s.ServeHTTP(w, r)
+		return w
+	}
+	for _, fields := range []string{"", "&fields=list"} {
+		other := read(fields, "")
+		tag := other.Header().Get("ETag")
+		if other.Code != http.StatusOK || tag == "" {
+			t.Fatalf("read %q: status %d, tag %q", fields, other.Code, tag)
+		}
+		w := read("&fields=notes", tag)
+		if notesTag := w.Header().Get("ETag"); w.Code != http.StatusOK || !strings.HasPrefix(notesTag, `W/"tm1-`) || notesTag == tag {
+			t.Fatalf("notes read with %q validator: status %d, tag %q", fields, w.Code, notesTag)
+		}
+	}
+	tag := read("&fields=notes", "").Header().Get("ETag")
+	if same := read("&fields=notes", tag); same.Code != http.StatusNotModified || same.Body.Len() != 0 {
+		t.Fatalf("same projection: status %d, body %s", same.Code, same.Body)
+	}
+	env.must(http.MethodPatch, "/api/v1/todos/"+row.ID, `{"notes":"Updated notes"}`)
+	if edited := read("&fields=notes", tag); edited.Code != http.StatusOK || edited.Header().Get("ETag") == tag ||
+		!strings.Contains(edited.Body.String(), `"notes":"Updated notes"`) {
+		t.Fatalf("edited notes: status %d, ETag %q, body %s", edited.Code, edited.Header().Get("ETag"), edited.Body)
+	}
+}
+
 func TestTodoListResponseCacheReusesProjection(t *testing.T) {
 	for _, concurrent := range []bool{false, true} {
 		name := "refresh"

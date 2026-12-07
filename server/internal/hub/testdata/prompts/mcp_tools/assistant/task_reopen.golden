@@ -1,0 +1,16 @@
+{
+  "name": "task_reopen",
+  "description": "按用户要求重新打开任务。已有执行记录时可能需要确认。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    }
+  }
+}

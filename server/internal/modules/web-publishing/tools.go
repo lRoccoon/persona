@@ -25,7 +25,7 @@ type mcpWebPublishArgs struct {
 	Note                string                                `json:"note,omitempty"`
 }
 
-const webPublishToolDesc = "Draft, update, list, withdraw, or unpublish public static web pages and multi-file static sites (including build output directories or zip archives) hosted on the configured publishing origin. First publishes always require owner preview and confirmation; subsequent updates from the same conversation auto-update only if the owner explicitly opted in and no security boundary changed. Interactive conversations may also unpublish an active page they published."
+const webPublishToolDesc = "Draft, update, list, withdraw, or unpublish public static web pages and multi-file static sites (including build output directories or zip archives) hosted on the configured publishing origin. First publishes always require owner preview and confirmation; subsequent updates from the same conversation or Agent session auto-update only if the owner explicitly opted in for that exact session and no security boundary changed. Interactive assistant conversations may also unpublish an active page they published."
 
 var webPublishToolSchema = modapi.ToolSchema(`{
   "type": "object",
@@ -50,7 +50,7 @@ var webPublishToolSchema = modapi.ToolSchema(`{
     },
     "source_path": {
       "type": "string",
-      "description": "Absolute or ~/ path to a build output directory, .zip archive, or .html file on the computer. For path-mode multi-file sites, build assets with relative URLs (e.g. ./assets/). Mutually exclusive with html and from_view."
+      "description": "Path (absolute, ~/, or relative to the session working directory on the current computer) to a build output directory, .zip archive, or .html file. For path-mode multi-file sites, build assets with relative URLs (e.g. ./assets/). Mutually exclusive with html and from_view."
     },
     "machine": {
       "type": "string",
@@ -61,14 +61,14 @@ var webPublishToolSchema = modapi.ToolSchema(`{
       "additionalProperties": false,
       "required": ["id", "version"],
       "properties": {
-        "id": { "type": "string", "description": "Live card id (view_...) in this conversation." },
+        "id": { "type": "string", "description": "Live card id (view_...) in this assistant conversation." },
         "version": { "type": "integer", "minimum": 1, "description": "Displayed card version." }
       },
-      "description": "Publish the HTML component from an existing live card in this conversation. Mutually exclusive with html and source_path."
+      "description": "Publish the HTML component from an existing live card in this assistant conversation (assistant conversations only). Mutually exclusive with html and source_path."
     },
     "target_artifact_id": {
       "type": "string",
-      "description": "Existing artifact_id to update (when action='publish') or take down (when action='unpublish'). Auto-updates silently only when the owner enabled auto-update for this exact conversation and no boundary changed; otherwise opens a confirmation card."
+      "description": "Existing artifact_id to update (when action='publish') or take down (when action='unpublish', interactive assistant conversations only). Auto-updates silently only when the owner enabled auto-update for this exact conversation or Agent session and no boundary changed; otherwise opens a confirmation card."
     },
     "draft_id": {
       "type": "string",

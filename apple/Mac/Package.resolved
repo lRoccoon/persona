@@ -1,0 +1,14 @@
+{
+  "originHash" : "5ddbbb3534b65070d2089363841a4d51689c93c5599d17c55bf9e675b20f207c",
+  "pins" : [
+    {
+      "identity" : "loom",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/TelegramMessenger/Loom.git",
+      "state" : {
+        "revision" : "f993135e69d70969e1a38f968da76c768859b9fd"
+      }
+    }
+  ],
+  "version" : 3
+}

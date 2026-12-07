@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings › Connection › SSH tunnel (docs/android/pico-space-pro.md "Connecting through an SSH tunnel"). -->
+<resources>
+    <string name="spacepro_ssh_title">SSH 隧道</string>
+    <string name="spacepro_ssh_not_set">未设置</string>
+    <string name="spacepro_ssh_summary_always">%1$s · 总是</string>
+    <string name="spacepro_ssh_summary_fallback">%1$s · 后备</string>
+    <string name="spacepro_ssh_intro">这台头显访问不到 hub 的地址时（不在同一个网络、没开 VPN），可以经一台能访问 hub 的 SSH 服务器转过去。在配对前设置好，配对也会走这条隧道。</string>
+    <string name="spacepro_ssh_device_key">这台头显的公钥</string>
+    <string name="spacepro_ssh_copy_line">复制 authorized_keys 行</string>
+    <string name="spacepro_ssh_show_qr">显示二维码</string>
+    <string name="spacepro_ssh_hide_qr">收起二维码</string>
+    <string name="spacepro_ssh_qr_description">authorized_keys 行的二维码</string>
+    <string name="spacepro_ssh_qr_hint">用手机相机扫一下就能拿到这一行，再把它加到 SSH 服务器上。</string>
+    <string name="spacepro_ssh_copied">已复制</string>
+    <string name="spacepro_ssh_key_footer">把「authorized_keys 行」加到 SSH 服务器上这个用户的 ~/.ssh/authorized_keys：它带着 restrict 和 permitopen，这把钥匙只能转发到下面的隧道目标，不能登录 shell。私钥只加密保存在这台头显上。</string>
+    <string name="spacepro_ssh_key_unavailable">现在读不到这台头显的 SSH 密钥，请稍后再试。</string>
+    <string name="spacepro_ssh_server">SSH 服务器</string>
+    <string name="spacepro_ssh_host">主机</string>
+    <string name="spacepro_ssh_username_hint">user 或 user:target</string>
+    <string name="spacepro_ssh_server_footer">这台头显能访问、它又能访问 hub 的 SSH 服务器。Warpgate 这类堡垒机的用户名写成 user:target。</string>
+    <string name="spacepro_ssh_target">隧道目标</string>
+    <string name="spacepro_ssh_target_footer">从 SSH 服务器上看 hub 的地址。hub 就在这台服务器上时用 127.0.0.1:18660。</string>
+    <string name="spacepro_ssh_fingerprint">服务器指纹</string>
+    <string name="spacepro_ssh_verified_algorithm">%1$s · 已确认</string>
+    <string name="spacepro_ssh_always">总是走 SSH</string>
+    <string name="spacepro_ssh_always_footer">关闭时先直连 hub，连不上才走 SSH 隧道，之后每 2 分钟检查一次直连是否恢复。隧道断开后会自动重试。</string>
+    <string name="spacepro_ssh_test_save">测试连接并保存</string>
+    <string name="spacepro_ssh_testing">正在测试…</string>
+    <string name="spacepro_ssh_test_footer">会用上面的设置登录 SSH 服务器，并打开一次到隧道目标的转发。</string>
+    <string name="spacepro_ssh_delete">删除 SSH 隧道</string>
+    <string name="spacepro_ssh_delete_title">删除 SSH 隧道？</string>
+    <string name="spacepro_ssh_delete_body">Persona 将不再经这台 SSH 服务器连 hub。服务器上的那行 authorized_keys 需要你自己删。</string>
+    <string name="spacepro_ssh_delete_confirm">删除</string>
+    <string name="spacepro_ssh_saved">SSH 隧道已保存</string>
+    <string name="spacepro_ssh_save_failed">没能保存，请稍后再试。</string>
+    <string name="spacepro_ssh_verify_title">确认 SSH 服务器的指纹</string>
+    <string name="spacepro_ssh_verify_body">%1$s %2$s
+
+在服务器上运行 ssh-keygen -lf 查看它的主机公钥，指纹一致再信任。之后指纹变了会拒绝连接。</string>
+    <string name="spacepro_ssh_trust_save">信任并保存</string>
+    <string name="spacepro_ssh_changed_title">SSH 服务器的指纹变了</string>
+    <string name="spacepro_ssh_changed_body">钉住的：%1$s
+现在的：%2$s
+
+可能是服务器重装或换了密钥，也可能有人在中间。确认是服务器换了密钥再信任。</string>
+    <string name="spacepro_ssh_trust_new">信任新指纹</string>
+    <string name="spacepro_ssh_status_connected">已通过 SSH 隧道连上 hub</string>
+    <string name="spacepro_ssh_status_connecting">正在经 SSH 隧道连接…</string>
+    <string name="spacepro_ssh_status_not_in_use">没有使用：直连 hub 正常</string>
+    <string name="spacepro_ssh_status_not_connected">未连接</string>
+    <string name="spacepro_ssh_last_failure">上次失败：%1$s</string>
+    <string name="spacepro_ssh_problem_unreachable">连不上 %1$s:%2$s（%3$s）。检查地址和端口，以及这台头显能不能访问它。</string>
+    <string name="spacepro_ssh_problem_host_key_unknown">需要先确认服务器的指纹</string>
+    <string name="spacepro_ssh_problem_host_key_changed">服务器的指纹变了，已拒绝连接</string>
+    <string name="spacepro_ssh_problem_not_authorized">SSH 服务器没有接受这台头显的公钥。把「复制 authorized_keys 行」拷的那一行加到服务器上 %1$s 的 ~/.ssh/authorized_keys，再试。</string>
+    <string name="spacepro_ssh_problem_handshake">SSH 握手失败（%1$s）。检查服务器是否支持 Ed25519、ECDSA 或 RSA-SHA2 主机密钥。</string>
+    <string name="spacepro_ssh_problem_target_refused">登录成功，但服务器打不开到 %1$s 的转发（%2$s）。检查隧道目标、hub 是否在这个端口上，以及 authorized_keys 里 permitopen 的地址和这里一致。</string>
+    <string name="spacepro_ssh_problem_timed_out">SSH 连接超时</string>
+    <string name="spacepro_ssh_problem_stopped">隧道在建立时被关掉了，请再试一次。</string>
+    <string name="spacepro_pair_error_ssh_tunnel">经 SSH 隧道也连不上 hub，详情见下方「SSH 隧道」。</string>
+</resources>

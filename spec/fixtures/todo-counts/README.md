@@ -33,7 +33,7 @@ All data is made up.
 
 - `open`: every to-do that is not closed, in any section but Someday. A failed start is open, though its
   `done_at` is stored; a ready or `finished_seen` to-do is open.
-- `needs_you` (N): the to-dos in the Needs you section, each once; Can wait and quiet tasks (`quiet`) are left out, as
+- `needs_you` (N): the to-dos in the Needs you section, each once; Deferred owner decisions are in Needs you and count immediately; plain awaiting-reply rows in Can wait and quiet tasks (`quiet`) are left out, as
   the badge leaves them out today (`docs/assistant/todo-status-sop.md` "Header count").
 - `in_progress`: the rows of Working and Waiting. Just finished is not counted.
 - `sections`: the rows of each section, every `TodoListSection` key present, 0 included. A quiet task counts here as the

@@ -275,9 +275,11 @@ describe("Collapse", () => {
     }
   });
 
-  it("an open unclipped one drops its clip, a closed one keeps it", () => {
-    expect(renderToStaticMarkup(<Collapse open unclipped><div>x</div></Collapse>)).not.toContain("overflow-hidden");
-    expect(renderToStaticMarkup(<Collapse open={false}><div>x</div></Collapse>)).toContain("overflow-hidden");
+  it("an open unclipped one drops its clip, a closed one keeps it (#25169 clip is overflow-clip)", () => {
+    expect(renderToStaticMarkup(<Collapse open unclipped><div>x</div></Collapse>)).not.toContain("overflow-clip");
+    const closed = renderToStaticMarkup(<Collapse open={false}><div>x</div></Collapse>);
+    expect(closed).toContain("overflow-clip [contain:layout_paint]");
+    expect(closed).not.toContain("overflow-hidden");
   });
 });
 

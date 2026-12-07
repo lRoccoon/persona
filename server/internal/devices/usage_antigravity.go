@@ -121,42 +121,6 @@ func sameProviderAccountConflict(a, b proto.UsageAccount) bool {
 	return kindA == kindB
 }
 
-// The companion sends model groups in one account. An external source can send the same groups as separate
-// accounts whose plan windows have no Model field.
-func antigravityQuotaScope(a proto.UsageAccount, w proto.UsageWindow) string {
-	if w.Model != "" {
-		return antigravityModelScope(w.Model)
-	}
-	_, suffix, _ := strings.Cut(a.Name, "·")
-	// The merged list numbers same-name accounts before the display response is assembled.
-	suffix = strings.TrimSpace(suffix)
-	if i := strings.LastIndexByte(suffix, ' '); i >= 0 {
-		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n > 1 {
-			suffix = suffix[:i]
-		}
-	}
-	for _, name := range []string{w.Group, suffix} {
-		if scope := antigravityModelScope(name); scope == "gemini" || scope == "claude/gpt" {
-			return scope
-		}
-	}
-	return ""
-}
-
-func antigravityModelScope(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if left, right, ok := strings.Cut(name, "/"); ok && strings.TrimSpace(left) == "claude" && strings.TrimSpace(right) == "gpt" {
-		return "claude/gpt"
-	}
-	switch name {
-	case "gemini models":
-		return "gemini"
-	case "claude and gpt models", "claude gpt", "claude_gpt":
-		return "claude/gpt"
-	}
-	return name
-}
-
 type antigravityQuotaKey struct {
 	scope   string
 	minutes int
@@ -167,7 +131,7 @@ func antigravityWindowKey(a proto.UsageAccount, w proto.UsageWindow, now time.Ti
 	if w.ResetsAt == nil || !w.ResetsAt.After(now) {
 		return antigravityQuotaKey{}, false
 	}
-	return antigravityQuotaKey{antigravityQuotaScope(a, w), w.WindowMinutes, w.ResetsAt.Unix()}, true
+	return antigravityQuotaKey{a.AntigravityQuotaScope(w), w.WindowMinutes, w.ResetsAt.Unix()}, true
 }
 
 type usageReading struct {
@@ -250,14 +214,14 @@ func antigravityFoldTargets(accounts []proto.UsageAccount, now time.Time) map[an
 		local, remote := accounts[group.account], accounts[peer]
 		slots := map[int][]int{}
 		for j, w := range remote.Windows {
-			if antigravityQuotaScope(remote, w) == group.scope {
+			if remote.AntigravityQuotaScope(w) == group.scope {
 				slots[w.WindowMinutes] = append(slots[w.WindowMinutes], j)
 			}
 		}
 		foldSiblings := group.scope != ""
 		idle := map[int]int{} // local window index -> external index (-1 for a missing slot)
 		for i, w := range local.Windows {
-			if antigravityQuotaScope(local, w) != group.scope {
+			if local.AntigravityQuotaScope(w) != group.scope {
 				continue
 			}
 			slot := slots[w.WindowMinutes]

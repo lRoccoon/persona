@@ -153,7 +153,7 @@ type fleetBook struct {
 	hideAgentIntro   atomic.Uint64
 	hideAgentIntroAt atomic.Int64
 
-	// rep is the last snapshot's parts the session lists show (fleetTakeSnapshot).
+	// rep is the last snapshot's parts the session lists show (fleetKeepSnapshot).
 	rep fleetReport
 
 	mutesMu sync.Mutex
@@ -498,6 +498,12 @@ func turnErrorCode(text string) string {
 	case assistantwire.ImageLimitErrorText(t):
 		// Accumulated pictures pushed the request past the model API's size or multi-image limit (#13045).
 		return proto.TurnErrorImagesTooLarge
+	case assistantwire.ContextTooLongErrorText(t):
+		// The conversation's input exceeded the context/gateway length ceiling, including the numeric
+		// "prompt length <N> exceeds max length <M>" forms (#24951). After the image class (an image overflow can
+		// also phrase a size limit) and before account-exhausted/launcher classes, preserving the shared chain's
+		// precedence ToolSearchRefused -> Image -> ContextTooLong -> AccountExhausted -> ClassifyLauncherError.
+		return proto.TurnErrorContextTooLong
 	case modelretry.AccountExhausted(t):
 		// Explicit upstream account-pool exhaustion (#13372): ahead of model_route in case the message also names the model.
 		return proto.TurnErrorUpstreamUnavailable
@@ -567,7 +573,7 @@ func signedOut(c proto.Session) bool {
 // agent's record says so).
 func userTurnError(code string) bool {
 	switch code {
-	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorModelRoute, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge:
+	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorModelRoute, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge, proto.TurnErrorContextTooLong:
 		return true
 	}
 	return false

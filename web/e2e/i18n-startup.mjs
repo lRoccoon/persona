@@ -32,7 +32,7 @@ function startupCatalogs(html) {
     "startup preload must immediately follow <base> and precede the stylesheet and entry module",
   );
   const catalogEntries = catalogProperty.exec(preload[1])[1];
-  const catalogs = new Set(Array.from(catalogEntries.matchAll(/:\s*"([^"]+)"/g), ([, asset]) => asset));
+  const catalogs = new Set(Array.from(catalogEntries.matchAll(/:\s*(["'`])([^"'`]+)\1/g), ([, , asset]) => asset));
   assert.ok(catalogs.size, "no startup catalogs in index.html");
   return catalogs;
 }

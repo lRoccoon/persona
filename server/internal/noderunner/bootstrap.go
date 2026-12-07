@@ -292,7 +292,7 @@ func (p *Prepared) Wait() {
 	// This is a newly launched process owned by this adapter, never an adopted
 	// runner. A lost control stream must not leave a second writer after resume.
 	if m.ChildPID > 1 && m.ChildStartTime != "" && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
-		_ = osproc.StopGroup(m.ChildPID, true)
+		_ = osproc.StopSession(m.ChildPID, true)
 	}
 	select {
 	case <-p.done:

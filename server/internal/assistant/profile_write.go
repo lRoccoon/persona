@@ -33,6 +33,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Settings
 		ConversationTagFilters       json.RawMessage `json:"conversation_tag_filters"`
+		LeaderOrder                  *[]string       `json:"leader_order"`
 		ExpectedWorkGuide            *bool           `json:"expected_work_guide"`
 		ExpectedTodosV2              *bool           `json:"expected_todos_v2"`
 		ExpectedIntegrationsV2       *bool           `json:"expected_integrations_v2"`
@@ -106,8 +107,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-schedule.bad_permission_mode", i18n.Args{"mode": strconv.Quote(in.DefaultPermissionMode)}))
 		return
 	}
+	tasksKernelTouched := in.TasksKernel.isSet() || jsonHasKey(raw, "tasks_kernel")
 	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.TodosV2 != nil || in.RestartAutoResume != nil ||
-		in.TasksKernel.isSet() || in.SettingsV2.isSet() ||
+		tasksKernelTouched || in.SettingsV2.isSet() ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
@@ -240,6 +242,15 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if orderErr != nil {
 		apierr.Write(w, http.StatusBadRequest, orderErr)
 		return
+	}
+	var leaderOrder []string
+	if in.LeaderOrder != nil {
+		var leaderOrderErr error
+		leaderOrder, leaderOrderErr = normalizeLeaderOrder(*in.LeaderOrder)
+		if leaderOrderErr != nil {
+			apierr.Write(w, http.StatusBadRequest, leaderOrderErr)
+			return
+		}
 	}
 	if in.CacheKeepaliveMinutes != nil && (*in.CacheKeepaliveMinutes < 1 || *in.CacheKeepaliveMinutes > 55) || in.CacheKeepaliveMax != nil && (*in.CacheKeepaliveMax < 1 || *in.CacheKeepaliveMax > 144) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_cache_keepalive"))
@@ -408,6 +419,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var labsSeenChanged bool
+	var leadersReordered bool
 	var beforeTodoSettings Settings
 	var save func(context.Context, Store, Settings) error
 	if in.TodosV2DigestWindowMinutes != nil && s.store() != nil {
@@ -596,7 +608,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.ConversationTopicsContext != nil {
 			v.ConversationTopicsContext = in.ConversationTopicsContext
 		}
-		if in.TasksKernel.isSet() {
+		if tasksKernelTouched {
 			v.TasksKernel = in.TasksKernel
 		}
 		if in.SettingsV2.isSet() {
@@ -641,6 +653,13 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.ConversationOrder != nil {
 			v.ConversationOrder = conversationOrder
+		}
+		if in.LeaderOrder != nil {
+			reordered := reorderLeaders(v.Leaders, leaderOrder)
+			if !slices.Equal(v.Leaders, reordered) {
+				v.Leaders = reordered
+				leadersReordered = true
+			}
 		}
 		if tagFiltersWritten {
 			v.ConversationTagFilters = conversationTagFilters
@@ -815,7 +834,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if todoProjectionChanged {
 		s.todoRevisionChanged()
 	}
-	if todoProjectionChanged || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
+	if todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
 		saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() ||
@@ -832,6 +851,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.logf("assistant: agy_idle_auto_compact changed: %v -> %v (route=PUT /api/v1/assistant client=%q)", agyIdleAutoCompactOf(beforeTodoSettings), agyIdleAutoCompactOf(saved), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
+	if leadersReordered {
+		s.directionTreeSoon()
+	}
 	// Revoke already captured requests as part of a policy edit. Forwarding stays
 	// available; only a subsequent genuine request can rearm the snapshot.
 	cacheBefore, cacheAfter := cacheKeepaliveOf(before), cacheKeepaliveOf(saved)

@@ -1,5 +1,6 @@
 import BeautifulUI
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 import PersonaWire
 
@@ -154,12 +155,18 @@ struct InteractionPreviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            if let context = interaction.contextView {
+            if interaction.contextView != nil || interaction.hasQuestionBody {
                 Button(action: open) { previewHeader }
                     .buttonStyle(.plain)
-                QuestionContextEvidence(context: context).id(interaction.uid)
             } else {
                 previewHeader
+            }
+            if interaction.kind == .question, let question = interaction.questions?.first,
+               let preview = QuestionBodyPreview(question: question) {
+                preview.id(question.id)
+            }
+            if let context = interaction.contextView {
+                QuestionContextEvidence(context: context).id(interaction.uid)
             }
             quickActions.disabled(interaction.answerDeliveryState?.blocksAnswer == true)
             if let delivery = interaction.answerDeliveryState {
@@ -168,7 +175,7 @@ struct InteractionPreviewCard: View {
         }
         .modifier(PreviewChrome(on: !inCell))
         .contentShape(.rect)
-        .gesture(TapGesture().onEnded { _ in open() }, isEnabled: interaction.contextView == nil)
+        .gesture(TapGesture().onEnded { _ in open() }, isEnabled: interaction.contextView == nil && !interaction.hasQuestionBody)
     }
 
     private var previewHeader: some View {
@@ -259,7 +266,7 @@ struct InteractionPreviewCard: View {
     @ViewBuilder private var quickAnswers: some View {
         switch interaction.kind {
         case .question:
-            if interaction.isWebPublish {
+            if interaction.isWebPublish || interaction.hasQuestionBody {
                 Button { open() } label: {
                     Text("Open to Review").lineLimit(1)
                 }
@@ -985,6 +992,9 @@ struct QuestionForm: View {
                         .font(Theme.Font.heading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let preview = QuestionBodyPreview(question: q) {
+                    preview.id(q.id)
+                }
                 if let context = interaction.contextView {
                     QuestionContextEvidence(context: context).id(interaction.uid)
                 }
@@ -1423,17 +1433,175 @@ struct PlanTextSheet: View {
     }
 }
 
-/// A script ask's opt-in question, rendered by the same memoized Markdown stack as chat replies (#10857).
-struct InteractionMarkdown: View {
-    var text: String
+struct QuestionBodyPreview: View {
+    var text: String?
+    var format: String?
+
+    init?(question: Question) {
+        self.init(text: question.body, format: question.bodyFormat)
+        guard text != nil else { return nil }
+    }
+
+    init(text: String?, format: String?) {
+        self.text = Question.hasBody(text) ? text : nil
+        self.format = format
+    }
+
+    var usesMarkdown: Bool { format?.trimmingCharacters(in: .whitespacesAndNewlines) == "markdown" }
+    @State private var disclosure = Disclosure()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    struct Disclosure {
+        private(set) var isExpanded = false
+        var contentHeight: CGFloat = 0
+
+        var canExpand: Bool { contentHeight > Theme.Size.quoteFold }
+        var isClipped: Bool { canExpand && !isExpanded }
+        var heightLimit: CGFloat? { isExpanded ? nil : Theme.Size.quoteFold }
+
+        mutating func toggle() {
+            if canExpand || isExpanded { isExpanded.toggle() }
+        }
+    }
 
     var body: some View {
-        Markdown(MarkdownMemo.content(text))
-            .markdownTheme(.persona)
-            .readingContent()
-            .markdownTextStyle { ForegroundColor(Theme.primaryText) }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("interaction-markdown")
+        if let text {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                words(text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { disclosure.contentHeight = $0 }
+                    .frame(maxHeight: disclosure.heightLimit, alignment: .topLeading)
+                    .clipped()
+                    .contentShape(.rect)
+                    .mask {
+                        if disclosure.isClipped {
+                            FoldFadeMask(line: Theme.Level.body.size)
+                        } else {
+                            Rectangle()
+                        }
+                    }
+                    // Clipping alone leaves links beyond the preview reachable by assistive technologies.
+                    .allowsHitTesting(!disclosure.isClipped)
+                    .accessibilityHidden(disclosure.isClipped)
+                if disclosure.canExpand || disclosure.isExpanded {
+                    Button {
+                        disclosure.toggle()
+                    } label: {
+                        HStack(spacing: Theme.Space.xs) {
+                            DisclosureChevron(open: disclosure.isExpanded)
+                                .transaction { if reduceMotion { $0.disablesAnimations = true } }
+                            Text(disclosure.isExpanded ? String(localized: "Show less") : String(localized: "Show full"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(Theme.accent)
+                        .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(disclosure.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
+                    .accessibilityIdentifier("question-body-toggle")
+                }
+            }
+            // Answer delivery can disable the form while the supporting text still needs to be readable.
+            .environment(\.isEnabled, true)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("question-body")
+        }
+    }
+
+    @ViewBuilder private func words(_ text: String) -> some View {
+        if usesMarkdown {
+            InteractionMarkdown(text: text, displayOnly: true)
+        } else {
+            Text(verbatim: text)
+                .font(Theme.Font.body)
+                .lineHeight(.body)
+                .foregroundStyle(Theme.primaryText)
+        }
+    }
+}
+
+/// An opt-in Markdown interaction headline or a display-only question body.
+struct InteractionMarkdown: View {
+    var text: String
+    var displayOnly = false
+    @Environment(\.openURL) private var openURL
+
+    private static let displayContent = TextMemo<MarkdownContent>(limit: 128)
+    private static let displayTheme = PerTextScale { makeDisplayTheme() }
+
+    var body: some View {
+        Group {
+            if displayOnly {
+                Markdown(Self.displayContent(text) { MarkdownContent(SingleTildeEscape.apply($0)) })
+                    .markdownTheme(Self.displayTheme.value)
+                    .markdownInlineImageProvider(NoInlineImages())
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard Self.isSafeDisplayLink(url) else { return .discarded }
+                        openURL(url)
+                        return .handled
+                    })
+            } else {
+                Markdown(MarkdownMemo.content(text))
+                    .markdownTheme(.persona)
+            }
+        }
+        .readingContent()
+        .markdownTextStyle { ForegroundColor(Theme.primaryText) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("interaction-markdown")
+    }
+
+    static func isSafeDisplayLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              url.host?.isEmpty == false else { return false }
+        return url.user == nil && url.password == nil
+    }
+
+    private struct NoInlineImages: InlineImageProvider {
+        func image(with url: URL, label: String) async throws -> Image { throw URLError(.unsupportedURL) }
+    }
+
+    /// A fenced block stays code regardless of its language. The chat theme can promote those fences to live views.
+    private static func makeDisplayTheme() -> MarkdownUI.Theme {
+        MarkdownUI.Theme()
+            .text {
+                FontSize(Theme.Level.body.size * Theme.Font.scale)
+                FontWeight(.regular)
+            }
+            .link { ForegroundColor(Theme.accent) }
+            .paragraph { config in
+                config.label.runFonts().relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+                    .markdownMargin(top: 0, bottom: Theme.Space.s)
+            }
+            .heading1 { displayHeading($0) }
+            .heading2 { displayHeading($0) }
+            .heading3 { displayHeading($0) }
+            .heading4 { displayHeading($0) }
+            .heading5 { displayHeading($0) }
+            .heading6 { displayHeading($0) }
+            .blockquote { config in
+                config.label.padding(.leading, Theme.Space.s)
+                    .overlay(alignment: .leading) { Rectangle().fill(Theme.accent).frame(width: Theme.Size.rule) }
+            }
+            .codeBlock { config in
+                Text(verbatim: config.content)
+                    .font(Theme.Font.code)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control))
+                    .markdownMargin(top: Theme.Space.xs, bottom: Theme.Space.s)
+            }
+            .image { (_: BlockConfiguration) in EmptyView() }
+    }
+
+    private static func displayHeading(_ config: BlockConfiguration) -> some View {
+        config.label.runFonts().markdownTextStyle { FontWeight(.semibold) }
+            .markdownMargin(top: Theme.Space.s, bottom: Theme.Space.xs)
     }
 }
 
@@ -2494,8 +2662,14 @@ struct BUIQuestionForm: View {
                          sentMessage: isSending ? String(localized: "Sending…") : String(localized: "Sent"),
                          options: cardOptions,
                          onSkip: markdown ? nil : skipCard, onSubmit: submit) { qIndex in
-                if markdown, questions.indices.contains(qIndex) {
-                    InteractionMarkdown(text: questions[qIndex].question)
+                if questions.indices.contains(qIndex) {
+                    let question = questions[qIndex]
+                    if markdown {
+                        InteractionMarkdown(text: question.question)
+                    }
+                    if let preview = QuestionBodyPreview(question: question) {
+                        preview.id(question.id)
+                    }
                 }
                 if let context = interaction.contextView {
                     QuestionContextEvidence(context: context).id(interaction.uid)

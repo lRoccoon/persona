@@ -1,5 +1,11 @@
-import { currentLanguage, preferredLanguage } from "../i18n";
+import { currentLanguage, preferredLanguage, t } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, sessionPath } from "./api";
+import { BASE } from "./base";
+import { compatibleEnvelope } from "./compatibility";
+import { clientInstance } from "./device-id";
+import { DEV_MODE_KEY } from "./early-contract";
+import type { EarlyWire, PersonaEarlyReads } from "./early-reads-global";
+import { intercepted } from "./edge-auth";
 import { feedCacheScope, mainConversationMachine, readFeedCache } from "./feed-cache";
 import { isMainConversationAddress } from "./first-screen-gate";
 import { chosenManager, defaultKnown, defaultManager, MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
@@ -52,23 +58,60 @@ function startItems(context: EarlyContext, mid: string, sid: string, readPaths?:
   items = { ...context, at, path, itemRoute, answer };
 }
 
-export function startEarlyReads(): void {
+function startupContext(): EarlyContext | undefined {
   if (!isMainConversationAddress()) return;
   const token = getToken();
   const { search, hash } = window.location;
   if (!token || new URLSearchParams(search).has("token") || new URLSearchParams(hash.slice(1)).has("token")) return;
   try {
-    if (localStorage.getItem("persona.devMode") !== null) return;
+    if (localStorage.getItem(DEV_MODE_KEY) !== null) return;
   } catch {
     // Storage may be blocked.
   }
-  const context = { ...currentContext(credentialOwner(), token), lang: preferredLanguage(), at: Date.now() };
+  return { ...currentContext(credentialOwner(), token), lang: preferredLanguage(), at: Date.now() };
+}
+
+function canTakePreload(preload: PersonaEarlyReads, context: EarlyContext): boolean {
+  return preload.v === 1 && preload.token === context.token && preload.lang === context.lang
+    && preload.manager === context.route && preload.base === BASE && preload.instance === clientInstance
+    && preload.assistant.url === `${BASE}/api/v1/assistant` && context.at - preload.assistant.at <= MAX_AGE_MS;
+}
+
+function decodeAssistant(wire: EarlyWire | null): AssistantAnswer {
+  if (!wire) throw new Error("Startup assistant request failed");
+  if (intercepted({ ...wire, headers: new Headers({ "Content-Type": wire.contentType }) })) {
+    throw new ApiError(wire.status || 401, t("lib-api.hub_no_response"), {}, false);
+  }
+  if (wire.status !== 200) throw new ApiError(wire.status, `HTTP ${wire.status}`, {}, false);
+  return { body: compatibleEnvelope(JSON.parse(wire.text) as AssistantInfo), etag: wire.etag };
+}
+
+function readAssistantEarly(context: EarlyContext): Promise<AssistantAnswer> {
   let etag: string | null | undefined;
-  const answer = readEarly<AssistantInfo>("/assistant", context, context.route, (headers) => {
+  return readEarly<AssistantInfo>("/assistant", context, context.route, (headers) => {
     etag = headers.get("ETag");
   }).then((body) => ({ body, etag }));
+}
+
+export function startEarlyReads(): void {
+  const preload = window.__personaEarlyReads;
+  delete window.__personaEarlyReads;
+  const context = startupContext();
+  if (!context) {
+    preload?.assistant.abort();
+    return;
+  }
+  let at = context.at;
+  let answer: Promise<AssistantAnswer>;
+  if (preload && canTakePreload(preload, context)) {
+    at = preload.assistant.at;
+    answer = preload.assistant.answer.then(decodeAssistant);
+  } else {
+    preload?.assistant.abort();
+    answer = readAssistantEarly(context);
+  }
   void answer.catch(() => {});
-  assistant = { ...context, answer };
+  assistant = { ...context, at, answer };
 
   const cached = readFeedCache(feedCacheScope());
   if (cached && (cached.manager ?? "") === context.page) {

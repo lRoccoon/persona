@@ -6,15 +6,22 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem, InboxTree } from "../../lib/inbox";
+import type { Todo } from "../../lib/todos";
 
-const holder = vi.hoisted(() => ({ items: [] as unknown[], requests: [] as { path: string; init?: { method?: string; json?: unknown; headers?: Record<string, string> } }[] }));
+const holder = vi.hoisted(() => ({
+  items: [] as unknown[],
+  requests: [] as { path: string; init?: { method?: string; json?: unknown; headers?: Record<string, string> } }[],
+  tree: undefined as InboxTree | undefined,
+  todo: undefined as Todo | undefined,
+}));
 
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   api: (path: string, init?: { method?: string; json?: unknown; headers?: Record<string, string> }) => {
     holder.requests.push({ path, init });
+    if (path === "/todos/closed-21") return Promise.resolve({ todo: holder.todo });
     // a tree answer without `ancestors` / `children`: what a page's fake hub gives
-    return Promise.resolve({});
+    return Promise.resolve(path === "/inbox/tree/inbox/self" ? holder.tree ?? {} : {});
   },
 }));
 vi.mock("../../lib/inbox", async (orig) => ({
@@ -42,6 +49,8 @@ const flush = async () => {
 beforeEach(() => {
   holder.items = [];
   holder.requests = [];
+  holder.tree = undefined;
+  holder.todo = undefined;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -57,6 +66,17 @@ describe("收件箱：线索对树的形状", () => {
     await flush();
     expect(holder.requests.some((r) => r.path === "/inbox/tree/inbox/self")).toBe(true);
     expect(host.querySelector("[data-inbox-line]")).toBeNull();
+  });
+
+  it("names an older closed to-do in the trail using its detail", async () => {
+    holder.tree = { node: { kind: "inbox", id: self.id }, item: self, ancestors: [{ kind: "todo", id: "closed-21" }], children: [] };
+    holder.todo = { id: "closed-21", title: "Older completed task", created_at: "", updated_at: "", done_at: "2026-01-01T00:00:00Z" };
+    await act(async () => root.render(<InboxLine item={self} />));
+    await flush();
+
+    expect(holder.requests.filter((r) => r.path.startsWith("/todos")).map(({ path, init }) => [path, init?.headers]))
+      .toEqual([["/todos/closed-21", { "X-Persona-Manager": "m-1" }]]);
+    expect(host.querySelector("[data-inbox-line]")?.textContent).toContain(holder.todo.title);
   });
 });
 

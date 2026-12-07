@@ -23,7 +23,7 @@ func HiddenGroupAttr() *syscall.SysProcAttr { return GroupAttr() }
 
 // HostedChildAttr is how a runner starts the conversation it hosts: SessionGroupAttr, the session and process group of
 // its own a node gives the children it starts itself, so a hosted conversation is a session leader whichever process
-// starts it and StopGroup reaches everything it starts.
+// starts it and StopSession reaches everything it starts (StopGroup misses what a shell starts in a group of its own).
 func HostedChildAttr() *syscall.SysProcAttr { return SessionGroupAttr() }
 
 // DetachedAttr starts a child in its own session, so it outlives this process.
@@ -36,6 +36,26 @@ func StopGroup(pid int, force bool) error {
 		sig = syscall.SIGKILL
 	}
 	return syscall.Kill(-pid, sig)
+}
+
+// StopSession signals every process group in the session led by sid (a child started with SessionGroupAttr or
+// HostedChildAttr): SIGTERM, or SIGKILL when force. The leader's own group is what StopGroup(sid) reaches; a shell
+// with job control (an interactive zsh or bash running a command) starts each command in a process group of its own,
+// which that misses, and the command would outlive the stop holding everything the shell gave it. The returned error
+// is the leader group's, as StopGroup's. Call it only while sid's process has not been reaped (alive or a zombie), so
+// neither its pid nor its session can have been reused.
+func StopSession(sid int, force bool) error {
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
+	err := syscall.Kill(-sid, sig)
+	for _, group := range sessionGroups(sid) {
+		if group != sid {
+			_ = syscall.Kill(-group, sig)
+		}
+	}
+	return err
 }
 
 // sweepEvery is how often SweepGroup kills the group again.

@@ -468,7 +468,7 @@ func (e *workspaceExecutor) discardUnusedWorktree(ctx context.Context, r *taskwo
 		_, _ = e.git(ctx, r.CommonDir, "update-ref", "--no-deref", "-d", ref, r.ResolvedCommit)
 	}
 	r.State = "source_ready"
-	r.CurrentHead, r.Dirty = "", false
+	r.CurrentHead, r.CurrentBranch, r.Dirty = "", "", false
 	_ = e.save()
 	return true
 }
@@ -591,7 +591,7 @@ func (e *workspaceExecutor) inspect(ctx context.Context, r *taskworkspace.Instan
 		return code
 	}
 	branch, err := workspaceReadGit(ctx, r.Path, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil || branch != r.TaskBranch {
+	if err != nil || branch != r.TaskBranch && !e.featureBranch(ctx, r, branch) {
 		return "workspace_drift"
 	}
 	head, err := workspaceReadGit(ctx, r.Path, "rev-parse", "--verify", "HEAD^{commit}")
@@ -602,10 +602,45 @@ func (e *workspaceExecutor) inspect(ctx context.Context, r *taskworkspace.Instan
 	if err != nil {
 		return "inspection_failed"
 	}
-	r.CurrentHead = head
+	r.CurrentHead, r.CurrentBranch = head, branch
 	r.Dirty = status != ""
 	r.Error = nil
 	return ""
+}
+
+// featureBranch reports whether branch, checked out in the registered task
+// worktree r instead of its task branch, is still task work. Agents follow
+// repository rules and switch to a branch of their own inside the worktree
+// (`git switch -c feat/...`); the checkout, its registration and its commits
+// are intact, so resume, launch and cleanup keep working on it. Being back on
+// the base the task was prepared from, on the repository's default branch, or
+// on a branch that has no local ref means the checkout no longer holds the
+// task's work, which stays workspace_drift. Cleanup only ever deletes the task
+// branch, never this one.
+func (e *workspaceExecutor) featureBranch(ctx context.Context, r *taskworkspace.Instance, branch string) bool {
+	if branch == "" || branch == "HEAD" {
+		return false
+	}
+	protected := []string{"main", "master"}
+	if name, ok := strings.CutPrefix(r.ResolvedRef, "refs/heads/"); ok {
+		protected = append(protected, name)
+	}
+	if ref := r.Input.RequestedRef; ref.Kind == "branch" {
+		protected = append(protected, strings.TrimPrefix(ref.Value, "refs/heads/"))
+	}
+	// A bare store's HEAD names its default branch; a remote's HEAD names the
+	// upstream default. Either may be absent, which protects nothing extra.
+	if name, err := workspaceReadGit(ctx, r.CommonDir, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		protected = append(protected, name)
+	}
+	if name, err := workspaceReadGit(ctx, r.CommonDir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		protected = append(protected, strings.TrimPrefix(name, "origin/"))
+	}
+	if slices.Contains(protected, branch) {
+		return false
+	}
+	tip, err := workspaceBranchTip(ctx, r.CommonDir, "refs/heads/"+branch)
+	return err == nil && tip != ""
 }
 
 // workspaceListed reports whether Git registered the guarded checkout, including

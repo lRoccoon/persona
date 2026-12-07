@@ -1593,6 +1593,23 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	if res.Session.SessionID != "" && (pr.Role == roleExtension || pr.Role == roleScoped) {
+		extRole := assistantwire.AgentExternalRoleExtension
+		if pr.Role == roleScoped {
+			extRole = assistantwire.AgentExternalRoleScoped
+		}
+		recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, recErr := callAssistant(recCtx, h.asstOf(owner), assistantwire.AgentExternalOriginMethod, assistantwire.AgentExternalOriginParams{
+			MachineID: wireids.MachineID(m.cfg.ID),
+			SessionID: wireids.SessionID(res.Session.SessionID),
+			Role:      extRole,
+			Extension: wireids.ExtensionID(pr.Extension),
+		})
+		recCancel()
+		if recErr != nil {
+			h.logf("startSession: record external agent origin (%s/%s) for %s/%s: %v", pr.Role, pr.Extension, m.cfg.ID, res.Session.SessionID, recErr)
+		}
+	}
 	if hasSubagent && res.Session.SessionID != "" && res.Session.Status != proto.StatusBlocked {
 		res.Session.IsSubagent = true
 		if res.Session.ParentSessionID == "" && p.ParentSessionID != "" {

@@ -332,17 +332,18 @@ func (e *workspaceExecutor) refreshTerminalHostsForRelease(ctx context.Context) 
 	return nil
 }
 
-func (e *workspaceExecutor) runtimeConfirmsMissing(ctx context.Context, h *runtimeConn, id string) bool {
+func (e *workspaceExecutor) runtimeConfirmsStopped(ctx context.Context, h *runtimeConn, id string) bool {
 	if h == nil || h.peer == nil {
 		return false
 	}
 	cctx, cancel := context.WithTimeout(ctx, runtimeClaimTimeout)
 	defer cancel()
 	var page struct {
-		Items []json.RawMessage `json:"items"`
+		Items  []json.RawMessage `json:"items"`
+		Closed bool              `json:"closed"`
 	}
 	err := h.peer.Call(cctx, "session.items", map[string]any{"session_id": id, "limit": 1}, &page)
-	return rpcCode(err) == codeNotFound
+	return rpcCode(err) == codeNotFound || (err == nil && page.Closed)
 }
 
 func (e *workspaceExecutor) runtimeLaunchStopped(ctx context.Context, h *runtimeConn, id string, confirmedStarted bool) bool {
@@ -357,6 +358,16 @@ func (e *workspaceExecutor) runtimeLaunchStopped(ctx context.Context, h *runtime
 		if row.Status == proto.StatusInterrupted {
 			return true
 		}
+		if row.Archived && row.Status != proto.StatusWorking && row.Status != proto.StatusBlocked {
+			return true
+		}
+		if (row.Status == proto.StatusIdle || row.Status == proto.StatusDone) && h.isClosed(id) {
+			if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
+				return false
+			}
+			_, live := n.agent(id)
+			return !live && !n.runtimeSessionLocallyHeld(id)
+		}
 		if row.Status != proto.StatusOffline {
 			return false
 		}
@@ -366,7 +377,7 @@ func (e *workspaceExecutor) runtimeLaunchStopped(ctx context.Context, h *runtime
 		cause, hasCause := h.stopCause(id)
 		return hasCause && cause != proto.StopUnknown
 	}
-	if !h.listedSessions() {
+	if !h.listedSessions() && !h.isClosed(id) {
 		return false
 	}
 	if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
@@ -381,7 +392,7 @@ func (e *workspaceExecutor) runtimeLaunchStopped(ctx context.Context, h *runtime
 	if n.stopCause(id) != proto.StopUnknown {
 		return true
 	}
-	if !confirmedStarted || !e.runtimeConfirmsMissing(ctx, h, id) {
+	if !confirmedStarted || !e.runtimeConfirmsStopped(ctx, h, id) {
 		return false
 	}
 	return !n.runtimeSessionLocallyHeld(id)
@@ -415,7 +426,7 @@ func (e *workspaceExecutor) unregisteredRuntimeLaunchStopped(ctx context.Context
 		if _, ok := h.row(id); ok {
 			return e.runtimeLaunchStopped(ctx, h, id, confirmedStarted)
 		}
-		if !e.runtimeConfirmsMissing(ctx, h, id) {
+		if !e.runtimeConfirmsStopped(ctx, h, id) {
 			return false
 		}
 	}

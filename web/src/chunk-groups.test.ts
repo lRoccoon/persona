@@ -50,4 +50,14 @@ describe("chunk groups", () => {
   it("keep the modules-standalone chunk as it was", () => {
     expect(groupOf(plan, graph).get("modules/standalone")).toBe("modules-standalone");
   });
+
+  it("stop at a root the graph does not hold, rather than group nothing (#25293)", () => {
+    // On Windows a path from fileURLToPath has backslashes, while the bundler's module ids have forward slashes: App's
+    // group matched nothing, and the idle page's group took App's code onto the first screen.
+    const ids: Record<string, string[]> = { "C:/web/src/App.tsx": ["C:/web/src/lib/store.ts"], "C:/web/src/lib/store.ts": [], "C:/web/src/views/Palette.tsx": ["C:/web/src/lib/store.ts"] };
+    const windows: ModuleGraph = { getModuleInfo: (id) => (id in ids ? { importedIds: ids[id] } : null) };
+    const idle = new Set(["C:/web/src/views/Palette.tsx"]);
+    expect(() => groupOf({ entries: [], app: ["C:\\web\\src\\App.tsx"], idle, standalone: new Set() }, windows)).toThrow(/C:\\web\\src\\App\.tsx is not a module of this build/);
+    expect(groupOf({ entries: [], app: ["C:/web/src/App.tsx"], idle, standalone: new Set() }, windows).get("C:/web/src/lib/store.ts")).toBe("app-first");
+  });
 });

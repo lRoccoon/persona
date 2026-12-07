@@ -203,7 +203,16 @@ type PublishedArtifact struct {
 	ContentSHA256          string
 	TotalBytes             int64
 	FileCount              int
+	SourceKind             string
+	SourceManager          string
+	SourceMachine          string
+	SourceMachineName      string
+	SourceSession          string
+	SourceSessionTitle     string
+	SourceTodoID           string
+	SourceTodoTitle        string
 	AutoUpdateEnabled      bool
+	AutoUpdateSourceKind   string
 	AutoUpdateManager      string
 	AutoUpdateMachine      string
 	AutoUpdateConversation string
@@ -251,7 +260,11 @@ type PublishedArtifactDraft struct {
 	SourceKind             string
 	SourceManager          string
 	SourceMachine          string
+	SourceMachineName      string
 	SourceConversation     string
+	SourceSessionTitle     string
+	SourceTodoID           string
+	SourceTodoTitle        string
 	AllowAutoUpdateOptIn   bool
 	TargetArtifactID       string
 	Status                 string
@@ -319,7 +332,11 @@ type ArtifactDraftInput struct {
 	SourceKind          string
 	SourceManager       string
 	SourceMachine       string
+	SourceMachineName   string
 	SourceConversation  string
+	SourceSessionTitle  string
+	SourceTodoID        string
+	SourceTodoTitle     string
 	AllowAutoUpdateOpt  bool
 	TargetArtifactID    string
 	Title               string
@@ -359,9 +376,14 @@ type ArtifactAutoUpdateInput struct {
 	ArtifactID     string
 	Issuer         string
 	OwnerSubject   string
+	SourceKind     string
 	Manager        string
 	Machine        string
+	MachineName    string
 	Conversation   string
+	SessionTitle   string
+	TodoID         string
+	TodoTitle      string
 	Title          string
 	Summary        string
 	NetworkLevel   string
@@ -426,7 +448,9 @@ func scanPublishedArtifact(row pgx.Row) (PublishedArtifact, error) {
 		&a.Title, &a.Summary, &a.Status, &a.CurrentVersion, &a.Revision,
 		&a.NetworkLevel, &a.AllowDownloads, &a.EntryPath, &a.ManifestJSON, &a.ContentSHA256,
 		&a.TotalBytes, &a.FileCount,
-		&a.AutoUpdateEnabled, &a.AutoUpdateManager, &a.AutoUpdateMachine, &a.AutoUpdateConversation,
+		&a.SourceKind, &a.SourceManager, &a.SourceMachine, &a.SourceMachineName,
+		&a.SourceSession, &a.SourceSessionTitle, &a.SourceTodoID, &a.SourceTodoTitle,
+		&a.AutoUpdateEnabled, &a.AutoUpdateSourceKind, &a.AutoUpdateManager, &a.AutoUpdateMachine, &a.AutoUpdateConversation,
 		&a.ExpiresAt, &a.ExpiryReminderMuted, &a.ViewCount, &a.LastViewedAt,
 		&a.RevokedAt, &a.RevokedByKind, &a.RevokedReason, &a.CreatedAt, &a.UpdatedAt,
 	)
@@ -440,7 +464,9 @@ const selectArtifactCols = `artifact_id, issuer, owner_subject, token_hash, toke
 	title, summary, status, current_version, revision,
 	network_level, allow_downloads, entry_path, manifest_json, content_sha256,
 	total_bytes, file_count,
-	auto_update_enabled, auto_update_manager, auto_update_machine, auto_update_conversation,
+	source_kind, source_manager, source_machine, source_machine_name,
+	source_session, source_session_title, source_todo_id, source_todo_title,
+	auto_update_enabled, auto_update_source_kind, auto_update_manager, auto_update_machine, auto_update_conversation,
 	expires_at, expiry_reminder_muted, view_count, last_viewed_at,
 	revoked_at, revoked_by_kind, revoked_reason, created_at, updated_at`
 
@@ -448,7 +474,8 @@ func scanPublishedDraft(row pgx.Row) (PublishedArtifactDraft, error) {
 	var d PublishedArtifactDraft
 	err := row.Scan(
 		&d.DraftID, &d.Issuer, &d.OwnerSubject,
-		&d.SourceKind, &d.SourceManager, &d.SourceMachine, &d.SourceConversation,
+		&d.SourceKind, &d.SourceManager, &d.SourceMachine, &d.SourceMachineName,
+		&d.SourceConversation, &d.SourceSessionTitle, &d.SourceTodoID, &d.SourceTodoTitle,
 		&d.AllowAutoUpdateOptIn, &d.TargetArtifactID, &d.Status,
 		&d.Title, &d.Summary, &d.NetworkLevel, &d.AllowDownloads,
 		&d.EntryPath, &d.ManifestJSON, &d.ContentSHA256, &d.TotalBytes, &d.FileCount,
@@ -464,7 +491,8 @@ func scanPublishedDraft(row pgx.Row) (PublishedArtifactDraft, error) {
 }
 
 const selectDraftCols = `draft_id, issuer, owner_subject,
-	source_kind, source_manager, source_machine, source_conversation,
+	source_kind, source_manager, source_machine, source_machine_name,
+	source_conversation, source_session_title, source_todo_id, source_todo_title,
 	allow_auto_update_opt_in, target_artifact_id, status,
 	title, summary, network_level, allow_downloads,
 	entry_path, manifest_json, content_sha256, total_bytes, file_count,
@@ -593,7 +621,8 @@ func (d *DB) CreateArtifactDraft(ctx context.Context, in ArtifactDraftInput, max
 		var err error
 		out, err = scanPublishedDraft(tx.QueryRow(ctx, `INSERT INTO published_artifact_drafts(
 			draft_id, issuer, owner_subject,
-			source_kind, source_manager, source_machine, source_conversation,
+			source_kind, source_manager, source_machine, source_machine_name,
+			source_conversation, source_session_title, source_todo_id, source_todo_title,
 			allow_auto_update_opt_in, target_artifact_id, status,
 			title, summary, network_level, allow_downloads,
 			entry_path, manifest_json, content_sha256, total_bytes, file_count,
@@ -602,14 +631,16 @@ func (d *DB) CreateArtifactDraft(ctx context.Context, in ArtifactDraftInput, max
 		) VALUES (
 			$1, $2, $3,
 			$4, $5, $6, $7,
-			$8, $9, 'pending',
-			$10, $11, $12, $13,
-			$14, $15, $16, $17, $18,
-			$19, $20, $21,
-			1, $22, $23, $23
+			$8, $9, $10, $11,
+			$12, $13, 'pending',
+			$14, $15, $16, $17,
+			$18, $19, $20, $21, $22,
+			$23, $24, $25,
+			1, $26, $27, $27
 		) RETURNING `+selectDraftCols,
 			in.DraftID, in.Issuer, in.OwnerSubject,
-			in.SourceKind, in.SourceManager, in.SourceMachine, in.SourceConversation,
+			in.SourceKind, in.SourceManager, in.SourceMachine, in.SourceMachineName,
+			in.SourceConversation, in.SourceSessionTitle, in.SourceTodoID, in.SourceTodoTitle,
 			in.AllowAutoUpdateOpt, in.TargetArtifactID,
 			in.Title, in.Summary, in.NetworkLevel, in.AllowDownloads,
 			in.EntryPath, in.ManifestJSON, in.ContentSHA256, in.TotalBytes, in.FileCount,
@@ -718,7 +749,7 @@ func (d *DB) DeclineArtifactDraftForOwner(ctx context.Context, issuer, ownerSubj
 	return out, err
 }
 
-func (d *DB) WithdrawArtifactDraftByManager(ctx context.Context, issuer, ownerSubject, managerID, draftID string, now time.Time) (PublishedArtifactDraft, error) {
+func (d *DB) WithdrawArtifactDraftByManager(ctx context.Context, issuer, ownerSubject, managerID, draftID, sourceKind, machineID, conversationID string, now time.Time) (PublishedArtifactDraft, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -730,6 +761,12 @@ func (d *DB) WithdrawArtifactDraftByManager(ctx context.Context, issuer, ownerSu
 		}
 		if cur.SourceManager != managerID {
 			return ErrArtifactNotFound
+		}
+		if sourceKind == "agent_session" {
+			if cur.SourceKind != "agent_session" || machineID == "" || conversationID == "" ||
+				cur.SourceMachine != machineID || cur.SourceConversation != conversationID {
+				return ErrArtifactNotFound
+			}
 		}
 		if cur.Status != "pending" {
 			out = cur
@@ -791,17 +828,26 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 			return ErrArtifactDraftChanged
 		}
 
-		autoUpdate := in.AutoUpdate && draft.AllowAutoUpdateOptIn && draft.SourceConversation != ""
-		autoMgr, autoMach, autoConv := "", "", ""
+		autoUpdate := in.AutoUpdate && draft.AllowAutoUpdateOptIn && draft.SourceConversation != "" &&
+			(draft.SourceKind == "assistant_tool" || draft.SourceKind == "agent_session")
+		autoKind, autoMgr, autoMach, autoConv := "", "", "", ""
 		if autoUpdate {
+			autoKind = draft.SourceKind
 			autoMgr = draft.SourceManager
 			autoMach = draft.SourceMachine
 			autoConv = draft.SourceConversation
 		}
 
 		byKind := "owner"
-		if draft.SourceKind == "assistant_tool" {
+		switch draft.SourceKind {
+		case "assistant_tool":
 			byKind = "assistant_confirmed"
+		case "agent_session":
+			byKind = "agent_confirmed"
+		}
+		sourceKind := draft.SourceKind
+		if sourceKind == "" {
+			sourceKind = "owner_upload"
 		}
 
 		if draft.TargetArtifactID != "" {
@@ -817,9 +863,9 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 			nextVer := cur.CurrentVersion + 1
 			// Preserve existing auto-update binding if already enabled and owner didn't opt into a new one.
 			keepAuto := cur.AutoUpdateEnabled
-			keepMgr, keepMach, keepConv := cur.AutoUpdateManager, cur.AutoUpdateMachine, cur.AutoUpdateConversation
+			keepKind, keepMgr, keepMach, keepConv := cur.AutoUpdateSourceKind, cur.AutoUpdateManager, cur.AutoUpdateMachine, cur.AutoUpdateConversation
 			if autoUpdate {
-				keepAuto, keepMgr, keepMach, keepConv = true, autoMgr, autoMach, autoConv
+				keepAuto, keepKind, keepMgr, keepMach, keepConv = true, autoKind, autoMgr, autoMach, autoConv
 			}
 			expiresAt := cur.ExpiresAt
 			if in.ExpiresAt != nil {
@@ -829,14 +875,18 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 				SET title = $2, summary = $3, current_version = $4, revision = revision + 1,
 				    network_level = $5, allow_downloads = $6, entry_path = $7,
 				    manifest_json = $8, content_sha256 = $9, total_bytes = $10, file_count = $11,
-				    auto_update_enabled = $12, auto_update_manager = $13, auto_update_machine = $14, auto_update_conversation = $15,
-				    expires_at = $16, updated_at = $17
+				    source_kind = $12, source_manager = $13, source_machine = $14, source_machine_name = $15,
+				    source_session = $16, source_session_title = $17, source_todo_id = $18, source_todo_title = $19,
+				    auto_update_enabled = $20, auto_update_source_kind = $21, auto_update_manager = $22, auto_update_machine = $23, auto_update_conversation = $24,
+				    expires_at = $25, updated_at = $26
 				WHERE artifact_id = $1
 				RETURNING `+selectArtifactCols,
 				cur.ArtifactID, draft.Title, draft.Summary, nextVer,
 				draft.NetworkLevel, draft.AllowDownloads, draft.EntryPath,
 				draft.ManifestJSON, draft.ContentSHA256, draft.TotalBytes, draft.FileCount,
-				keepAuto, keepMgr, keepMach, keepConv,
+				sourceKind, draft.SourceManager, draft.SourceMachine, draft.SourceMachineName,
+				draft.SourceConversation, draft.SourceSessionTitle, draft.SourceTodoID, draft.SourceTodoTitle,
+				keepAuto, keepKind, keepMgr, keepMach, keepConv,
 				expiresAt, now))
 			if err != nil {
 				return err
@@ -873,7 +923,9 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 				title, summary, status, current_version, revision,
 				network_level, allow_downloads, entry_path, manifest_json, content_sha256,
 				total_bytes, file_count,
-				auto_update_enabled, auto_update_manager, auto_update_machine, auto_update_conversation,
+				source_kind, source_manager, source_machine, source_machine_name,
+				source_session, source_session_title, source_todo_id, source_todo_title,
+				auto_update_enabled, auto_update_source_kind, auto_update_manager, auto_update_machine, auto_update_conversation,
 				expires_at, created_at, updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5,
@@ -881,13 +933,17 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 				$8, $9, $10, $11, $12,
 				$13, $14,
 				$15, $16, $17, $18,
-				$19, $20, $20
+				$19, $20, $21, $22,
+				$23, $24, $25, $26, $27,
+				$28, $29, $29
 			) RETURNING `+selectArtifactCols,
 				artID, in.Issuer, in.OwnerSubject, in.TokenHash, in.TokenSealed,
 				draft.Title, draft.Summary,
 				draft.NetworkLevel, draft.AllowDownloads, draft.EntryPath, draft.ManifestJSON, draft.ContentSHA256,
 				draft.TotalBytes, draft.FileCount,
-				autoUpdate, autoMgr, autoMach, autoConv,
+				sourceKind, draft.SourceManager, draft.SourceMachine, draft.SourceMachineName,
+				draft.SourceConversation, draft.SourceSessionTitle, draft.SourceTodoID, draft.SourceTodoTitle,
+				autoUpdate, autoKind, autoMgr, autoMach, autoConv,
 				in.ExpiresAt, now))
 			if err != nil {
 				return err
@@ -916,9 +972,26 @@ func (d *DB) PublishArtifactDraft(ctx context.Context, in ArtifactPublishInput) 
 	return out, err
 }
 
-// AutoUpdateArtifact commits an assistant auto-update strictly when ALL safety boundaries hold:
-// active & unexpired, auto_update_enabled=true, exact (manager, machine, conversation) match,
-// no network-level widening, and no download escalation.
+// ArtifactAutoUpdateSourceKindMatches reports whether an artifact's bound auto-update source_kind
+// matches the caller's source_kind. Agent sessions must match an explicit "agent_session" binding
+// (never inheriting assistant or legacy empty bindings).
+func ArtifactAutoUpdateSourceKindMatches(boundKind, callerKind string) bool {
+	if callerKind == "" {
+		callerKind = "assistant_tool"
+	}
+	switch callerKind {
+	case "agent_session":
+		return boundKind == "agent_session"
+	case "assistant_tool":
+		return boundKind == "assistant_tool" || boundKind == ""
+	default:
+		return false
+	}
+}
+
+// AutoUpdateArtifact commits an assistant or Agent-session auto-update strictly when ALL safety
+// boundaries hold: active & unexpired, auto_update_enabled=true, exact (source_kind, manager,
+// machine, conversation/session) match, no network-level widening, and no download escalation.
 func (d *DB) AutoUpdateArtifact(ctx context.Context, in ArtifactAutoUpdateInput) (PublishedArtifact, error) {
 	now := in.Now
 	if now.IsZero() {
@@ -926,6 +999,13 @@ func (d *DB) AutoUpdateArtifact(ctx context.Context, in ArtifactAutoUpdateInput)
 	}
 	if in.EntryPath == "" {
 		in.EntryPath = "index.html"
+	}
+	sourceKind := in.SourceKind
+	if sourceKind == "" {
+		sourceKind = "assistant_tool"
+	}
+	if sourceKind != "assistant_tool" && sourceKind != "agent_session" {
+		return PublishedArtifact{}, ErrArtifactAutoUpdateBlocked
 	}
 	var out PublishedArtifact
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
@@ -942,6 +1022,7 @@ func (d *DB) AutoUpdateArtifact(ctx context.Context, in ArtifactAutoUpdateInput)
 			return ErrArtifactAutoUpdateBlocked
 		}
 		if cur.AutoUpdateManager == "" || cur.AutoUpdateConversation == "" ||
+			!ArtifactAutoUpdateSourceKindMatches(cur.AutoUpdateSourceKind, sourceKind) ||
 			cur.AutoUpdateManager != in.Manager ||
 			cur.AutoUpdateMachine != in.Machine ||
 			cur.AutoUpdateConversation != in.Conversation {
@@ -961,28 +1042,55 @@ func (d *DB) AutoUpdateArtifact(ctx context.Context, in ArtifactAutoUpdateInput)
 		if summary == "" {
 			summary = cur.Summary
 		}
+		machineName := in.MachineName
+		if machineName == "" {
+			machineName = cur.SourceMachineName
+		}
+		sessionTitle := in.SessionTitle
+		if sessionTitle == "" {
+			sessionTitle = cur.SourceSessionTitle
+		}
+		todoID := in.TodoID
+		if todoID == "" {
+			todoID = cur.SourceTodoID
+		}
+		todoTitle := in.TodoTitle
+		if todoTitle == "" {
+			todoTitle = cur.SourceTodoTitle
+		}
 		nextVer := cur.CurrentVersion + 1
 		out, err = scanPublishedArtifact(tx.QueryRow(ctx, `UPDATE published_artifacts
 			SET title = $2, summary = $3, current_version = $4, revision = revision + 1,
 			    network_level = $5, allow_downloads = $6, entry_path = $7,
 			    manifest_json = $8, content_sha256 = $9, total_bytes = $10, file_count = $11,
-			    updated_at = $12
+			    source_kind = $12, source_manager = $13, source_machine = $14, source_machine_name = $15,
+			    source_session = $16, source_session_title = $17, source_todo_id = $18, source_todo_title = $19,
+			    updated_at = $20
 			WHERE artifact_id = $1
 			RETURNING `+selectArtifactCols,
 			cur.ArtifactID, title, summary, nextVer,
 			in.NetworkLevel, in.AllowDownloads, in.EntryPath,
-			in.ManifestJSON, in.ContentSHA256, in.TotalBytes, in.FileCount, now))
+			in.ManifestJSON, in.ContentSHA256, in.TotalBytes, in.FileCount,
+			sourceKind, in.Manager, in.Machine, machineName,
+			in.Conversation, sessionTitle, todoID, todoTitle,
+			now))
 		if err != nil {
 			return err
+		}
+		byKind := "assistant_auto"
+		byActor := in.Manager
+		if sourceKind == "agent_session" {
+			byKind = "agent_auto"
+			byActor = in.Machine + "/" + in.Conversation
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO published_artifact_versions(
 			artifact_id, version, title, network_level, allow_downloads,
 			entry_path, manifest_json, content_sha256, total_bytes, file_count,
 			by_kind, by_actor, note, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'assistant_auto',$11,$12,$13)`,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 			out.ArtifactID, out.CurrentVersion, out.Title, out.NetworkLevel, out.AllowDownloads,
 			out.EntryPath, out.ManifestJSON, out.ContentSHA256, out.TotalBytes, out.FileCount,
-			in.Manager, in.Note, now); err != nil {
+			byKind, byActor, in.Note, now); err != nil {
 			return err
 		}
 		return trimArtifactVersions(ctx, tx, out.ArtifactID, in.MaxVersions)

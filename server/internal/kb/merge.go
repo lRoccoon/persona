@@ -96,7 +96,7 @@ func (s *Store) mergeMessages(c *Chat, ruled []ingestLine, selected bool, usual 
 			return 0, err
 		}
 		if raw != nil {
-			if err := archiveWrite(s.ledgerPath(c.ID), raw); err != nil {
+			if err := s.replaceLedgerBaseline(c.ID, raw, archiveWrite); err != nil {
 				return 0, err
 			}
 		}

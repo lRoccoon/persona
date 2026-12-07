@@ -55,6 +55,7 @@ func TestBookListsTheManagersOwnConversations(t *testing.T) {
 			"old":     {MachineID: "hub", Origin: "user", At: at},
 			"deleted": {MachineID: "hub", Origin: "user", At: at},
 			"health":  {MachineID: "hub", Origin: "user", At: at},
+			"worker":  {MachineID: "hub", Origin: "subagent", At: at},
 			"lark":    {MachineID: "hub", Origin: "lark_agent", Ext: "example-lark", At: at},
 			"nomach":  {Origin: "user", At: at},
 		},

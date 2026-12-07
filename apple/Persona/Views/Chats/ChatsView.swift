@@ -38,6 +38,8 @@ nonisolated struct SpaceGroup: Identifiable, Sendable {
     var bounded = false
 
     var headingLabel: String { [name, projectFolder?.qualifier].compactMap { $0 }.joined(separator: " · ") }
+    /// Whether this group holds Agents running in the computer's home space (My terminals).
+    var isHomeSpace: Bool { sessions.contains(where: \.isHomeSpace) }
     /// A terminal space its page lists (`SpaceView` finds agents by their space): not By Project's workspace or folder
     /// groups, nor the agents in no space.
     var opensAsSpace: Bool { workspaceGroupID == nil && looseFolder == nil && spaceID != "-" && !spaceID.isEmpty }
@@ -163,7 +165,7 @@ nonisolated struct SpaceGroup: Identifiable, Sendable {
                 todoSpace = nil
             }
             groups[key] = SpaceGroup(id: key, machineID: s.machineID, spaceID: spaceID, workspaceGroupID: workspace, group: s.group,
-                                     name: s.spaceName ?? s.folderName, index: s.spaceIndex ?? 0, sessions: [], todoSpace: todoSpace)
+                                     name: s.displaySpaceName ?? s.folderName, index: s.spaceIndex ?? 0, sessions: [], todoSpace: todoSpace)
         }
         groups[key]!.sessions.append(s)
     }
@@ -1404,6 +1406,7 @@ private struct AgentsList: View {
                                        }
                                    },
                                    onMachines: { openFromList(MachineListRoute(section: .computers)) },
+                                   onHomeTerminal: { openFromList(HomeTerminalRoute()) },
                                    onTerminals: { openFromList(TerminalsRoute()) },
                                    onArchived: { openFromList(ArchivedAgentsRoute()) },
                                    showingHidden: showHiddenDirectories,
@@ -2408,11 +2411,11 @@ private struct AgentsList: View {
             // rows as every other grouping (#3753).
             WorkspaceAgentRow(session: s, pendingTitle: pendingTitle, time: time, muted: model.isMuted(s), sideUnread: sideUnread, preferHerdrTabName: preferTab)
         } else if compact {
-            CompactSlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), hideState: inStateSection, space: context ? (s.spaceName ?? s.folderName) : nil, host: host, time: time, pane: pane, sideUnread: sideUnread, preferHerdrTabName: preferTab,
+            CompactSlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), hideState: inStateSection, space: context ? (s.displaySpaceName ?? s.folderName) : nil, host: host, time: time, pane: pane, sideUnread: sideUnread, preferHerdrTabName: preferTab,
                            highlightReason: highlightReason, highlightPinned: highlightPinned, hideTodoTag: hideTodoTag)
                 .equatable()
         } else {
-            SlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), space: context ? (s.spaceName ?? s.folderName) : nil,
+            SlotRow(session: s, pendingTitle: pendingTitle, muted: model.isMuted(s), space: context ? (s.displaySpaceName ?? s.folderName) : nil,
                     machine: rowMachine(s, context: context, forHighlights: forHighlights), host: host,
                     hideState: inStateSection, surface: cardLast.map { .cardRow(last: $0) } ?? .capsule, time: time, pane: pane,
                     rowStyle: listRowStyle, dense: !ownsTop, sideUnread: sideUnread, preferHerdrTabName: preferTab,
@@ -5809,7 +5812,7 @@ struct SpaceMenuItems: View {
                 Label(StateName.markAllSeen(unread.count), systemImage: Theme.Icon.success)
             }
         }
-        if let rename, group.spaceID != "-" {
+        if let rename, group.spaceID != "-", !group.isHomeSpace {
             Button(action: rename) { Label("Rename Space", systemImage: Theme.Icon.edit) }
         }
         if let linkTodo {
@@ -5944,6 +5947,7 @@ private struct AgentsDestinations: ViewModifier {
             .navigationDestination(for: MachineRoute.self) { r in MachineSpacesView(ref: r.ref).splitDetailPage() }
             .navigationDestination(for: MachineListRoute.self) { r in MachinesView(initialSection: r.section).splitDetailPage() }
             .navigationDestination(for: TerminalsRoute.self) { r in TerminalsView(only: r.machine).splitDetailPage() }
+            .navigationDestination(for: HomeTerminalRoute.self) { r in HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal).splitDetailPage() }
             .navigationDestination(for: ArchivedAgentsRoute.self) { _ in ArchivedAgentsView(deps: .shared).splitDetailPage() }
             .navigationDestination(for: MachineDetailRoute.self) { r in MachineDetailView(ref: r.ref).splitDetailPage() }
             .navigationDestination(for: MachineUsageMapRoute.self) { r in UsageMapView(route: r).splitDetailPage() }

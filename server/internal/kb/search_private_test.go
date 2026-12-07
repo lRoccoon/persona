@@ -98,6 +98,12 @@ func TestSearchSkipsChatIngestBookkeeping(t *testing.T) {
 	if err := os.WriteFile(pending, []byte(`{"version":1,"chat_id":"example-group0","receipts":{"source":"example","ids":{"om_0_42":"`+at.UTC().Format(time.RFC3339)+`"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeDeltaFixture(t, s.path(KindChat, "example-group0", ingestReceiptLog), 1, messageReceiptEntries{
+		IDs: map[string]time.Time{"om_0_4200": at},
+	})
+	writeDeltaFixture(t, s.path(KindChat, "example-group0", retentionLog), 1, map[string]map[string]string{
+		at.In(goldenZone).Format("2006-01-02"): {"4200": RuleMentions},
+	})
 	for _, rel := range []string{ingestReceipts, filepath.Join("messages", zoneFile)} {
 		if _, err := os.Stat(s.path(KindChat, "example-group0", rel)); err != nil {
 			t.Fatalf("the fixture has no %s: %v", rel, err)
@@ -105,6 +111,7 @@ func TestSearchSkipsChatIngestBookkeeping(t *testing.T) {
 	}
 	for rel, want := range map[string]bool{
 		"chats/example-group0/" + ingestReceipts: false, "chats/example-group0/" + ingestJournal: false,
+		"chats/example-group0/" + ingestReceiptLog: false, "chats/example-group0/" + retentionLog: false,
 		"chats/example-group0/messages/" + zoneFile: false, "chats/example-group0/" + retentionFile: false,
 		"chats/example-group0/meta.json": true, "chats/example-group0/summary.md": true,
 		"chats/example-group0/messages/2026-11-12.md": true, "people/p1/" + ingestReceipts: true,
@@ -115,7 +122,7 @@ func TestSearchSkipsChatIngestBookkeeping(t *testing.T) {
 	}
 	bookkeeping := func(path string) bool {
 		base := filepath.Base(path)
-		return base == ingestReceipts || base == ingestJournal || base == zoneFile
+		return base == ingestReceipts || base == ingestReceiptLog || base == retentionLog || base == ingestJournal || base == zoneFile
 	}
 	day := func(h Hit) bool {
 		return strings.Contains(filepath.ToSlash(h.Path), "/messages/") && strings.HasSuffix(h.Path, ".md")

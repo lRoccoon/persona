@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { startFakeNode, until as waitUntil } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { createDesktopRuntime } from '../lib/desktop.js'
+import { historyMs } from '../lib/history.js'
 
 const DAY = 86_400_000
 const NOW = Date.parse('2026-12-06T12:00:00Z')
@@ -221,4 +222,27 @@ test('antigravity-desktop history reports complete=false when the brain catalog 
   const page = await n.peer.call('sessions.history', { since: iso(NOW - 30 * DAY), until: iso(NOW) })
   assert.equal(page.complete, false)
   assert.deepEqual(page.rows, [])
+})
+
+test('historyMs rejects Go zero times including the space form V8 mis-parses as 2001 and trims whitespace', () => {
+  // The exact value conversation_summaries.db stores for a 0-step session. Raw Date.parse on V8
+  // returns 978307200000 (2001-01-01T00:00:00Z); historyMs must treat it as missing.
+  for (const zero of [
+    '0001-01-01 00:00:00+00:00',
+    ' 0001-01-01 00:00:00+00:00',
+    '0001-01-01T00:00:00Z',
+    '0000-12-31T00:00:00Z',
+    '   ',
+    '',
+  ]) {
+    assert.equal(historyMs(zero), 0, `zero/blank timestamp ${JSON.stringify(zero)} must normalize to 0`)
+  }
+  // A real recent timestamp survives, including surrounding whitespace.
+  const real = '2026-12-07T08:00:00.000Z'
+  assert.equal(historyMs(real), Date.parse(real))
+  assert.equal(historyMs(`  ${real}\n`), Date.parse(real))
+  // Date and number inputs keep their existing contract.
+  assert.equal(historyMs(new Date(real)), Date.parse(real))
+  assert.equal(historyMs(Date.parse(real)), Date.parse(real))
+  assert.equal(historyMs(Number.NaN), 0)
 })

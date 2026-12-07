@@ -57,25 +57,25 @@ func TestRelayInDoubtButInTheConversationIsNotSentAgain(t *testing.T) {
 	s.queueRelay("conv1", msg)
 	tries := relayTries(f, "conv1")
 	f.mu.Lock()
-	prev := f.onAssistantSend
-	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
-		prev(f, p)
-		// The line as the node writes it: the text as sent, the message-source block the manager put in front kept.
-		text, _ := p["text"].(string)
-		f.items = append(f.items, proto.Item{Seq: len(f.items) + 1, Role: "user", Kind: proto.KindText, Text: text, TS: time.Now()})
-	}
 	f.failAssistant = context.DeadlineExceeded // written, then no answer in time
 	f.mu.Unlock()
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p historyParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Before != nil && *p.Before == 2 {
+			text := prompts.MessageSourceText(relayDeliveryText(msg, quoteWords{}), msg.source())
+			return historyPage{Items: []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: text, TS: msg.At}}}, nil
+		}
+		return historyPage{Items: []proto.Item{{Seq: 2, TS: msg.At}}, HasMore: ptr(true)}, nil
+	})
 
-	s.drainRelays("server", []proto.Session{idle})
-	waitFor(t, "the try in doubt to settle", func() bool { return len(triesOf(f, tries)) == 1 && !drainingNow(s, "conv1") })
+	drainRelayTest(t, s, idle)
 	if q := s.queuedFor("conv1"); q != 0 {
 		t.Fatalf("a message found in the conversation is still queued (%d)", q)
 	}
-	for range 3 {
-		s.drainRelays("server", []proto.Session{idle})
-		waitFor(t, "the repeated drain to settle", func() bool { return !drainingNow(s, "conv1") })
-	}
+	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("sent %d times, want once", len(got))
 	}

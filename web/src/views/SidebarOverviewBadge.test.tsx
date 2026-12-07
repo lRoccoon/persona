@@ -107,6 +107,9 @@ describe("sidebar count explanations", () => {
     expect(badge(home)?.className).toContain("text-status-needs-ink");
 
     const inboxSaid = t("sidebar.inbox_badge_title", { count: 1 });
+    const verificationEntry = { en: "task acceptance is in the main conversation’s Pending acceptance (To verify) filter", "zh-Hans": "任务验收请到主对话的「待验收」中查看", ja: "タスクの確認はメイン会話の「確認待ち」へ" };
+    expect(inboxSaid).toContain(verificationEntry[lang]);
+    expect(inboxSaid).not.toContain(page);
     const inbox = link("/inbox");
     expect(inbox.title).toBe(inboxSaid);
     expect(inbox.querySelector(".sr-only")?.textContent).toBe(inboxSaid);

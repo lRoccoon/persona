@@ -180,8 +180,10 @@ Exclusions are case-insensitive. Directory paths are relative to the configured 
     messages/YYYY-MM-DD.md  # Full text, one file per day, appended to (imported history merged in); deleted after 365 days
     attachments/YYYY-MM-DD/ # Images, files; deleted after 30 days (per source: kb.attachment_days_by_source)
     summary.md              # Compressed context (AI-maintained, rolling updates)
-    .receipts.json          # Live-ingestion source/chat message IDs and original times (bookkeeping, not searched)
-    retention.json          # Retention ledger: the selection rule of each line another rule than the chat's usual one decided (not searched)
+    .receipts.json          # Receipt baseline: live-ingestion source/chat message IDs and original times (not searched)
+    .receipts.log           # Optional receipt deltas (not searched)
+    retention.json          # Retention ledger baseline: rules for lines decided by a rule other than the chat's usual one (not searched)
+    .retention.log          # Optional retention ledger deltas (not searched)
     .ingest.json            # Pending live-ingestion recovery intent, removed after completion (not searched)
   people/<person id>/       # One directory per person: Lark lark-<userId>, mail mail-<address>
     meta.json               # Name, chats, linked projects, tags
@@ -361,6 +363,9 @@ set, so it never writes back older counters, cursor or last-message time over an
 keeps the files. A read-only open refuses an unfinished intent because it cannot repair it. Remove the filesystem obstruction and retry the operation or reopen
 the writable store; retain the intent for recovery. The directory has one owning writer, with concurrent callers serialized by the Store's locks. Operations needing
 both persistence locks acquire metadata before message files, matching project commit's frozen-input check when it reads the timeline.
+
+Receipt and retention readers apply newline-terminated delta records with the baseline's `gen` in order, treating an omitted baseline `gen` as zero.
+Each delta sets the supplied entries. A full replacement advances `gen` before removing the old log. Ingestion continues to write complete snapshots.
 
 The connector checkpoint advances only after every batch on its page succeeds, using atomic replacement so a failed replacement preserves the previous cursor.
 A failed later batch, an interrupted ingestion, or failure between ingestion and checkpoint can therefore replay a page without adding any already receipted ID.

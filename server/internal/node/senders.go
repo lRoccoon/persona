@@ -52,7 +52,7 @@ const (
 	sendersWriteKeep = time.Hour           // a write older than this is not kept on disk: sends follow their file within minutes
 	sendersSeekLeast = 1 << 20             // a file smaller than this is read whole
 	sendersProbeMax  = 16 << 20            // bytes one timestamp probe reads at most
-	sendersCacheVer  = 1
+	sendersCacheVer  = 2                   // 2: wrapper scripts count as sends (#25394), so the calls are read again
 )
 
 // sendersCacheFile is where the sending calls are kept, under the node's directory: a rebuildable cache.
@@ -545,7 +545,7 @@ func senderLineTime(line []byte, codex bool) (time.Time, bool) {
 var (
 	// senderSendMarks: words a line must hold to send anything (senderVerbRe, agent_send, a2a_send); senderWriteMarks:
 	// to write a file a send may read (Claude Code's Write, a shell heredoc, a Codex patch's added file).
-	senderSendMarks  = [][]byte{[]byte("herdr"), []byte("tmux"), []byte("agent-messages"), []byte("agent_send"), []byte("a2a_send")}
+	senderSendMarks  = [][]byte{[]byte("herdr"), []byte("tmux"), []byte("agent-messages"), []byte("agent_send"), []byte("a2a_send"), []byte(".sh")}
 	senderWriteMarks = [][]byte{[]byte(`"name":"Write"`), []byte("<<"), []byte("Add File:")}
 	senderCodexKinds = [][]byte{[]byte(`"function_call"`), []byte(`"custom_tool_call"`), []byte(`"local_shell_call"`)}
 )
@@ -653,8 +653,9 @@ func (f *senderFile) call(at time.Time, tool string, input json.RawMessage) {
 	text := strings.Join(parts, "\n")
 	f.noteWrites(at, tool, v, text)
 	agentSend := strings.HasSuffix(tool, "agent_send") || strings.HasSuffix(tool, "a2a_send")
-	if !agentSend && (!strings.Contains(text, "herdr") && !strings.Contains(text, "tmux") && !strings.Contains(text, "agent-messages") ||
-		!senderVerbRe.Regexp().MatchString(text)) {
+	direct := (strings.Contains(text, "herdr") || strings.Contains(text, "tmux") || strings.Contains(text, "agent-messages")) &&
+		senderVerbRe.Regexp().MatchString(text)
+	if !agentSend && !direct && !f.runsSender(text) {
 		return
 	}
 	if f.Cwd != "" && identity.InSpace(f.Cwd) {
@@ -687,6 +688,74 @@ func (f *senderFile) call(at time.Time, tool string, input json.RawMessage) {
 		}
 	}
 	f.Calls = append(f.Calls, senderCall{At: at, Tool: tool, Pane: pane, Words: plain})
+}
+
+// senderScriptRe finds the shell scripts a command runs: a path ending in .sh, run by a shell or by itself.
+var senderScriptRe = lazyre.New(`(?:^|[\s;&|(])(?:(?:ba|z)?sh\s+)?((?:[~./]|\$HOME/)?[\w./~$-]*\.sh)\b`)
+
+// senderScriptMax is the largest script read to see whether it sends.
+const senderScriptMax = 64 << 10
+
+// senderScripts says, by path, whether a script on this disk names a send command, as of its size and modification
+// time (a script edited since is read again).
+var senderScripts = struct {
+	sync.Mutex
+	m map[string]senderScript
+}{m: map[string]senderScript{}}
+
+type senderScript struct {
+	size  int64
+	mod   time.Time
+	sends bool
+}
+
+// runsSender: the command runs a script file on this disk whose content names a command that sends to another Agent
+// (senderVerbRe): a lane's own wrapper around herdr or tmux (#25394). Its content is a fact on disk, read once per
+// version; a script that is gone, too large or unreadable is no sender.
+func (f *senderFile) runsSender(text string) bool {
+	for _, m := range senderScriptRe.Regexp().FindAllStringSubmatch(text, -1) {
+		if path := f.scriptPath(m[1]); path != "" && scriptSends(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// scriptPath is where a script a command names is: ~ and $HOME expanded, a relative one under the session's directory;
+// "" for one with another variable in it.
+func (f *senderFile) scriptPath(p string) string {
+	home, _ := os.UserHomeDir()
+	for _, pre := range []string{"~/", "$HOME/"} {
+		if rest, ok := strings.CutPrefix(p, pre); ok && home != "" {
+			p = filepath.Join(home, rest)
+		}
+	}
+	if strings.Contains(p, "$") {
+		return ""
+	}
+	if !filepath.IsAbs(p) {
+		if f.Cwd == "" {
+			return ""
+		}
+		p = filepath.Join(f.Cwd, p)
+	}
+	return filepath.Clean(p)
+}
+
+func scriptSends(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > senderScriptMax {
+		return false
+	}
+	senderScripts.Lock()
+	defer senderScripts.Unlock()
+	if s, ok := senderScripts.m[path]; ok && s.size == st.Size() && s.mod.Equal(st.ModTime()) {
+		return s.sends
+	}
+	b, err := os.ReadFile(path)
+	sends := err == nil && senderVerbRe.Regexp().Match(b)
+	senderScripts.m[path] = senderScript{size: st.Size(), mod: st.ModTime(), sends: sends}
+	return sends
 }
 
 // noteWrites keeps the files a call wrote: Claude Code's Write, a shell heredoc (cat > file <<EOF), a Codex patch's

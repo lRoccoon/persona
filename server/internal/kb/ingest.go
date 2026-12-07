@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,13 +15,15 @@ import (
 )
 
 const (
-	ingestJournal  = ".ingest.json"
-	ingestReceipts = ".receipts.json"
+	ingestJournal    = ".ingest.json"
+	ingestReceipts   = ".receipts.json"
+	ingestReceiptLog = ".receipts.log"
 )
 
 // Receipts belong to the exact source/chat pair, not its sanitized directory name.
 // At bounds their lifetime by text retention, including after a timezone change.
 type messageReceipts struct {
+	Gen    uint64               `json:"gen,omitempty"`
 	Source string               `json:"source"`
 	Chat   string               `json:"chat"`
 	IDs    map[string]time.Time `json:"ids"`
@@ -31,6 +34,11 @@ type messageReceipts struct {
 type messageReceiptLine struct {
 	Hash string `json:"hash"`
 	Mine bool   `json:"mine"`
+}
+
+type messageReceiptEntries struct {
+	IDs   map[string]time.Time          `json:"ids,omitempty"`
+	Lines map[string]messageReceiptLine `json:"lines,omitempty"`
 }
 
 // An intent is installed before any day, receipt or metadata is replaced. Repeating
@@ -70,22 +78,43 @@ func (s *Store) writeIngest(path string, data []byte) error {
 }
 
 func (s *Store) receipts(source, chat, id string) (messageReceipts, error) {
-	var r messageReceipts
-	ok, err := readJSON(s.path(KindChat, id, ingestReceipts), &r)
+	r, ok, err := s.readReceipts(id)
 	if err != nil {
 		return r, err
 	}
 	if !ok {
 		return messageReceipts{Source: source, Chat: chat, IDs: map[string]time.Time{}}, nil
 	}
-	if r.Source != source || r.Chat != chat || r.IDs == nil {
+	if r.Source != source || r.Chat != chat {
 		return r, fmt.Errorf("archive identity mismatch for %s", id)
 	}
 	return r, nil
 }
 
-// ingestState runs under chatMu. Only Ingest writes receipts, under ingestMu;
-// cleanup may retire old ones while attachment downloads are in progress.
+// readReceipts loads the baseline and replays its log. The baseline owns the source and chat identity.
+func (s *Store) readReceipts(id string) (messageReceipts, bool, error) {
+	var r messageReceipts
+	ok, err := readJSON(s.path(KindChat, id, ingestReceipts), &r)
+	if err != nil || !ok {
+		return messageReceipts{}, false, err
+	}
+	if r.IDs == nil {
+		return messageReceipts{}, false, fmt.Errorf("archive identity mismatch for %s", id)
+	}
+	if err := replayArchiveDeltas(s.path(KindChat, id, ingestReceiptLog), r.Gen, func(entries messageReceiptEntries) {
+		maps.Copy(r.IDs, entries.IDs)
+		if len(entries.Lines) > 0 && r.Lines == nil {
+			r.Lines = make(map[string]messageReceiptLine)
+		}
+		maps.Copy(r.Lines, entries.Lines)
+	}); err != nil {
+		return messageReceipts{}, false, err
+	}
+	return r, true, nil
+}
+
+// ingestState runs under chatMu. Live ingestion and alignment repairs also hold ingestMu;
+// cleanup may retire receipts while attachment downloads are in progress.
 func (s *Store) ingestState(source string, sc SourceChat, cut time.Time) (*Chat, bool, messageReceipts, error) {
 	id := ChatID(source, sc.ID)
 	if err := s.recoverIngest(id); err != nil {
@@ -205,7 +234,7 @@ func (s *Store) finishIngestLocked(in *ingestIntent) error {
 	// The ledger first: one ahead of its lines only names lines that are not there (harmless), one behind would
 	// leave lines of a longer rule judged by a shorter one.
 	if len(in.Retention) > 0 {
-		if err := s.writeIngest(s.ledgerPath(in.ChatID), in.Retention); err != nil {
+		if err := s.replaceLedgerBaseline(in.ChatID, in.Retention, s.writeIngest); err != nil {
 			return err
 		}
 	}
@@ -218,7 +247,7 @@ func (s *Store) finishIngestLocked(in *ingestIntent) error {
 	if err != nil {
 		return err
 	}
-	if err := s.writeIngest(s.path(KindChat, in.ChatID, ingestReceipts), raw); err != nil {
+	if err := s.replaceReceiptBaseline(in.ChatID, raw); err != nil {
 		return err
 	}
 	if err := s.writeIngest(s.path(KindChat, in.ChatID, "meta.json"), in.Meta); err != nil {
@@ -234,6 +263,23 @@ func (s *Store) finishIngestLocked(in *ingestIntent) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// installIngestLocked fixes the target generation in the v1 intent. Recovery repeats the same replacement.
+func (s *Store) installIngestLocked(in *ingestIntent) error {
+	in.Receipts.Gen++
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	if err := s.writeIngest(s.path(KindChat, in.ChatID, ingestJournal), raw); err != nil {
+		return err
+	}
+	return s.finishIngestLocked(in)
+}
+
+func (s *Store) replaceReceiptBaseline(id string, raw []byte) error {
+	return replaceArchiveBaseline(s.path(KindChat, id, ingestReceipts), s.path(KindChat, id, ingestReceiptLog), raw, s.writeIngest)
 }
 
 // commitIngest holds the day and metadata locks from snapshot through commit. The
@@ -304,14 +350,7 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, r messageReceipts, sel
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return err
-	}
-	if err := s.writeIngest(s.path(KindChat, c.ID, ingestJournal), raw); err != nil {
-		return err
-	}
-	if err := s.finishIngestLocked(&in); err != nil {
+	if err := s.installIngestLocked(&in); err != nil {
 		return err
 	}
 	*c = Chat{}
@@ -354,8 +393,7 @@ func (s *Store) recoverIngestsLocked() error {
 // write fails the caller keeps retrying on later cleanup, without deleting text
 // for any retained receipt. The original timestamp also works across Rezone.
 func (s *Store) pruneReceipts(id, cut string, zone *time.Location) error {
-	var r messageReceipts
-	ok, err := readJSON(s.path(KindChat, id, ingestReceipts), &r)
+	r, ok, err := s.readReceipts(id)
 	if err != nil || !ok {
 		return err
 	}
@@ -374,9 +412,10 @@ func (s *Store) pruneReceipts(id, cut string, zone *time.Location) error {
 	if !changed {
 		return nil
 	}
+	r.Gen++
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return s.writeIngest(s.path(KindChat, id, ingestReceipts), raw)
+	return s.replaceReceiptBaseline(id, raw)
 }

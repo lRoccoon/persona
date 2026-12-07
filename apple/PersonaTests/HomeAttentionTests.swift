@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import WidgetKit
 @testable import Persona
 
 struct HomeAttentionTests {
@@ -145,6 +147,126 @@ struct HomeAttentionTests {
         let snapshot = HomeSnapshot(at: late.timeIntervalSince1970, today: .init(days: days))
         #expect(HomeAttention.build(snapshot, now: late, calendar: calendar).l0 == [.event(event)])
         #expect(HomeAttention.build(snapshot, now: midnight, calendar: calendar).l0 == [.event(event)])
+    }
+
+    @Test @MainActor func attentionKindMetadataFamiliesAndPrivacy() {
+        #expect(HomeKind.attention.widgetKind == "persona.home.attention")
+        #expect(HomeKind.agents.widgetKind == "persona.home.agents")
+        #expect(HomeKind.allCases.first == .attention)
+        #expect(HomeKind.attention.families == [
+            .systemSmall, .systemMedium, .systemLarge,
+            .accessoryCircular, .accessoryRectangular, .accessoryInline,
+        ])
+        #expect(HomeKind.attention.isPrivate)
+        #expect(HomeKind.attention.summary != LocalizedStringKey(""))
+    }
+
+    @Test @MainActor func attentionMoodRelevanceAndWidgetLinks() {
+        let busy = HomeSamples.busy(now: HomeSamples.now)
+        let busyContext = HomeContext(snapshot: busy, date: HomeSamples.now)
+        #expect(busyContext.mood(.attention) == .needsYou)
+        #expect(HomeRelevance.score(.attention, busyContext) == 100)
+        #expect(HomeLink.url(.attention, busyContext, family: .systemSmall) == busyContext.attention.l0.first?.url)
+        #expect(HomeLink.url(.attention, busyContext, family: .accessoryRectangular) == busyContext.attention.l0.first?.url)
+        #expect(HomeLink.url(.attention, busyContext, family: .systemMedium) == HomeQuickAction.message(conversationID: nil).url)
+
+        let calm = HomeSamples.calm(now: HomeSamples.now)
+        let calmContext = HomeContext(snapshot: calm, date: HomeSamples.now)
+        #expect(calmContext.attention.l0Count == 0 && calmContext.attention.l1Count > 0)
+        #expect(calmContext.mood(.attention) == .done)
+        #expect(HomeRelevance.score(.attention, calmContext) == 10)
+        #expect(HomeLink.url(.attention, calmContext, family: .systemSmall) == calmContext.attention.l1.first?.url)
+
+        let quiet = HomeSamples.quiet(now: HomeSamples.now)
+        let quietContext = HomeContext(snapshot: quiet, date: HomeSamples.now, messageTargetID: "travel")
+        #expect(quietContext.attention.l0Count == 0 && quietContext.attention.l1.isEmpty && quietContext.attention.workingCount > 0)
+        #expect(quietContext.mood(.attention) == .idle)
+        #expect(HomeRelevance.score(.attention, quietContext) == 10)
+        #expect(HomeLink.url(.attention, quietContext, family: .systemSmall) == HomeQuickAction.message(conversationID: "travel").url)
+        #expect(HomeLink.url(.attention, quietContext, family: .systemLarge) == HomeQuickAction.message(conversationID: "travel").url)
+
+        let staleContext = HomeContext(snapshot: HomeSamples.stale(), date: HomeSamples.now)
+        #expect(staleContext.mood(.attention) == .offline && HomeRelevance.score(.attention, staleContext) == 0)
+        let unpairedContext = HomeContext(snapshot: HomeSamples.unpaired, date: HomeSamples.now)
+        #expect(unpairedContext.mood(.attention) == .offline && HomeRelevance.score(.attention, unpairedContext) == 0)
+        #expect(HomeLink.url(.attention, unpairedContext, family: .systemSmall) == HomeLink.widget("attention"))
+    }
+
+    @Test @MainActor func editWidgetConversationChoicesAndEntryMapping() {
+        let busy = HomeSamples.busy(now: HomeSamples.now)
+        #expect(HomeChoices.conversations(busy).map(\.id) == ["travel", "weekly"])
+        #expect(HomeChoices.conversations(busy).map(\.name) == ["Kyoto Trip", "Weekly Review"])
+        #expect(HomeChoices.conversations(nil).isEmpty && HomeChoices.conversations(HomeSnapshot()).isEmpty)
+
+        var entry = HomeEntry(date: HomeSamples.now, snapshot: busy)
+        HomeChoices.applyAttention(scope: .work, messageTargetID: "travel", to: &entry)
+        #expect(entry.attentionScope == .work && entry.messageTargetID == "travel")
+        #expect(entry.context.attentionMessageTarget?.id == "travel")
+        #expect(entry.context.attentionMessageAction == .message(conversationID: "travel"))
+        #expect(entry.context.attention.inboxNeedsYouCount == 0)
+
+        HomeChoices.applyAttention(scope: .personal, messageTargetID: "", to: &entry)
+        #expect(entry.attentionScope == .personal && entry.messageTargetID == nil)
+        #expect(entry.context.attentionMessageTarget?.role == .main)
+        #expect(entry.context.attentionMessageAction == .message(conversationID: nil))
+
+        HomeChoices.applyAttention(scope: .all, messageTargetID: "removed", to: &entry)
+        #expect(entry.context.attentionMessageTarget?.role == .main)
+        #expect(entry.context.attentionMessageAction == .message(conversationID: nil))
+
+        // Scope narrows mood and Smart Stack relevance to only what the widget shows.
+        var workOnly = HomeSnapshot(at: HomeSamples.now.timeIntervalSince1970, paired: true)
+        workOnly.agents.rows = [.init(id: "m/a", title: "Review", state: .needsYou)]
+        let personalView = HomeContext(snapshot: workOnly, date: HomeSamples.now, attentionScope: .personal)
+        let workView = HomeContext(snapshot: workOnly, date: HomeSamples.now, attentionScope: .work)
+        #expect(personalView.mood(.attention) == .idle && HomeRelevance.score(.attention, personalView) == 10)
+        #expect(workView.mood(.attention) == .needsYou && HomeRelevance.score(.attention, workView) == 100)
+    }
+
+    @Test func timelineSchedulesBoundariesAndRespectsScope() {
+        let done = agent("done", .done, -86_000) // expires in 400s
+        let todo = HomeSnapshot.Todo(id: "t1", title: "Call", due: time + 600)
+        let meeting = event("Sync", 1800, 3600) // warns in 900s, ends in 3600s
+        let snapshot = HomeSnapshot(at: time, paired: true, agents: .init(rows: [done]),
+                                    today: .init(events: [meeting]), todos: .init(items: [todo]))
+        let midnight = HomeDays.nextMidnight(after: now, calendar: calendar)
+
+        let all = HomeAttentionTimeline.dates(snapshot, scope: .all, after: now, calendar: calendar)
+        #expect(all == [
+            Date(timeIntervalSince1970: time + 400),
+            Date(timeIntervalSince1970: time + 600),
+            Date(timeIntervalSince1970: time + 900),
+            Date(timeIntervalSince1970: time + 3600),
+            midnight,
+        ])
+        let work = HomeAttentionTimeline.dates(snapshot, scope: .work, after: now, calendar: calendar)
+        #expect(work == [Date(timeIntervalSince1970: time + 400), midnight])
+        let personal = HomeAttentionTimeline.dates(snapshot, scope: .personal, after: now, calendar: calendar)
+        #expect(personal == [
+            Date(timeIntervalSince1970: time + 600),
+            Date(timeIntervalSince1970: time + 900),
+            Date(timeIntervalSince1970: time + 3600),
+            midnight,
+        ])
+    }
+
+    @Test @MainActor func galleryAndSamplesCoverAttentionStates() {
+        let busy = HomeSamples.busy(now: HomeSamples.now)
+        let calm = HomeSamples.calm(now: HomeSamples.now)
+        let quiet = HomeSamples.quiet(now: HomeSamples.now)
+        #expect(HomeAttention.build(busy, now: HomeSamples.now).l0Count > 0)
+        #expect(HomeAttention.build(calm, now: HomeSamples.now).l0Count == 0)
+        #expect(HomeAttention.build(calm, now: HomeSamples.now).l1Count > 0)
+        let quietAttention = HomeAttention.build(quiet, now: HomeSamples.now)
+        #expect(quietAttention.l0Count == 0 && quietAttention.l1.isEmpty && quietAttention.workingCount > 0)
+
+        let entry = HomeEntry(date: HomeSamples.now, snapshot: busy)
+        for family in HomeKind.attention.families {
+            _ = HomeWidgetView(kind: .attention, entry: entry, size: family)
+        }
+        for page in ["default", "calm", "quiet", "mono", "lock", "scoped"] {
+            _ = HomeAttentionGallery(page: page, entry: entry)
+        }
     }
 
     private func agent(_ id: String, _ state: HomeSnapshot.AgentState, _ offset: Double,

@@ -21,7 +21,7 @@ const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const detailPath = `/api/v1/kb/recordings/${id}`;
 const minutesPath = `/api/v1/recordings/${id}/minutes`;
 let requests: Request[];
-const TODO_LIST_READ = "/api/v1/todos?closed_limit=50&fields=list";
+const TODO_LIST_READ = "/api/v1/todos?closed_limit=20&fields=list";
 let host: HTMLDivElement;
 let root: Root;
 const saved = vi.fn();

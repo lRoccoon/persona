@@ -37,6 +37,8 @@ import Testing
             hasMessages: false,
             hasStarred: false,
             hasTodos: true,
+            todosSplit: false,
+            hasPersonalTodos: false,
             hasHealth: false,
             extensionPages: []
         )
@@ -208,6 +210,8 @@ import Testing
             hasMessages: false,
             hasStarred: false,
             hasTodos: true,
+            todosSplit: false,
+            hasPersonalTodos: false,
             hasHealth: false,
             extensionPages: []
         )
@@ -215,6 +219,23 @@ import Testing
         #expect(!visible.contains { $0.id == SidebarNavigationCatalog.inbox })
         #expect(visible.first?.id == SidebarNavigationCatalog.routines)
         #expect(visible.map(\.id).prefix(2) == [SidebarNavigationCatalog.routines, SidebarNavigationCatalog.todos])
+    }
+
+    @Test func savedVisibilityCannotShowAnUnloadedPersonalToDosPage() {
+        let personal = SidebarNavigationCatalog.personalTodos
+        let arrangement = NavigationArrangement(order: [personal], shown: [personal])
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false,
+            hasStarred: false,
+            hasTodos: true,
+            todosSplit: true,
+            hasPersonalTodos: false,
+            hasHealth: false,
+            extensionPages: []
+        )
+        let visible = SidebarNavigationCatalog.visiblePages(catalog, using: arrangement).map(\.id)
+        #expect(visible.contains(SidebarNavigationCatalog.tasks))
+        #expect(!visible.contains(personal))
     }
 
     private final class AsyncGate {

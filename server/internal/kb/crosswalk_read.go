@@ -82,7 +82,7 @@ func (s *Store) CrosswalkPeers(chatID string) ([]string, error) {
 }
 
 // DayFileSizes returns the byte sizes of a chat's day archive file and its
-// .receipts.json metadata file without reading either file into memory.
+// receipt baseline and log without reading those files into memory.
 // Missing files report 0; non-regular files (such as symlinks) or stat errors fail closed.
 func (s *Store) DayFileSizes(chatID, day string) (dayBytes, receiptsBytes int64, err error) {
 	if s == nil || chatID == "" || day == "" {
@@ -118,5 +118,9 @@ func (s *Store) DayFileSizes(chatID, day string) (dayBytes, receiptsBytes int64,
 	if err != nil {
 		return 0, 0, err
 	}
-	return dayBytes, receiptsBytes, nil
+	logBytes, err := statRegular(s.path(KindChat, chatID, ingestReceiptLog))
+	if err != nil {
+		return 0, 0, err
+	}
+	return dayBytes, receiptsBytes + logBytes, nil
 }

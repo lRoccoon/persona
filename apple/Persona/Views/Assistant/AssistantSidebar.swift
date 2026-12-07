@@ -166,6 +166,9 @@ struct AssistantDrawerLayout<Sidebar: View, Page: View>: View {
     var backdrop: Color = Color(.secondarySystemBackground)
     /// The shell's Assistant | Agents strip: a drag sideways may page between them instead (`DrawerPan`).
     var pager: ShellPager? = nil
+    /// The Tab Bar layout (#24480): the drawer opens from the screen's left edge only, because the middle of the page
+    /// pages between the places (`DrawerPan.edgeOpens`).
+    var edgeOpens = false
     /// The Sidebar layout on a phone (#6332): what the sidebar opens is the page stack's first page, with no back, and a
     /// drag on it opens the drawer as on the root (`DrawerPan.firstPages`).
     var firstPages = false
@@ -191,7 +194,7 @@ struct AssistantDrawerLayout<Sidebar: View, Page: View>: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             .background { backdrop.ignoresSafeArea() }
             #if os(iOS)
-            .gesture(DrawerPan(drawer: drawer, enabled: enabled, pager: pager, firstPages: firstPages))
+            .gesture(DrawerPan(drawer: drawer, enabled: enabled, pager: pager, edgeOpens: edgeOpens, firstPages: firstPages))
             #endif
             .background { DrawerTabBarProbe(drawer: drawer) }
             .onAppear {
@@ -461,6 +464,12 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
     /// In the shell: the Assistant | Agents strip. On Assistant a drag to the left pages to Agents (to the right is still the
     /// drawer); on Agents a drag to the right pages back to Assistant (the drawer opens from ☰ there).
     var pager: ShellPager? = nil
+    /// The Tab Bar layout (#24480): the places lie side by side in the bar's order, so the page under the finger has
+    /// somewhere to go on both sides and a drag to the right across it can no longer be the drawer's. The drawer opens
+    /// from the screen's left edge there (`band`), and nothing else does; the leftmost place, which has no page to its
+    /// left, simply stays put on a drag to the right across its middle (the owner's call, 2026-12-07). A page pushed
+    /// over a place keeps the system's own back edge, which is refused before this.
+    var edgeOpens = false
     /// The Sidebar layout on a phone (#6332): a stack's first page is the sidebar's pick, not a page to go back from, so
     /// only a second page under the finger keeps the drag for its back swipe.
     var firstPages = false
@@ -470,6 +479,10 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
     /// do not swipe (#1244).
     static let edge: CGFloat = Theme.Space.xxl
 
+    /// How far in from the screen's left edge a drag still opens the drawer where only the edge does (`edgeOpens`):
+    /// the band the system's own back gesture reads, so the two are told apart the same way everywhere.
+    static let band: CGFloat = Theme.Space.xxl
+
     /// What a drag moves, decided when it starts.
     enum Mode { case drawer, pager }
 
@@ -477,6 +490,7 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
         var drawer: AssistantDrawer
         var enabled = true
         var pager: ShellPager?
+        var edgeOpens = false
         var firstPages = false
         var mode: Mode = .drawer
         init(drawer: AssistantDrawer) { self.drawer = drawer }
@@ -510,6 +524,12 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
                 #endif
                 return refused("pushed")
             }
+            // The edge is asked before the strip: on a middle place the strip has a page on either side, so a drag
+            // from the edge would page instead of opening the drawer.
+            if edgeOpens, dx > 0, start.x < DrawerPan.band {
+                mode = .drawer
+                return Self.sidewaysScroller(at: start, in: view, towardsRight: false) ? refused("sideways scroller") : true
+            }
             if let pager, Self.pages(pager: pager, dx: dx) {
                 if Self.sidewaysScroller(at: start, in: view, towardsRight: dx < 0) { return refused("sideways scroller") }
                 if Self.typing(at: start, in: view) { return refused("typing") }
@@ -522,6 +542,10 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
                 mode = .pager
                 return true
             }
+            // Where only the edge opens the drawer, a drag across the middle is the strip's or it is nothing: on the
+            // leftmost place, which has no page to its left, a drag to the right stays put rather than opening the
+            // drawer, so one sentence says where the drawer comes from (the owner's call, 2026-12-07).
+            guard !edgeOpens else { return refused("the drawer is the screen's edge here") }
             // The drawer: only to the right while closed, and not where the strip has a page to the left.
             guard dx > 0, pager.map({ $0.page == 0 }) ?? true else { return refused("direction") }
             mode = .drawer
@@ -649,6 +673,7 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
     func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
         context.coordinator.enabled = enabled
         context.coordinator.pager = pager
+        context.coordinator.edgeOpens = edgeOpens
         context.coordinator.firstPages = firstPages
     }
 
@@ -801,6 +826,7 @@ struct AssistantSidebar: View {
     var openTodos: (() -> Void)? = nil
     var onOverview: (() -> Void)? = nil
     var onMachines: (() -> Void)? = nil
+    var openTerminal: (() -> Void)? = nil
     /// Opens an extension's main-navigation page (nav_page, #2961): listed after the places to go, with its badge.
     /// nil where they are listed elsewhere (the Mac's sections column).
     // Not `openExtension`: Swift keeps property names in the binary, and that is a DEBUG switch release.sh rejects.
@@ -1436,6 +1462,7 @@ extension AssistantSidebar {
             meetingRow
             publishedPagesRow
             shellSyncedPages(openInbox: openInbox, onMachines: onMachines)
+            terminalRow
             #else
             VStack(alignment: .leading, spacing: 0) {
                 meetingRow
@@ -1457,6 +1484,7 @@ extension AssistantSidebar {
                 action(String(localized: "Knowledge"), Theme.Icon.knowledge, place: .knowledge, run: openKnowledge)
                 if let openHealth, hasHealth { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", place: .health, run: openHealth) }
                 action(String(localized: "Resources"), Theme.Icon.machines, id: "sidebar-machines", place: .machines, run: onMachines)
+                terminalRow
                 extensionRows
             }
             #endif
@@ -1473,7 +1501,8 @@ extension AssistantSidebar {
             hasMessages: openMessages != nil,
             hasStarred: openStarred != nil && StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
-            todosSplit: TodosSplit.isOn(features: model.hubFeatures),
+            todosSplit: TodosSplit.isOn(in: model),
+            hasPersonalTodos: TodosSplit.hasPersonalTodos(in: model),
             hasHealth: openHealth != nil && hasHealth,
             extensionPages: extensionPlaces
         )
@@ -1561,6 +1590,12 @@ extension AssistantSidebar {
             action(String(localized: "Knowledge"), Theme.Icon.knowledge, run: openKnowledge)
             if let openHealth, hasHealth { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
             extensionRows
+        }
+    }
+
+    @ViewBuilder private var terminalRow: some View {
+        if let openTerminal, model.supportsHomeTerminal {
+            action(String(localized: "Terminal"), Theme.Icon.terminal, id: "sidebar-terminal", place: .terminal, run: openTerminal)
         }
     }
 
@@ -2345,7 +2380,8 @@ extension AssistantSidebar {
     /// (`under`) says Working too.
     private func stateWord(_ s: Session, under: Bool = false) -> String? {
         switch s.state {
-        case .working, .needsYou, .unread: s.state.label
+        case .working: s.isBackgroundWorking || s.waitsInBackground ? s.stateLabel : s.state.label
+        case .needsYou, .unread: s.state.label
         default: under ? AgentState.working.label : s.updatedAt.map { WhenText.text(of: $0) }
         }
     }

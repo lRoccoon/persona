@@ -9,7 +9,6 @@ import { useInboxBadge } from "../lib/inbox";
 import { useMessagesHome } from "../lib/messages-home";
 import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
-import { moduleSwitchedOff } from "../core/module-switch";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
 import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
@@ -24,7 +23,7 @@ import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
 import { scoped, useScope, useScopedCounts } from "../lib/current-assistant";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
 import { useOwnerNeeds, useTodoRead } from "../lib/todo-owner-needs";
-import { PERSONAL_TODOS_PAGE, personalTodosNavItem, usePersonalTodosExplicitlyDisabled, useTasksKernelOn, useTodosSplit } from "../lib/todos-split";
+import { PERSONAL_TODOS_PAGE, useTodosSplit } from "../lib/todos-split";
 import { runtimeIdentity } from "../lib/runtime-list";
 import { mountAgentRowSource, useStore, type State } from "../lib/store";
 import { connPhase } from "../lib/connection";
@@ -148,8 +147,6 @@ export function useNavPages() {
   const stars = useStarredCount(useStore((s) => s.features.includes("starred_messages")));
   const artifactsEnabled = useArtifactsEnabled();
   const messagesHome = useMessagesHome();
-  const tasksKernelOn = useTasksKernelOn();
-  // To-dos split into Personal To-dos and Tasks (#24893): those two in its place, Tasks with what needs the owner
   const split = useTodosSplit();
   const tasksBadgeLabel = todosBadge ? t("sidebar.tasks_badge_title", { count: todosBadge }) : undefined;
 
@@ -163,7 +160,7 @@ export function useNavPages() {
     starred: stars != null && { k: "starred", to: { name: "starred" }, icon: "star", label: t("starred.title"), badge: stars || undefined, badgeLabel: t("starred.count", { count: stars }), title: stars ? t("starred.count", { count: stars }) : undefined },
     "workspace-board": boardOn && { k: "workspace-board", to: { name: "workspace-board" }, icon: "layers", label: t("sidebar.nav_board"), short: t("sidebar.nav_board_short") },
     todos: todosSupported !== false && !split && { k: "todos", to: { name: "todos" }, icon: "todo", label: t("sidebar.nav_todos"), badge: todosBadge || undefined, badgeTone: "attention", badgeLabel: todosBadgeLabel, title: todosBadgeLabel },
-    tasks: tasksKernelOn && { k: "tasks", to: { name: "tasks" }, icon: "target", label: t("sidebar.nav_tasks"), ...(split && { top: true, badge: todosBadge || undefined, badgeTone: "attention" as const, badgeLabel: tasksBadgeLabel, title: tasksBadgeLabel }) },
+    tasks: split && { k: "tasks", to: { name: "tasks" }, icon: "target", label: t("sidebar.nav_tasks"), top: true, badge: todosBadge || undefined, badgeTone: "attention", badgeLabel: tasksBadgeLabel, title: tasksBadgeLabel },
     routines: { k: "routines", to: { name: "routines" }, icon: "clock", label: t("sidebar.nav_routines"), short: t("sidebar.nav_routines_short") },
     kb: { k: "kb", to: { name: "kb" }, icon: "book", label: t("sidebar.nav_kb"), short: t("sidebar.nav_kb_short") },
     machines: { k: "machines", to: { name: "machines" }, icon: "machine", label: t("sidebar.nav_machines"), short: t("sidebar.nav_machines_short"), hint: total ? `${online}/${total}` : undefined, title: total ? t("sidebar.computers_online", { online, total, count: total }) : undefined },
@@ -174,15 +171,9 @@ export function useNavPages() {
   // the enabled feature modules' pages (core/module-host.ts), each right after the page it names (one this version does
   // not have: with the last of the built-in pages, before the extensions' and Settings)
   useModuleStates();
-  const navItems = enabledNavItems();
-  const personalTodosHidden = moduleSwitchedOff(PERSONAL_TODOS_PAGE);
-  const personalTodosDisabled = usePersonalTodosExplicitlyDisabled(shown);
-  // split, Personal To-dos is there before its module is up: its address says how far it is (lib/todos-split.ts),
-  // unless hidden in this browser or explicitly disabled on the shown assistant (#24955)
-  const waiting = split && !personalTodosHidden && !personalTodosDisabled && !navItems.some((m) => m.key === PERSONAL_TODOS_PAGE)
-    ? personalTodosNavItem()
-    : undefined;
-  const modulePages = (waiting ? [...navItems, waiting] : navItems).map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
+  const modulePages = enabledNavItems()
+    .filter((m) => split || m.key !== PERSONAL_TODOS_PAGE)
+    .map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
   const all = NAV_PAGES.flatMap((k): NavPage[] => [
     // the extensions' pages (docs/extensions/extensions.md "UI slots" nav_page): one entry each, right before "Settings"
     ...(k === "settings"

@@ -57,19 +57,6 @@
       }
     },
     {
-      "name": "review",
-      "expected": {
-        "definition": "CriterionReview",
-        "value": {
-          "revision": "example-revision",
-          "actions": [
-            "pass",
-            "return"
-          ]
-        }
-      }
-    },
-    {
       "name": "task-products-with-closing-source",
       "expected": {
         "definition": "TodoDeliverables",

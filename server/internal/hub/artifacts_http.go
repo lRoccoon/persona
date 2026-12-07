@@ -145,6 +145,38 @@ func (h *Hub) mintPreviewURL(ctx context.Context, s *db.DB, issuer, ownerSubject
 	return h.artifactPreviewURL(rawTok), nil
 }
 
+func artifactSourceKindOf(raw, autoConv string) assistantwire.ArtifactSourceKind {
+	k := assistantwire.ArtifactSourceKind(raw)
+	if k.Valid() {
+		return k
+	}
+	if autoConv != "" {
+		return assistantwire.ArtifactSourceAssistantTool
+	}
+	return assistantwire.ArtifactSourceOwnerUpload
+}
+
+func (h *Hub) resolveArtifactOriginDisplay(machineID, sessionID, storedMachineName, storedSessionTitle string) (string, string) {
+	machineName := strings.TrimSpace(storedMachineName)
+	sessionTitle := strings.TrimSpace(storedSessionTitle)
+	if h == nil || machineID == "" {
+		return machineName, sessionTitle
+	}
+	if m := h.localMachine(machineID); m != nil {
+		if name := strings.TrimSpace(m.name()); name != "" {
+			machineName = name
+		}
+		if sessionID != "" {
+			if sess, ok := m.session(sessionID); ok {
+				if title := strings.TrimSpace(sess.Title); title != "" {
+					sessionTitle = title
+				}
+			}
+		}
+	}
+	return machineName, sessionTitle
+}
+
 type artifactDTO struct {
 	ArtifactID             string                            `json:"artifact_id"`
 	Title                  string                            `json:"title"`
@@ -159,7 +191,16 @@ type artifactDTO struct {
 	ContentSHA256          string                            `json:"content_sha256"`
 	TotalBytes             int64                             `json:"total_bytes"`
 	FileCount              int                               `json:"file_count"`
+	SourceKind             assistantwire.ArtifactSourceKind  `json:"source_kind"`
+	SourceMachineID        wireids.MachineID                 `json:"source_machine_id,omitempty"`
+	SourceMachineName      string                            `json:"source_machine_name,omitempty"`
+	SourceSessionID        wireids.SessionID                 `json:"source_session_id,omitempty"`
+	SourceSessionTitle     string                            `json:"source_session_title,omitempty"`
+	SourceTodoID           wireids.TodoID                    `json:"source_todo_id,omitempty"`
+	SourceTodoTitle        string                            `json:"source_todo_title,omitempty"`
 	AutoUpdateEnabled      bool                              `json:"auto_update_enabled"`
+	AutoUpdateSourceKind   assistantwire.ArtifactSourceKind  `json:"auto_update_source_kind,omitempty"`
+	AutoUpdateMachineID    wireids.MachineID                 `json:"auto_update_machine_id,omitempty"`
 	AutoUpdateConversation string                            `json:"auto_update_conversation,omitempty"`
 	CanToggleAutoUpdate    bool                              `json:"can_toggle_auto_update"`
 	ExpiresAt              *time.Time                        `json:"expires_at,omitempty"`
@@ -178,6 +219,22 @@ type artifactDTO struct {
 
 func (h *Hub) toArtifactDTO(a db.PublishedArtifact, includeFiles bool, now time.Time) artifactDTO {
 	expired := a.Status == "active" && a.ExpiresAt != nil && !a.ExpiresAt.After(now)
+	sourceKind := artifactSourceKindOf(a.SourceKind, a.AutoUpdateConversation)
+	sourceMachine := a.SourceMachine
+	sourceSession := a.SourceSession
+	if sourceMachine == "" && a.AutoUpdateMachine != "" {
+		sourceMachine = a.AutoUpdateMachine
+	}
+	if sourceSession == "" && a.AutoUpdateConversation != "" {
+		sourceSession = a.AutoUpdateConversation
+	}
+	machineName, sessionTitle := h.resolveArtifactOriginDisplay(sourceMachine, sourceSession, a.SourceMachineName, a.SourceSessionTitle)
+	var autoKind assistantwire.ArtifactSourceKind
+	if a.AutoUpdateSourceKind != "" {
+		autoKind = assistantwire.ArtifactSourceKind(a.AutoUpdateSourceKind)
+	} else if a.AutoUpdateConversation != "" {
+		autoKind = assistantwire.ArtifactSourceAssistantTool
+	}
 	dto := artifactDTO{
 		ArtifactID:             a.ArtifactID,
 		Title:                  a.Title,
@@ -192,7 +249,16 @@ func (h *Hub) toArtifactDTO(a db.PublishedArtifact, includeFiles bool, now time.
 		ContentSHA256:          a.ContentSHA256,
 		TotalBytes:             a.TotalBytes,
 		FileCount:              a.FileCount,
+		SourceKind:             sourceKind,
+		SourceMachineID:        wireids.MachineID(sourceMachine),
+		SourceMachineName:      machineName,
+		SourceSessionID:        wireids.SessionID(sourceSession),
+		SourceSessionTitle:     sessionTitle,
+		SourceTodoID:           wireids.TodoID(a.SourceTodoID),
+		SourceTodoTitle:        a.SourceTodoTitle,
 		AutoUpdateEnabled:      a.AutoUpdateEnabled,
+		AutoUpdateSourceKind:   autoKind,
+		AutoUpdateMachineID:    wireids.MachineID(a.AutoUpdateMachine),
 		AutoUpdateConversation: a.AutoUpdateConversation,
 		CanToggleAutoUpdate:    a.AutoUpdateManager != "" && a.AutoUpdateConversation != "",
 		ExpiresAt:              a.ExpiresAt,
@@ -224,6 +290,12 @@ type artifactDraftDTO struct {
 	DraftID              string                            `json:"draft_id"`
 	SourceKind           string                            `json:"source_kind"`
 	SourceConversation   string                            `json:"source_conversation,omitempty"`
+	SourceMachineID      wireids.MachineID                 `json:"source_machine_id,omitempty"`
+	SourceMachineName    string                            `json:"source_machine_name,omitempty"`
+	SourceSessionID      wireids.SessionID                 `json:"source_session_id,omitempty"`
+	SourceSessionTitle   string                            `json:"source_session_title,omitempty"`
+	SourceTodoID         wireids.TodoID                    `json:"source_todo_id,omitempty"`
+	SourceTodoTitle      string                            `json:"source_todo_title,omitempty"`
 	AllowAutoUpdateOptIn bool                              `json:"allow_auto_update_opt_in"`
 	TargetArtifactID     string                            `json:"target_artifact_id,omitempty"`
 	Status               string                            `json:"status"`
@@ -248,16 +320,23 @@ type artifactDraftDTO struct {
 	UpdatedAt            time.Time                         `json:"updated_at"`
 }
 
-func toArtifactDraftDTO(d db.PublishedArtifactDraft, includeFiles bool) artifactDraftDTO {
+func (h *Hub) toArtifactDraftDTO(d db.PublishedArtifactDraft, includeFiles bool) artifactDraftDTO {
 	var warnings []assistantwire.ArtifactWarning
 	_ = json.Unmarshal(d.WarningsJSON, &warnings)
 	if warnings == nil {
 		warnings = []assistantwire.ArtifactWarning{}
 	}
+	machineName, sessionTitle := h.resolveArtifactOriginDisplay(d.SourceMachine, d.SourceConversation, d.SourceMachineName, d.SourceSessionTitle)
 	dto := artifactDraftDTO{
 		DraftID:              d.DraftID,
 		SourceKind:           d.SourceKind,
 		SourceConversation:   d.SourceConversation,
+		SourceMachineID:      wireids.MachineID(d.SourceMachine),
+		SourceMachineName:    machineName,
+		SourceSessionID:      wireids.SessionID(d.SourceConversation),
+		SourceSessionTitle:   sessionTitle,
+		SourceTodoID:         wireids.TodoID(d.SourceTodoID),
+		SourceTodoTitle:      d.SourceTodoTitle,
 		AllowAutoUpdateOptIn: d.AllowAutoUpdateOptIn,
 		TargetArtifactID:     d.TargetArtifactID,
 		Status:               d.Status,
@@ -762,7 +841,7 @@ func (h *Hub) listArtifactDrafts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]artifactDraftDTO, 0, len(drafts))
 	for _, d := range drafts {
-		out = append(out, toArtifactDraftDTO(d, false))
+		out = append(out, h.toArtifactDraftDTO(d, false))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, artifactDraftListResponse{Drafts: out})
@@ -791,7 +870,7 @@ func (h *Hub) getArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, artifactDraftDetailResponse{
-		Draft:      toArtifactDraftDTO(draft, true),
+		Draft:      h.toArtifactDraftDTO(draft, true),
 		PreviewURL: previewURL,
 	})
 }
@@ -988,7 +1067,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(artifactDraftDetailResponse{
-		Draft:      toArtifactDraftDTO(draft, true),
+		Draft:      h.toArtifactDraftDTO(draft, true),
 		PreviewURL: previewURL,
 	})
 }
@@ -1100,7 +1179,7 @@ func (h *Hub) declineArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	h.notifyArtifactDraftSettled(draft, "declined", "", 0, false, "", nil)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, artifactDraftSingleResponse{Draft: toArtifactDraftDTO(draft, false)})
+	writeJSON(w, artifactDraftSingleResponse{Draft: h.toArtifactDraftDTO(draft, false)})
 }
 
 func (h *Hub) notifyArtifactDraftSettled(draft db.PublishedArtifactDraft, status, artifactID string, version int, autoUpdate bool, url string, expiresAt *time.Time) {

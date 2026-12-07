@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -85,7 +86,7 @@ func (s *Service) publishReviewConflict(ctx context.Context, todoID string, stat
 		Title: status.Title, Sender: i18n.T(lang, "assistant-review_conflict.sender"),
 		Preview: body, Context: body, At: at, Last: status.HeadOID, URL: link.CanonicalURL,
 		Tags:        []connector.Tag{{Key: connector.TagRepo, Value: strings.ToLower(identity.Path), Name: identity.Path}, {Key: connector.TagSender, Value: "persona-review-monitor", Name: i18n.T(lang, "assistant-review_conflict.sender")}},
-		ThreadState: "open", Tier: connector.TierAction, Why: i18n.T(lang, "assistant-review_conflict.reason")}
+		ThreadState: "open", HeadOID: connectorwire.ConnectorCommitOID(status.HeadOID), Tier: connector.TierAction, Why: i18n.T(lang, "assistant-review_conflict.reason")}
 	b.mu.Lock()
 	b.externalCapture = s.externalInboxDB() != nil
 	b.batch = newInboxBatch()
@@ -110,6 +111,7 @@ func (s *Service) publishReviewConflict(ctx context.Context, todoID string, stat
 	if failed := s.saveInboxUndo(ctx, changed, s.undoWrites(writes, "synthetic review conflict")); len(failed) != 0 {
 		return fmt.Errorf("conflict notification could not be saved")
 	}
+	s.observeCriterionInboxEvents(ctx, changed)
 	if err := st.PutSetting(ctx, key, at); err != nil {
 		return err
 	}

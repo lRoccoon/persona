@@ -156,7 +156,7 @@
   "folded_states": "已收起的 Agent：{list}",
   "folded_chats": "已收起的对话：{list}",
   "unread_messages_count": "{count} 条未读消息",
-  "inbox_badge_title": "收件箱有 {count} 条未读事项，等待你处理的 Agent 请在「总览」中查看",
+  "inbox_badge_title": "收件箱有 {count} 条未读事项；任务验收请到主对话的「待验收」中查看",
   "home_badge_title": "有 {count} 个 Agent 需要你处理",
   "todos_badge_title": "有 {count} 个待办需要你处理",
   "tasks_badge_title": "有 {count} 个任务需要你处理",

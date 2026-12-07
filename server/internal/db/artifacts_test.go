@@ -898,4 +898,139 @@ func TestArtifactsPermanentDeleteSweepAuditAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestArtifactsAgentSessionProvenanceAndAutoUpdateIsolation(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	issuer := "hub-agent-" + artifactRandID("")
+
+	manifest1 := []byte(`[{"path":"index.html","sha256":"a1","size_bytes":100,"content_type":"text/html; charset=utf-8"}]`)
+	manifest2 := []byte(`[{"path":"index.html","sha256":"a2","size_bytes":120,"content_type":"text/html; charset=utf-8"}]`)
+
+	// Create an Agent-session draft carrying machine, session, display names, and to-do provenance.
+	draft, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		DraftID:             artifactRandID("drf_"),
+		Issuer:              issuer,
+		OwnerSubject:        "owner-agent",
+		SourceKind:          "agent_session",
+		SourceManager:       "assistant",
+		SourceMachine:       "laptop-1",
+		SourceMachineName:   "Work Laptop",
+		SourceConversation:  "agent-sess-1",
+		SourceSessionTitle:  "Docs polish",
+		SourceTodoID:        "todo_99",
+		SourceTodoTitle:     "Refresh landing page",
+		AllowAutoUpdateOpt:  true,
+		Title:               "Agent Site",
+		Summary:             "Built locally",
+		NetworkLevel:        "standard",
+		AllowDownloads:      false,
+		EntryPath:           "index.html",
+		ManifestJSON:        manifest1,
+		ContentSHA256:       "ag-digest-v1",
+		TotalBytes:          100,
+		FileCount:           1,
+		WarningsJSON:        []byte(`[]`),
+		SuggestedExpiryDays: 7,
+		ExpiresAt:           now.Add(24 * time.Hour),
+		Now:                 now,
+	}, 20)
+	if err != nil {
+		t.Fatalf("CreateArtifactDraft agent: %v", err)
+	}
+	if draft.SourceKind != "agent_session" || draft.SourceMachine != "laptop-1" || draft.SourceMachineName != "Work Laptop" ||
+		draft.SourceConversation != "agent-sess-1" || draft.SourceSessionTitle != "Docs polish" ||
+		draft.SourceTodoID != "todo_99" || draft.SourceTodoTitle != "Refresh landing page" {
+		t.Fatalf("draft provenance mismatch: %+v", draft)
+	}
+
+	// Owner confirms publish with auto-update enabled for this exact Agent session.
+	tokHash := artifactRandID("th_")
+	art, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID:          draft.DraftID,
+		Issuer:           issuer,
+		OwnerSubject:     "owner-agent",
+		ExpectedRevision: draft.Revision,
+		ContentSHA256:    "ag-digest-v1",
+		TokenHash:        tokHash,
+		TokenSealed:      "sealed-ag",
+		ExpiresAt:        artifactPtrTime(now.Add(7 * 24 * time.Hour)),
+		AutoUpdate:       true,
+		ByActor:          "dev_phone",
+		MaxActivePerUser: 20,
+		MaxVersions:      20,
+		Now:              now,
+	})
+	if err != nil {
+		t.Fatalf("PublishArtifactDraft agent: %v", err)
+	}
+	if art.SourceKind != "agent_session" || art.SourceMachine != "laptop-1" || art.SourceMachineName != "Work Laptop" ||
+		art.SourceSession != "agent-sess-1" || art.SourceSessionTitle != "Docs polish" ||
+		art.SourceTodoID != "todo_99" || art.SourceTodoTitle != "Refresh landing page" ||
+		!art.AutoUpdateEnabled || art.AutoUpdateSourceKind != "agent_session" ||
+		art.AutoUpdateMachine != "laptop-1" || art.AutoUpdateConversation != "agent-sess-1" {
+		t.Fatalf("published artifact provenance/auto-update mismatch: %+v", art)
+	}
+
+	// Cross-kind isolation: assistant_tool with the same (machine, session) MUST NOT inherit Agent auto-update.
+	if _, err := d.AutoUpdateArtifact(ctx, ArtifactAutoUpdateInput{
+		ArtifactID: art.ArtifactID, Issuer: issuer, OwnerSubject: "owner-agent",
+		SourceKind: "assistant_tool", Manager: "assistant", Machine: "laptop-1", Conversation: "agent-sess-1",
+		Title: "Agent Site", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest2, ContentSHA256: "ag-digest-v2", TotalBytes: 120, FileCount: 1,
+		MaxVersions: 20, Now: now.Add(time.Minute),
+	}); !errors.Is(err, ErrArtifactAutoUpdateBlocked) {
+		t.Fatalf("assistant_tool auto-update on agent_session artifact = %v, want ErrArtifactAutoUpdateBlocked", err)
+	}
+
+	// Cross-kind revoke isolation: RevokeArtifactByAssistant MUST NOT revoke an agent_session artifact.
+	if _, _, err := d.RevokeArtifactByAssistant(ctx, issuer, "owner-agent", "assistant", "laptop-1", "agent-sess-1", art.ArtifactID, "try revoke", now.Add(time.Minute)); !errors.Is(err, ErrArtifactOriginMismatch) {
+		t.Fatalf("RevokeArtifactByAssistant on agent_session artifact = %v, want ErrArtifactOriginMismatch", err)
+	}
+
+	// Another Agent session on the same machine MUST NOT auto-update.
+	if _, err := d.AutoUpdateArtifact(ctx, ArtifactAutoUpdateInput{
+		ArtifactID: art.ArtifactID, Issuer: issuer, OwnerSubject: "owner-agent",
+		SourceKind: "agent_session", Manager: "assistant", Machine: "laptop-1", Conversation: "agent-sess-2",
+		Title: "Agent Site", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest2, ContentSHA256: "ag-digest-v2", TotalBytes: 120, FileCount: 1,
+		MaxVersions: 20, Now: now.Add(time.Minute),
+	}); !errors.Is(err, ErrArtifactAutoUpdateBlocked) {
+		t.Fatalf("different agent session auto-update = %v, want ErrArtifactAutoUpdateBlocked", err)
+	}
+
+	// Same Agent session on a different machine MUST NOT auto-update.
+	if _, err := d.AutoUpdateArtifact(ctx, ArtifactAutoUpdateInput{
+		ArtifactID: art.ArtifactID, Issuer: issuer, OwnerSubject: "owner-agent",
+		SourceKind: "agent_session", Manager: "assistant", Machine: "laptop-2", Conversation: "agent-sess-1",
+		Title: "Agent Site", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest2, ContentSHA256: "ag-digest-v2", TotalBytes: 120, FileCount: 1,
+		MaxVersions: 20, Now: now.Add(time.Minute),
+	}); !errors.Is(err, ErrArtifactAutoUpdateBlocked) {
+		t.Fatalf("different machine auto-update = %v, want ErrArtifactAutoUpdateBlocked", err)
+	}
+
+	// Exact same (owner, manager, machine, agent_session, source_kind=agent_session) succeeds and writes by_kind='agent_auto'.
+	updated, err := d.AutoUpdateArtifact(ctx, ArtifactAutoUpdateInput{
+		ArtifactID: art.ArtifactID, Issuer: issuer, OwnerSubject: "owner-agent",
+		SourceKind: "agent_session", Manager: "assistant", Machine: "laptop-1", Conversation: "agent-sess-1",
+		Title: "Agent Site", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON: manifest2, ContentSHA256: "ag-digest-v2", TotalBytes: 120, FileCount: 1,
+		Note: "Second build", MaxVersions: 20, Now: now.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("AutoUpdateArtifact same agent session: %v", err)
+	}
+	if updated.CurrentVersion != 2 || updated.TokenHash != tokHash {
+		t.Fatalf("updated = %+v, want v2 same token", updated)
+	}
+	versions, err := d.ListArtifactVersionsForOwner(ctx, issuer, "owner-agent", art.ArtifactID)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("ListArtifactVersionsForOwner = %+v err=%v", versions, err)
+	}
+	if versions[0].ByKind != "agent_auto" || versions[1].ByKind != "agent_confirmed" {
+		t.Fatalf("version by_kind = [%q, %q], want [agent_auto, agent_confirmed]", versions[0].ByKind, versions[1].ByKind)
+	}
+}
+
 func artifactPtrTime(t time.Time) *time.Time { return &t }

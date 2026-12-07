@@ -123,6 +123,7 @@
   "paused_source_changed": "Future sharing paused because the conversation was edited, rewound, or changed. Sealed history is kept; review a fresh preview to enable future sharing again.",
   "claim_title": "Confirm ownership before sharing",
   "claim_intro": "This conversation was started on your behalf by an assistant. Review its sanitized preview and confirm it belongs to you before creating a sharing link.",
+  "claim_intro_single_owner": "This conversation doesn't have a verified sharing owner yet (for example, it was started from a local CLI, Antigravity Desktop, or before this device was enrolled). Review its sanitized preview and confirm it belongs to you before creating a sharing link.",
   "claim_review": "Review & confirm ownership",
   "claim_refresh": "Refresh preview",
   "claim_preview_title": "Ownership confirmation preview",

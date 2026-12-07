@@ -91,30 +91,6 @@ export function listingCache(mid: string, cwd: string): ListingCache {
   return c;
 }
 
-// ── expanded folders, kept per session ──────────────────────────────────
-
-export const expandedKey = (mid: string, sid: string) => `persona.files.expanded.${mid}.${sid}`;
-
-type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
-export function readExpanded(store: Store, key: string): string[] {
-  try {
-    const v = JSON.parse(store.getItem(key) ?? "[]");
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "") : [];
-  } catch {
-    return [];
-  }
-}
-
-export function writeExpanded(store: Store, key: string, dirs: string[]) {
-  try {
-    if (dirs.length) store.setItem(key, JSON.stringify(dirs));
-    else store.removeItem(key);
-  } catch {
-    /* private mode / full: the folders just are not remembered */
-  }
-}
-
 /** Canonical comparison key for a tree path: forward slashes, collapsed separators, no trailing slash (except "/"), lowercase Windows drive letter. */
 export function treePathKey(p: string): string {
   const unc = p.startsWith("\\\\");

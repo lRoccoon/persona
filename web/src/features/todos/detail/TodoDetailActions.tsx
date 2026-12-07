@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { openFromPage } from "../../../lib/handoff";
 import { resolveWorkGoalActions } from "../../../lib/todo-detail-template";
@@ -42,8 +42,30 @@ export function TodoDetailActions({
   v2MenuItems: MenuItem[];
   agentsInDetail?: boolean;
 }) {
+  const barRef = useRef<HTMLElement | null>(null);
+
+  // #25169: the detail's sticky code heads read --sticky-top to stop under this bar. TODO_DETAIL_BAR_ROW is the
+  // one-row value the root paints with first; in a narrow column the bar wraps to two rows and its real height is
+  // larger, so measure the header and publish that height on the detail root (the common ancestor owning the
+  // variable, which the sibling body's code blocks inherit). ResizeObserver follows wraps and font/width changes.
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    const root = bar?.parentElement;
+    if (!bar || !root) return;
+    const sync = () => root.style.setProperty("--sticky-top", `${bar.offsetHeight}px`);
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", sync);
+      return () => window.removeEventListener("resize", sync);
+    }
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <header
+      ref={barRef}
       data-testid="todo-detail-sticky-bar"
       className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-5 py-2.5 backdrop-blur-xs @min-[36rem]:px-7"
     >

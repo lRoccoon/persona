@@ -2,8 +2,10 @@
   "menu_move_up": "上へ移動",
   "menu_move_down": "下へ移動",
   "hold_hint": "行を長押ししてドラッグしても並べ替えられます",
+  "drag_pinned_hint": "ピン留めしたチャットをドラッグして並べ替えることもできます",
   "order_reset": "アクティビティ時刻順に戻す",
   "order_reset_done": "アクティビティ時刻順に戻しました",
   "order_undo_stale": "新しい並べ替えがあるため、元に戻しませんでした",
-  "order_save_failed": "チャットの順序を保存できませんでした：{error}"
+  "order_save_failed": "チャットの順序を保存できませんでした：{error}",
+  "leader_order_save_failed": "ピン留めしたチャットの順序を保存できませんでした：{error}"
 }

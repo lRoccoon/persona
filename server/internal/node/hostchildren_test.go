@@ -8,7 +8,8 @@ import (
 )
 
 // linkHostChildren links a child to its agent parent when that parent has a listed session, leaves a child without a
-// listed ancestor alone, never makes two rows each other's side, and never links a pane to another host's.
+// listed ancestor alone, never makes two rows each other's side, and never links a pane to another host's. An Orca
+// worker is no side (linkOrcaWorkers lists it as its coordinator's child).
 func TestLinkHostChildren(t *testing.T) {
 	pane := func(id string) string { return host.PaneRef{Kind: host.HerdrCore, ID: id}.String() }
 	orca := func(id string) string { return host.PaneRef{Kind: host.Orca, ID: id}.String() }
@@ -38,7 +39,8 @@ func TestLinkHostChildren(t *testing.T) {
 		"loop-a": agent("t5", "t6"),
 		"loop-b": agent("t6", "t5"),
 		"kept":   agent("t7", "t1"),
-		// An Orca worker names its coordinator in Orca's panes; a herdr-core pane with the same id is another pane.
+		// An Orca worker names its coordinator in Orca's panes, which links no side; nor does a herdr-core pane with the
+		// same id, which is another pane.
 		"orca-worker":     {PaneID: orca("t8"), ParentPaneID: orca("t11")},
 		"orca-other-host": {PaneID: orca("t10"), ParentPaneID: orca("t1")},
 		"orca-lead":       {PaneID: orca("t11")},
@@ -49,7 +51,7 @@ func TestLinkHostChildren(t *testing.T) {
 		got[list[i].SessionID] = list[i].ParentAgentID()
 	}
 	want := map[string]string{"lead": "", "child": "lead", "orphan": "", "loop-a": "", "loop-b": "", "kept": "already",
-		"orca-worker": "orca-lead", "orca-other-host": "", "orca-lead": ""}
+		"orca-worker": "", "orca-other-host": "", "orca-lead": ""}
 	for id, parent := range want {
 		if got[id] != parent {
 			t.Errorf("%s parent_agent_id = %q, want %q", id, got[id], parent)

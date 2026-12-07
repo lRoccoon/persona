@@ -12,7 +12,9 @@ import { join } from "node:path";
 export const AGY_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // historyMs normalizes an RFC 3339 string, a Date or a Unix ms number to Unix milliseconds. It returns 0 for
-// missing, garbage or implausible values (including the year-0000 timestamps some native records carry).
+// missing, garbage or implausible values (including the year-0000/0001 timestamps some native records carry, and
+// the space-separated Go zero form "0001-01-01 00:00:00+00:00" that V8's legacy Date.parse mis-reads as 2001).
+// Input is trimmed first so leading whitespace cannot bypass the zero-year prefix guard.
 export function historyMs(value) {
   if (value instanceof Date) {
     return Number.isFinite(value.getTime()) ? value.getTime() : 0;
@@ -20,9 +22,12 @@ export function historyMs(value) {
   if (typeof value === "number") {
     return Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? value : 0;
   }
-  if (typeof value === "string" && value && !/^000[01]-/.test(value)) {
-    const t = Date.parse(value);
-    return Number.isFinite(t) && t > 0 ? t : 0;
+  if (typeof value === "string") {
+    const s = value.trim();
+    if (s && !/^000[01]-/.test(s)) {
+      const t = Date.parse(s);
+      return Number.isFinite(t) && t > 0 ? t : 0;
+    }
   }
   return 0;
 }

@@ -258,6 +258,12 @@ func (p *assistantProc) stop() {
 		return
 	}
 	if p.runner != nil {
+		// As for a direct child below: an interactive shell still reading its rc files ignores SIGTERM, and its
+		// dying rc-file child would let it go on to launch claude after this stop.
+		if p.inShellInit() {
+			_ = p.runner.signal(true)
+			return
+		}
 		_ = p.runner.signal(false)
 		go func() {
 			timer := time.NewTimer(5 * time.Second)

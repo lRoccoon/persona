@@ -5,7 +5,7 @@
 // here: the caps, line ranges, the block as written into the message and read back (an edit, a sent bubble).
 import type { DraftQuote } from "./drafts";
 import type { DiffLine } from "./files";
-import { openPanel, type Panel } from "./panel";
+import type { Panel } from "./panel";
 
 /** A comment's note is cut at this many characters. */
 export const MAX_COMMENT_CHARS = 4000;
@@ -246,6 +246,7 @@ export function textQuote(words: string, anchor: TextAnchor | undefined, from?: 
 // i18n-ignore: the block below is written into the message for the agent and read back by parseCommentBlock
 const HEAD = /^(Code comment|Element comment|Comment) (\d+)$/;
 const MARKDOWN_ANCHOR = "Markdown anchor: ";
+export const COMMENT_IMAGE_POSITIONS = /^Attached images for this comment \(positions in this message\): (\d+(?:, \d+)*)$/;
 
 function parseMarkdownAnchor(line: string, location: string): MarkdownAnchor | undefined {
   try {
@@ -313,7 +314,7 @@ export function parseCommentBlock(block: string): DraftQuote | null {
   if (!head) return null;
   let i = 1;
   if (head[1] === "Comment") {
-    if (/^Attached images for this comment \(positions in this message\): \d+(, \d+)*$/.test(lines[i] ?? "")) i++;
+    if (COMMENT_IMAGE_POSITIONS.test(lines[i] ?? "")) i++;
     const item = /^Source reply: (.+)$/.exec(lines[i] ?? "")?.[1];
     const src = /^Image: (.+)$/.exec(lines[i + 1] ?? "")?.[1];
     if (item && src) return { text: src, comment: { body: lines.slice(i + 2).join("\n").trim(), image: { item, src } } };
@@ -383,30 +384,4 @@ function parseElementBlock(lines: string[]): DraftQuote | null {
   }
   if (el.url === undefined || el.selector === undefined) return null;
   return { text: code.join("\n"), comment: { body: lines.slice(i).join("\n").trim(), element: el as ElementSpot } };
-}
-
-/** Opens the file or the diff a code comment is about at its lines; false when it does not know where (a bubble read back). */
-export function openSpot(s: CodeSpot): boolean {
-  if (!s.mid) return false;
-  if (s.diff?.kind === "review") {
-    const d = s.diff;
-    if (d.scope === "uncommitted") {
-      openPanel({ kind: "review", mid: s.mid, sid: s.sid ?? "", cwd: s.cwd ?? "", scope: d.scope, at: { path: s.path, line: s.from, old: s.old } });
-      return true;
-    }
-    const base = d.emptyBase ? undefined : d.scope === "branch" ? d.ref ?? d.baseHash ?? d.base : d.baseHash ?? d.base;
-    openPanel({
-      kind: "review",
-      mid: s.mid,
-      sid: s.sid ?? "",
-      cwd: s.cwd ?? "",
-      scope: d.scope,
-      base,
-      target: d.target,
-      live: d.live,
-      at: { path: s.path, line: s.from, old: s.old },
-    });
-  } else if (s.diff) openPanel({ kind: "git", mid: s.mid, sid: s.sid ?? "", cwd: s.cwd ?? "", at: { path: s.path, diff: s.diff, line: s.from, to: s.to, old: s.old } });
-  else openPanel({ kind: "file", mid: s.mid, path: s.path, cwd: s.cwd, line: s.from, to: s.to, sid: s.sid });
-  return true;
 }
