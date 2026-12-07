@@ -341,19 +341,25 @@ func TestRefusedTokenRetriesOnceWithAFreshToken(t *testing.T) {
 	}
 }
 
-// A token still refused after the retry stops the run with an auth *Error; what finished before it is handed back
-// next to it, and nothing after it is read.
+// A token still refused after the retry stops the run with an auth *Error; what finished before it (the documents,
+// then the chats) is handed back next to it, and nothing after it is read: the minutes the message links to are not
+// asked for (the fake fails any path without a handler).
 func TestTokenRefusedStopsTheRunWithAnAuthError(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)
 	s := newTestSyncer(t, clk)
 	b := binding(f, "primary~a1", larksyncwire.TierFull)
+	emptyDocs(f)
 	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_a"}}})
-	f.data("/open-apis/im/v1/messages", map[string]any{"items": []any{textMsg("om_1", "oc_a", "ou_peer", "hi", testNow.Add(-time.Hour))}})
+	f.data("/open-apis/im/v1/messages", map[string]any{"items": []any{
+		textMsg("om_1", "oc_a", "ou_peer", "notes: https://tenant.feishu.cn/minutes/obcnM1", testNow.Add(-time.Hour)),
+	}})
+	var calls atomic.Int32
+	var atSearch []int32
 	f.handle("/open-apis/search/v2/message", func(w http.ResponseWriter, _ *http.Request) {
+		atSearch = append(atSearch, calls.Load())
 		writeCode(w, http.StatusUnauthorized, 0, "unauthorized")
 	})
-	var calls atomic.Int32
 	token := func(context.Context) (string, error) { calls.Add(1); return "tok", nil }
 
 	res, err := s.Run(t.Context(), b, token, nil, newMemIndex())
@@ -361,12 +367,12 @@ func TestTokenRefusedStopsTheRunWithAnAuthError(t *testing.T) {
 	if !errors.As(err, &e) || e.Kind != larksyncwire.ErrKindAuth {
 		t.Fatalf("err = %v, want an auth *Error", err)
 	}
-	// Token calls: the chat list, its messages, the sender's name, and search twice (refused, then retried).
-	if f.count("/open-apis/search/v2/message") != 2 || calls.Load() != 5 {
-		t.Errorf("search tried %d times with %d token calls, want 2 and 5", f.count("/open-apis/search/v2/message"), calls.Load())
+	// Search is tried twice (refused, then retried), with the token func asked once more for the retry.
+	if len(atSearch) != 2 || atSearch[1] != atSearch[0]+1 || calls.Load() != atSearch[1] {
+		t.Errorf("search tried %d times at token calls %v (of %d), want twice, one token call apart, the last call", len(atSearch), atSearch, calls.Load())
 	}
-	if f.count("/open-apis/drive/v1/files") != 0 {
-		t.Error("the run went on after the refused token")
+	if f.count("/open-apis/drive/v1/files") != 1 {
+		t.Error("the documents were not read before the chats")
 	}
 	if len(res.Messages) != 1 || res.Cursors["im:oc_a"] == "" || res.Cursors["search"] != "" {
 		t.Errorf("result = %+v", res)
@@ -380,24 +386,38 @@ func TestTokenRefusedStopsTheRunWithAnAuthError(t *testing.T) {
 	}
 }
 
-// The budget runs out on the syncer's clock: the run stops cleanly as Partial, with the cursors of what finished.
+// chatsTakeTime answers the chat list with chats and makes every later call move the clock by step: the documents,
+// which a full run reads first, take no time.
+func chatsTakeTime(f *fakeOpen, step time.Duration, chats ...string) {
+	emptyDocs(f)
+	items := []any{}
+	for _, c := range chats {
+		items = append(items, map[string]any{"chat_id": c})
+	}
+	f.handle("/open-apis/im/v1/chats", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		f.step = step
+		f.mu.Unlock()
+		writeData(w, map[string]any{"items": items})
+	})
+}
+
+// The chats' share of the budget runs out on the syncer's clock: the run stops cleanly as Partial, with the cursors of
+// what finished. With a 50-second budget the chats stop by 40 seconds (fullChatsShare), after one 40-second read.
 func TestBudgetStopsAsPartialWithFinishedCursorsOnly(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)
-	f.step = 40 * time.Second
 	s := newTestSyncer(t, clk)
 	b := binding(f, "primary~a1", larksyncwire.TierFull)
-	b.Budget = time.Minute
-	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{
-		map[string]any{"chat_id": "oc_a"}, map[string]any{"chat_id": "oc_b"},
-	}})
+	b.Budget = 50 * time.Second
+	chatsTakeTime(f, 40*time.Second, "oc_a", "oc_b")
 	f.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		if c := r.URL.Query().Get("container_id"); c != "oc_a" {
 			t.Errorf("read %s after the budget ran out", c)
 		}
 		writeData(w, map[string]any{"items": []any{textMsg("om_1", "oc_a", "ou_peer", "hi", testNow.Add(-time.Hour))}})
 	})
-	// Search and the documents are not answered: past the budget they must not be read.
+	// Search is not answered: past the chats' share it must not be read.
 
 	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, newMemIndex())
 	if err != nil {
@@ -406,10 +426,8 @@ func TestBudgetStopsAsPartialWithFinishedCursorsOnly(t *testing.T) {
 	if !res.Partial {
 		t.Fatal("not partial")
 	}
-	// The name book (members.go) keeps what the finished part learned.
-	delete(res.Cursors, larksyncwire.SenderNamesCursor)
-	if res.Cursors["im:oc_a"] == "" || res.Cursors["im:oc_b"] != "" || len(res.Cursors) != 1 {
-		t.Errorf("cursors = %v, want only oc_a's", res.Cursors)
+	if res.Cursors["im:oc_a"] == "" || res.Cursors["im:oc_b"] != "" || res.Cursors["search"] != "" {
+		t.Errorf("cursors = %v, want oc_a's and neither oc_b's nor search's", res.Cursors)
 	}
 	if len(res.Messages) != 1 || len(res.Errors) != 0 {
 		t.Errorf("result = %+v", res)
@@ -421,11 +439,10 @@ func TestBudgetStopsAsPartialWithFinishedCursorsOnly(t *testing.T) {
 func TestBudgetInTheMiddleOfAChatCommitsCompletedPages(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)
-	f.step = 40 * time.Second
 	s := newTestSyncer(t, clk)
 	b := binding(f, "primary~a1", larksyncwire.TierFull)
-	b.Budget = time.Minute
-	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_a"}}})
+	b.Budget = 50 * time.Second // the chats stop by 40 seconds, after page 1
+	chatsTakeTime(f, 40*time.Second, "oc_a")
 	t1 := testNow.Add(-2 * time.Hour)
 	t2 := testNow.Add(-time.Hour)
 	f.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +475,7 @@ func TestBudgetInTheMiddleOfAChatCommitsCompletedPages(t *testing.T) {
 	f.step = 0
 	b.Budget = 5 * time.Minute
 	emptySearch(f)
-	emptyDocs(f)
+	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_a"}}})
 	f.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		if got, want := r.URL.Query().Get("start_time"), strconv.FormatInt(t1.Unix()-300, 10); got != want {
 			t.Errorf("run 2 start_time = %q, want %q", got, want)

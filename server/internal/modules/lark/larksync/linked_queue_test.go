@@ -177,12 +177,15 @@ func TestPendingLinkedDocsPersistedWhenBudgetExhaustedBeforeReadLinkedDocs(t *te
 			textMsg("om_1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxSaved", testNow.Add(-5*time.Minute)),
 		}})
 	})
-	emptySearch(f)
-	f.handle("/open-apis/drive/v1/files", func(w http.ResponseWriter, _ *http.Request) {
-		// Burn budget during readDrive so readLinkedDocs never even runs in Run 1.
-		clk.advance(10 * time.Minute)
-		writeData(w, map[string]any{"files": []any{}})
+	var burned atomic.Bool
+	f.handle("/open-apis/search/v2/message", func(w http.ResponseWriter, _ *http.Request) {
+		// Burn budget during Run 1's message search (after the chats) so readLinkedDocs never even runs in Run 1.
+		if !burned.Swap(true) {
+			clk.advance(10 * time.Minute)
+		}
+		writeData(w, map[string]any{"items": []any{}})
 	})
+	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{}})
 	f.data("/open-apis/wiki/v2/spaces", map[string]any{"items": []any{}})
 	f.data("/open-apis/drive/v1/metas/batch_query", map[string]any{"metas": []any{
 		map[string]any{"doc_token": "doxSaved", "doc_type": "docx", "title": "Saved Doc", "latest_modify_time": secs(testNow.Add(-5 * time.Minute)), "url": "https://my.feishu.cn/docx/doxSaved"},

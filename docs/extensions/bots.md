@@ -209,7 +209,15 @@ the first pass walks backward in 30-day windows across runs (widening to a 180-d
 gains that source. **Minutes** are listed too (`POST /open-apis/minutes/v1/minutes/search`,
 `minutes:minutes.search:read`) in bounded `create_time` windows across three deduplicated phases per window — the time window alone (catching accessible minutes shared with the owner beyond strict owner/participant attribution), `owner_ids`, and `participant_ids` — walking backward in 30-day windows on the first pass (widening to 180 days after an empty window and stopping after 2 consecutive empty windows or 3 years), then querying `[since - 24h, now]` incrementally (`minutes_search` cursor, source `minute_search`). Both search cursors record `last_run_at`, `last_hits`, `windows_checked`, and `zero_runs`, and 0-hit or failed passes are logged explicitly (failures also surface in binding health) rather than disappearing silently. A minute that
 cannot be read (no permission on it, a transcript that cannot be exported) is kept as its link or title and the reason
-in `Note` at revision 0, tried again when it is seen next, and named in the hub's log; it is never skipped silently. A run has a 20-minute budget; in full mode, wiki walks, document search, and minutes search each take at most half of the remaining budget (and wiki walks prioritize unfinished and oldest-cursor spaces first) so a large personal wiki cannot starve search or linked-document backfill; what is left is read next time.
+in `Note` at revision 0, tried again when it is seen next, and named in the hub's log; it is never skipped silently. A run has a 20-minute budget. A full run reads the documents first (Drive, the wiki, document search, minutes search),
+then the chats and message search, then the cloud documents and minutes linked from messages: documents are read only in
+full runs, while chats also have the 15-minute runs below, so a chat backlog must not take the documents' turn. For a
+`full_with_im` binding each group stops by its share of the budget: the documents by 60%, the chats and message search
+by 80%, the linked documents and minutes at the end (a group that finishes early leaves its time to the next); a
+`docs_standard` binding's documents have the whole budget. Within the documents, wiki walks, document search, and minutes
+search each take at most half of what is left of the group's share (and wiki walks prioritize unfinished and
+oldest-cursor spaces first) so a large personal wiki cannot starve search; what is left is read next time. Coverage:
+`TestFullRunReadsDocumentsBeforeChatsAndSharesTheBudget`, `TestDocumentsShareAppliesOnlyWithChats`.
 For bindings that include chat history (`full_with_im`), a lightweight incremental chat sync also runs every 15 minutes
 (5-minute budget) after the first full run: it reads only new messages since each chat's cursor, discovers newly started
 single chats (`chat_type: "p2p_chat"`), and follows any newly linked cloud documents and meeting minutes without walking

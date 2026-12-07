@@ -29,6 +29,14 @@ const (
 	defaultBackfill = 30 * 24 * time.Hour
 )
 
+// A full run of a binding that reads chats splits its budget: the document readers stop by fullDocsShare percent of it,
+// the chats and message search by fullChatsShare, and the linked documents and minutes take the rest. A share is a
+// latest stop, not a reservation: time a group leaves unused goes to the next. The same split as ModeIM's (60 / 80).
+const (
+	fullDocsShare  = 60
+	fullChatsShare = 80
+)
+
 // Syncer reads one binding. One Syncer per binding: its rate limits (limiter) are its own, so a busy binding never
 // slows another down. Safe for concurrent use (a Run and the knowledge base's attachment fetches through Media).
 type Syncer struct {
@@ -87,9 +95,11 @@ func (s *Syncer) Run(ctx context.Context, b larksyncwire.Binding, token func(ctx
 	return res, err
 }
 
-// read runs the binding's readers in order. In full mode, IM and search come first so the documents and minutes their
-// messages link to are found; Drive and Wiki follow, then document search (what is shared with the owner) and the
-// owner's minutes, then linked cloud documents and minutes. In IM incremental mode
+// read runs the binding's readers in order. In full mode the documents come first: Drive, Wiki, document search (what
+// is shared with the owner) and the owner's minutes, then the chats and message search, then the cloud documents and
+// minutes linked from messages. Documents are read only in full runs while chats also have their own 15-minute runs,
+// so a chat backlog must not take the documents' turn; the linked documents need the chats first and still come
+// last (they also drain in ModeIM). In IM incremental mode
 // (larksyncwire.ModeIM), only IM chats, p2p chat discovery, and the cloud documents and minutes linked in those new
 // messages run, with reserved budget slices so a busy chat backlog cannot starve p2p discovery or linked docs.
 func (r *run) read(ctx context.Context) error {
@@ -124,22 +134,29 @@ func (r *run) read(ctx context.Context) error {
 		}
 		return nil
 	}
-	// In full mode, IM, search and Drive share the run's full deadline; wiki, doc search and minutes search each
-	// take at most half of the remaining budget when they start so a large personal wiki tree (or a deep first-pass
-	// search backfill) cannot starve downstream search, minutes, and linked-document readers.
+	// In full mode, with chats in the tier, each group of readers stops by its share of the budget (fullDocsShare,
+	// fullChatsShare) so neither documents nor chats starve the other; without chats the documents have it all. Wiki,
+	// doc search and minutes search also take at most half of what is left of their group's share when they start, so
+	// a large personal wiki tree (or a deep first-pass search backfill) cannot starve the document readers after them.
 	type fullStep struct {
 		fn       func(context.Context) error
-		capShare bool // cap this step to half of the remaining budget so later readers always run
+		capShare bool      // cap this step to half of what is left of its group's share so later readers always run
+		until    time.Time // the latest its group may read to
+	}
+	docsUntil, chatsUntil := r.deadline, r.deadline
+	if r.b.Tier == larksyncwire.TierFull {
+		budget := r.deadline.Sub(r.start)
+		docsUntil, chatsUntil = r.start.Add(budget*fullDocsShare/100), r.start.Add(budget*fullChatsShare/100)
 	}
 	steps := []fullStep{
-		{r.readIM, false},
-		{r.readSearch, false},
-		{r.readDrive, false},
-		{r.readWiki, true},
-		{r.readDocSearch, true},
-		{r.readMinuteSearch, true},
-		{r.readLinkedDocs, false},
-		{r.readMinutes, false},
+		{r.readDrive, false, docsUntil},
+		{r.readWiki, true, docsUntil},
+		{r.readDocSearch, true, docsUntil},
+		{r.readMinuteSearch, true, docsUntil},
+		{r.readIM, false, chatsUntil},
+		{r.readSearch, false, chatsUntil},
+		{r.readLinkedDocs, false, r.deadline},
+		{r.readMinutes, false, r.deadline},
 	}
 	for _, st := range steps {
 		now := r.s.now()
@@ -147,13 +164,16 @@ func (r *run) read(ctx context.Context) error {
 			r.partial = true
 			return nil
 		}
-		if st.capShare {
-			if rem := r.deadline.Sub(now); rem > 2*time.Second {
-				dl := now.Add(rem / 2)
-				r.stepDeadline = dl
-				r.sess.deadline = dl
-			}
+		if !now.Before(st.until) {
+			r.partial = true // the group's share is spent: this reader goes on next run
+			continue
 		}
+		dl := st.until
+		if rem := st.until.Sub(now); st.capShare && rem > 2*time.Second {
+			dl = now.Add(rem / 2)
+		}
+		r.stepDeadline = dl
+		r.sess.deadline = dl
 		err := st.fn(ctx)
 		r.stepDeadline = time.Time{}
 		r.sess.deadline = r.deadline

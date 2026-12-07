@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -211,6 +212,107 @@ func docByKey(docs []larksyncwire.Doc, key string) (larksyncwire.Doc, bool) {
 		}
 	}
 	return larksyncwire.Doc{}, false
+}
+
+// A full run reads the documents before the chats, and with chats in the tier each group stops by its share of the
+// budget. A chat backlog that could take the whole run (every page a minute, always more) leaves Drive and the wiki
+// read, stops by 80% of the budget, and the minutes its messages link to are still read in the last 20%; message
+// search, past the chats' share, waits for the next run (the fake fails any path without a handler).
+func TestFullRunReadsDocumentsBeforeChatsAndSharesTheBudget(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	p := newDocPlatform(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierFull)
+	b.Budget = 10 * time.Minute
+	chatsUntil := testNow.Add(8 * time.Minute)
+	p.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_busy", "name": "Busy"}}})
+	var pages atomic.Int32
+	var docsBeforeChats, readLate atomic.Bool
+	p.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
+		n := pages.Add(1)
+		if n == 1 {
+			docsBeforeChats.Store(p.count("/open-apis/drive/v1/files") > 0 && p.count("/open-apis/wiki/v2/spaces") > 0)
+		}
+		if !clk.now().Before(chatsUntil) {
+			readLate.Store(true)
+		}
+		clk.advance(time.Minute)
+		text := "chatter"
+		if n == 1 {
+			text = "notes: https://tenant.feishu.cn/minutes/obcnM1"
+		}
+		id := "om_" + strconv.Itoa(int(n))
+		writeData(w, map[string]any{"items": []any{textMsg(id, "oc_busy", "ou_peer", text, testNow.Add(-24*time.Hour+time.Duration(n)*time.Minute))},
+			"has_more": true, "page_token": "p" + strconv.Itoa(int(n)+1)})
+	})
+	p.data("/open-apis/minutes/v1/minutes/obcnM1", map[string]any{"minute": map[string]any{"title": "Standup", "create_time": msgTime(testNow.Add(-2 * time.Hour)), "url": "https://tenant.feishu.cn/minutes/obcnM1"}})
+	p.handle("/open-apis/minutes/v1/minutes/obcnM1/transcript", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Speaker 1: hello\n"))
+	})
+
+	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, newMemIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Partial {
+		t.Error("not partial, want the chat backlog and message search left for the next run")
+	}
+	if !docsBeforeChats.Load() {
+		t.Error("the chats were read before Drive and the wiki")
+	}
+	for _, key := range []string{larksyncwire.KeyDoc + "doxA", larksyncwire.KeyDoc + "doxM", larksyncwire.KeyMinute + "obcnM1"} {
+		if d, ok := docByKey(res.Docs, key); !ok || d.Body == "" {
+			t.Errorf("%s = %+v (found %v), want read despite the chat backlog", key, d, ok)
+		}
+	}
+	if readLate.Load() || pages.Load() != 8 || len(res.Messages) != 8 {
+		t.Errorf("chat pages read %d (late %v), messages %d: want 8 pages, all before 80%% of the budget", pages.Load(), readLate.Load(), len(res.Messages))
+	}
+	if res.Cursors["im:oc_busy"] == "" {
+		t.Errorf("cursors = %v, want the busy chat's finished pages kept", res.Cursors)
+	}
+}
+
+// The documents' share applies only with chats in the tier. A Drive document that takes 7 minutes of a 10-minute
+// budget stops the documents of a full_with_im run (past its 6-minute share: the wiki waits and the chat is read),
+// while a docs_standard run, which reads no chats, goes on to the wiki in the same run.
+func TestDocumentsShareAppliesOnlyWithChats(t *testing.T) {
+	for _, tier := range []string{larksyncwire.TierDocs, larksyncwire.TierFull} {
+		t.Run(tier, func(t *testing.T) {
+			clk := &fakeClock{t: testNow}
+			p := newDocPlatform(t, clk)
+			s := newTestSyncer(t, clk)
+			b := binding(p.fakeOpen, "primary~a1", tier)
+			b.Budget = 10 * time.Minute
+			p.handle("/open-apis/docx/v1/documents/doxA", func(w http.ResponseWriter, _ *http.Request) {
+				clk.advance(7 * time.Minute)
+				writeData(w, map[string]any{"document": map[string]any{"revision_id": p.rev.Load(), "title": "Plan"}})
+			})
+			if tier == larksyncwire.TierFull {
+				p.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_a"}}})
+				p.data("/open-apis/im/v1/messages", map[string]any{"items": []any{textMsg("om_1", "oc_a", "ou_peer", "hi", testNow.Add(-time.Hour))}})
+				emptySearch(p.fakeOpen)
+			}
+
+			res, err := s.Run(t.Context(), b, staticToken("tok"), nil, newMemIndex())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, wiki := docByKey(res.Docs, larksyncwire.KeyDoc+"doxM") // doxM is only in the wiki
+			if tier == larksyncwire.TierDocs {
+				if res.Partial || !wiki {
+					t.Errorf("partial %v, wiki doc read %v: want the wiki read in the same run", res.Partial, wiki)
+				}
+				return
+			}
+			if !res.Partial || wiki || p.count("/open-apis/wiki/v2/spaces") != 0 {
+				t.Errorf("partial %v, wiki doc read %v, wiki listed %d times: want the wiki left for the next run", res.Partial, wiki, p.count("/open-apis/wiki/v2/spaces"))
+			}
+			if len(res.Messages) != 1 || res.Cursors["im:oc_a"] == "" {
+				t.Errorf("messages %+v cursors %v, want the chat read after the documents' share", res.Messages, res.Cursors)
+			}
+		})
+	}
 }
 
 // Mock suite A, module part: one run reads every kind of document; the same docx reached through Drive and through
