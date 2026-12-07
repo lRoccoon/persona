@@ -555,6 +555,7 @@ func (s *Service) runHeld(ctx context.Context, key, mode string, rt *bindingRunt
 		}
 		if commitErr == nil {
 			s.logUnreadable(key, res)
+			s.logSkippedChats(key, res.Errors)
 			s.logSearchOutcome(key, moved, res.Errors)
 			committedLinksBackfillVer = linksBackfillVer
 			if rt.isRevoked(runGen) {
@@ -1266,6 +1267,16 @@ func (s *Service) logUnreadable(key string, res larksyncwire.Result) {
 	}
 }
 
+// logSkippedChats writes to the hub's log each chat the run passed over because the platform never hands out its
+// messages: the binding's status lists them, the log says when.
+func (s *Service) logSkippedChats(key string, errs []larksyncwire.ResourceError) {
+	for _, e := range errs {
+		if e.Kind == larksyncwire.ErrKindUnreadable {
+			s.host.Logf("lark sync: %s: %s skipped (%s): %s", key, e.Resource, e.Kind, e.Detail)
+		}
+	}
+}
+
 // logSearchOutcome makes zero-hit and failed docs_search / minutes_search passes visible in the hub's log alongside
 // their cursor telemetry and ResourceError health updates.
 func (s *Service) logSearchOutcome(key string, moved map[string]string, errs []larksyncwire.ResourceError) {
@@ -1516,6 +1527,7 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 			}
 		}
 		errs, skipped := splitScopeGaps(st.effectiveTier(*b), b.GrantedScopes, res.Errors)
+		errs, unreadable := splitUnreadable(errs)
 		health, detail := larksyncwire.HealthOK, ""
 		failed := false
 		switch {
@@ -1557,6 +1569,7 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 		}
 		if runErr == nil && commitErr == nil {
 			b.SkippedScopes = skipped
+			b.UnreadableChats = mergeUnreadableChats(b.UnreadableChats, unreadable, res.Cursors)
 			if !imOnly {
 				b.LastMessages, b.LastDocs = len(res.Messages), len(res.Docs)
 			} else if len(res.Messages) > 0 || len(res.Docs) > 0 {
@@ -1640,6 +1653,59 @@ func splitScopeGaps(tier string, granted []string, all []larksyncwire.ResourceEr
 		}
 	}
 	return errs, skipped
+}
+
+// unreadableChatsMost caps a binding's UnreadableChats.
+const unreadableChatsMost = 50
+
+// unreadableChat is a chat the sync passes over because the platform never hands out its messages.
+type unreadableChat struct {
+	ChatID string `json:"chat_id"`
+	Name   string `json:"name,omitempty"`
+}
+
+// splitUnreadable separates a run's unreadable resources (ErrKindUnreadable: content the platform never hands out,
+// such as a group chat in restricted mode) from its errors: they are skipped, not failed, so they never reach the
+// binding's health.
+func splitUnreadable(all []larksyncwire.ResourceError) (errs, unreadable []larksyncwire.ResourceError) {
+	for _, e := range all {
+		if e.Kind == larksyncwire.ErrKindUnreadable {
+			unreadable = append(unreadable, e)
+			continue
+		}
+		errs = append(errs, e)
+	}
+	return errs, unreadable
+}
+
+// mergeUnreadableChats is a binding's UnreadableChats after a run: the chats it found unreadable join (or refresh their
+// name), and a chat the run read (its cursor moved) leaves. Chats a run did not reach (budget, IM rotation) stay. The
+// list keeps the latest unreadableChatsMost.
+func mergeUnreadableChats(prev []unreadableChat, found []larksyncwire.ResourceError, cursors map[string]string) []unreadableChat {
+	var out []unreadableChat
+	for _, c := range prev {
+		if _, read := cursors[chatResourceStem+c.ChatID]; !read {
+			out = append(out, c)
+		}
+	}
+	for _, e := range found {
+		id, ok := strings.CutPrefix(e.Resource, chatResourceStem)
+		if !ok || id == "" {
+			continue
+		}
+		c := unreadableChat{ChatID: id, Name: e.Name}
+		if i := slices.IndexFunc(out, func(o unreadableChat) bool { return o.ChatID == id }); i >= 0 {
+			if c.Name == "" {
+				c.Name = out[i].Name
+			}
+			out = slices.Delete(out, i, i+1)
+		}
+		out = append(out, c)
+	}
+	if len(out) > unreadableChatsMost {
+		out = out[len(out)-unreadableChatsMost:]
+	}
+	return out
 }
 
 // healthOf is the health an error kind leaves a binding in.

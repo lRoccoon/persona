@@ -147,6 +147,8 @@
   "change_prompt_runtime_slim": "アシスタントの指示を短縮：{before} → {after}",
   "title_conversation_topics_context": "会話トピックをコンテキストに含める",
   "change_conversation_topics_context": "会話トピックをコンテキストに含める：{before} → {after}",
+  "title_conversation_topics_auto": "会話トピックを自動整理",
+  "change_conversation_topics_auto": "会話トピックを自動整理（{before} → {after}）",
   "title_prompt_context_dedup": "アシスタントのコンテキストの重複を減らす",
   "change_prompt_context_dedup": "アシスタントのコンテキストの重複を減らします（{before} → {after}）。タスクのフォローアップと圧縮後の復元に適用されます。",
   "title_supervision_triage": "定期フォローアップをブリーフィングで確認",

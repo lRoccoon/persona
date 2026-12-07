@@ -479,6 +479,9 @@ func (s *Service) runConversationTopicJob(job conversationTopicJob) {
 }
 
 func (s *Service) conversationTopicsTurnSettled(ctx context.Context, machine, sid string) {
+	if !s.conversationTopicsAutoOn(ctx) {
+		return
+	}
 	if !s.historyEligible(ctx, machine, sid) {
 		return
 	}

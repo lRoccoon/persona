@@ -351,13 +351,15 @@ assistant is not connected, the knowledge base closes once no lane runs; a lane 
 ### Connector replay and recovery (#1343)
 
 Live connector batches go through `Engine.Ingest`. A nonempty `SourceMessage.ID` is a stable identity within the exact source and chat, recorded in that chat's
-`.receipts.json`. `Position` is a pagination token, not an identity. Repeated or reordered IDs add no line and change neither `messages` nor `pending`; distinct IDs
+`.receipts.json` baseline and `.receipts.log` deltas. `Position` is a pagination token, not an identity. Repeated or reordered IDs add no line and change neither `messages` nor `pending`; distinct IDs
 with identical timestamp, sender and text remain distinct. The archive is append-only: the first durable version of an ID wins, so redelivering an edited source
 message does not update its old text or attachments. Sources that need to archive revisions must give those revisions distinct IDs.
 
-Ingestion installs `.ingest.json` before replacing any affected day file. It holds complete intended day contents (preserving all original bytes), receipts and chat
-metadata, including both counters. Each file is replaced through a temporary file, flushed and renamed. Recovery repeats those replacements and removes the intent
-only after all succeed. A writable `NewStore` finishes pending intents before returning; `Ingest`, history, compression, archive metadata updates and hand edits
+Ingestion installs `.ingest.json` before changing the archive. Version 2 holds complete intended day contents, chat metadata including both counters, and the batch's
+receipt and retention ledger assignments. It flushes the log appends and atomically replaces the day and metadata files. Recovery can repeat the same assignments and
+file replacements, and still completes version 1 intents containing full snapshots. The logs are folded into the baselines when they exceed the larger of 256 KiB and
+one tenth of their respective baselines, during daily pruning, and when the manager releases the archive. A writable `NewStore` finishes pending intents before
+returning. `Ingest`, history, compression, archive metadata updates and hand edits
 of a chat (`kb_update`, the app) also recover before reading counters. A hand edit reads the chat again under the same chat lock and changes only the fields the user
 set, so it never writes back older counters, cursor or last-message time over an ingest that ran meanwhile. Until recovery succeeds, other writes to that chat refuse to overwrite the pending snapshots, timezone conversion waits, and cleanup
 keeps the files. A read-only open refuses an unfinished intent because it cannot repair it. Remove the filesystem obstruction and retry the operation or reopen
@@ -481,8 +483,8 @@ The manager hands the document to the engine (`Engine.Selection`); an engine wit
   days changed later apply to what is stored) of every line another rule decided than the ledger's own, the chat's usual rule when the ledger began
   (`Selection.UsualRule`, also kept as the chat's `rule`). Lines are keyed by their day and a hash of minute, sender and text (attachments folded as
   `MergeMessages` compares them); identical lines of different rules get the union; a timezone change moves the entries with their lines. Lines written before
-  the ledger, and every line of a chat without one, have the chat's rule (none: `text_days`). Live ingestion writes the ledger inside its recovery intent;
-  history writes it before the day files.
+  the ledger, and every line of a chat without one, have the chat's rule (none: `text_days`). Live ingestion appends changed entries to `.retention.log` before
+  replacing the day files. History writes its ledger baseline before the day files.
 - **Pruning** (`Store.PruneSelected`): a day file goes when every line in it is past its days, stays when none is, and is otherwise rewritten without the lines
   that are, every other row byte for byte and in its order (headers, blank rows, hand-written rows, which always stay). A property test over thousands of random
   files and a fuzz target check it, as for merging. Attachments go with the last line that links them (the most attachment days of those lines); a file no line

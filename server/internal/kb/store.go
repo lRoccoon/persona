@@ -285,7 +285,9 @@ type Store struct {
 	// settled: the zone every file was last moved into without an error (Rezone skips the walk while it holds).
 	settled string
 	// ingestWrite is a per-store failure-injection seam; nil uses fsync and atomic replacement.
-	ingestWrite func(string, []byte) error
+	ingestWrite   func(string, []byte) error
+	ingestAppend  func(string, []byte) error // nil uses the durable log append
+	archiveClosed bool                       // under mu, after the manager starts releasing the data directory
 	// search is the search index over the files (search_index.go): its own locks, leaves.
 	search searchIndex
 	// commStyle caches chat and person IDs that hold a non-empty communication_style (communication_style.go): leaf locks.
@@ -977,6 +979,7 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 			}
 		}
 		_ = s.pruneReceipts(id, textCut, zone)
+		_ = s.compactLedgerDelta(id, true)
 		entries, _ := os.ReadDir(s.path(KindChat, id, "attachments"))
 		if len(entries) == 0 {
 			continue

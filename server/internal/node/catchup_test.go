@@ -79,6 +79,12 @@ func withHub(t *testing.T, n *Node) *hubEnd {
 // sun_path holds 108 bytes on Linux and 104 on macOS; t.TempDir() carries the test's name and sits under TMPDIR, which
 // is long on macOS and under the server test runner (/tmp/pst-…/tmp). Like t.TempDir(), its removal must succeed: a
 // process still writing there when the test ends is a failure, not a leftover.
+//
+// Like t.TempDir() too, every directory a test gets is removed by one cleanup, registered at the test's first call:
+// cleanups run last-registered first, and the node fixture calls it before it registers its stop, so the removal runs
+// after the node's conversations have stopped, even for a directory the test asks for later (a second fakeClaudeHome
+// once the node exists). One cleanup per directory removed such a later one first, while the runner of a conversation
+// stopping in it was still writing its exit record there (TestAssistantNewPrivateProfileMustBeSignedIn).
 func shortTempDir(t testing.TB) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -88,12 +94,33 @@ func shortTempDir(t testing.TB) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("shortTempDir cleanup: %v", err)
-		}
-	})
+	v, registered := shortTempDirs.LoadOrStore(t, &shortDirs{})
+	dirs := v.(*shortDirs)
+	dirs.mu.Lock()
+	dirs.list = append(dirs.list, dir)
+	dirs.mu.Unlock()
+	if !registered {
+		t.Cleanup(func() {
+			shortTempDirs.Delete(t)
+			dirs.mu.Lock()
+			list := dirs.list
+			dirs.mu.Unlock()
+			for _, dir := range list {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Errorf("shortTempDir cleanup: %v", err)
+				}
+			}
+		})
+	}
 	return dir
+}
+
+// shortTempDirs holds each running test's shortTempDir directories (testing.TB → *shortDirs) until its cleanup.
+var shortTempDirs sync.Map
+
+type shortDirs struct {
+	mu   sync.Mutex
+	list []string
 }
 
 // testNode is a Node as New leaves it: identity.PrepareHome has made its private data directory, <home>/.persona,

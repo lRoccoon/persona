@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -51,40 +52,11 @@ func acquireManagerWriterLease(ctx context.Context, store managerWriterLeaseStor
 	if retry <= 0 {
 		retry = defaultWriterLeaseRetry
 	}
-	if logf == nil {
-		logf = func(string, ...any) {}
+	lease, err := dbpools.AcquireWriterLease(db.Control(ctx), store.AcquireManagerWriterLease, holder, ttl, retry, logf)
+	if err == nil {
+		store.SetWriterLease(lease)
 	}
-	loggedWait := false
-	var ticker *time.Ticker
-	defer func() {
-		if ticker != nil {
-			ticker.Stop()
-		}
-	}()
-	for {
-		lease, err := store.AcquireManagerWriterLease(ctx, holder, ttl)
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			logf("writer lease acquire failed (retrying): %v", err)
-		case lease != nil:
-			store.SetWriterLease(lease)
-			return lease, nil
-		case !loggedWait:
-			loggedWait = true
-			logf("writer lease held by another active manager; waiting for release or expiry")
-		}
-		if ticker == nil {
-			ticker = time.NewTicker(retry)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
-	}
+	return lease, err
 }
 
 // startWriterLeaseRenewal keeps lease extended until stop is called or ctx ends. Expiry can be recovered
@@ -95,10 +67,11 @@ func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore,
 	}
 	interval := max(ttl/3, 50*time.Millisecond)
 	timeout := min(interval, 5*time.Second)
+	slow := dbpools.WriterLeaseSlowThreshold(ttl)
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	renewCtx, cancel := context.WithCancel(ctx)
+	renewCtx, cancel := context.WithCancel(db.Control(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -110,11 +83,21 @@ func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore,
 				return
 			case <-t.C:
 			}
-			callCtx, callCancel := context.WithTimeout(renewCtx, timeout)
+			var timing db.WriterLeaseTiming
+			timedCtx := db.WithWriterLeaseTiming(renewCtx, &timing)
+			callCtx, callCancel := context.WithTimeout(timedCtx, timeout)
+			start := time.Now()
 			err := store.RenewManagerWriterLease(callCtx, lease, ttl)
+			total := time.Since(start)
 			callCancel()
+			if err == nil && total >= slow {
+				logf("writer lease renew slow (epoch %d, %s)", lease.Epoch, dbpools.WriterLeaseDiag(&timing, nil, total))
+			}
 			if errors.Is(err, db.ErrWriterLeaseLost) && renewCtx.Err() == nil {
-				err = reclaimWriterLease(renewCtx, store, lease, ttl, timeout, logf)
+				timing = db.WriterLeaseTiming{}
+				start = time.Now()
+				err = reclaimWriterLease(timedCtx, store, lease, ttl, timeout, logf)
+				total = time.Since(start)
 			}
 			if err == nil {
 				continue
@@ -123,13 +106,13 @@ func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore,
 				return
 			}
 			if errors.Is(err, db.ErrWriterLeaseLost) {
-				logf("writer lease lost (epoch %d superseded or released): stopping manager", lease.Epoch)
+				logf("writer lease lost (epoch %d superseded or released, %s): stopping manager", lease.Epoch, dbpools.WriterLeaseDiag(&timing, err, total))
 				if onLost != nil {
 					onLost()
 				}
 				return
 			}
-			logf("writer lease renew failed (epoch %d): %v", lease.Epoch, err)
+			logf("writer lease renew failed (epoch %d, %s): %v", lease.Epoch, dbpools.WriterLeaseDiag(&timing, err, total), err)
 		}
 	}()
 	return func() {
@@ -153,10 +136,13 @@ func releaseManagerWriterLease(store managerWriterLeaseStore, lease *db.ManagerW
 	if store == nil || lease == nil {
 		return
 	}
-	relCtx, cancel := context.WithTimeout(context.Background(), defaultWriterLeaseReleaseTimeout)
+	var timing db.WriterLeaseTiming
+	ctx := db.WithWriterLeaseTiming(db.Control(context.Background()), &timing)
+	relCtx, cancel := context.WithTimeout(ctx, defaultWriterLeaseReleaseTimeout)
 	defer cancel()
+	start := time.Now()
 	if err := store.ReleaseManagerWriterLease(relCtx, lease); err != nil && logf != nil {
-		logf("writer lease release (epoch %d): %v", lease.Epoch, err)
+		logf("writer lease release (epoch %d, %s): %v", lease.Epoch, dbpools.WriterLeaseDiag(&timing, err, time.Since(start)), err)
 	}
 	store.SetWriterLease(nil)
 }

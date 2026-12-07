@@ -113,8 +113,6 @@ func TestPromptRuntimeSlimSupervisionBoundary(t *testing.T) {
 	}
 }
 
-// TestPromptRuntimeSlimSettings covers the off-by-default prompt switches: assistant.prompt_runtime_slim and
-// assistant.conversation_topics_context (#24589).
 func TestPromptRuntimeSlimSettings(t *testing.T) {
 	for _, tc := range []struct {
 		field string
@@ -122,6 +120,8 @@ func TestPromptRuntimeSlimSettings(t *testing.T) {
 	}{
 		{"prompt_runtime_slim", func(v Settings) *bool { return v.PromptRuntimeSlim }},
 		{"conversation_topics_context", func(v Settings) *bool { return v.ConversationTopicsContext }},
+		{"conversation_topics_auto", func(v Settings) *bool { return v.ConversationTopicsAuto }},
+		{"approval_plain_explain", func(v Settings) *bool { return v.ApprovalPlainExplain }},
 	} {
 		t.Run(tc.field, func(t *testing.T) { testOffByDefaultSetting(t, tc.field, tc.saved) })
 	}
@@ -138,11 +138,11 @@ func testOffByDefaultSetting(t *testing.T, field string, saved func(Settings) *b
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		var profile map[string]json.RawMessage
-		var on bool
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &profile) != nil || json.Unmarshal(profile[field], &on) != nil {
+		var on *bool
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &profile) != nil || json.Unmarshal(profile[field], &on) != nil || on == nil {
 			t.Fatalf("%s profile = %d %s", method, w.Code, w.Body.String())
 		}
-		return on
+		return *on
 	}
 	tool := func(args string) proto.ToolResult {
 		return s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "c1", Arguments: json.RawMessage(args)})
@@ -158,8 +158,11 @@ func testOffByDefaultSetting(t *testing.T, field string, saved func(Settings) *b
 		t.Fatal("the switch is on by default")
 	}
 	get(false)
-	if !request(http.MethodPatch, `{"`+field+`":true}`) {
-		t.Fatal("PATCH did not enable the switch")
+	if !request(http.MethodPut, `{"`+field+`":true}`) {
+		t.Fatal("PUT did not enable the switch")
+	}
+	if request(http.MethodPatch, `{"`+field+`":false}`) || !request(http.MethodPatch, `{"`+field+`":true}`) {
+		t.Fatal("PATCH did not update the switch")
 	}
 	get(true)
 	if !tool(`{"action":"set","key":"` + key + `","value":null}`).IsError {

@@ -186,25 +186,20 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.notes", getSet),
 			get: func(ctx context.Context) (string, error) { return orNone(s.notes(ctx)), nil },
 			set: s.setNotes},
-		{Setting: settings.ManagerEntry(promptRuntimeSlimKey, getSet),
-			get:       func(ctx context.Context) (string, error) { return fmt.Sprint(s.promptRuntimeSlimOn(ctx)), nil },
-			set:       s.setPromptRuntimeSlim,
-			cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-settings_tool.title_prompt_runtime_slim") }},
-		{Setting: settings.ManagerEntry(conversationTopicsContextKey, getSet),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.conversationTopicsContextOn(ctx)), nil },
-			set: s.setConversationTopicsContext,
-			cardTitle: func(l i18n.Lang) string {
-				return i18n.T(l, "assistant-settings_tool.title_conversation_topics_context")
-			}},
+		s.offByDefaultBoolSetting("assistant.prompt_runtime_slim", "assistant-settings_tool.change_prompt_runtime_slim", getSet,
+			func(v *Settings) **bool { return &v.PromptRuntimeSlim }),
+		s.offByDefaultBoolSetting("assistant.conversation_topics_context", "assistant-settings_tool.change_conversation_topics_context", getSet,
+			func(v *Settings) **bool { return &v.ConversationTopicsContext }),
+		s.offByDefaultBoolSetting("assistant.conversation_topics_auto", "assistant-settings_tool.change_conversation_topics_auto", getSet,
+			func(v *Settings) **bool { return &v.ConversationTopicsAuto }),
 		{Setting: settings.ManagerEntry("assistant.main_tasks_quiet", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainTasksQuiet(ctx)), nil },
 			set: s.setMainTasksQuiet},
 		{Setting: settings.ManagerEntry("assistant.approval_mirror_main", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.approvalMirrorMain(ctx)), nil },
 			set: s.setApprovalMirrorMain},
-		{Setting: settings.ManagerEntry(approvalPlainExplainKey, getSet),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.approvalPlainExplainOn(ctx)), nil },
-			set: s.setApprovalPlainExplain},
+		s.offByDefaultBoolSetting(approvalPlainExplainKey, "assistant-settings_tool.change_approval_plain_explain", getSet,
+			func(v *Settings) **bool { return &v.ApprovalPlainExplain }),
 		{Setting: settings.ManagerEntry(settings.PromptWorkerSlimKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.promptWorkerSlimOn(ctx)), nil },
 			set: s.setPromptWorkerSlim},
@@ -1130,35 +1125,32 @@ func (s *Service) setSupervisedTasksQuietUnread(ctx context.Context, v json.RawM
 		"assistant.supervised_tasks_quiet_unread is %v now.")
 }
 
-const promptRuntimeSlimKey = "assistant.prompt_runtime_slim"
-
-func (s *Service) promptRuntimeSlimOn(ctx context.Context) bool {
-	return settings.BoolOn(s.settings(ctx).PromptRuntimeSlim)
-}
-
-func (s *Service) setPromptRuntimeSlim(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, errors.New("value must be true or false")
+func (s *Service) offByDefaultBoolSetting(key, changeKey string, actions []string, field func(*Settings) **bool) ownSetting {
+	current := func(ctx context.Context) bool {
+		v := s.settings(ctx)
+		return settings.BoolOn(*field(&v))
 	}
-	return s.setBoolSetting(ctx, raw, s.promptRuntimeSlimOn, promptRuntimeSlimKey+" is unchanged", func(l i18n.Lang, before, after string) string {
-		return i18n.T(l, "assistant-settings_tool.change_prompt_runtime_slim", i18n.Args{"before": before, "after": after})
-	}, func(v *Settings) **bool { return &v.PromptRuntimeSlim }, promptRuntimeSlimKey+" is %v.")
+	return ownSetting{
+		Setting: settings.ManagerEntry(key, actions),
+		get:     func(ctx context.Context) (string, error) { return fmt.Sprint(current(ctx)), nil },
+		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+				return nil, errors.New("value must be true or false")
+			}
+			return s.setBoolSetting(ctx, raw, current, key+" is unchanged", func(l i18n.Lang, before, after string) string {
+				return i18n.T(l, changeKey, i18n.Args{"before": before, "after": after})
+			}, field, key+" is %v.")
+		},
+	}
 }
-
-const conversationTopicsContextKey = "assistant.conversation_topics_context"
 
 // conversationTopicsContextOn reports whether open conversation topics are added to the model's context (#24589).
 func (s *Service) conversationTopicsContextOn(ctx context.Context) bool {
 	return settings.BoolOn(s.settings(ctx).ConversationTopicsContext)
 }
 
-func (s *Service) setConversationTopicsContext(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, errors.New("value must be true or false")
-	}
-	return s.setBoolSetting(ctx, raw, s.conversationTopicsContextOn, conversationTopicsContextKey+" is unchanged", func(l i18n.Lang, before, after string) string {
-		return i18n.T(l, "assistant-settings_tool.change_conversation_topics_context", i18n.Args{"before": before, "after": after})
-	}, func(v *Settings) **bool { return &v.ConversationTopicsContext }, conversationTopicsContextKey+" is %v.")
+func (s *Service) conversationTopicsAutoOn(ctx context.Context) bool {
+	return settings.BoolOn(s.settings(ctx).ConversationTopicsAuto)
 }
 
 const approvalPlainExplainKey = "assistant.approval_plain_explain"
@@ -1166,15 +1158,6 @@ const approvalPlainExplainKey = "assistant.approval_plain_explain"
 func (s *Service) approvalPlainExplainOn(ctx context.Context) bool {
 	on := s.settings(ctx).ApprovalPlainExplain
 	return on != nil && *on
-}
-
-func (s *Service) setApprovalPlainExplain(ctx context.Context, v json.RawMessage) (*ownChange, error) {
-	if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-		return nil, errors.New("value must be true or false")
-	}
-	return s.setBoolSetting(ctx, v, s.approvalPlainExplainOn, approvalPlainExplainKey+" is unchanged", func(l i18n.Lang, before, after string) string {
-		return i18n.T(l, "assistant-settings_tool.change_approval_plain_explain", i18n.Args{"before": before, "after": after})
-	}, func(v *Settings) **bool { return &v.ApprovalPlainExplain }, approvalPlainExplainKey+" is %v.")
 }
 
 func (s *Service) promptWorkerSlimOn(ctx context.Context) bool {

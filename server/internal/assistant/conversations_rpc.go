@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,23 +26,19 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// What an extension granted assistant.read reads of the assistant's conversations (#1288, docs/extensions/extensions.md
-// "Assistant conversations"): the conversations of the assistant's own space (never the health space's, never a
-// guest's), and of each only the words, the user's and the assistant's. The hub checked the grant; this only reads.
+// Extension assistant.read: the assistant's own conversations, only the user's and assistant's words; the hub checked the grant (#1288).
 
 const (
 	conversationsLimit     = 50
 	conversationsLimitMost = 200
 	messagesLimit          = 200
 	messagesLimitMost      = 500
-	// messagesScanPages bounds how many of the node's pages (500 items each) one call reads: a long conversation is
-	// scanned over several calls, each returning next_seq.
+	// messagesScanPages bounds the node pages (500 items each) one call reads before returning next_seq.
 	messagesScanPages = 8
 	messagesNodePage  = 500
 )
 
-// slashCommandRe is a message that is only a slash command (/compact, /clear, /model x…): an instruction to the
-// tool, not the user's words.
+// slashCommandRe matches a slash-only instruction (/compact, /clear, /model x…), not the user's words.
 var slashCommandRe = lazyre.New(`^/[A-Za-z][\w:-]*(\s[^\n]*)?$`)
 
 // conversationsRequest answers assistant.conversations and assistant.messages; false for any other method.
@@ -123,9 +120,7 @@ func parseTimeParam(method, name, v string, required bool) (time.Time, error) {
 	return t, nil
 }
 
-// ownConversations are the assistant's conversations the reading extension may read (extensionHidesConversation,
-// scene 6: by each conversation's categories and the extension's grant; a plain read, with no extension named, is a
-// third party's with none), no guest's.
+// ownConversations lists the assistant's non-guest conversations the reader's grant and category visibility allow.
 func (s *Service) ownConversations(ctx context.Context, archived bool) ([]proto.Session, string, error) {
 	here := s.settings(ctx)
 	if here.MachineID == "" {
@@ -164,6 +159,9 @@ func (s *Service) ownConversations(ctx context.Context, archived bool) ([]proto.
 func conversationsCallError(err error) error {
 	var re *rpc.Error
 	switch {
+	case isLogicalRefusal(err, "private_segment"):
+		// A merge or segment switch can land after Find resolved the root; old cached ids stay "not found".
+		return &rpc.Error{Code: assistantwire.CodeConversationNotFound, Message: "conversation is not available"}
 	case errors.Is(err, apierr.ErrOffline), errors.Is(err, rpc.ErrClosed), errors.As(err, &re) && re.Code == assistantwire.CodeMachineOffline:
 		return &rpc.Error{Code: assistantwire.CodeMachineOffline, Message: "the assistant's computer is not connected"}
 	case errors.Is(err, ErrNoDevice):
@@ -193,14 +191,12 @@ func (s *Service) extensionConversations(ctx context.Context, p assistantwire.As
 	if err != nil {
 		return out, err
 	}
-	// The live inventory is bounded by the node's 7-day / 100-conversation offline caps and skips Codex's
-	// archived_sessions; conversationhistory adds the node's assistant history window for older or archived
-	// requests and owns the wire mapping, sort and offset paging (the assistant root ratchet stays closed).
+	// The live inventory has 7-day / 100-conversation offline caps and skips Codex archived sessions;
+	// conversationhistory adds the history window and owns mapping, sorting and paging.
 	return conversationhistory.Run(ctx, s.conversationHistoryOptions(ctx, p.IncludeArchived).Read(since, until, p.Limit, p.Offset, main), list), nil
 }
 
-// conversationHistoryOptions builds the injected callbacks the conversationhistory package needs from the
-// Service's live state; keeping them here avoids an import cycle on root-package origin types.
+// conversationHistoryOptions wires the Service's live state into the history package without an import cycle.
 func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchived bool) conversationhistory.Options {
 	here := s.settings(ctx)
 	machines := []string{here.MachineID}
@@ -211,6 +207,13 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 		}
 	}
 	origins, _ := s.conversationOrigins()
+	_, logicalIndex, logicalErr := s.readLogicalIndex(false)
+	logical := func(machine, id string) (*db.LogicalConversation, error) {
+		if logicalErr != nil {
+			return nil, logicalErr
+		}
+		return s.physicalLogicalIndex(logicalIndex, machine, id)
+	}
 	return conversationhistory.NewOptions(includeArchived, machines, s.canonical, s.call, time.Now).Ledgers(
 		func(ctx context.Context, machine, id string) bool { return s.isGuest(ctx, machine, id) },
 		func(ctx context.Context, c proto.Session) bool { return s.extensionHidesConversation(ctx, c) },
@@ -219,14 +222,13 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 			_, ok, err := s.deletedConversation(ctx, machine, id)
 			return err == nil && ok
 		},
-	).Book(
+	).Logical(logical, s.physicalSameMachine).Book(
 		func(id string) (string, bool) { o, ok := origins[id]; return o.origin, ok },
 		func(id string) (time.Time, bool) { _, t := s.titleOf(id); return t, !t.IsZero() },
 	).Read(time.Time{}, time.Time{}, 0, 0, here.Main)
 }
 
-// ownTitle is the conversation's title, "" while it has none (the node then gives the directory's name or Claude
-// Code's default).
+// ownTitle hides an empty title, the runtime default and the directory name.
 func ownTitle(c proto.Session) string {
 	if t := strings.TrimSpace(c.Title); t != "" && t != "Claude Code" && t != path.Base(c.Cwd) {
 		return t
@@ -263,8 +265,7 @@ func (s *Service) extensionMessages(ctx context.Context, p assistantwire.Assista
 	if err != nil {
 		return out, err
 	}
-	// Find covers the live inventory plus the B4 history window, so conversations older than the live cap or
-	// in Codex archived_sessions are still readable through assistant.messages.
+	// Find covers live plus history rows, including old and archived conversations.
 	c, err := conversationhistory.Find(ctx, s.conversationHistoryOptions(ctx, true), list, p.ID)
 	if err != nil {
 		return out, &rpc.Error{Code: assistantwire.CodeConversationNotFound, Message: m + ": no conversation " + p.ID + " in the assistant's own space"}
@@ -313,9 +314,8 @@ func (s *Service) extensionMessages(ctx context.Context, p assistantwire.Assista
 	return out, nil
 }
 
-// extensionMessage is item as an extension reads it: the user's words or the assistant's reply; false for anything
-// else (tools, thinking, notices, images, what Persona typed in for the model, another session's message, a slash
-// command).
+// extensionMessage keeps only the user's words and the assistant's reply; tools, thinking, notices, images,
+// Persona input, other sessions' messages and slash commands are left out.
 func extensionMessage(it proto.Item) (assistantwire.AssistantMessage, bool) {
 	if it.Kind != proto.KindText {
 		return assistantwire.AssistantMessage{}, false

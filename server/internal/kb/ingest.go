@@ -41,17 +41,22 @@ type messageReceiptEntries struct {
 	Lines map[string]messageReceiptLine `json:"lines,omitempty"`
 }
 
-// An intent is installed before any day, receipt or metadata is replaced. Repeating
-// these complete replacements is safe even if the process stopped after any one.
+// An intent is installed before changing the archive. Replaying it repeats the day and
+// metadata replacements and the same receipt and ledger assignments.
 // Only one writer owns a Store directory; chatMu, mu and metaMu serialize its callers.
 type ingestIntent struct {
-	Version  int               `json:"version"`
-	ChatID   string            `json:"chat_id"`
-	Days     map[string][]byte `json:"days"`
-	Receipts messageReceipts   `json:"receipts"`
-	Meta     json.RawMessage   `json:"meta"`
-	// Retention: the chat's retention ledger as it becomes (retention.go); none when the write changes it not.
-	Retention json.RawMessage `json:"retention,omitempty"`
+	Version int               `json:"version"`
+	ChatID  string            `json:"chat_id"`
+	Days    map[string][]byte `json:"days"`
+	Meta    json.RawMessage   `json:"meta"`
+
+	// Version 1 also serves whole-file repairs that delete or replace existing entries.
+	Receipts  *messageReceipts `json:"receipts,omitempty"`
+	Retention json.RawMessage  `json:"retention,omitempty"`
+
+	ReceiptDelta   *archiveDelta[messageReceiptEntries]        `json:"receipt_delta,omitempty"`
+	RetentionDelta *archiveDelta[map[string]map[string]string] `json:"retention_delta,omitempty"`
+	RetentionRule  *string                                     `json:"retention_rule,omitempty"` // default rule when creating a ledger, including ""
 }
 
 // ingestLine is a line Ingest writes, with its deciding rule (the ledger's) and whether it is late: older than lines
@@ -136,7 +141,7 @@ func (s *Store) ingestState(source string, sc SourceChat, cut time.Time) (*Chat,
 		c = Chat{ID: id, Source: source, SourceID: sc.ID, Kind: sc.Kind, Name: sc.Name, Created: time.Now().UTC()}
 	}
 	// A failed receipt cleanup must not suppress a reused ID once its retained
-	// text has gone. The next commit persists this in-memory cleanup too.
+	// text has gone. Pruning folds these deletions into the baseline.
 	zone := s.Zone()
 	for key, at := range r.IDs {
 		if at.Before(cut) {
@@ -168,6 +173,9 @@ func (s *Store) pendingIngestLocked(id string) error {
 func (s *Store) recoverIngest(id string) error {
 	s.lockArchive()
 	defer s.unlockArchive()
+	if s.archiveClosed {
+		return errArchiveClosed
+	}
 	return s.recoverIngestLocked(id)
 }
 
@@ -210,11 +218,14 @@ func (s *Store) recoverIngestLocked(id string) error {
 	if err != nil || !ok {
 		return err
 	}
+	if s.archiveClosed {
+		return errArchiveClosed
+	}
 	var c Chat
 	if err := json.Unmarshal(in.Meta, &c); err != nil {
 		return err
 	}
-	if in.Version != 1 || in.ChatID != id || c.ID != id || c.Source != in.Receipts.Source || c.SourceID != in.Receipts.Chat || in.Receipts.IDs == nil {
+	if in.ChatID != id || c.ID != id || !in.validFor(&c) {
 		return fmt.Errorf("invalid archive recovery for %s", id)
 	}
 	for day := range in.Days {
@@ -222,10 +233,24 @@ func (s *Store) recoverIngestLocked(id string) error {
 			return fmt.Errorf("invalid archive day %q", day)
 		}
 	}
-	return s.finishIngestLocked(&in)
+	return s.finishIngestLocked(&in, &c, true)
 }
 
-func (s *Store) finishIngestLocked(in *ingestIntent) error {
+func (in *ingestIntent) validFor(c *Chat) bool {
+	switch in.Version {
+	case 1:
+		return in.Receipts != nil && in.Receipts.IDs != nil &&
+			c.Source == in.Receipts.Source && c.SourceID == in.Receipts.Chat
+	case 2:
+		return ChatID(c.Source, c.SourceID) == c.ID && in.ReceiptDelta != nil &&
+			in.Receipts == nil && len(in.Retention) == 0 &&
+			(in.RetentionRule == nil || in.RetentionDelta != nil)
+	default:
+		return false
+	}
+}
+
+func (s *Store) finishIngestLocked(in *ingestIntent, c *Chat, recovering bool) error {
 	days := make([]string, 0, len(in.Days))
 	for d := range in.Days {
 		days = append(days, d)
@@ -237,21 +262,39 @@ func (s *Store) finishIngestLocked(in *ingestIntent) error {
 		if err := s.replaceLedgerBaseline(in.ChatID, in.Retention, s.writeIngest); err != nil {
 			return err
 		}
+	} else if in.RetentionDelta != nil {
+		if err := s.finishLedgerDelta(in, recovering); err != nil {
+			return err
+		}
 	}
 	for _, d := range days {
 		if err := s.writeIngest(s.path(KindChat, in.ChatID, "messages", d+".md"), in.Days[d]); err != nil {
 			return err
 		}
 	}
-	raw, err := json.Marshal(in.Receipts)
-	if err != nil {
-		return err
-	}
-	if err := s.replaceReceiptBaseline(in.ChatID, raw); err != nil {
+	if in.Version == 1 {
+		raw, err := json.Marshal(in.Receipts)
+		if err != nil {
+			return err
+		}
+		if err := s.replaceReceiptBaseline(in.ChatID, raw); err != nil {
+			return err
+		}
+	} else if err := s.finishReceiptDelta(in, c, recovering); err != nil {
 		return err
 	}
 	if err := s.writeIngest(s.path(KindChat, in.ChatID, "meta.json"), in.Meta); err != nil {
 		return err
+	}
+	if in.Version == 2 {
+		if err := s.compactReceiptDelta(in.ChatID, false); err != nil {
+			return err
+		}
+		if in.RetentionDelta != nil {
+			if err := s.compactLedgerDelta(in.ChatID, false); err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.Remove(s.path(KindChat, in.ChatID, ingestJournal)); err != nil {
 		return err
@@ -265,9 +308,14 @@ func (s *Store) finishIngestLocked(in *ingestIntent) error {
 	return nil
 }
 
-// installIngestLocked fixes the target generation in the v1 intent. Recovery repeats the same replacement.
-func (s *Store) installIngestLocked(in *ingestIntent) error {
-	in.Receipts.Gen++
+// installIngestLocked fixes the generation used by writes and recovery.
+func (s *Store) installIngestLocked(in *ingestIntent, c *Chat) error {
+	if s.archiveClosed {
+		return errArchiveClosed
+	}
+	if in.Version == 1 {
+		in.Receipts.Gen++
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -275,7 +323,7 @@ func (s *Store) installIngestLocked(in *ingestIntent) error {
 	if err := s.writeIngest(s.path(KindChat, in.ChatID, ingestJournal), raw); err != nil {
 		return err
 	}
-	return s.finishIngestLocked(in)
+	return s.finishIngestLocked(in, c, false)
 }
 
 func (s *Store) replaceReceiptBaseline(id string, raw []byte) error {
@@ -286,7 +334,7 @@ func (s *Store) replaceReceiptBaseline(id string, raw []byte) error {
 // existing protected-field merge also applies here, so manual edits remain intact.
 // The caller holds chatMu and has filtered identities before building attachments. selected: the lines went through
 // the selection, and the chat's retention ledger (begun with usual) records those another rule decided.
-func (s *Store) commitIngest(c *Chat, lines []ingestLine, r messageReceipts, selected bool, usual string) (err error) {
+func (s *Store) commitIngest(c *Chat, lines []ingestLine, receipts archiveDelta[messageReceiptEntries], selected bool, usual string) (err error) {
 	s.lockArchive()
 	defer func() {
 		s.unlockArchive()
@@ -295,13 +343,16 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, r messageReceipts, sel
 			s.notify(KindChat, c.ID, "metadata")
 		}
 	}()
+	if s.archiveClosed {
+		return errArchiveClosed
+	}
 	if err := s.pendingIngestLocked(c.ID); err != nil {
 		return err
 	}
 	if _, err := s.settleChatLocked(c.ID); err != nil {
 		return err
 	}
-	in := ingestIntent{Version: 1, ChatID: c.ID, Receipts: r, Days: map[string][]byte{}}
+	in := ingestIntent{Version: 2, ChatID: c.ID, ReceiptDelta: &receipts, Days: map[string][]byte{}}
 	zone := s.zoneLocked()
 	keys := map[string]map[string]bool{} // the line keys of each day, for the ledger
 	var notes []ledgerNote
@@ -337,8 +388,11 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, r messageReceipts, sel
 		}
 	}
 	if selected {
-		if in.Retention, err = s.applyLedger(c.ID, usual, notes); err != nil {
-			return err
+		if update := s.applyLedger(c.ID, usual, notes); update != nil {
+			in.RetentionDelta = &update.delta
+			if update.create {
+				in.RetentionRule = &update.ledger.Rule
+			}
 		}
 	}
 	current := map[string]json.RawMessage{}
@@ -350,7 +404,7 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, r messageReceipts, sel
 	if err != nil {
 		return err
 	}
-	if err := s.installIngestLocked(&in); err != nil {
+	if err := s.installIngestLocked(&in, c); err != nil {
 		return err
 	}
 	*c = Chat{}
@@ -409,9 +463,17 @@ func (s *Store) pruneReceipts(id, cut string, zone *time.Location) error {
 			}
 		}
 	}
-	if !changed {
+	logSize, err := archiveLogSize(s.path(KindChat, id, ingestReceiptLog))
+	if err != nil {
+		return err
+	}
+	if !changed && logSize == 0 {
 		return nil
 	}
+	return s.writeReceiptBaseline(id, r)
+}
+
+func (s *Store) writeReceiptBaseline(id string, r messageReceipts) error {
 	r.Gen++
 	raw, err := json.Marshal(r)
 	if err != nil {

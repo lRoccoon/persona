@@ -188,6 +188,10 @@ type syncBinding struct {
 	// documents wait in the pending-link queue while everything else syncs, so they never set Health; the view lists
 	// them among the binding's missing scopes. A run without such a gap or a new authorization clears them.
 	SkippedScopes []string `json:"skipped_scopes,omitempty"`
+	// UnreadableChats are the chats runs pass over because the platform never hands out their messages (a group in
+	// restricted mode): like SkippedScopes they never set Health, and the view lists them. A chat leaves the list when
+	// a run reads it (the mode was turned off).
+	UnreadableChats []unreadableChat `json:"unreadable_chats,omitempty"`
 	// Failures counts the consecutive failed runs (the circuit, failBackoff).
 	Failures        int                      `json:"failures,omitempty"`
 	OutageSince     time.Time                `json:"outage_since,omitzero"`

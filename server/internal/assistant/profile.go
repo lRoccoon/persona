@@ -214,6 +214,8 @@ type Settings struct {
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
+	// ConversationTopicsAuto enables automatic topic organization after settled turns. An unset preference is off.
+	ConversationTopicsAuto *bool `json:"conversation_topics_auto,omitempty"`
 	// TasksKernel enables the Task Kernel (#19908). Unset defaults to on. Explicit false opts out.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
 	// SettingsV2 enables the new Settings layout (#23334). An unset preference defaults to on.
@@ -1247,6 +1249,7 @@ type assistantView struct {
 	WorkGuide                    bool     `json:"work_guide"`
 	PromptRuntimeSlim            bool     `json:"prompt_runtime_slim"`
 	ConversationTopicsContext    bool     `json:"conversation_topics_context"`
+	ConversationTopicsAuto       bool     `json:"conversation_topics_auto"`
 	TasksKernel                  bool     `json:"tasks_kernel"`
 	SettingsV2                   bool     `json:"settings_v2"`
 	TodosV2                      bool     `json:"todos_v2"`
@@ -1398,6 +1401,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		WorkGuide:                       v.workGuideOn(),
 		PromptRuntimeSlim:               settings.BoolOn(v.PromptRuntimeSlim),
 		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
+		ConversationTopicsAuto:          settings.BoolOn(v.ConversationTopicsAuto),
 		TasksKernel:                     v.tasksKernelOn(),
 		SettingsV2:                      v.settingsV2On(),
 		TodosV2:                         v.todosV2On(),

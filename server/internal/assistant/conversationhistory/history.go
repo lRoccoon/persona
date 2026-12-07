@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
 )
@@ -46,6 +47,11 @@ var ErrNotFound = errors.New("conversationhistory: conversation not found")
 // CallFunc is the assistant Service's node call (Service.call), injected to keep this package independent of
 // the root package.
 type CallFunc func(ctx context.Context, machine, method string, params, out any) error
+
+// LogicalLookup resolves one physical session through the manager's logical conversation index. A nil
+// conversation means the session is ordinary and not folded into a logical chat. An error fails closed for
+// that row. Implementations read one cached index snapshot, so a history page does not query once per row.
+type LogicalLookup func(machine, session string) (*db.LogicalConversation, error)
 
 // Options are one read's request window and paging, the machines to scan and the root's evidence callbacks. NewOptions
 // starts them; Ledgers, Book and Read return a copy with more set. The zero Options scans nothing (no call).
@@ -74,6 +80,10 @@ type Options struct {
 	origins func(sessionID string) (origin string, ok bool)
 	// startedAt returns when the manager knows the conversation began (Service.titleOf's started time).
 	startedAt func(sessionID string) (time.Time, bool)
+	// logical resolves physical segments to their logical conversation; sameMachine recognizes an alias of
+	// the logical root's machine. A nil lookup means logical conversations are not configured.
+	logical     LogicalLookup
+	sameMachine func(a, b string) bool
 }
 
 // NewOptions are a read of machines (canonical gives their dedup ids) through call, with archived conversations or
@@ -92,6 +102,14 @@ func (o Options) Ledgers(isGuest func(ctx context.Context, machine, sessionID st
 // Book is o with the manager's origin book and started times.
 func (o Options) Book(origins func(sessionID string) (string, bool), startedAt func(sessionID string) (time.Time, bool)) Options {
 	o.origins, o.startedAt = origins, startedAt
+	return o
+}
+
+// Logical is o with the manager's logical conversation index. Non-root physical segments are never listed
+// or resolved as independent conversations; their newer activity is folded onto the existing logical root.
+// Lookup errors and ambiguous aliases hide the affected row instead of exposing a private segment.
+func (o Options) Logical(lookup LogicalLookup, sameMachine func(a, b string) bool) Options {
+	o.logical, o.sameMachine = lookup, sameMachine
 	return o
 }
 
@@ -151,14 +169,76 @@ func historyRowAllowed(ctx context.Context, o Options, machine string, c proto.S
 	return c, true
 }
 
+const (
+	logicalOrdinary    = iota // not part of a logical conversation
+	logicalRoot               // the public logical root on an equivalent machine
+	logicalPrivate            // a non-root segment: never an independent conversation
+	logicalUnavailable        // deleted or unresolved index state: fail closed
+)
+
+func (o Options) classifyLogical(machine, session string) (*db.LogicalConversation, int) {
+	if o.logical == nil {
+		return nil, logicalOrdinary
+	}
+	c, err := o.logical(machine, session)
+	if err != nil {
+		return nil, logicalUnavailable
+	}
+	if c == nil {
+		return nil, logicalOrdinary
+	}
+	if c.Deleted {
+		return c, logicalUnavailable
+	}
+	if session != c.SessionID {
+		return c, logicalPrivate
+	}
+	sameRootMachine := machine == c.MachineID
+	if o.sameMachine != nil {
+		sameRootMachine = o.sameMachine(machine, c.MachineID)
+	}
+	if !sameRootMachine {
+		return c, logicalPrivate
+	}
+	return c, logicalRoot
+}
+
+// foldLogicalActivity advances the public root row's timestamp with activity the logical index or any of
+// its physical segments knows about. Live rows keep winning on title, archive and origin.
+func foldLogicalActivity(root *proto.Session, c *db.LogicalConversation, candidate proto.Session) {
+	if c != nil && c.UpdatedAt.After(root.UpdatedAt) {
+		root.UpdatedAt = c.UpdatedAt
+	}
+	if candidate.UpdatedAt.After(root.UpdatedAt) {
+		root.UpdatedAt = candidate.UpdatedAt
+	}
+}
+
 // Run merges the live list with the node history window when needed and returns the paged wire result. The live
 // slice is never modified; live rows already passed ownConversations' deletion/guest/hidden/archive filters.
+// Logical roots keep one public identity, private segments only contribute newer activity to that root, and an
+// unavailable logical index hides history rows instead of degrading to physical-session disclosure.
 func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.AssistantConversationsResult {
 	merged := make([]proto.Session, 0, len(live))
-	merged = append(merged, live...)
-	seen := make(map[string]bool, len(merged))
-	for _, c := range merged {
-		seen[canonicalKey(o.canonical, c.MachineID, c.SessionID)] = true
+	at := make(map[string]int, len(live))
+	for _, row := range live {
+		c, kind := o.classifyLogical(row.MachineID, row.SessionID)
+		if kind == logicalPrivate || kind == logicalUnavailable {
+			continue
+		}
+		if kind == logicalRoot {
+			row.MachineID, row.SessionID = c.MachineID, c.SessionID
+			foldLogicalActivity(&row, c, row)
+		}
+		key := canonicalKey(o.canonical, row.MachineID, row.SessionID)
+		if _, exists := at[key]; !exists {
+			at[key] = len(merged)
+		}
+		merged = append(merged, row)
+	}
+	seen := make(map[string]bool, len(at))
+	for key := range at {
+		seen[key] = true
 	}
 	if o.call != nil && NeedsScan(o.since, o.includeArchived, nowOr(o.now)) {
 		for _, machine := range o.machines {
@@ -172,15 +252,30 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 			for _, r := range rows {
 				c := r.Session
 				c.MachineID = machine
+				logical, kind := o.classifyLogical(machine, c.SessionID)
+				if kind == logicalUnavailable {
+					continue
+				}
 				allowed, ok := historyRowAllowed(ctx, o, machine, c)
 				if !ok {
 					continue
 				}
-				key := canonicalKey(o.canonical, machine, c.SessionID)
+				if logical != nil {
+					rootKey := canonicalKey(o.canonical, logical.MachineID, logical.SessionID)
+					if i, exists := at[rootKey]; exists {
+						foldLogicalActivity(&merged[i], logical, allowed)
+					}
+					if kind == logicalPrivate {
+						continue // activity only; never emit the private physical id
+					}
+					allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
+				}
+				key := canonicalKey(o.canonical, allowed.MachineID, allowed.SessionID)
 				if seen[key] {
 					continue // the decorated live row wins (titles, archive and origin marks)
 				}
 				seen[key] = true
+				at[key] = len(merged)
 				merged = append(merged, allowed)
 			}
 		}
@@ -190,15 +285,25 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 
 // Find locates one conversation for assistant.messages: first in the decorated live list (which the messages
 // path loads with includeArchived), then by paging each machine's assistant history over the full window. The
-// returned session carries the machine id the items call must use. The same deletion/guest/hidden/archive
-// checks as Run apply; the messages path always reads archived conversations (Options.IncludeArchived is set
-// by the caller).
+// returned session carries the authoritative logical root identity the items call must use. The same deletion,
+// guest, hidden, archive and logical-segment checks as Run apply; the messages path always reads archived
+// conversations (Options.IncludeArchived is set by the caller). A private segment or an unreadable logical
+// index is ErrNotFound, never a physical id that the logical call later refuses.
 func Find(ctx context.Context, o Options, live []proto.Session, id string) (*proto.Session, error) {
 	for i := range live {
-		if live[i].SessionID == id {
-			c := overlayManagerState(o, live[i])
-			return &c, nil
+		if live[i].SessionID != id {
+			continue
 		}
+		c, kind := o.classifyLogical(live[i].MachineID, id)
+		if kind == logicalPrivate || kind == logicalUnavailable {
+			return nil, ErrNotFound
+		}
+		found := overlayManagerState(o, live[i])
+		if kind == logicalRoot {
+			found.MachineID, found.SessionID = c.MachineID, c.SessionID
+			foldLogicalActivity(&found, c, found)
+		}
+		return &found, nil
 	}
 	if o.call == nil {
 		return nil, ErrNotFound
@@ -214,9 +319,17 @@ func Find(ctx context.Context, o Options, live []proto.Session, id string) (*pro
 			}
 			c := r.Session
 			c.MachineID = machine
+			logical, kind := o.classifyLogical(machine, id)
+			if kind == logicalPrivate || kind == logicalUnavailable {
+				return nil, ErrNotFound
+			}
 			allowed, ok := historyRowAllowed(ctx, o, machine, c)
 			if !ok {
 				return nil, ErrNotFound
+			}
+			if kind == logicalRoot {
+				allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
+				foldLogicalActivity(&allowed, logical, allowed)
 			}
 			return &allowed, nil
 		}

@@ -1675,49 +1675,34 @@ func TestConversationTopicsRecoveryOnlyNonMainSpaceAndIsolation(t *testing.T) {
 // TestConversationTopicsContextSettingGatesInjection: the topics section and the RecoveryOnly topics entry reach the
 // model only while assistant.conversation_topics_context is on (#24589). Unset is off.
 func TestConversationTopicsContextSettingGatesInjection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, _, st := topicContextFixture(t, "English")
-	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	const title = "Finalize travel itinerary"
 	addLogicalTopicBoard(st, "server", "", "main-chat", "", []db.AssistantConversationTopicRow{
-		{LogicalConversationID: "main-chat", ID: "t1", Title: "Finalize travel itinerary", Status: "needs_action", UpdatedAt: now},
+		{LogicalConversationID: "main-chat", ID: "t1", Title: title, Status: "needs_action", UpdatedAt: conversationTopicTestAt},
 	})
-	// setSettings refreshes the snapshot, whose language may differ from the fixture's; match either heading.
-	hasHeading := func(text string) bool {
-		return strings.Contains(text, "Conversation topics") || strings.Contains(text, "当前对话议题")
-	}
-	live := func() string {
-		return s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main-chat"}).Text
-	}
-	recovery := func(id string) string {
-		return html.UnescapeString(s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main-chat", RecoveryID: id, RecoveryOnly: true}).Recovery)
-	}
-
-	for _, off := range []struct {
+	for _, tc := range []struct {
 		name  string
 		value *bool
-	}{{"unset", nil}, {"false", new(false)}} {
-		t.Run(off.name, func(t *testing.T) {
-			setSettings(t, s, func(v *Settings) { v.ConversationTopicsContext = off.value })
-			if s.conversationTopicsContextOn(ctx) {
-				t.Fatal("setting reads as on")
+	}{{"unset", nil}, {"false", new(false)}, {"true", new(true)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			setSettings(t, s, func(v *Settings) { v.ConversationTopicsContext = tc.value })
+			want := tc.value != nil && *tc.value
+			p := ContextParams{MachineID: "server", SessionID: "main-chat"}
+			text := s.Context(ctx, p).Text
+			heading := strings.Contains(text, "Conversation topics") || strings.Contains(text, "当前对话议题")
+			if heading != want || strings.Contains(text, title) != want {
+				t.Fatalf("want topics in live context = %t, got:\n%s", want, text)
 			}
-			if text := live(); hasHeading(text) || strings.Contains(text, "Finalize travel itinerary") {
-				t.Fatalf("off: live context carries topics:\n%s", text)
+			if _, ok := s.conversationTopicsRecoveryEntry(ctx, p); ok != want {
+				t.Fatalf("topics recovery entry present = %t, want %t", ok, want)
 			}
-			if _, ok := s.conversationTopicsRecoveryEntry(ctx, ContextParams{MachineID: "server", SessionID: "main-chat"}); ok {
-				t.Fatal("off: recovery entry rendered")
-			}
-			if rec := recovery("chk-off-" + off.name); rec == "" || strings.Contains(rec, "conversation/main-chat/topics") {
-				t.Fatalf("off: RecoveryOnly block missing or carries topics:\n%s", rec)
+			p.RecoveryID, p.RecoveryOnly = "chk-"+tc.name, true
+			recovery := html.UnescapeString(s.Context(ctx, p).Recovery)
+			if recovery == "" || strings.Contains(recovery, "conversation/main-chat/topics") != want ||
+				(want && !strings.Contains(recovery, "[state | conversation/main-chat/topics]")) {
+				t.Fatalf("want topics in RecoveryOnly block = %t, got:\n%s", want, recovery)
 			}
 		})
-	}
-
-	setSettings(t, s, func(v *Settings) { v.ConversationTopicsContext = new(true) })
-	if text := live(); !hasHeading(text) || !strings.Contains(text, "Finalize travel itinerary") {
-		t.Fatalf("on: live context lacks topics:\n%s", text)
-	}
-	if rec := recovery("chk-on"); !strings.Contains(rec, "[state | conversation/main-chat/topics]") {
-		t.Fatalf("on: RecoveryOnly block lacks topics:\n%s", rec)
 	}
 }

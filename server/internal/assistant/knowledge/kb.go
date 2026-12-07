@@ -260,7 +260,7 @@ func (c *Component) Close() {
 	k := &c.kb
 	k.open.Lock()
 	defer k.open.Unlock()
-	k.closeLocked()
+	c.closeLocked()
 }
 
 // End lets the knowledge base go for good: the service stops (BusHub.Serve ends). A call after it finds the knowledge
@@ -275,12 +275,18 @@ func (c *Component) End() {
 	k.open.Lock()
 	defer k.open.Unlock()
 	k.ended = true
-	k.closeLocked()
+	c.closeLocked()
 }
 
-// closeLocked closes the open knowledge base; k.open is held.
-func (k *kbState) closeLocked() {
+// closeLocked closes the open knowledge base; c.kb.open is held.
+func (c *Component) closeLocked() {
+	k := &c.kb
 	k.cur.Store(nil)
+	if k.store != nil {
+		if err := k.store.CloseArchive(); err != nil {
+			c.host.Logf("kb: %v", err)
+		}
+	}
 	if k.unlock != nil {
 		k.unlock()
 	}

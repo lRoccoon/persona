@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestSettingsRevisionAndCompareSettingRevision(t *testing.T) {
@@ -347,6 +349,92 @@ func TestManagerWriterLeaseAcquireRacesReclaim(t *testing.T) {
 	contender.SetWriterLease(next)
 	if err := contender.PutSetting(ctx, key, "acquired"); err != nil {
 		t.Fatalf("new owner could not write: %v", err)
+	}
+}
+
+func TestManagerWriterLeasePhaseDiagnostics(t *testing.T) {
+	_ = open(t)
+	ctx := t.Context()
+	d, _ := guardedTestDB(t, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(1), WithRolePool(PoolControl, 1),
+		WithDefaultAcquireWait(75*time.Millisecond), WithSessionTimeouts(5*time.Second, 100*time.Millisecond))
+	const ttl = 30 * time.Second
+	var timing WriterLeaseTiming
+	lease, err := d.AcquireManagerWriterLease(WithWriterLeaseTiming(Background(ctx), &timing), "mgr-diag", ttl)
+	if err != nil || lease == nil || timing.PoolRole != PoolControl || timing.AcquireDur <= 0 || timing.ExecDur <= 0 {
+		t.Fatalf("acquire: lease=%+v timing=%+v err=%v", lease, timing, err)
+	}
+
+	checkFailure := func(t *testing.T, err error, phase string, cause error) {
+		t.Helper()
+		var got *WriterLeaseError
+		if !errors.As(err, &got) || got.Op != "renew" || got.Phase != phase || got.PoolRole != PoolControl {
+			t.Fatalf("renew error = %v, want phase=%s pool=ctl", err, phase)
+		}
+		if cause != nil && !errors.Is(err, cause) {
+			t.Fatalf("renew error = %v, want cause %v", err, cause)
+		}
+		if timing != (WriterLeaseTiming{PoolRole: got.PoolRole, AcquireDur: got.AcquireDur, ExecDur: got.ExecDur}) {
+			t.Fatalf("renew timing = %+v, want timings from %v", timing, got)
+		}
+		if (phase == WriterLeasePhasePoolAcquire && got.ExecDur != 0) || (phase == WriterLeasePhaseSQLExec && got.ExecDur <= 0) {
+			t.Fatalf("unexpected SQL duration %s for phase %s", got.ExecDur, phase)
+		}
+	}
+	ctx = WithWriterLeaseTiming(ctx, &timing)
+	t.Run("pool saturation", func(t *testing.T) {
+		conn, err := d.pool.Acquire(Control(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		deadlineCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		checkFailure(t, d.RenewManagerWriterLease(deadlineCtx, lease, ttl), WriterLeasePhasePoolAcquire, context.DeadlineExceeded)
+		checkFailure(t, d.RenewManagerWriterLease(ctx, lease, ttl), WriterLeasePhasePoolAcquire, ErrPoolSaturated)
+	})
+	t.Run("SQL lock timeout", func(t *testing.T) {
+		tx, err := d.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM settings WHERE key = $1 FOR UPDATE`, ManagerWriterLeaseKey).Scan(&one); err != nil {
+			t.Fatal(err)
+		}
+		err = d.RenewManagerWriterLease(ctx, lease, ttl)
+		checkFailure(t, err, WriterLeasePhaseSQLExec, nil)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("renew lock error = %v, want SQLSTATE 55P03", err)
+		}
+	})
+	t.Run("superseded lease", func(t *testing.T) {
+		if _, err := d.TakeoverManagerWriterLease(ctx, "mgr-takeover", ttl); err != nil {
+			t.Fatal(err)
+		}
+		checkFailure(t, d.RenewManagerWriterLease(ctx, lease, ttl), WriterLeasePhaseSQLExec, ErrWriterLeaseLost)
+	})
+}
+
+func TestManagerWriterLeaseFallbackWithoutControlPool(t *testing.T) {
+	_ = open(t)
+	d, _ := guardedTestDB(t, ManagerSet, WithPoolRole(PoolForeground), WithMaxConns(1))
+	var timing WriterLeaseTiming
+	ctx := WithWriterLeaseTiming(Background(t.Context()), &timing)
+	const ttl = 30 * time.Second
+	lease, err := d.AcquireManagerWriterLease(ctx, "mgr-fallback", ttl)
+	if err != nil || lease == nil || timing.PoolRole != PoolForeground || timing.ExecDur <= 0 {
+		t.Fatalf("fallback acquire: lease=%+v timing=%+v err=%v", lease, timing, err)
+	}
+	timing = WriterLeaseTiming{}
+	if err := d.RenewManagerWriterLease(ctx, lease, ttl); err != nil || timing.PoolRole != PoolForeground {
+		t.Fatalf("fallback renew: timing=%+v err=%v", timing, err)
+	}
+	timing = WriterLeaseTiming{}
+	if err := d.ReleaseManagerWriterLease(ctx, lease); err != nil || timing.PoolRole != PoolForeground {
+		t.Fatalf("fallback release: timing=%+v err=%v", timing, err)
 	}
 }
 

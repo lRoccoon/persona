@@ -1,5 +1,5 @@
 import { rangeInText, textOf } from "../../lib/comment-marks";
-import { scrollBehavior } from "../../ui/stream/motion";
+import { prefersReducedMotion, scrollBehavior } from "../../ui/stream/motion";
 
 const SCROLLER = "[data-chat-scroll]";
 const PARAGRAPH = "p, li, h1, h2, h3, h4, h5, h6, pre, td, th, blockquote";
@@ -45,14 +45,15 @@ function reveal(scroller: HTMLElement, row: HTMLElement, range: Range) {
   const target = paragraph && row.contains(paragraph) ? paragraph : row;
   const bounds = scroller.getBoundingClientRect();
   const line = range.getClientRects()[0] ?? target.getBoundingClientRect();
-  const behavior = scrollBehavior();
-  scroller.scrollTo({ top: scroller.scrollTop + (line.top + line.bottom) / 2 - bounds.top - scroller.clientHeight / 2, behavior });
+  scroller.scrollTo({ top: scroller.scrollTop + (line.top + line.bottom) / 2 - bounds.top - scroller.clientHeight / 2, behavior: scrollBehavior() });
+  // under reduced motion the tint holds and is cut, rather than fading
+  const fades = !prefersReducedMotion();
   flashes.get(scroller)?.cancel();
   const tint = "var(--accent-tint)";
   const animation = target.animate?.([
     { backgroundColor: tint, offset: 0 },
     { backgroundColor: tint, offset: 0.65 },
-    { backgroundColor: behavior === "smooth" ? getComputedStyle(target).backgroundColor : tint },
+    { backgroundColor: fades ? getComputedStyle(target).backgroundColor : tint },
   ], { duration: FLASH_MS, easing: "ease-out" });
   if (animation) {
     flashes.set(scroller, animation);

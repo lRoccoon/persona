@@ -93,7 +93,7 @@ func TestIngestLegacyAndMissingIDs(t *testing.T) {
 	}
 }
 
-// Stop before/after each durable replacement: intent, two days, receipts, meta.
+// Stop before/after each durable write: intent, two days, receipt append, meta.
 // Reopen uses only disk state, and retry must neither lose lines nor count twice.
 func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 	for write := 1; write <= 5; write++ {
@@ -116,7 +116,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 					}
 					injected := errors.New("synthetic archive write failure")
 					calls, stopped := 0, false
-					s.ingestWrite = func(path string, raw []byte) error {
+					inject := func(writeFile func(string, []byte) error, path string, raw []byte) error {
 						if stopped {
 							return injected
 						}
@@ -125,7 +125,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 							stopped = true
 							return injected
 						}
-						if err := archiveWrite(path, raw); err != nil {
+						if err := writeFile(path, raw); err != nil {
 							return err
 						}
 						if calls == write {
@@ -134,6 +134,8 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 						}
 						return nil
 					}
+					s.ingestWrite = func(path string, raw []byte) error { return inject(archiveWrite, path, raw) }
+					s.ingestAppend = func(path string, raw []byte) error { return inject(appendArchiveDelta, path, raw) }
 					if n, err := e.Ingest(context.Background(), named("example"), SourceChat{ID: "thread"}, msgs); n != 0 || !errors.Is(err, injected) || !stopped {
 						t.Fatalf("failure not exercised: %d, %v, stopped %v", n, err, stopped)
 					}
@@ -162,6 +164,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 						e = &Engine{Store: s}
 					} else {
 						s.ingestWrite = nil
+						s.ingestAppend = nil
 					}
 					want := 2
 					if pending {

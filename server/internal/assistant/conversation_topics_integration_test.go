@@ -494,6 +494,7 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 		ordinaryID = "ordinary-single-seg-01"
 		agentID    = "coding-pane-agent-01"
 		seg2ID     = "ordinary-single-seg-02"
+		topicsPath = "/api/v1/assistant/conversations/" + ordinaryID + "/topics"
 	)
 	seg1Items := []proto.Item{
 		{ID: "ord-1", Seq: 1, TS: time.Now().UTC(), Role: "user", Kind: proto.KindText, Text: "Decide the rollout checklist"},
@@ -554,68 +555,81 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 		proto.Session{SessionID: agentID, Assistant: false, PaneID: "pane-1", Rev: 1},
 	)
 
-	// 1. Before any switch or logical row exists, GET /topics on an eligible ordinary session returns 200 available empty board (never 404).
-	if logical, err := d.LogicalConversation(ctx, "server", ordinaryID); err != nil || logical != nil {
-		t.Fatalf("precondition failed: ordinary conversation already had logical row: %+v %v", logical, err)
+	readTopics := func() assistantwire.ConversationTopicsRead {
+		t.Helper()
+		w := conversationTopicHTTP(t, s, http.MethodGet, topicsPath, "")
+		var read assistantwire.ConversationTopicsRead
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &read) != nil {
+			t.Fatalf("GET /topics = %d %s", w.Code, w.Body)
+		}
+		return read
 	}
-	w := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+ordinaryID+"/topics", "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET ordinary conversation before materialization: %d %s", w.Code, w.Body)
+	refresh := func() {
+		t.Helper()
+		if w := conversationTopicHTTP(t, s, http.MethodPost, topicsPath+"/refresh", ""); w.Code != http.StatusAccepted {
+			t.Fatalf("POST /topics/refresh = %d %s", w.Code, w.Body)
+		}
 	}
-	var read assistantwire.ConversationTopicsRead
-	if err := json.Unmarshal(w.Body.Bytes(), &read); err != nil {
-		t.Fatal(err)
-	}
+	// Reading the board works before the ordinary conversation has a logical row.
+	read := readTopics()
 	if read.Capability != assistantwire.ConversationTopicsAvailable || read.Board == nil ||
 		string(read.Board.LogicalConversationID) != ordinaryID || read.Board.Freshness != "unknown" ||
 		read.Board.Persistent || len(read.Board.Topics) != 0 {
 		t.Fatalf("unexpected empty ordinary read: %+v", read)
 	}
 
-	// Non-eligible coding agent and unknown session still return 404.
-	if w404 := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+agentID+"/topics", ""); w404.Code != http.StatusNotFound {
-		t.Fatalf("coding agent GET topics = %d, want 404", w404.Code)
+	for _, id := range []string{agentID, "missing-conv-01"} {
+		if w := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+id+"/topics", ""); w.Code != http.StatusNotFound {
+			t.Fatalf("GET topics for %s = %d, want 404", id, w.Code)
+		}
 	}
-	if w404 := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/missing-conv-01/topics", ""); w404.Code != http.StatusNotFound {
-		t.Fatalf("unknown session GET topics = %d, want 404", w404.Code)
+	for _, off := range []struct {
+		name  string
+		value *bool
+	}{{"unset", nil}, {"false", new(false)}} {
+		setSettings(t, s, func(v *Settings) { v.ConversationTopicsAuto = off.value })
+		s.conversationTopicsTurnSettled(ctx, "server", ordinaryID)
+		workers := &s.conversationTopicWorkers
+		workers.mu.Lock()
+		scheduled := workers.running != nil
+		workers.mu.Unlock()
+		logical, err := d.LogicalConversation(ctx, "server", ordinaryID)
+		if scheduled || logical != nil || err != nil || model.Calls() != 0 {
+			t.Fatalf("auto %s: scheduled=%t logical=%+v err=%v model calls=%d", off.name, scheduled, logical, err, model.Calls())
+		}
 	}
 
-	// 2. First automatic turn settle materializes the single-segment logical conversation and organizes the board.
+	// The first opted-in settle materializes the logical conversation and organizes the board.
 	model.results = []conversationTopicModelResult{
 		{Goal: "Roll out safely", Topics: []conversationTopicModelTopic{{ID: "ord-t1", Title: "Decide the rollout checklist", Status: "needs_action", SourceItemID: "ord-1"}}},
 		{Goal: "Roll out safely", Topics: []conversationTopicModelTopic{{ID: "ord-t2", Title: "Review monitoring thresholds", Status: "needs_action", SourceItemID: "ord-2"}}},
 		{Goal: "Roll out safely", Topics: []conversationTopicModelTopic{{ID: "ord-t3", Title: "Confirm the fallback plan", Status: "needs_action", SourceItemID: assistantwire.ConversationItemID(proto.SegmentItemID("seg-two", "seg2-1"))}}},
 	}
+	setSettings(t, s, func(v *Settings) { v.ConversationTopicsAuto = new(true) })
 	s.conversationTopicsTurnSettled(ctx, "server", ordinaryID)
 	waitForCondition(t, 10*time.Second, "ordinary conversation first automatic organization", func() bool {
-		w := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+ordinaryID+"/topics", "")
-		if w.Code != http.StatusOK {
-			return false
-		}
-		var got assistantwire.ConversationTopicsRead
-		return json.Unmarshal(w.Body.Bytes(), &got) == nil && got.Board != nil && got.Board.Version == 1 && got.Board.Freshness == "fresh" && len(got.Board.Topics) == 1
+		board := readTopics().Board
+		return board != nil && board.Version == 1 && board.Freshness == "fresh" && len(board.Topics) == 1 && model.Calls() == 1
 	})
 	logicalBefore, err := d.LogicalConversation(ctx, "server", ordinaryID)
 	if err != nil || logicalBefore == nil || len(logicalBefore.Segments) != 1 || logicalBefore.SessionID != ordinaryID {
 		t.Fatalf("materialized single-segment logical row = %+v, %v", logicalBefore, err)
 	}
 
-	// 3. Manual POST /topics/refresh picks up appended history on the same single-segment ordinary conversation.
+	// Manual refresh still picks up appended history after auto is turned off again.
+	setSettings(t, s, func(v *Settings) { v.ConversationTopicsAuto = new(false) })
 	segMu.Lock()
 	seg1Items = append(seg1Items, proto.Item{ID: "ord-2", Seq: 2, TS: time.Now().UTC(), Role: "assistant", Kind: proto.KindText, Text: "Review monitoring thresholds"})
 	seg1Rev++
 	segMu.Unlock()
 	f.setSessions("server", proto.Session{SessionID: ordinaryID, Assistant: true, Agent: "claude", Rev: seg1Rev})
-	if wRef := conversationTopicHTTP(t, s, http.MethodPost, "/api/v1/assistant/conversations/"+ordinaryID+"/topics/refresh", ""); wRef.Code != http.StatusAccepted {
-		t.Fatalf("POST refresh = %d %s", wRef.Code, wRef.Body)
-	}
+	refresh()
 	waitForCondition(t, 10*time.Second, "ordinary conversation refresh", func() bool {
-		w := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+ordinaryID+"/topics", "")
-		var got assistantwire.ConversationTopicsRead
-		return w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &got) == nil && got.Board != nil && got.Board.Version == 2 && len(got.Board.Topics) == 2
+		board := readTopics().Board
+		return board != nil && board.Version == 2 && len(board.Topics) == 2 && model.Calls() == 2
 	})
 
-	// 4. Subsequent segment switch inherits the exact same logical_conversation_id and preserves existing topics.
+	// A subsequent segment switch inherits the logical conversation ID and preserves its topics.
 	activeSeg, ok := logicalBefore.Active()
 	if !ok {
 		t.Fatal("missing active segment before switch")
@@ -649,14 +663,10 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 	if err != nil || logicalAfter == nil || logicalAfter.SessionID != ordinaryID || len(logicalAfter.Segments) != 2 {
 		t.Fatalf("switched logical row = %+v, %v", logicalAfter, err)
 	}
-	if wRef := conversationTopicHTTP(t, s, http.MethodPost, "/api/v1/assistant/conversations/"+ordinaryID+"/topics/refresh", ""); wRef.Code != http.StatusAccepted {
-		t.Fatalf("POST refresh after switch = %d %s", wRef.Code, wRef.Body)
-	}
+	refresh()
 	waitForCondition(t, 10*time.Second, "post-switch topic continuity", func() bool {
-		w := conversationTopicHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/"+ordinaryID+"/topics", "")
-		var got assistantwire.ConversationTopicsRead
-		return w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &got) == nil && got.Board != nil &&
-			string(got.Board.LogicalConversationID) == ordinaryID && got.Board.Freshness == "fresh" && len(got.Board.Topics) == 3
+		board := readTopics().Board
+		return board != nil && string(board.LogicalConversationID) == ordinaryID && board.Freshness == "fresh" && len(board.Topics) == 3
 	})
 }
 
