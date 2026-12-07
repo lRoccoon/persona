@@ -793,8 +793,7 @@ func BenchmarkSubagentCheckedAlternatingPublishAndRefresh(b *testing.B) {
 	b.ReportMetric(float64(queries)/float64(n), "queries/op")
 }
 
-// Small fix 1: agent_interrupt on a waiting (auth_required) A2A sub-agent converges its linked task to canceled
-// through the same two-step path as a manual a2a_cancel; the convergence is idempotent and a non-A2A agent is a no-op.
+// Small fix 1: a plain agent_interrupt converges the linked auth_required A2A task to canceled (idempotent); non-A2A no-op.
 func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 	s, h, st, parent, peer := memA2AFixture(t)
 	ctx := t.Context()
@@ -810,28 +809,27 @@ func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Body = body
-	seeded, err := decodeA2A(st.A2ACreate(ctx, task.A2ARow)) // store revision (CAS)
+	seeded, err := decodeA2A(st.A2ACreate(ctx, task.A2ARow))
 	if err != nil || seeded == nil {
 		t.Fatalf("A2ACreate/decode seed: %v %v", seeded, err)
 	}
 	s.recordA2ASubagent(seeded)
-	h.setSessions(peer.Machine, proto.Session{SessionID: peer.Session, MachineID: peer.Machine,
-		Status: proto.StatusBlocked, Agent: "pi", SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
+	h.setSessions(peer.Machine, proto.Session{SessionID: peer.Session, MachineID: peer.Machine, Status: proto.StatusBlocked, Agent: "pi", SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
 	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session)
 	got, err := decodeA2A(st.A2AGet(ctx, task.ID))
 	if err != nil || got == nil {
 		t.Fatalf("reload task: %v %v", got, err)
 	}
 	if got.State != a2aCanceled {
-		t.Fatalf("after convergence state=%q want %q", got.State, a2aCanceled)
+		t.Fatalf("state=%q want %q", got.State, a2aCanceled)
 	}
 	if last := got.Events[len(got.Events)-1]; last.Kind != "status" || last.State != a2aCanceled {
-		t.Fatalf("last event=%+v want canceled status", last)
+		t.Fatalf("last event=%+v", last)
 	}
-	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session) // idempotent
+	s.convergeInterruptedA2ATask(ctx, peer.Machine, peer.Session, parent.Ref.Machine, parent.Ref.Session)
 	again, err := decodeA2A(st.A2AGet(ctx, task.ID))
 	if err != nil || again == nil || again.State != a2aCanceled {
 		t.Fatalf("idempotent convergence failed: again=%v err=%v", again, err)
 	}
-	s.convergeInterruptedA2ATask(ctx, peer.Machine, "plain-terminal-session", parent.Ref.Machine, parent.Ref.Session) // non-A2A no-op
+	s.convergeInterruptedA2ATask(ctx, peer.Machine, "plain-terminal-session", parent.Ref.Machine, parent.Ref.Session)
 }

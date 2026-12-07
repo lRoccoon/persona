@@ -1,6 +1,7 @@
 package agentwait
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -77,5 +78,22 @@ func TestFindInputCorrelator(t *testing.T) {
 func TestFinalReadBudgetIsPositive(t *testing.T) {
 	if FinalReadBudget <= 0 || PollInterval <= 0 {
 		t.Fatalf("timing constants must be positive: poll=%s final=%s", PollInterval, FinalReadBudget)
+	}
+}
+
+func TestWaitDurationCaps(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+		bad  bool
+	}{
+		{`{}`, 0, false}, {`{"wait_seconds":0}`, 0, false}, {`{"wait_seconds":3}`, 3 * time.Second, false},
+		{`{"wait_seconds":922337236854775807}`, MaxWait, false},
+		{`{"wait_seconds":-1}`, 0, true}, {`{"wait_seconds":0.5}`, 0, true}, {`{"wait_seconds":"1"}`, 0, true},
+	} {
+		got, err := WaitDuration(json.RawMessage(tc.raw))
+		if got != tc.want || (err != nil) != tc.bad {
+			t.Fatalf("%s: %v %v", tc.raw, got, err)
+		}
 	}
 }

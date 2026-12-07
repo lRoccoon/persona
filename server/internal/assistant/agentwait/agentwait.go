@@ -9,12 +9,33 @@
 package agentwait
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+// MaxWait is the clamp for a requested wait_seconds; it stays below the transport's normal
+// tool deadline. Expiring this budget never cancels, resends or reviews the dispatched task.
+const MaxWait = 50 * time.Second
+
+// WaitDuration parses the wait_seconds argument and clamps it to [0, MaxWait], multiplying
+// after the clamp to avoid integer overflow on untrusted input.
+func WaitDuration(args json.RawMessage) (time.Duration, error) {
+	var a struct {
+		Seconds int `json:"wait_seconds"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return 0, fmt.Errorf("wait_seconds: %w", err)
+	}
+	if a.Seconds < 0 {
+		return 0, fmt.Errorf("wait_seconds must be a nonnegative integer")
+	}
+	return time.Duration(min(a.Seconds, int(MaxWait/time.Second))) * time.Second, nil
+}
 
 // PollInterval is how often a wait re-reads the agent's recent exchanges.
 const PollInterval = time.Second

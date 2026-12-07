@@ -3,32 +3,13 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Stay below the transport's normal tool deadline. This budget observes an already
-// dispatched input; expiring it never cancels, resends or reviews the task.
-const agentWaitMost = 50 * time.Second
-
 var agentWaitPoll = time.Second
-
-func agentWaitDuration(args json.RawMessage) (time.Duration, error) {
-	var a struct {
-		Seconds int `json:"wait_seconds"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return 0, fmt.Errorf("wait_seconds: %w", err)
-	}
-	if a.Seconds < 0 {
-		return 0, fmt.Errorf("wait_seconds must be a nonnegative integer")
-	}
-	// Clamp before multiplying to avoid integer overflow on untrusted input.
-	return time.Duration(min(a.Seconds, int(agentWaitMost/time.Second))) * time.Second, nil
-}
 
 type agentWaitTarget func(context.Context) (string, string, error)
 
@@ -58,7 +39,7 @@ func (s *Service) waitAgentReplyWithOutcome(ctx context.Context, receipt, inputI
 	if wait <= 0 || inputID == "" {
 		return receipt, nil
 	}
-	wctx, cancel := context.WithTimeout(ctx, min(wait, agentWaitMost))
+	wctx, cancel := context.WithTimeout(ctx, min(wait, agentwait.MaxWait))
 	defer cancel()
 	result := agentWaitResult{State: "timeout", InputID: inputID}
 	loggedListErr := false

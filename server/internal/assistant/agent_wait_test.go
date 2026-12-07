@@ -19,22 +19,6 @@ func inlineItems(id string, at time.Time) []proto.Item {
 		{ID: "reply", Role: "assistant", Kind: proto.KindText, Text: "sample checked", TS: at.Add(time.Millisecond)},
 	}
 }
-func TestAgentWaitValidatesAndCaps(t *testing.T) {
-	for _, tc := range []struct {
-		raw  string
-		want time.Duration
-		bad  bool
-	}{
-		{`{}`, 0, false}, {`{"wait_seconds":0}`, 0, false}, {`{"wait_seconds":3}`, 3 * time.Second, false},
-		{`{"wait_seconds":9223372036854775807}`, agentWaitMost, false},
-		{`{"wait_seconds":-1}`, 0, true}, {`{"wait_seconds":0.5}`, 0, true}, {`{"wait_seconds":"1"}`, 0, true},
-	} {
-		got, err := agentWaitDuration(json.RawMessage(tc.raw))
-		if got != tc.want || (err != nil) != tc.bad {
-			t.Fatalf("%s: %v %v", tc.raw, got, err)
-		}
-	}
-}
 
 // A reply landing in the final poll window after the regular reads missed the idle snapshot is returned by the
 // deadline's final recheck, not reported as a false timeout (the observed agent_send wait_seconds=30 race).

@@ -97,8 +97,7 @@ func TestDeliveredReportIsNotAttachedAgain(t *testing.T) {
 	}
 }
 
-// X7/G22: a queued parent-chain conversation_send reaches the receiver's running turn via its next tool call, is
-// claimed once from the durable relay queue, and is not redelivered by the end-of-turn drain.
+// X7/G22: a queued parent-chain conversation_send reaches the running turn via its next tool call, claimed once.
 func TestConversationRelayReachesRunningTurnInTurn(t *testing.T) {
 	s, f := newQuietService(t)
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
@@ -126,13 +125,13 @@ func TestConversationRelayReachesRunningTurnInTurn(t *testing.T) {
 	}
 	block := out.Content[1].Text
 	if !strings.Contains(block, "Parent alert") || !strings.Contains(block, "baseline moved") {
-		t.Fatalf("in-turn block must carry the relay text: %s", block)
+		t.Fatalf("relay text: %s", block)
 	}
 	if n := s.queuedFor("conv1"); n != 0 {
 		t.Fatalf("relay not claimed in-turn: queued=%d", n)
 	}
 	if again := s.a2aAttachInTurn(ctx, "conv1", proto.TextResult("again", false)); len(again.Content) != 1 {
-		t.Fatalf("conversation relay shown twice: %+v", again.Content)
+		t.Fatalf("relay shown twice: %+v", again.Content)
 	}
 	done := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusDone}
 	f.setSessions("server", done)
@@ -153,13 +152,13 @@ func TestInTurnBlockWakePathLeavesConversationRelays(t *testing.T) {
 	}
 	s.holdConversationInTurn(ctx, "conv1", msg)
 	if merged := s.inTurnBlock(ctx, "conv1", false); merged != "" {
-		t.Fatalf("wake path must not take conversation relays: %q", merged)
+		t.Fatalf("wake path must not take conv relays: %q", merged)
 	}
 	if merged := s.inTurnBlock(ctx, "conv1", true); !strings.Contains(merged, "keep me for a tool call") {
-		t.Fatalf("tool-result path must claim and carry the relay: %q", merged)
+		t.Fatalf("tool path must carry relay: %q", merged)
 	}
 	if n := s.queuedFor("conv1"); n != 0 {
-		t.Fatalf("claimed relay should leave the queue, got %d", n)
+		t.Fatalf("claimed relay should leave queue, got %d", n)
 	}
 }
 
@@ -170,18 +169,18 @@ func TestA2ADeliverySequenceGate(t *testing.T) {
 	task.append(a2aEvent{ID: "auth", Kind: "status", State: a2aAuth, Delivery: a2aSending})
 	task.append(a2aEvent{ID: "resumed", Kind: "status", State: a2aWorking, Delivery: a2aQueued})
 	if !a2aEarlierDeliveryPending(task, 2) || a2aEarlierDeliveryPending(task, 1) {
-		t.Fatal("earlier-pending gate wrong for in-flight vs delivered events")
+		t.Fatal("earlier-pending gate wrong")
 	}
 	s, _ := newQuietService(t)
 	changed, err := s.a2aDeliver(t.Context(), nil, task, 2, a2aRef{Machine: "mac", Session: "parent"}, a2aRef{Machine: "box", Session: "child"})
 	if err != nil || changed {
-		t.Fatalf("gate must defer the later event: changed=%v err=%v", changed, err)
+		t.Fatalf("gate must defer: changed=%v err=%v", changed, err)
 	}
 	if task.Events[2].Delivery != a2aQueued {
-		t.Fatalf("deferred event must stay queued, got %q", task.Events[2].Delivery)
+		t.Fatalf("deferred event must stay queued: %q", task.Events[2].Delivery)
 	}
 	task.Events[1].Delivery = a2aDelivered
 	if a2aEarlierDeliveryPending(task, 2) {
-		t.Fatal("a delivered earlier event must open the gate")
+		t.Fatal("delivered earlier event must open the gate")
 	}
 }

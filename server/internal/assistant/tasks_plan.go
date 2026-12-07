@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
@@ -59,7 +60,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			s.noteRoundOverlap(ctx, machine, sessionID, returnErr)
 		}
 	}()
-	wait, err := agentWaitDuration(args)
+	wait, err := agentwait.WaitDuration(args)
 	if err != nil {
 		return "", err
 	}
