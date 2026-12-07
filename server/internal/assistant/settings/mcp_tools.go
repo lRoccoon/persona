@@ -1,6 +1,10 @@
 package settings
 
-import "maps"
+import (
+	"maps"
+
+	"github.com/nwverse/persona/server/internal/toolfold"
+)
 
 // MCPToolSettings holds the effective saved preferences that affect MCP discovery.
 type MCPToolSettings struct {
@@ -26,7 +30,9 @@ func NewMCPToolSettings(toolFolding, loadAllTools, workGuide, dashboards, todosV
 		}
 	}
 	return MCPToolSettings{
-		toolFolding: BoolOn(toolFolding), loadAllTools: BoolOn(loadAllTools), workGuide: workGuide == nil || *workGuide,
+		// ST4 (#23568) defaults tool_folding on for an unset switch; the change projection must use the same
+		// resolution as Service.ToolFoldingOn so the default-on -> explicit-false rollback rotates the discovery cursor.
+		toolFolding: toolfold.ToolFoldingEnabled(toolFolding), loadAllTools: BoolOn(loadAllTools), workGuide: workGuide == nil || *workGuide,
 		dashboards: BoolOn(dashboards), todosV2: todosV2 == nil || *todosV2, ownerReplyApproval: BoolOn(ownerReplyApproval),
 		tasksKernel: tasksKernel, settingsV2: settingsV2, machine: machine, main: main, mainMachine: mainMachine,
 		background: background, backgroundMachine: backgroundMachine, leaders: leaderSet,
