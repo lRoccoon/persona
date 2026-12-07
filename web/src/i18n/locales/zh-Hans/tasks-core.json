@@ -70,6 +70,7 @@
   "saved": "已保存",
   "save_failed": "保存失败：{error}",
   "action_complete": "标记完成",
+  "action_hand_over": "交给 Agent",
   "action_reopen": "重新打开",
   "action_done_check": "重新检查完成态",
   "action_quiet_on": "静音",

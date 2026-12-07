@@ -25,7 +25,9 @@ import { itemRoute } from "../../lib/inbox";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { composing } from "../../lib/send-history";
 import { todoStageIndex } from "../../lib/todo-stage";
-import { askOptions, askTake, openAsk, type AskResponse, type TodoAgent, type TodoImage } from "../../lib/todos";
+import { useStore } from "../../lib/store";
+import { askOptions, askTake, openAsk, type AskResponse, type Todo, type TodoAgent, type TodoImage } from "../../lib/todos";
+import { HandoverDialog } from "../../features/todos/dialogs/lazy-dialogs";
 import { Button, cx, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { AttachmentTray } from "../../ui/AttachmentTray";
 import { DisclosureSection } from "../../ui/DisclosureSection";
@@ -733,6 +735,30 @@ export function TaskDetailView({
 
   const task = detail?.task;
   const targetManager = task?.manager || requestedManager || undefined;
+  // Hand to an Agent (D4, #24893): the To-dos page's own dialog, on the to-do with the task's id (one ledger, one id)
+  const [handingOver, setHandingOver] = useState(false);
+  // its chunk once there is a button to press, off the first screen
+  const offersHandOver = Boolean(canWrite && detail?.task && !isTerminalTaskPhase(detail.task.phase) && !detail.task.agents.some((a) => !a.released_at && !a.dismissed_at));
+  useEffect(() => {
+    if (offersHandOver) void HandoverDialog.preload();
+  }, [offersHandOver]);
+  const machines = useStore((s) => s.machines);
+  const handoverTodo = useMemo<Todo | undefined>(
+    () =>
+      task && {
+        id: task.id,
+        title: task.title,
+        notes: task.notes,
+        created_at: task.created_at,
+        updated_at: task.updated_at,
+        done_at: task.done_at,
+        start_error: task.start_error,
+        agents: task.agents,
+        item_type: "task",
+        ...(task.manager ? { manager: task.manager } : {}),
+      },
+    [task],
+  );
   const notesBody = task?.notes?.trim() ?? "";
 
   useLayoutEffect(() => {
@@ -1652,19 +1678,56 @@ export function TaskDetailView({
                   </Button>
                 )}
               </>
+            ) : canWrite && !terminal ? (
+              <>
+                {/* nobody works on it: hand it to an Agent first, as the To-dos page does; Complete steps back */}
+                <Button
+                  tone="primary"
+                  size="sm"
+                  icon="hand"
+                  testId="task-hand-over"
+                  onClick={() => setHandingOver(true)}
+                  className="whitespace-nowrap"
+                >
+                  {t("tasks-core.action_hand_over")}
+                </Button>
+                <Button
+                  tone="secondary"
+                  size="sm"
+                  icon="check"
+                  busy={busyAction === "done"}
+                  testId="task-toggle-done"
+                  onClick={toggleDone}
+                  className="whitespace-nowrap"
+                >
+                  {t("tasks-core.action_complete")}
+                </Button>
+              </>
             ) : canWrite ? (
               <Button
                 tone="primary"
                 size="sm"
-                icon={terminal ? "undo" : "check"}
+                icon="undo"
                 busy={busyAction === "done"}
                 testId="task-toggle-done"
                 onClick={toggleDone}
                 className="whitespace-nowrap"
               >
-                {terminal ? t("tasks-core.action_reopen") : t("tasks-core.action_complete")}
+                {t("tasks-core.action_reopen")}
               </Button>
             ) : null}
+            {handoverTodo && handingOver && (
+              <HandoverDialog
+                key={handoverTodo.id}
+                open={handingOver}
+                todo={handoverTodo}
+                machines={machines}
+                onClose={() => {
+                  setHandingOver(false);
+                  reload();
+                }}
+              />
+            )}
 
             <span data-testid="task-detail-more-menu" className="inline-flex">
               <IconButton

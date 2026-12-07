@@ -70,6 +70,7 @@
   "saved": "保存しました",
   "save_failed": "保存できませんでした：{error}",
   "action_complete": "完了にする",
+  "action_hand_over": "エージェントに任せる",
   "action_reopen": "再開する",
   "action_done_check": "完了状態を再確認",
   "action_quiet_on": "ミュート",

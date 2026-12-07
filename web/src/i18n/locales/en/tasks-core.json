@@ -71,6 +71,7 @@
   "saved": "Saved",
   "save_failed": "Couldn't save changes: {error}",
   "action_complete": "Mark done",
+  "action_hand_over": "Hand to agent",
   "action_reopen": "Reopen",
   "action_done_check": "Re-check completion",
   "action_quiet_on": "Quiet",
