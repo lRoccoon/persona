@@ -82,7 +82,7 @@ func TestWriterLeaseAcquireLogsRetryAndSlowSuccess(t *testing.T) {
 			if timing == nil {
 				t.Fatal("acquire context has no timing recorder")
 			}
-			time.Sleep(30 * time.Millisecond)
+			<-time.After(30 * time.Millisecond)
 			*timing = db.WriterLeaseTiming{PoolRole: db.PoolControl, ExecDur: 30 * time.Millisecond}
 			return lease, nil
 		}
