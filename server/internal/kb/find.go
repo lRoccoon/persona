@@ -111,6 +111,8 @@ func searchable(rel string) bool {
 		return false // meeting.json (meeting.go): the manager's bookkeeping of the room and the mark
 	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], photosFile):
 		return false // photos.json (recording_photos.go): digests and deletions; photos.md has the photos' words
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], artifactsFile):
+		return false // artifacts.json (recording_artifacts_keep.go): bookkeeping; artifacts.md has the searchable text
 	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], hubSegmentsFile):
 		return false // hub_segments.json and its temporary file: transcript.md has the transcript of record
 	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], speakerTurnsFile):
@@ -165,7 +167,7 @@ func shown(kind, rel string) bool {
 		day, ok := strings.CutPrefix(rest, "messages/")
 		return kind == KindChat && ok && strings.HasSuffix(day, ".md") && !strings.Contains(day, "/")
 	case KindRecording:
-		return rest == "summary.md" || rest == "minutes.md" || rest == recapMarkdown || rest == "transcript.md" || rest == photosText || rest == "meta.json"
+		return rest == "summary.md" || rest == "minutes.md" || rest == recapMarkdown || rest == "transcript.md" || rest == photosText || rest == artifactsText || rest == "meta.json"
 	case KindTopic:
 		return rest == "summary.md" || rest == "meta.json"
 	case KindDoc, KindMeeting, KindEvent:
@@ -550,7 +552,7 @@ func sortHits(h []Found) []Found {
 			return 0
 		case strings.HasSuffix(f.Path, "/log.md"):
 			return 1
-		case strings.Contains(f.Path, "/messages/"), strings.HasSuffix(f.Path, "/transcript.md"), strings.HasSuffix(f.Path, "/"+photosText):
+		case strings.Contains(f.Path, "/messages/"), strings.HasSuffix(f.Path, "/transcript.md"), strings.HasSuffix(f.Path, "/"+photosText), strings.HasSuffix(f.Path, "/"+artifactsText):
 			return 2
 		}
 		return 3

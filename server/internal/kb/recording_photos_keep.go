@@ -138,13 +138,10 @@ func (s *Store) citedPhotos(id string) map[int]bool {
 	return minutesPhotos(m)
 }
 
-// trimPhotosLocked keeps of recording r's photos only those its minutes cite, entry and file, for the trim: the others
-// go with the transcript, the room (deleted too) is told of nothing more, and attachments/ keeps only the kept photos'
-// files (no unlisted or temporary one). The owner's deletions stay, so a retry still gets ErrPhotoDeleted. photos.md
-// is made what the kept book lists at every pass, also when the book needs no change: a trim cut short between
-// photos.json and photos.md is finished by the next. Idempotent: changed when it removed or rewrote anything, rev when
-// PartPhotos' revision moved. The caller holds recFilesMu.
-func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, rev bool, err error) {
+// trimPhotosBookLocked trims recording r's photos.json and photos.md to those its minutes cite, returning the kept
+// photo filenames in attachments/. trimAttachmentsDirLocked removes everything else from attachments/.
+// The caller holds recFilesMu.
+func (s *Store) trimPhotosBookLocked(r *Recording, zone *time.Location) (changed, rev bool, keep map[string]bool, err error) {
 	b, exists, readErr := s.readPhotosLocked(string(r.ID))
 	if readErr != nil {
 		// Unreadable: no photo can be told cited, so none stays (nothing of the meeting outlives its transcript
@@ -170,7 +167,7 @@ func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, re
 		if dirty {
 			b.Photos, b.Withdraw = kept, nil
 			if err := s.putPhotosLocked(string(r.ID), &b, r.StartedAt, zone); err != nil {
-				return false, false, err
+				return false, false, nil, err
 			}
 			changed = true
 		}
@@ -178,42 +175,50 @@ func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, re
 	if !changed {
 		md, err := s.putPhotosTextLocked(string(r.ID), &b, r.StartedAt, zone)
 		if err != nil {
-			return false, rev, err
+			return false, rev, nil, err
 		}
 		changed = md
 	}
-	keep := map[string]bool{}
+	keep = map[string]bool{}
 	for _, p := range b.Photos {
 		keep[p.FileName()] = true
 	}
-	dir := s.path(KindRecording, string(r.ID), photosDir)
+	return changed, rev, keep, nil
+}
+
+// trimAttachmentsDirLocked keeps only the regular files named in keep inside recording id's attachments/ directory,
+// removing everything else (ephemeral audio, uncited photos, uncited artifact images) and removing attachments/ when
+// nothing stays. The caller holds recFilesMu.
+func (s *Store) trimAttachmentsDirLocked(id string, keep map[string]bool) (bool, error) {
+	dir := s.path(KindRecording, id, photosDir)
 	info, err := os.Lstat(dir)
 	switch {
 	case os.IsNotExist(err):
-		return changed, rev, nil
+		return false, nil
 	case err != nil:
-		return changed, rev, err
+		return false, err
 	case !info.IsDir() || len(keep) == 0:
-		return true, rev, os.RemoveAll(dir)
+		return true, os.RemoveAll(dir)
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		return changed, rev, err
+		return false, err
 	}
+	changed := false
 	for _, f := range files {
-		// Only a kept photo's regular file stays: anything else (attachments/audio/ above all) goes with the transcript.
+		// Only a kept regular file stays: anything else (attachments/audio/ above all) goes with the transcript.
 		if keep[f.Name()] && f.Type().IsRegular() {
 			continue
 		}
-		if err := os.RemoveAll(s.path(KindRecording, string(r.ID), photosDir, f.Name())); err != nil {
-			return changed, rev, err
+		if err := os.RemoveAll(s.path(KindRecording, id, photosDir, f.Name())); err != nil {
+			return changed, err
 		}
 		changed = true
 	}
 	if changed {
 		syncRecordingDir(dir)
 	}
-	return changed, rev, nil
+	return changed, nil
 }
 
 // photosHereLocked: recording id may get photo files: not deleted, its meta.json there (a write must never bring a

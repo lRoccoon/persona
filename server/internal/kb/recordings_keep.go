@@ -172,7 +172,7 @@ func (e *Engine) pruneRecordings(now time.Time) int {
 // (PartPhotos, PartTranscription), which the caller tells MeetingChanged once it let recMu go.
 func (e *Engine) trimPruned(r *Recording, now time.Time) (parts []string) {
 	st := e.Store
-	trimmed, photos, err := st.trimRecording(r, now)
+	trimmed, photos, artifacts, err := st.trimRecording(r, now)
 	if err != nil {
 		e.logf("recording %s: trim: %v", r.ID, err)
 	} else if trimmed {
@@ -183,6 +183,9 @@ func (e *Engine) trimPruned(r *Recording, now time.Time) (parts []string) {
 	}
 	if photos {
 		parts = append(parts, PartPhotos)
+	}
+	if artifacts {
+		parts = append(parts, PartArtifacts)
 	}
 	if err == nil {
 		parts = append(parts, e.trimTranscription(string(r.ID), now)...)

@@ -3,7 +3,7 @@
 // what its metadata says of its meeting (room, follow-up, private mark, photos), all read defensively. Moved from
 // lib/kb.ts with the recording module (#13407), so none of it loads with the first screen.
 import { formatDate, t } from "../../i18n";
-import { knownZone, wallClock, type DayRecapEntry, type DayRecapGap, type KBSegment, type MeetingConversation, type MeetingRoom, type RecordingPhoto } from "../../lib/kb";
+import { knownZone, wallClock, type DayRecapEntry, type DayRecapGap, type KBSegment, type MeetingConversation, type MeetingRoom, type MinutesReference, type RecordingArtifact, type RecordingPhoto } from "../../lib/kb";
 import { isValidSpeakerId } from "../../lib/recording-speakers";
 
 function str(v: unknown): string | undefined {
@@ -25,6 +25,75 @@ const yearMonthDay = (d: Date) => formatDate(d, { year: "numeric", month: "short
 /** The photo a minutes item cites (`"photo": n`), when it names one. */
 export function citedPhoto(item: { photo?: unknown }): number | undefined {
   return Number.isInteger(item.photo) && (item.photo as number) > 0 ? (item.photo as number) : undefined;
+}
+
+/** The shared meeting artifact a minutes item cites (`"artifact": n`), when it names one. */
+export function citedArtifact(item: { artifact?: unknown }): number | undefined {
+  return Number.isInteger(item.artifact) && (item.artifact as number) > 0 ? (item.artifact as number) : undefined;
+}
+
+/** `GET …/artifacts`'s list read defensively, oldest first. */
+export function recordingArtifacts(v: unknown): RecordingArtifact[] {
+  const raw = v && typeof v === "object" && !Array.isArray(v) ? (v as { artifacts?: unknown }).artifacts : undefined;
+  if (!Array.isArray(raw)) return [];
+  const out: RecordingArtifact[] = [];
+  for (const x of raw as Record<string, unknown>[]) {
+    const id = x && typeof x === "object" ? nonBlank(x.id) : undefined;
+    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0 || !id) continue;
+    const opt = (k: "shared_at" | "ended_at" | "sharer" | "share_id" | "title" | "url" | "content" | "caption" | "note" | "unreadable_reason" | "mime") => {
+      const s = nonBlank(x[k]);
+      return s ? { [k]: s } : {};
+    };
+    out.push({
+      n: x.n as number,
+      id,
+      kind: nonBlank(x.kind) ?? "doc",
+      source: nonBlank(x.source) ?? "magic_share",
+      at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
+      ...opt("shared_at"),
+      ...opt("ended_at"),
+      ...opt("sharer"),
+      ...opt("share_id"),
+      ...opt("title"),
+      ...opt("url"),
+      ...opt("content"),
+      ...opt("caption"),
+      ...opt("note"),
+      ...opt("unreadable_reason"),
+      has_image: x.has_image === true,
+      ...opt("mime"),
+      ...(nonNegNumber(x.width) > 0 ? { width: nonNegNumber(x.width) } : {}),
+      ...(nonNegNumber(x.height) > 0 ? { height: nonNegNumber(x.height) } : {}),
+      cited: x.cited === true,
+      added_at: str(x.added_at) ?? "",
+    });
+  }
+  return out.sort((a, b) => a.n - b.n);
+}
+
+/** `minutes.references` read defensively, in artifact number order. */
+export function minutesReferences(v: unknown): MinutesReference[] {
+  if (!Array.isArray(v)) return [];
+  const out: MinutesReference[] = [];
+  for (const x of v as Record<string, unknown>[]) {
+    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0) continue;
+    const title = nonBlank(x.title);
+    const url = nonBlank(x.url);
+    const sharer = nonBlank(x.sharer);
+    const reason = nonBlank(x.unreadable_reason);
+    out.push({
+      n: x.n as number,
+      kind: nonBlank(x.kind) ?? "doc",
+      ...(title ? { title } : {}),
+      ...(url ? { url } : {}),
+      ...(sharer ? { sharer } : {}),
+      at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
+      ...(x.cited === true ? { cited: true } : {}),
+      has_image: x.has_image === true,
+      ...(reason ? { unreadable_reason: reason } : {}),
+    });
+  }
+  return out.sort((a, b) => a.n - b.n);
 }
 
 /** `GET …/photos`'s list read defensively, oldest first: entries without a positive whole `n` or a string `id` are left
@@ -143,11 +212,12 @@ export function transcriptTarget(lines: RecordingView["lines"], seconds: number)
 }
 
 /** A recording's facts and transcript (meta.json and the detail's segments); null for the other kinds. */
-/** Display name for a recording's capture device: phone and watch keep their own names; computer, lark and any unknown
- *  device render as computer. */
+/** Display name for a recording's capture device: phone, watch, and Feishu meeting bot keep their own names;
+ *  computer and any unknown device render as computer. */
 export function recordingDeviceLabel(device?: string): string {
   if (device === "watch") return t("recording.device_watch");
   if (device === "phone") return t("recording.device_phone");
+  if (device === "lark") return t("recording.device_lark");
   return t("recording.meet_device_computer");
 }
 

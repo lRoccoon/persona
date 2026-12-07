@@ -138,6 +138,21 @@ func TestApplyURL(t *testing.T) {
 	}
 }
 
+func TestMaterialApplyURL(t *testing.T) {
+	got := MaterialApplyURL("https://open.feishu.cn/app", "cli_abc123")
+	for _, scope := range OptionalMaterialScopes {
+		if !strings.Contains(got, scope) {
+			t.Fatalf("MaterialApplyURL = %q, missing scope %q", got, scope)
+		}
+	}
+	if !strings.HasPrefix(got, "https://open.feishu.cn/app/cli_abc123/auth?q=") {
+		t.Fatalf("MaterialApplyURL = %q, unexpected prefix", got)
+	}
+	if MaterialApplyURL("", "cli_abc123") != "" || MaterialApplyURL("https://open.feishu.cn/app", "") != "" {
+		t.Fatal("MaterialApplyURL should return empty when consoleBase or appID is empty")
+	}
+}
+
 func TestIsEndedStatus(t *testing.T) {
 	for _, live := range []string{"", "ongoing", "MEETING_STATUS_ONGOING", "in_meeting", "started", "active", "weird_unknown"} {
 		if IsEndedStatus(live) {

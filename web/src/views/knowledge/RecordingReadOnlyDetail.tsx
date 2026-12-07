@@ -5,7 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { ModuleKBDetailProps } from "../../core/module-host";
 import { t } from "../../i18n";
 import { api, apiBlob, enc, isAbort } from "../../lib/api";
-import { knownZone, recordingPaused, wallClock, type KBSegment, type RecordingPhoto } from "../../lib/kb";
+import { safeWebURL } from "../../lib/format";
+import { knownZone, recordingPaused, wallClock, type KBSegment, type RecordingArtifact, type RecordingPhoto } from "../../lib/kb";
 import {
   decodeSpeakers,
   groupLinesBySpeaker,
@@ -39,6 +40,7 @@ export function RecordingReadOnlyDetail({ detail: d, query, auth, current, child
       <>
         <StoredMarkdown title={t("knowledge-kbdetail.recording_minutes")} markdown={d.minutes?.markdown} />
         <StoredMarkdown title={t("knowledge-kbdetail.recording_day_recap")} markdown={d.recap?.markdown} />
+        <StoredArtifacts id={d.id} kind={d.meta?.kind} auth={auth} current={current} />
         <StoredPhotos id={d.id} kind={d.meta?.kind} auth={auth} current={current} />
       </>
     ),
@@ -297,4 +299,91 @@ function PhotoImage({ id, photo, auth, current }: { id: string; photo: Recording
   if (!url) return null;
   const alt = photo.caption || photo.note || t("knowledge-kbdetail.recording_photo_label", { n: photo.n });
   return <img src={url} alt={alt} className="h-48 w-full rounded-control bg-field object-contain" />;
+}
+
+/** Shared online-meeting artifacts stored in Core (`GET /api/v1/recordings/{id}/artifacts`), visible even when the
+ *  recording module is turned off. */
+function StoredArtifacts({ id, kind, auth, current }: { id: string; kind: unknown; auth: Auth; current: () => boolean }) {
+  const [state, setState] = useState<{ id: string; items: RecordingArtifact[] }>({ id, items: [] });
+  const meeting = kind === "meeting";
+  useEffect(() => {
+    setState({ id, items: [] });
+    if (!meeting) return;
+    let live = true;
+    const ac = new AbortController();
+    api<{ artifacts?: RecordingArtifact[] | null }>(`/recordings/${enc(id)}/artifacts`, { ...auth, signal: ac.signal }).then((r) => {
+      if (!live || ac.signal.aborted || !current()) return;
+      const items = (r.artifacts ?? []).filter((a) => a && Number.isInteger(a.n) && a.n > 0 && typeof a.id === "string" && a.id);
+      setState({ id, items });
+    }, () => {
+      if (live && !ac.signal.aborted && current()) setState({ id, items: [] });
+    });
+    return () => {
+      live = false;
+      ac.abort();
+    };
+  }, [id, meeting, auth, current]);
+  const artifacts = meeting && state.id === id ? state.items : [];
+  if (!artifacts.length) return null;
+  return (
+    <section data-readonly-artifacts>
+      <SectionTitle title={t("knowledge-kbdetail.recording_artifacts")} count={artifacts.length} />
+      <Card>
+        <ol className="divide-y divide-line">
+          {artifacts.map((a) => {
+            const title = a.title?.trim() || a.url?.trim() || t("knowledge-kbdetail.recording_artifact_label", { n: a.n });
+            const safeUrl = safeWebURL(a.url);
+            return (
+              <li key={`${id}:${a.n}`} className="px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta">
+                  {safeUrl ? (
+                    <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 break-words font-medium text-accent-ink hover:underline">
+                      <span>{title}</span>
+                      <Icon name="arrowUpRight" size={12} className="shrink-0" />
+                    </a>
+                  ) : (
+                    <span className="break-words font-medium text-ink">{title}</span>
+                  )}
+                  {a.sharer && <span className="text-label text-ink-3">{a.sharer}</span>}
+                </div>
+                {a.has_image && <ArtifactImage id={id} artifact={a} auth={auth} current={current} />}
+                {a.caption && <p className="mt-1.5 break-words text-meta leading-relaxed text-ink select-text">{a.caption}</p>}
+                {!a.content && !a.has_image && a.unreadable_reason && (
+                  <p className="mt-1 break-words text-label text-ink-3">{t("knowledge-kbdetail.recording_artifact_unreadable", { reason: a.unreadable_reason })}</p>
+                )}
+                {a.content && <pre className="mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-control bg-field px-3 py-2 font-sans text-meta leading-relaxed text-ink-2 select-text">{a.content}</pre>}
+              </li>
+            );
+          })}
+        </ol>
+      </Card>
+    </section>
+  );
+}
+
+function ArtifactImage({ id, artifact, auth, current }: { id: string; artifact: RecordingArtifact; auth: Auth; current: () => boolean }) {
+  const key = `${id}:art:${artifact.n}`;
+  const [loaded, setLoaded] = useState<{ key: string; url?: string }>({ key });
+  useEffect(() => {
+    setLoaded({ key });
+    let live = true;
+    const ac = new AbortController();
+    let made: string | undefined;
+    apiBlob(`/recordings/${enc(id)}/artifacts/${artifact.n}`, { ...auth, signal: ac.signal }).then((blob) => {
+      if (!live || ac.signal.aborted || !current()) return;
+      made = URL.createObjectURL(blob);
+      setLoaded({ key, url: made });
+    }, (err) => {
+      if (live && !ac.signal.aborted && !isAbort(err) && current()) setLoaded({ key });
+    });
+    return () => {
+      live = false;
+      ac.abort();
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [key, id, artifact.n, auth, current]);
+  const url = loaded.key === key ? loaded.url : undefined;
+  if (!url) return null;
+  const alt = artifact.title || artifact.caption || t("knowledge-kbdetail.recording_artifact_label", { n: artifact.n });
+  return <img src={url} alt={alt} className="mt-2 h-48 w-full rounded-control bg-field object-contain" />;
 }

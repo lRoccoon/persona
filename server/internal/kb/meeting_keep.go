@@ -17,6 +17,7 @@ const (
 	PartPrivate    = recordingwire.PartPrivate
 	PartFollowup   = recordingwire.PartFollowup
 	PartPhotos     = recordingwire.PartPhotos
+	PartArtifacts  = recordingwire.PartArtifacts
 	PartLines      = recordingwire.PartLines
 	PartTopics     = recordingwire.PartTopics
 	PartHighlights = recordingwire.PartHighlights

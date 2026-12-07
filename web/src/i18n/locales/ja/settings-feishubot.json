@@ -169,5 +169,6 @@
   "meetings_configure_failed": "会議権限を有効にできませんでした：{error}",
   "meetings_configure_patch_scope": "「アプリ情報を変更」権限（application:application:patch）が有効になっていないため、自動で設定できませんでした。すでに開発者コンソールで会議権限と2つの会議イベントを手動で追加してバージョンを公開済みであれば、追加の操作は不要でこのメッセージは無視して問題ありません。まだの場合は、申請リンクから会議権限を申請し、開発者コンソールで2つの会議イベントを購読してバージョンを公開してください。",
   "meetings_configure_apply": "会議権限を申請する",
+  "meetings_configure_material_apply": "共有ドキュメント・チャット画像用の任意権限を申請する",
   "meetings_configure_console": "開発者コンソールを開く"
 }

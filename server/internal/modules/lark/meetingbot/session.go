@@ -45,13 +45,14 @@ type session struct {
 	attendees     []string
 	attendeeSet   map[string]struct{}
 
-	seedSegments  []kbwire.RecordingSegment
-	captions      []captionEntry
-	seenSentences map[string]struct{}
-	chats         []larkmeetingwire.ChatItem
-	seenChats     map[string]struct{}
-	shares        []larkmeetingwire.ShareItem
-	seenShares    map[string]struct{}
+	seedSegments     []kbwire.RecordingSegment
+	captions         []captionEntry
+	seenSentences    map[string]struct{}
+	chats            []larkmeetingwire.ChatItem
+	seenChats        map[string]struct{}
+	shares           []larkmeetingwire.ShareItem
+	seenShares       map[string]struct{}
+	fetchedArtifacts map[string]struct{}
 
 	clock *captionClock
 	feed  recordingwire.CaptureFeed
@@ -66,18 +67,19 @@ type session struct {
 
 func newSession(svc *Service, client meetingClient, capPort recordingwire.Capture, meetingNo, meetingID, topic string) *session {
 	return &session{
-		svc:           svc,
-		client:        client,
-		capture:       capPort,
-		recordingID:   RecordingID(meetingID),
-		meetingID:     meetingID,
-		meetingNo:     meetingNo,
-		topic:         topic,
-		attendeeSet:   map[string]struct{}{},
-		seenSentences: map[string]struct{}{},
-		seenChats:     map[string]struct{}{},
-		seenShares:    map[string]struct{}{},
-		endCh:         make(chan string, 1),
+		svc:              svc,
+		client:           client,
+		capture:          capPort,
+		recordingID:      RecordingID(meetingID),
+		meetingID:        meetingID,
+		meetingNo:        meetingNo,
+		topic:            topic,
+		attendeeSet:      map[string]struct{}{},
+		seenSentences:    map[string]struct{}{},
+		seenChats:        map[string]struct{}{},
+		seenShares:       map[string]struct{}{},
+		fetchedArtifacts: map[string]struct{}{},
+		endCh:            make(chan string, 1),
 	}
 }
 
@@ -301,9 +303,12 @@ func (sess *session) pollOnce(ctx context.Context) {
 			cancelTok()
 		}
 
-		added := sess.ingestPage(page)
+		added, pending := sess.ingestPage(page)
 		if added {
 			gotAny = true
+		}
+		if len(pending) > 0 {
+			sess.persistMaterials(ctx, pending)
 		}
 		if page.Ended {
 			ended = true
@@ -353,12 +358,13 @@ func (sess *session) pollOnce(ctx context.Context) {
 	}
 }
 
-func (sess *session) ingestPage(page larkmeetingwire.EventsPage) bool {
+func (sess *session) ingestPage(page larkmeetingwire.EventsPage) (bool, []pendingMaterial) {
 	now := sess.svc.clock().UTC()
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 
 	gotAny := false
+	var pending []pendingMaterial
 	for _, item := range page.Transcripts {
 		gotAny = true
 		text := strings.TrimSpace(item.Text)
@@ -392,23 +398,26 @@ func (sess *session) ingestPage(page larkmeetingwire.EventsPage) bool {
 		sess.dirty = true
 	}
 
-	// Phase 1 records chat and magic-share events in session state for Phase 2 without injecting them into captions.
 	for _, chat := range page.Chats {
 		gotAny = true
-		if sess.botOpenID == "" || string(chat.SenderOpenID) != sess.botOpenID {
+		isBot := sess.botOpenID != "" && string(chat.SenderOpenID) == sess.botOpenID
+		if !isBot {
 			sess.addAttendeeLocked(chat.Sender)
 		}
 		var key string
 		if mid := strings.TrimSpace(string(chat.MessageID)); mid != "" {
 			key = "m:" + mid
 		} else {
-			key = fmt.Sprintf("c:%s|%s|%d", strings.TrimSpace(chat.Sender), strings.TrimSpace(chat.Text), chat.TimeMs)
+			key = fmt.Sprintf("c:%s|%s|%s|%s|%d", strings.TrimSpace(chat.Sender), strings.TrimSpace(chat.Text), string(chat.ImageKey), string(chat.FileKey), chat.TimeMs)
 		}
 		if _, seen := sess.seenChats[key]; seen {
 			continue
 		}
 		sess.seenChats[key] = struct{}{}
 		sess.chats = append(sess.chats, chat)
+		if !isBot && chatHasMaterial(chat) {
+			pending = append(pending, pendingMaterial{isChat: true, chat: chat, seenAt: now})
+		}
 	}
 
 	for _, sh := range page.Shares {
@@ -422,6 +431,7 @@ func (sess *session) ingestPage(page larkmeetingwire.EventsPage) bool {
 		}
 		sess.seenShares[key] = struct{}{}
 		sess.shares = append(sess.shares, sh)
+		pending = append(pending, pendingMaterial{share: sh, seenAt: now})
 	}
 
 	for _, p := range page.Participants {
@@ -432,7 +442,7 @@ func (sess *session) ingestPage(page larkmeetingwire.EventsPage) bool {
 		sess.addAttendeeLocked(p.UserName)
 	}
 
-	return gotAny
+	return gotAny, pending
 }
 
 func (sess *session) buildUploadLocked(now time.Time, complete bool) recordingwire.RecordingUpload {

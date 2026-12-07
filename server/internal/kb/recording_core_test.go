@@ -39,7 +39,7 @@ func TestRecordingPortSetsAreTheStores(t *testing.T) {
 			t.Errorf("file %q: the store's is %q (known %v)", f, name, f.Known())
 		}
 	}
-	for _, p := range []string{PartRoom, PartAsks, PartPrivate, PartFollowup, PartPhotos, PartLines, PartTopics, PartHighlights,
+	for _, p := range []string{PartRoom, PartAsks, PartPrivate, PartFollowup, PartPhotos, PartArtifacts, PartLines, PartTopics, PartHighlights,
 		PartTranscription, PartInterim, PartSpeakers} {
 		if !recordingwire.MeetingPart(p).Known() {
 			t.Errorf("meeting part %q is not one the port knows", p)

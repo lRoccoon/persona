@@ -777,6 +777,9 @@ export function FeishuBotDetail({
   const meetingActionLink = meetingConfigResult
     ? safeWebURL(meetingConfigResult.apply_url || meetingConfigResult.console_url, true)
     : "";
+  const meetingMaterialLink = meetingConfigResult
+    ? safeWebURL(meetingConfigResult.material_apply_url, true)
+    : "";
   const advancedTuningCount = advancedFeatures.length + 1 + (fullReply !== undefined ? 1 : 0) + (reportDelay !== undefined ? 1 : 0) + (canConfigureMeetings ? 1 : 0);
 
   const renderFeatureRow = (f: (typeof FEATURES)[number]) => {
@@ -873,6 +876,18 @@ export function FeishuBotDetail({
                           {t(meetingConfigResult.apply_url ? "settings-feishubot.meetings_configure_apply" : "settings-feishubot.meetings_configure_console")}
                         </a>
                       )}
+                    </div>
+                  )}
+                  {meetingMaterialLink && (
+                    <div className="mt-2 ml-7 text-submeta text-ink-3">
+                      <a
+                        href={meetingMaterialLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-accent underline underline-offset-2"
+                      >
+                        {t("settings-feishubot.meetings_configure_material_apply")}
+                      </a>
                     </div>
                   )}
                 </div>

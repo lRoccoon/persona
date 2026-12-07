@@ -348,10 +348,12 @@ func matchCalendar(r *Recording, kinds ...[]*Item) *Item {
 }
 
 // minutesLine is a line as the model reads it: a transcript line, N what it cites, or a photo's (Photo its number, N
-// 0). End, Speaker, Unsure and UnreliableTiming are set for hub-transcribed meetings (#17674).
+// 0), or a shared meeting artifact's (Artifact its number, N 0). End, Speaker, Unsure and UnreliableTiming are set for
+// hub-transcribed meetings (#17674).
 type minutesLine struct {
 	N                int
 	Photo            int
+	Artifact         int
 	At               float64
 	End              float64
 	Text             string
@@ -380,27 +382,30 @@ type minutesAnswer struct {
 
 // answerPoint is a point of the model's answer, in a topic or (the old shape) outside topics.
 type answerPoint struct {
-	Text  string     `json:"text"`
-	Line  modelLine  `json:"line"`
-	Photo modelPhoto `json:"photo"`
-	Who   string     `json:"who"`
+	Text     string        `json:"text"`
+	Line     modelLine     `json:"line"`
+	Photo    modelPhoto    `json:"photo"`
+	Artifact modelArtifact `json:"artifact"`
+	Who      string        `json:"who"`
 }
 
 // answerItem is a decision or an open question of the model's answer.
 type answerItem struct {
-	Text  string     `json:"text"`
-	Line  modelLine  `json:"line"`
-	Photo modelPhoto `json:"photo"`
+	Text     string        `json:"text"`
+	Line     modelLine     `json:"line"`
+	Photo    modelPhoto    `json:"photo"`
+	Artifact modelArtifact `json:"artifact"`
 }
 
 // answerAction is an action item of the model's answer.
 type answerAction struct {
-	Who     string     `json:"who"`
-	What    string     `json:"what"`
-	By      string     `json:"by"`
-	DueDate string     `json:"due_date"`
-	Line    modelLine  `json:"line"`
-	Photo   modelPhoto `json:"photo"`
+	Who      string        `json:"who"`
+	What     string        `json:"what"`
+	By       string        `json:"by"`
+	DueDate  string        `json:"due_date"`
+	Line     modelLine     `json:"line"`
+	Photo    modelPhoto    `json:"photo"`
+	Artifact modelArtifact `json:"artifact"`
 }
 
 // modelLine is a cited line number as models write it: 12, "12", "[12]" or "L12"; anything else is 0 (no line).
@@ -416,6 +421,14 @@ type modelPhoto int
 
 func (p *modelPhoto) UnmarshalJSON(data []byte) error {
 	*p = modelPhoto(modelNumber(data, "[]#Pp "))
+	return nil
+}
+
+// modelArtifact is a cited shared-material number as models write it: 1, "1", "M1", "[M1]" or "A1"; anything else is 0.
+type modelArtifact struct{ n int }
+
+func (a *modelArtifact) UnmarshalJSON(data []byte) error {
+	a.n = modelNumber(data, "[]#MmAa ")
 	return nil
 }
 
@@ -529,6 +542,13 @@ func (e *engine) writeMinutes(ctx context.Context, id string) error {
 			lines = append(lines, minutesLine{Photo: p.N, At: p.At, Text: t})
 		}
 	}
+	// Shared meeting materials (magic-share documents, chat images/files/links), interleaved by time.
+	artBook, _ := e.Store.readArtifacts(id)
+	for _, a := range artBook.Artifacts {
+		if t := e.Store.artifactWords(a.Words(), true); t != "" {
+			lines = append(lines, minutesLine{Artifact: a.N, At: a.At, Text: t})
+		}
+	}
 	slices.SortStableFunc(lines, func(a, b minutesLine) int { return cmp.Compare(a.At, b.At) })
 	chunks, partial := chunkLines(lines, cmp.Or(e.minutesCall, minutesOneCall), cmp.Or(e.minutesPart, minutesChunk), minutesMaxChunks)
 	if len(chunks) == 0 {
@@ -545,6 +565,8 @@ func (e *engine) writeMinutes(ctx context.Context, id string) error {
 	lang := e.outputLang(&r)
 	owner := e.writingOwner(lang)
 	owner.Speakers = numbered
+	owner.Artifacts = len(artBook.Artifacts) > 0
+	owner.Online = r.Device == recordingwire.DeviceLark
 	system := prompts.RenderKBMinutes(owner)
 	var read []minutesLine
 	var ans minutesAnswer
@@ -580,6 +602,7 @@ func (e *engine) writeMinutes(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	m.References = buildMinutesReferences(artBook.Artifacts, minutesArtifacts(m))
 	m.Partial = partial
 	return e.storeMinutes(ctx, &r, m, final)
 }
@@ -664,6 +687,10 @@ func renderMinutesLines(lines []minutesLine, start time.Time, zone *time.Locatio
 			b.WriteString(photoLine(l.Photo, clockAt(start, l.At, zone), l.Text) + "\n")
 			continue
 		}
+		if l.Artifact > 0 {
+			b.WriteString(artifactLine(l.Artifact, clockAt(start, l.At, zone), l.Text) + "\n")
+			continue
+		}
 		if tag := formatPromptSpeaker(l.Speaker, l.Unsure); tag != "" {
 			fmt.Fprintf(&b, "[%d] %s 〔%s〕 %s\n", l.N, clockAt(start, l.At, zone), tag, l.Text)
 		} else {
@@ -679,12 +706,15 @@ func renderMinutesLines(lines []minutesLine, start time.Time, zone *time.Locatio
 // order of what its items cite, then cut to each: a part's latest lines go, not whole topics. Its headline and
 // conclusions are not read: the merging call writes the meeting's own.
 func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Time, zone *time.Location, each int) prompts.KBMinutesPart {
-	lines, photos := map[int]int{}, map[int]int{} // what the chunk has, by its place in it
+	lines, photos, artifacts := map[int]int{}, map[int]int{}, map[int]int{} // what the chunk has, by its place in it
 	lineByN := map[int]minutesLine{}
 	for i, l := range chunk {
-		if l.Photo > 0 {
+		switch {
+		case l.Photo > 0:
 			photos[l.Photo] = i
-		} else {
+		case l.Artifact > 0:
+			artifacts[l.Artifact] = i
+		default:
 			lines[l.N] = i
 			lineByN[l.N] = l
 		}
@@ -699,12 +729,16 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 		at   int // the place in chunk of what it cites
 	}
 	// topic: the title of the topic it came in ("" none).
-	note := func(list *[]placedNote, topic, text string, line modelLine, photo modelPhoto, extra ...string) {
+	note := func(list *[]placedNote, topic, text string, line modelLine, photo modelPhoto, artifact modelArtifact, extra ...string) {
 		text = clipRunes(stripMarks(text), minutesNoteRunes)
 		n := prompts.KBMinutesNote{Text: text, Topic: topic}
 		var at int
 		if text == "" {
 			return
+		}
+		artAt, artOK := artifacts[artifact.n]
+		if artOK && artifact.n > 0 {
+			n.Artifact = artifact.n
 		}
 		if i, ok := photos[int(photo)]; ok && photo > 0 {
 			n.Photo, at = int(photo), i
@@ -713,6 +747,8 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 			if ml, has := lineByN[int(line)]; has {
 				n.Speaker = formatPromptSpeaker(ml.Speaker, ml.Unsure)
 			}
+		} else if n.Artifact > 0 {
+			at = artAt
 		} else {
 			return
 		}
@@ -728,23 +764,23 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 	for _, t := range a.Topics {
 		title := cardLine(string(t.Title), minutesTopicRunes)
 		for _, x := range t.Points {
-			note(&points, title, x.Text, x.Line, x.Photo, x.Who)
+			note(&points, title, x.Text, x.Line, x.Photo, x.Artifact, x.Who)
 		}
 		for _, x := range t.Decisions {
-			note(&decisions, title, x.Text, x.Line, x.Photo)
+			note(&decisions, title, x.Text, x.Line, x.Photo, x.Artifact)
 		}
 	}
 	for _, x := range a.Points {
-		note(&points, "", x.Text, x.Line, x.Photo, x.Who)
+		note(&points, "", x.Text, x.Line, x.Photo, x.Artifact, x.Who)
 	}
 	for _, x := range a.Decisions {
-		note(&decisions, "", x.Text, x.Line, x.Photo)
+		note(&decisions, "", x.Text, x.Line, x.Photo, x.Artifact)
 	}
 	for _, x := range a.Actions {
-		note(&actions, "", x.What, x.Line, x.Photo, x.Who, x.By, x.DueDate)
+		note(&actions, "", x.What, x.Line, x.Photo, x.Artifact, x.Who, x.By, x.DueDate)
 	}
 	for _, x := range a.Open {
-		note(&open, "", x.Text, x.Line, x.Photo)
+		note(&open, "", x.Text, x.Line, x.Photo, x.Artifact)
 	}
 	section := func(list []placedNote) []prompts.KBMinutesNote {
 		slices.SortStableFunc(list, func(x, y placedNote) int { return cmp.Compare(x.at, y.at) })
@@ -759,15 +795,18 @@ func notesForMerge(part int, a minutesAnswer, chunk []minutesLine, start time.Ti
 	return p
 }
 
-// notedLines is the lines and photos of read the parts' notes cite.
+// notedLines is the lines, photos and artifacts of read the parts' notes cite.
 func notedLines(read []minutesLine, parts []prompts.KBMinutesPart) []minutesLine {
-	cited, photos := map[int]bool{}, map[int]bool{}
+	cited, photos, artifacts := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, p := range parts {
 		for _, list := range [][]prompts.KBMinutesNote{p.Points, p.Decisions, p.Actions, p.Open} {
 			for _, n := range list {
+				if n.Artifact > 0 {
+					artifacts[n.Artifact] = true
+				}
 				if n.Photo > 0 {
 					photos[n.Photo] = true
-				} else {
+				} else if n.Line > 0 {
 					cited[n.Line] = true
 				}
 			}
@@ -790,7 +829,7 @@ func notedLines(read []minutesLine, parts []prompts.KBMinutesPart) []minutesLine
 	}
 	var out []minutesLine
 	for _, l := range read {
-		if l.Photo > 0 && photos[l.Photo] || l.Photo == 0 && cited[l.N] {
+		if l.Photo > 0 && photos[l.Photo] || l.Artifact > 0 && artifacts[l.Artifact] || l.Photo == 0 && l.Artifact == 0 && cited[l.N] {
 			out = append(out, l)
 		}
 	}
@@ -814,13 +853,16 @@ func (e *engine) buildMinutes(r *Recording, a minutesAnswer, read []minutesLine,
 }
 
 func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesLine, zone *time.Location, lang i18n.Lang, numbered bool) (*Minutes, error) {
-	at, photoSec := map[int]float64{}, map[int]float64{}
+	at, photoSec, artifactSec := map[int]float64{}, map[int]float64{}, map[int]float64{}
 	lineByN := map[int]minutesLine{}
 	var saidB strings.Builder
 	for _, l := range read {
-		if l.Photo > 0 {
+		switch {
+		case l.Photo > 0:
 			photoSec[l.Photo] = l.At
-		} else {
+		case l.Artifact > 0:
+			artifactSec[l.Artifact] = l.At
+		default:
 			at[l.N] = l.At
 			lineByN[l.N] = l
 		}
@@ -849,19 +891,28 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 		return ""
 	}
 	cited, dropped := 0, 0
-	// The photo when the item cites one read, else its line: one citing neither is dropped.
-	line := func(l modelLine, p modelPhoto) (float64, int, bool) {
+	// Photo, line, and/or artifact: an item may cite a transcript line together with a shared artifact,
+	// or a shared artifact directly. One citing nothing read is dropped.
+	line := func(l modelLine, p modelPhoto, art modelArtifact) (float64, int, int, bool) {
+		artN := 0
+		artAt, artOK := artifactSec[art.n]
+		if artOK && art.n > 0 {
+			artN = art.n
+		}
 		if sec, ok := photoSec[int(p)]; ok && p > 0 {
 			cited++
-			return sec, int(p), true
+			return sec, int(p), artN, true
 		}
-		sec, ok := at[int(l)]
-		if ok {
+		if sec, ok := at[int(l)]; ok {
 			cited++
-		} else {
-			dropped++
+			return sec, 0, artN, true
 		}
-		return sec, 0, ok
+		if artN > 0 {
+			cited++
+			return artAt, 0, artN, true
+		}
+		dropped++
+		return 0, 0, 0, false
 	}
 	m := &Minutes{Title: cmp.Or(r.Title, calendarTitle(r), plainLine(a.Title), untitledMinutes(r, zone, lang)),
 		When: minutesWhen(r, zone), Language: string(lang), ModelTitle: titleLine(a.Title)}
@@ -893,23 +944,23 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 	var decisions []placed[MinutesItem]
 	point := func(x answerPoint, topic int) {
 		if t, strong := strongText(x.Text, minutesTextRunes); t != "" {
-			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("p", t) {
+			if sec, photo, artifact, ok := line(x.Line, x.Photo, x.Artifact); ok && fresh("p", t) {
 				lineN := 0
-				if photo == 0 {
+				if photo == 0 && at[int(x.Line)] == sec && int(x.Line) > 0 {
 					lineN = int(x.Line)
 				}
-				points = append(points, placed[MinutesPoint]{MinutesPoint{Text: t, At: sec, Photo: photo, Who: named(x.Who)}, topic, strong, lineN})
+				points = append(points, placed[MinutesPoint]{MinutesPoint{Text: t, At: sec, Photo: photo, Artifact: artifact, Who: named(x.Who)}, topic, strong, lineN})
 			}
 		}
 	}
 	decision := func(x answerItem, topic int) {
 		if t, strong := strongText(x.Text, minutesTextRunes); t != "" {
-			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("d", t) {
+			if sec, photo, artifact, ok := line(x.Line, x.Photo, x.Artifact); ok && fresh("d", t) {
 				lineN := 0
-				if photo == 0 {
+				if photo == 0 && at[int(x.Line)] == sec && int(x.Line) > 0 {
 					lineN = int(x.Line)
 				}
-				decisions = append(decisions, placed[MinutesItem]{MinutesItem{Text: t, At: sec, Photo: photo}, topic, strong, lineN})
+				decisions = append(decisions, placed[MinutesItem]{MinutesItem{Text: t, At: sec, Photo: photo, Artifact: artifact}, topic, strong, lineN})
 			}
 		}
 	}
@@ -931,20 +982,20 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 	for _, x := range a.Actions {
 		if t := cardLine(x.What, minutesTextRunes); t != "" {
 			// The same task for two people is two actions.
-			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("a"+plainLine(x.Who), t) {
+			if sec, photo, artifact, ok := line(x.Line, x.Photo, x.Artifact); ok && fresh("a"+plainLine(x.Who), t) {
 				by := plainLine(x.By)
 				due := ""
 				if by != "" { // a date only for a deadline someone said
 					due = dueDate(stripMarks(x.DueDate), day)
 				}
-				m.Actions = append(m.Actions, MinutesAction{Who: named(x.Who), What: t, By: by, DueDate: due, At: sec, Photo: photo})
+				m.Actions = append(m.Actions, MinutesAction{Who: named(x.Who), What: t, By: by, DueDate: due, At: sec, Photo: photo, Artifact: artifact})
 			}
 		}
 	}
 	for _, x := range a.Open {
 		if t := cardLine(x.Text, minutesTextRunes); t != "" {
-			if sec, photo, ok := line(x.Line, x.Photo); ok && fresh("o", t) {
-				m.Open = append(m.Open, MinutesItem{Text: t, At: sec, Photo: photo})
+			if sec, photo, artifact, ok := line(x.Line, x.Photo, x.Artifact); ok && fresh("o", t) {
+				m.Open = append(m.Open, MinutesItem{Text: t, At: sec, Photo: photo, Artifact: artifact})
 			}
 		}
 	}
@@ -964,12 +1015,33 @@ func (e *engine) buildMinutesWith(r *Recording, a minutesAnswer, read []minutesL
 	// The summary card, when every point and decision kept is under a titled topic (buildOverview); otherwise the
 	// minutes are as before, and the log says why.
 	var why string
-	if m.Overview, why = buildOverview(a, points, decisions, at, photoSec, m.Title); why != "" {
+	if m.Overview, why = buildOverview(a, points, decisions, at, photoSec, artifactSec, m.Title); why != "" {
 		e.logf("recording %s: minutes: no overview: %s", r.ID, why)
 	}
 	storeSpan := r.HubTranscribed() && (r.Conv == nil || r.Conv.Speakers == nil || r.Conv.Speakers.State != SpeakerStateCleared)
 	m.Debates = buildDebates(a.Debates, lineByN, decisions, named, storeSpan, numbered)
 	return m, nil
+}
+
+func buildMinutesReferences(artifacts []storedArtifact, cited map[int]bool) []MinutesReference {
+	if len(artifacts) == 0 {
+		return nil
+	}
+	out := make([]MinutesReference, 0, len(artifacts))
+	for _, a := range artifacts {
+		out = append(out, MinutesReference{
+			N:                a.N,
+			Kind:             a.Kind,
+			Title:            cmp.Or(a.Title, a.URL),
+			URL:              a.URL,
+			Sharer:           a.Sharer,
+			At:               a.At,
+			Cited:            cited[a.N],
+			HasImage:         a.HasImage,
+			UnreadableReason: a.UnreadableReason,
+		})
+	}
+	return out
 }
 
 func capItems[T any](s []T) []T {
@@ -1075,7 +1147,7 @@ func renderMinutesWith(m *Minutes, start time.Time, zone *time.Location, debateW
 			if p.Who != "" {
 				b.WriteString(i18n.T(l, "kb-minutes.who", i18n.Args{"who": p.Who}))
 			}
-			w.end(p.Photo)
+			w.end(p.Photo, p.Artifact)
 		}
 	}
 	w.section(i18n.T(l, "kb-minutes.decisions"), m.Decisions)
@@ -1086,7 +1158,7 @@ func renderMinutesWith(m *Minutes, start time.Time, zone *time.Location, debateW
 // renderOverview is minutes.md of minutes with an overview (docs/assistant/meeting-minutes.md "Markdown"): the
 // headline, the core conclusions, any disagreements, then each group's topics (a topic a ## heading with one group, a
 // ### under its group's ## with several), each decision after "Decided:", then the action items and open questions as
-// without one, and the AI note last. A literal * is escaped, and the bold places are wrapped in **.
+// without one, any referenced materials, and the AI note last. A literal * is escaped, and the bold places are wrapped in **.
 func renderOverview(m *Minutes, start time.Time, zone *time.Location) string {
 	return renderOverviewWith(m, start, zone, nil)
 }
@@ -1103,7 +1175,7 @@ func renderOverviewWith(m *Minutes, start time.Time, zone *time.Location, debate
 		b.WriteString("\n## " + i18n.T(l, "kb-minutes.conclusions") + "\n\n")
 		for _, c := range o.Conclusions {
 			b.WriteString("- " + w.at(c.At) + cardMarkdown(c.Text, c.Strong))
-			w.end(c.Photo)
+			w.end(c.Photo, c.Artifact)
 		}
 	}
 	w.debates(m.Debates)
@@ -1124,7 +1196,7 @@ func renderOverviewWith(m *Minutes, start time.Time, zone *time.Location, debate
 				if x.Who != "" {
 					b.WriteString(i18n.T(l, "kb-minutes.who", i18n.Args{"who": escapeStars(x.Who)}))
 				}
-				w.end(x.Photo)
+				w.end(x.Photo, x.Artifact)
 			}
 		}
 	}
@@ -1142,18 +1214,32 @@ type minutesMarkdown struct {
 	zone      *time.Location
 	esc       func(string) string
 	debateWho func(MinutesDebatePosition, i18n.Lang, func(string) string) string
+	refTitles map[int]string
 }
 
 func newMinutesMarkdown(m *Minutes, start time.Time, zone *time.Location, esc func(string) string, debateWho func(MinutesDebatePosition, i18n.Lang, func(string) string) string) *minutesMarkdown {
-	return &minutesMarkdown{l: storedLang(m.Language), start: start, zone: zone, esc: esc, debateWho: debateWho}
+	titles := make(map[int]string, len(m.References))
+	for _, ref := range m.References {
+		if ref.N > 0 && ref.Title != "" {
+			titles[ref.N] = ref.Title
+		}
+	}
+	return &minutesMarkdown{l: storedLang(m.Language), start: start, zone: zone, esc: esc, debateWho: debateWho, refTitles: titles}
 }
 
 func (w *minutesMarkdown) at(sec float64) string { return "[" + clockAt(w.start, sec, w.zone) + "] " }
 
-// end ends an item's line, after its photo's number when it cites one.
-func (w *minutesMarkdown) end(photo int) {
+// end ends an item's line, after its photo and/or shared-material citation.
+func (w *minutesMarkdown) end(photo, artifact int) {
 	if photo > 0 {
 		w.b.WriteString(i18n.T(w.l, "kb-minutes.photo", i18n.Args{"n": photo}))
+	}
+	if artifact > 0 {
+		if title := w.refTitles[artifact]; title != "" {
+			w.b.WriteString(i18n.T(w.l, "kb-minutes.material_named", i18n.Args{"n": artifact, "title": w.esc(title)}))
+		} else {
+			w.b.WriteString(i18n.T(w.l, "kb-minutes.material", i18n.Args{"n": artifact}))
+		}
 	}
 	w.b.WriteByte('\n')
 }
@@ -1182,12 +1268,12 @@ func (w *minutesMarkdown) section(title string, items []MinutesItem) {
 	w.b.WriteString("\n## " + title + "\n\n")
 	for _, x := range items {
 		w.b.WriteString("- " + w.at(x.At) + w.esc(x.Text))
-		w.end(x.Photo)
+		w.end(x.Photo, x.Artifact)
 	}
 }
 
-// tail is the action items, optionally the disagreements (legacy layout, before open questions), the open questions
-// and the partial note.
+// tail is the action items, optionally the disagreements (legacy layout, before open questions), the open questions,
+// any referenced material, and the partial note.
 func (w *minutesMarkdown) tail(m *Minutes, withDebates bool) {
 	b, l := &w.b, w.l
 	if len(m.Actions) > 0 {
@@ -1201,16 +1287,47 @@ func (w *minutesMarkdown) tail(m *Minutes, withDebates bool) {
 			if by := cmp.Or(a.By, a.DueDate); by != "" {
 				b.WriteString(i18n.T(l, "kb-minutes.by", i18n.Args{"by": w.esc(by)}))
 			}
-			w.end(a.Photo)
+			w.end(a.Photo, a.Artifact)
 		}
 	}
 	if withDebates {
 		w.debates(m.Debates)
 	}
 	w.section(i18n.T(l, "kb-minutes.open"), m.Open)
+	w.references(m.References)
 	if m.Partial {
 		b.WriteString("\n> " + i18n.T(l, "kb-minutes.partial") + "\n")
 	}
+}
+
+func (w *minutesMarkdown) references(refs []MinutesReference) {
+	if len(refs) == 0 {
+		return
+	}
+	b, l := &w.b, w.l
+	b.WriteString("\n## " + i18n.T(l, "kb-minutes.references") + "\n\n")
+	for _, ref := range refs {
+		label := cmp.Or(ref.Title, ref.URL, i18n.T(l, "kb-minutes.material", i18n.Args{"n": ref.N}))
+		b.WriteString("- [M" + strconv.Itoa(ref.N) + "] ")
+		if ref.URL != "" {
+			b.WriteString("[" + escapeMarkdownLinkText(w.esc(label)) + "](" + ref.URL + ")")
+		} else {
+			b.WriteString(w.esc(label))
+		}
+		if ref.Sharer != "" {
+			b.WriteString(i18n.T(l, "kb-minutes.who", i18n.Args{"who": w.esc(ref.Sharer)}))
+		}
+		if ref.UnreadableReason != "" {
+			b.WriteString(" — " + i18n.T(l, "kb-minutes.material_unreadable", i18n.Args{"reason": w.esc(ref.UnreadableReason)}))
+		}
+		b.WriteByte('\n')
+	}
+}
+
+func escapeMarkdownLinkText(s string) string {
+	s = strings.ReplaceAll(s, "[", `\[`)
+	s = strings.ReplaceAll(s, "]", `\]`)
+	return s
 }
 
 // storeMinutes writes m for snapshot r (the revision read) unless the recording was deleted or trimmed meanwhile, then
@@ -1232,16 +1349,18 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 		st.recMu.Unlock()
 		return err
 	}
+	artBook, _ := st.readArtifacts(string(cur.ID))
 	// A photo deleted while the model wrote them is cited by nothing stored (and they are made again: photoDelete).
 	dropUnlistedPhotos(m, book)
 	// The version after both meta's and the file's: a write of minutes.json that meta.json never caught up with (a
 	// crash between the two) must not give different actions the version an app may still confirm.
 	m.Version, m.Revision, m.GeneratedAt = cur.MinutesVersion+1, r.Revision, e.now().UTC()
-	var before map[int]bool
+	var before, beforeArts map[int]bool
 	if old, err := st.ReadMinutes(string(cur.ID)); err == nil {
 		m.Version = max(m.Version, old.Version+1)
 		keepTodos(m, old)
 		before = minutesPhotos(old)
+		beforeArts = minutesArtifacts(old)
 	}
 	// Each photo's cited follows the minutes: PartPhotos' revision moves first, so that a failure leaves the minutes
 	// pending (made again at the next round) and a crash between costs only a revision too many.
@@ -1250,6 +1369,13 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 		if err := st.bumpPhotosRev(string(cur.ID), cur.StartedAt); err != nil {
 			st.recMu.Unlock()
 			return fmt.Errorf("photos before the minutes: %w", err)
+		}
+	}
+	artifacts := artifactCitedChanged(artBook, beforeArts, minutesArtifacts(m))
+	if artifacts {
+		if err := st.bumpArtifactsRev(string(cur.ID), cur.StartedAt); err != nil {
+			st.recMu.Unlock()
+			return fmt.Errorf("artifacts before the minutes: %w", err)
 		}
 	}
 	// Attribute disagreement positions and render Markdown under recMu -> meetMu -> recFilesMu against the latest
@@ -1304,8 +1430,15 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 	}
 	snap := *cur
 	st.recMu.Unlock()
+	var changedParts []string
 	if photos {
-		e.meetingChanged(string(cur.ID), []string{PartPhotos})
+		changedParts = append(changedParts, PartPhotos)
+	}
+	if artifacts {
+		changedParts = append(changedParts, PartArtifacts)
+	}
+	if len(changedParts) > 0 {
+		e.meetingChanged(string(cur.ID), changedParts)
 	}
 	if err != nil {
 		return err

@@ -20,6 +20,10 @@
   "owner": "{who}：",
   "by": "（{by}）",
   "photo": "（写真 {n}）",
+  "material": "（資料 {n}）",
+  "material_named": "（資料 {n}：{title}）",
+  "references": "参照資料",
+  "material_unreadable": "本文を取得できませんでした：{reason}",
   "partial": "文字起こしが長すぎたため、最後の部分は議事録に入っていません。",
   "ai_note": "録音から AI が作成しました。重要な内容は確認してください。"
 }

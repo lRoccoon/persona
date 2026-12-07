@@ -25,6 +25,7 @@ import { RecordingMinutes } from "./RecordingMinutes";
 import { DeleteSpeakersConfirmDialog, RecordingSpeakersDialog, useRecordingSpeakers } from "./RecordingSpeakersDialog";
 import { RecordingTranscript } from "./RecordingTranscript";
 import { RecordingPhotos } from "./RecordingPhotos";
+import { RecordingArtifacts, useRecordingArtifacts } from "./RecordingArtifacts";
 import { namedBy, RecordingRenameDialog } from "./RecordingRename";
 
 export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, current, manager, reload, onSaved, onOpen, scroller, children }: ModuleKBDetailProps) {
@@ -60,6 +61,7 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
   // photo's items or be made again: read them, and again on the next poll, reconnect or event if that read fails).
   const reloadDetail = useCallback(() => reload(), [reload]);
   const meeting = useRecordingMeeting(d, rec, auth, current, manager, reloadDetail);
+  const artifacts = useRecordingArtifacts(d, auth, current, manager);
   // Hub-separated meeting speakers (#17674, #17675): local-first naming, merging, unmerging and clearing.
   const speakersCtrl = useRecordingSpeakers(d, auth, current, manager, reloadDetail);
   // Hand to Agent (#8852): a meeting or note that is over and has something to hand, for someone with an Agent to take
@@ -117,12 +119,14 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
           onJump={jumpToTranscript}
           highlighted={highlighted}
           photos={meeting.photos}
+          artifacts={artifacts}
         />}
         {/* While a room meeting records (phase 2): its topics and newest live lines, above its conversation. */}
         <RecordingLiveView rec={rec} meeting={meeting} />
         <RecordingConversation detail={d} rec={rec} meeting={meeting} auth={auth} current={current} manager={manager} />
         {/* A room meeting's questions are in its thread; a #2981 meeting's stay here. */}
         {!meeting.roomMeeting && <RecordingAsks detail={d} rec={rec} auth={auth} current={current} />}
+        <RecordingArtifacts rec={rec} artifacts={artifacts} highlighted={highlighted} />
         <RecordingPhotos rec={rec} photos={meeting.photos} highlighted={highlighted} />
       </>
     ),

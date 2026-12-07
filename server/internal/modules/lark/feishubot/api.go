@@ -776,14 +776,22 @@ type rawMeetingEventPayload struct {
 		SentenceID  string         `json:"sentence_id"`
 	} `json:"transcript_received_items"`
 	ChatReceivedItems []struct {
-		Sender    rawMeetingUser `json:"sender"`
-		Operator  rawMeetingUser `json:"operator"`
-		Text      string         `json:"text"`
-		Content   string         `json:"content"`
-		Time      flexInt64      `json:"time"`
-		TimeMs    flexInt64      `json:"time_ms"`
-		MsgID     string         `json:"msg_id"`
-		MessageID string         `json:"message_id"`
+		Sender      rawMeetingUser              `json:"sender"`
+		Operator    rawMeetingUser              `json:"operator"`
+		Text        string                      `json:"text"`
+		Content     string                      `json:"content"`
+		Time        flexInt64                   `json:"time"`
+		TimeMs      flexInt64                   `json:"time_ms"`
+		CreateTime  flexInt64                   `json:"create_time"`
+		MsgID       string                      `json:"msg_id"`
+		MessageID   string                      `json:"message_id"`
+		ItemID      larkmeetingwire.MessageID   `json:"item_id"`
+		MessageType flexString                  `json:"message_type"`
+		MsgType     flexString                  `json:"msg_type"`
+		ImageKey    larkmeetingwire.ResourceKey `json:"image_key"`
+		FileKey     larkmeetingwire.ResourceKey `json:"file_key"`
+		FileName    string                      `json:"file_name"`
+		URL         string                      `json:"url"`
 	} `json:"chat_received_items"`
 	MagicShareStartedItems []rawMagicShareItem          `json:"magic_share_started_items"`
 	MagicShareEndedItems   []rawMagicShareItem          `json:"magic_share_ended_items"`
@@ -792,14 +800,26 @@ type rawMeetingEventPayload struct {
 }
 
 type rawMagicShareItem struct {
-	ShareID  string         `json:"share_id"`
-	Title    string         `json:"title"`
-	URL      string         `json:"url"`
-	Operator rawMeetingUser `json:"operator"`
-	User     rawMeetingUser `json:"user"`
-	ShareDoc struct {
-		Title string `json:"title"`
-		URL   string `json:"url"`
+	ShareID    string                     `json:"share_id"`
+	Title      string                     `json:"title"`
+	URL        string                     `json:"url"`
+	ObjType    larkmeetingwire.DocObjType `json:"obj_type"`
+	FileToken  larkmeetingwire.DocToken   `json:"file_token"`
+	Sharer     rawMeetingUser             `json:"sharer"`
+	Operator   rawMeetingUser             `json:"operator"`
+	User       rawMeetingUser             `json:"user"`
+	StartTime  flexInt64                  `json:"start_time"`
+	EndTime    flexInt64                  `json:"end_time"`
+	CreateTime flexInt64                  `json:"create_time"`
+	Time       flexInt64                  `json:"time"`
+	TimeMs     flexInt64                  `json:"time_ms"`
+	ShareDoc   struct {
+		Title     string                     `json:"title"`
+		URL       string                     `json:"url"`
+		ObjType   larkmeetingwire.DocObjType `json:"obj_type"`
+		Type      larkmeetingwire.DocObjType `json:"type"`
+		FileToken larkmeetingwire.DocToken   `json:"file_token"`
+		Token     larkmeetingwire.DocToken   `json:"token"`
 	} `json:"share_doc"`
 }
 
@@ -875,16 +895,25 @@ func parseMeetingEventsPage(raw json.RawMessage) (larkmeetingwire.EventsPage, er
 			}
 		case "chat_received":
 			for _, it := range payload.ChatReceivedItems {
-				text := firstNonEmptyString(it.Text, it.Content)
-				if text == "" {
+				msgType := normalizeChatMsgType(it.MessageType.value, it.MsgType.value)
+				if msgType == "reaction" {
+					continue
+				}
+				parsed := parseMeetingChatPayload(firstNonEmptyString(it.Text, it.Content), string(it.ImageKey), string(it.FileKey), it.FileName, it.URL, msgType)
+				if parsed.text == "" && parsed.imageKey == "" && parsed.fileKey == "" && len(parsed.links) == 0 {
 					continue
 				}
 				page.Chats = append(page.Chats, larkmeetingwire.ChatItem{
 					Sender:       firstNonEmptyString(it.Sender.UserName, it.Sender.Name, it.Operator.UserName, it.Operator.Name),
 					SenderOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sender.openID(), it.Operator.openID())),
-					Text:         text,
-					TimeMs:       firstNonZeroInt64(it.TimeMs.int64(), it.Time.int64()),
-					MessageID:    larkmeetingwire.MessageID(firstNonEmptyString(it.MsgID, it.MessageID)),
+					MsgType:      parsed.msgType,
+					Text:         parsed.text,
+					ImageKey:     parsed.imageKey,
+					FileKey:      parsed.fileKey,
+					FileName:     parsed.fileName,
+					Links:        parsed.links,
+					TimeMs:       firstNonZeroInt64(it.TimeMs.int64(), it.CreateTime.int64(), it.Time.int64()),
+					MessageID:    larkmeetingwire.MessageID(firstNonEmptyString(it.MsgID, it.MessageID, string(it.ItemID))),
 				})
 			}
 		case "magic_share_started":
@@ -898,8 +927,11 @@ func parseMeetingEventsPage(raw json.RawMessage) (larkmeetingwire.EventsPage, er
 					ShareID:        larkmeetingwire.ShareID(strings.TrimSpace(it.ShareID)),
 					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
 					URL:            shareURL,
-					SharedBy:       firstNonEmptyString(it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
-					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Operator.openID(), it.User.openID())),
+					ObjType:        larkmeetingwire.DocObjType(strings.ToLower(firstNonEmptyString(string(it.ShareDoc.ObjType), string(it.ShareDoc.Type), string(it.ObjType)))),
+					FileToken:      larkmeetingwire.DocToken(firstNonEmptyString(string(it.ShareDoc.FileToken), string(it.ShareDoc.Token), string(it.FileToken))),
+					SharedBy:       firstNonEmptyString(it.Sharer.UserName, it.Sharer.Name, it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sharer.openID(), it.Operator.openID(), it.User.openID())),
+					TimeMs:         firstNonZeroInt64(it.TimeMs.int64(), it.StartTime.int64(), it.CreateTime.int64(), it.Time.int64()),
 				})
 			}
 		case "magic_share_ended":
@@ -914,8 +946,11 @@ func parseMeetingEventsPage(raw json.RawMessage) (larkmeetingwire.EventsPage, er
 					ShareID:        larkmeetingwire.ShareID(shareID),
 					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
 					URL:            shareURL,
-					SharedBy:       firstNonEmptyString(it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
-					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Operator.openID(), it.User.openID())),
+					ObjType:        larkmeetingwire.DocObjType(strings.ToLower(firstNonEmptyString(string(it.ShareDoc.ObjType), string(it.ShareDoc.Type), string(it.ObjType)))),
+					FileToken:      larkmeetingwire.DocToken(firstNonEmptyString(string(it.ShareDoc.FileToken), string(it.ShareDoc.Token), string(it.FileToken))),
+					SharedBy:       firstNonEmptyString(it.Sharer.UserName, it.Sharer.Name, it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sharer.openID(), it.Operator.openID(), it.User.openID())),
+					TimeMs:         firstNonZeroInt64(it.TimeMs.int64(), it.EndTime.int64(), it.CreateTime.int64(), it.Time.int64()),
 				})
 			}
 		case "participant_joined":

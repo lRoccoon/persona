@@ -89,6 +89,9 @@ func (s *Recordings) meetingLiveFlush(id string) {
 		if slices.Contains(parts, recordingwire.PartPhotos) { // kept in photos.json, not meeting.json
 			revs[recordingwire.PartPhotos] = writersOf(e).PhotosRev(id)
 		}
+		if slices.Contains(parts, recordingwire.PartArtifacts) { // kept in artifacts.json, not meeting.json
+			revs[recordingwire.PartArtifacts] = writersOf(e).ArtifactsRev(id)
+		}
 		if slices.Contains(parts, recordingwire.PartInterim) { // the latest caption's time in milliseconds, never stored
 			revs[recordingwire.PartInterim] = s.hubInterimRev(id)
 		}

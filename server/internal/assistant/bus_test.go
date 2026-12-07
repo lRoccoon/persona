@@ -33,9 +33,11 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 	}
 	if !s.recordingOn() { // the recording module's routes are served only with it (recording.go)
 		want = slices.DeleteFunc(want, func(r string) bool {
-			// Stored photos' list and images are the core's own routes (kb_recording_media.go): they stay.
+			// Stored photos and shared artifacts' lists and images are the core's own routes (kb_recording_media.go): they stay.
 			return strings.Contains(r, " /api/v1/recordings") && r != "GET /api/v1/recordings/{id}/photos" &&
-				r != "GET /api/v1/recordings/{id}/photos/{n}"
+				r != "GET /api/v1/recordings/{id}/photos/{n}" &&
+				r != "GET /api/v1/recordings/{id}/artifacts" &&
+				r != "GET /api/v1/recordings/{id}/artifacts/{n}"
 		})
 	}
 	if !s.healthOn() { // the Health module's routes likewise (health_layer.go); Tell Health and workouts stay in the core

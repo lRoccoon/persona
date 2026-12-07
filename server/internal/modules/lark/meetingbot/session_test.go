@@ -276,6 +276,8 @@ type fakeCapturePort struct {
 	actives        map[string]recordingwire.ActiveCapture
 	feeds          map[string]*fakeCaptureFeed
 	lastFeedOpened chan *fakeCaptureFeed
+	artifacts      map[string][]recordingwire.Artifact
+	artifactUpsert []recordingwire.ArtifactUpsert
 }
 
 func newFakeCapturePort(hubReady bool) *fakeCapturePort {
@@ -287,6 +289,7 @@ func newFakeCapturePort(hubReady bool) *fakeCapturePort {
 		actives:        map[string]recordingwire.ActiveCapture{},
 		feeds:          map[string]*fakeCaptureFeed{},
 		lastFeedOpened: make(chan *fakeCaptureFeed, 8),
+		artifacts:      map[string][]recordingwire.Artifact{},
 	}
 }
 
@@ -405,6 +408,74 @@ func (c *fakeCapturePort) ActiveCaptures(_ context.Context, kind recordingwire.C
 		}
 	}
 	return out, nil
+}
+
+func (c *fakeCapturePort) UpsertArtifact(_ context.Context, id string, in recordingwire.ArtifactUpsert) (recordingwire.Artifact, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.artifactUpsert = append(c.artifactUpsert, in)
+	list := c.artifacts[id]
+	for i := range list {
+		if list[i].ID == in.ID || (in.ShareID != "" && list[i].ShareID == in.ShareID) || (in.URL != "" && list[i].URL != "" && canonicalURL(list[i].URL) == canonicalURL(in.URL)) {
+			if list[i].Title == "" && in.Title != "" {
+				list[i].Title = in.Title
+			}
+			if list[i].URL == "" && in.URL != "" {
+				list[i].URL = in.URL
+			}
+			if list[i].Sharer == "" && in.Sharer != "" {
+				list[i].Sharer = in.Sharer
+			}
+			if in.Content != "" {
+				list[i].Content = in.Content
+				list[i].UnreadableReason = ""
+			} else if list[i].Content == "" && !list[i].HasImage && in.UnreadableReason != "" && list[i].UnreadableReason == "" {
+				list[i].UnreadableReason = in.UnreadableReason
+			}
+			if !in.EndedAt.IsZero() {
+				list[i].EndedAt = in.EndedAt
+			}
+			if len(in.ImageData) > 0 && !list[i].HasImage {
+				list[i].HasImage = true
+				list[i].Mime = in.Mime
+				list[i].Width = in.Width
+				list[i].Height = in.Height
+				list[i].UnreadableReason = ""
+			}
+			c.artifacts[id] = list
+			return list[i], true, nil
+		}
+	}
+	art := recordingwire.Artifact{
+		N:                len(list) + 1,
+		ID:               in.ID,
+		Kind:             in.Kind,
+		Source:           in.Source,
+		At:               in.At,
+		SharedAt:         in.SharedAt,
+		EndedAt:          in.EndedAt,
+		Sharer:           in.Sharer,
+		ShareID:          in.ShareID,
+		Title:            in.Title,
+		URL:              in.URL,
+		Content:          in.Content,
+		Caption:          in.Caption,
+		Note:             in.Note,
+		UnreadableReason: in.UnreadableReason,
+		HasImage:         len(in.ImageData) > 0,
+		Mime:             in.Mime,
+		Width:            in.Width,
+		Height:           in.Height,
+		AddedAt:          time.Now().UTC(),
+	}
+	c.artifacts[id] = append(list, art)
+	return art, true, nil
+}
+
+func (c *fakeCapturePort) Artifacts(_ context.Context, id string) ([]recordingwire.Artifact, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.artifacts[id]), nil
 }
 
 func (c *fakeCapturePort) putCount() int {

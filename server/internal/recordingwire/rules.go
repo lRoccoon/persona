@@ -208,6 +208,45 @@ func MinutesPhotos(m *Minutes) map[int]bool {
 	return out
 }
 
+// MinutesArtifacts are the shared artifacts m cites (all four sections, and the overview's bullets and conclusions);
+// empty without minutes.
+func MinutesArtifacts(m *Minutes) map[int]bool {
+	out := map[int]bool{}
+	if m == nil {
+		return out
+	}
+	add := func(n int) {
+		if n > 0 {
+			out[n] = true
+		}
+	}
+	for _, p := range m.Points {
+		add(p.Artifact)
+	}
+	for _, d := range m.Decisions {
+		add(d.Artifact)
+	}
+	for _, a := range m.Actions {
+		add(a.Artifact)
+	}
+	for _, o := range m.Open {
+		add(o.Artifact)
+	}
+	if o := m.Overview; o != nil {
+		for _, c := range o.Conclusions {
+			add(c.Artifact)
+		}
+		for _, g := range o.Groups {
+			for _, t := range g.Topics {
+				for _, b := range t.Bullets {
+					add(b.Artifact)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // HubTranscription is r's hub-mode transcription, nil when r is not transcribed on the hub.
 func HubTranscription(r *Recording) *MeetingTranscription {
 	if !r.HubTranscribed() {

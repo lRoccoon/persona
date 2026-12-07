@@ -154,9 +154,12 @@ describe("meetings recorded on another device", () => {
     expect(start).toHaveBeenCalledOnce();
   });
 
-  it("renders lark and unknown devices like computer in elsewhere rows", async () => {
+  it("renders lark as Feishu meeting bot and unknown devices like computer in elsewhere rows", async () => {
     const computer = deviceName("computer");
-    expect(deviceName("lark")).toBe(computer);
+    const lark = deviceName("lark");
+    expect(lark).not.toBe(computer);
+    expect(lark).not.toBe(deviceName("phone"));
+    expect(lark).not.toBe(deviceName("watch"));
     expect(deviceName("unknown-device")).toBe(computer);
     expect(deviceName("phone")).not.toBe(computer);
     expect(deviceName("watch")).not.toBe(computer);
@@ -165,7 +168,7 @@ describe("meetings recorded on another device", () => {
     hub.answer = { now: [larkRow] };
     const el = await draw();
     const rowText = el.querySelector('[data-testid="meeting-elsewhere"]')?.textContent ?? "";
-    expect(rowText).toContain(computer);
+    expect(rowText).toContain(lark);
     expect(rowText).toContain("Team standup");
   });
 });

@@ -41,9 +41,11 @@ type Reader interface {
 	ReadMinutes(id ID) (*Minutes, error)
 	ReadRecap(id ID) (*DayRecap, error)
 	// PhotoWords is one photo's words as a line has them; PhotoBook recording id's photos as stored (photos.json;
-	// an empty book without one).
+	// an empty book without one). ArtifactWords and ArtifactBook are the same for shared online-meeting artifacts.
 	PhotoWords(p PhotoText, clipped bool) string
 	PhotoBook(id ID) (PhotoBook, error)
+	ArtifactWords(a ArtifactText, clipped bool) string
+	ArtifactBook(id ID) (ArtifactBook, error)
 	// Tombstoned: recording id was deleted (its tombstone is there). Deleted is every recording deleted on purpose
 	// (the phone is told of them and drops its copies).
 	Tombstoned(id ID) bool
@@ -105,12 +107,15 @@ type Writer interface {
 	PutMeta(r *Recording) error
 	PutSummary(id ID, text string) error
 	// BumpPhotosRev moves recording id's photos revision; the caller holds Locks().Recordings.
+	// BumpArtifactsRev does the same for shared artifacts.
 	BumpPhotosRev(id ID, start time.Time) error
+	BumpArtifactsRev(id ID, start time.Time) error
 	// PutPhotoBook writes recording id's photos.json and photos.md from b (start and zone place the photos' clock
-	// times); PutPhotoText only makes photos.md what b lists, changed when it was not so. The caller holds
-	// Locks().Files and checked that the recording is there.
+	// times); PutPhotoText only makes photos.md what b lists, changed when it was not so. PutArtifactBook writes
+	// artifacts.json and artifacts.md from b. The caller holds Locks().Files and checked that the recording is there.
 	PutPhotoBook(id ID, b *PhotoBook, start time.Time, zone *time.Location) error
 	PutPhotoText(id ID, b *PhotoBook, start time.Time, zone *time.Location) (changed bool, err error)
+	PutArtifactBook(id ID, b *ArtifactBook, start time.Time, zone *time.Location) error
 	// UpdateMeetingLocked changes recording id's meeting.json with fn (given it and the stored upload) and writes
 	// the result unless fn fails or changed nothing; the parts whose revision moved. The caller holds
 	// Locks().Meeting and tells MeetingChanged of the parts once it let go.
@@ -209,6 +214,7 @@ type MeetingPart string
 // meeting.json may move.
 const (
 	MeetingPartPhotos        MeetingPart = PartPhotos
+	MeetingPartArtifacts     MeetingPart = PartArtifacts
 	MeetingPartRoom          MeetingPart = PartRoom
 	MeetingPartAsks          MeetingPart = PartAsks
 	MeetingPartPrivate       MeetingPart = PartPrivate
@@ -224,7 +230,7 @@ const (
 // Known: p is one of the parts above.
 func (p MeetingPart) Known() bool {
 	switch p {
-	case MeetingPartPhotos, MeetingPartRoom, MeetingPartAsks, MeetingPartPrivate, MeetingPartFollowup, MeetingPartLines,
+	case MeetingPartPhotos, MeetingPartArtifacts, MeetingPartRoom, MeetingPartAsks, MeetingPartPrivate, MeetingPartFollowup, MeetingPartLines,
 		MeetingPartTopics, MeetingPartHighlights, MeetingPartTranscription, MeetingPartInterim, MeetingPartSpeakers:
 		return true
 	}

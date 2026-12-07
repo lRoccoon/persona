@@ -9,11 +9,14 @@ import {
 import {
   dayClock,
   dayPart,
+  citedArtifact,
   citedPhoto,
   meetingConversation,
   meetingKind,
   meetingRoom,
   minutesKeptUntil,
+  minutesReferences,
+  recordingArtifacts,
   recordingPhotos,
   recordingView,
   recordingClock,
@@ -108,13 +111,17 @@ describe("recordingView", () => {
   ])("reads trimmed_at of %j", (meta, trimmedAt) => {
     expect(recordingView("recordings", meta, [])!.trimmedAt).toBe(trimmedAt);
   });
-  it("renders lark and unknown devices like computer while keeping phone and watch distinct", () => {
+  it("renders lark as Feishu meeting bot and unknown devices like computer while keeping phone and watch distinct", () => {
     const computer = recordingView("recordings", { device: "computer" }, [])!.device;
     const phone = recordingView("recordings", { device: "phone" }, [])!.device;
     const watch = recordingView("recordings", { device: "watch" }, [])!.device;
+    const lark = recordingView("recordings", { device: "lark" }, [])!.device;
     expect(computer).not.toBe(phone);
     expect(computer).not.toBe(watch);
-    expect(recordingView("recordings", { device: "lark" }, [])!.device).toBe(computer);
+    expect(lark).toBe(t("recording.device_lark"));
+    expect(lark).not.toBe(phone);
+    expect(lark).not.toBe(watch);
+    expect(lark).not.toBe(computer);
     expect(recordingView("recordings", { device: "unknown-bot" }, [])!.device).toBe(computer);
     expect(recordingView("recordings", {}, [])!.device).toBe(computer);
   });
@@ -264,5 +271,52 @@ describe("meeting photos", () => {
     expect(meetingConversation({ machine_id: "  ", session_id: "s1" })).toBeUndefined();
     expect(meetingConversation({ machine_id: " m1 ", session_id: " s1 " })).toEqual({ machine_id: "m1", session_id: "s1" });
     expect(meetingRoom({ state: "   " })).toBeUndefined();
+  });
+});
+
+describe("meeting shared artifacts", () => {
+  it("parses artifacts defensively, oldest first, and normalizes fields", () => {
+    const list = recordingArtifacts({
+      artifacts: [
+        {
+          n: 2, id: "chat_img:1", kind: "image", source: "chat", at: 35,
+          sharer: " Bob ", title: "CPU Chart", caption: "After rollout",
+          has_image: true, mime: "image/png", width: 800, height: 600, cited: true,
+        },
+        {
+          n: 1, id: "share:sh1", kind: "doc", source: "magic_share", at: -4,
+          sharer: "Alice", title: " Q3 Performance Report ", url: "https://docs.example.com/docx/perf",
+          content: "P99 dropped 55%", unreadable_reason: " ", has_image: false, cited: false,
+        },
+        { n: 0, id: "bad" },
+        { n: 3, id: "   " },
+        null,
+      ],
+    });
+    expect(list.map((a) => a.n)).toEqual([1, 2]);
+    expect(list[0]).toMatchObject({
+      n: 1, id: "share:sh1", kind: "doc", source: "magic_share", at: 0,
+      sharer: "Alice", title: "Q3 Performance Report", url: "https://docs.example.com/docx/perf",
+      content: "P99 dropped 55%", has_image: false, cited: false,
+    });
+    expect(list[0]).not.toHaveProperty("unreadable_reason");
+    expect(list[1]).toMatchObject({
+      n: 2, kind: "image", source: "chat", sharer: "Bob", has_image: true, mime: "image/png", width: 800, height: 600, cited: true,
+    });
+    for (const v of [undefined, null, [], { artifacts: null }]) expect(recordingArtifacts(v)).toEqual([]);
+  });
+
+  it("parses cited artifact numbers and minutes references", () => {
+    expect(citedArtifact({ artifact: 2 })).toBe(2);
+    for (const artifact of [undefined, 0, -1, 1.5, "2", null]) expect(citedArtifact({ artifact })).toBeUndefined();
+    const refs = minutesReferences([
+      { n: 2, kind: "image", title: "Chart", at: 40, cited: true, has_image: true },
+      { n: 1, kind: "doc", title: "Perf Report", url: "https://docs.example.com/docx/perf", sharer: "Alice", at: 10, cited: true, unreadable_reason: "missing scope" },
+      { n: 0 },
+      null,
+    ]);
+    expect(refs.map((r) => r.n)).toEqual([1, 2]);
+    expect(refs[0]).toMatchObject({ n: 1, title: "Perf Report", url: "https://docs.example.com/docx/perf", sharer: "Alice", unreadable_reason: "missing scope" });
+    expect(refs[1]).toMatchObject({ n: 2, kind: "image", has_image: true, cited: true });
   });
 });

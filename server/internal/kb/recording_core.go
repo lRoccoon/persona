@@ -46,6 +46,12 @@ func (c recordingCore) PhotoWords(p PhotoText, clipped bool) string { return pho
 func (c recordingCore) PhotoBook(id recordingwire.ID) (recordingwire.PhotoBook, error) {
 	return c.e.Store.readPhotos(string(id))
 }
+func (c recordingCore) ArtifactWords(a ArtifactText, clipped bool) string {
+	return artifactWords(a, clipped)
+}
+func (c recordingCore) ArtifactBook(id recordingwire.ID) (recordingwire.ArtifactBook, error) {
+	return c.e.Store.readArtifacts(string(id))
+}
 func (c recordingCore) Tombstoned(id recordingwire.ID) bool {
 	_, gone := c.e.Store.tombstones()[string(id)]
 	return gone
@@ -150,11 +156,17 @@ func (c recordingCore) PutSummary(id recordingwire.ID, text string) error {
 func (c recordingCore) BumpPhotosRev(id recordingwire.ID, start time.Time) error {
 	return c.e.Store.bumpPhotosRev(string(id), start)
 }
+func (c recordingCore) BumpArtifactsRev(id recordingwire.ID, start time.Time) error {
+	return c.e.Store.bumpArtifactsRev(string(id), start)
+}
 func (c recordingCore) PutPhotoBook(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) error {
 	return c.e.Store.putPhotosLocked(string(id), b, start, zone)
 }
 func (c recordingCore) PutPhotoText(id recordingwire.ID, b *recordingwire.PhotoBook, start time.Time, zone *time.Location) (bool, error) {
 	return c.e.Store.putPhotosTextLocked(string(id), b, start, zone)
+}
+func (c recordingCore) PutArtifactBook(id recordingwire.ID, b *recordingwire.ArtifactBook, start time.Time, zone *time.Location) error {
+	return c.e.Store.putArtifactsLocked(string(id), b, start, zone)
 }
 func (c recordingCore) UpdateMeetingLocked(id recordingwire.ID, fn func(m *Meeting, r Recording) error) (Meeting, []recordingwire.MeetingPart, error) {
 	m, names, err := c.e.meetingUpdateLocked(string(id), fn)

@@ -26,10 +26,11 @@ export const TOPIC_GLYPH: Record<TopicIcon, IconName> = {
 };
 
 /** A bullet's or a conclusion's citation: `at` (seconds into the recording) only when it is a non-negative number,
- *  `photo` only when it is a positive whole number. */
+ *  `photo` and `artifact` only when they are positive whole numbers. */
 export interface OverviewCite {
   at?: number;
   photo?: number;
+  artifact?: number;
 }
 
 export interface OverviewLine extends OverviewCite {
@@ -71,6 +72,7 @@ function cite(o: Obj): OverviewCite {
   const out: OverviewCite = {};
   if (typeof o.at === "number" && Number.isFinite(o.at) && o.at >= 0) out.at = o.at;
   if (Number.isInteger(o.photo) && (o.photo as number) > 0) out.photo = o.photo as number;
+  if (Number.isInteger(o.artifact) && (o.artifact as number) > 0) out.artifact = o.artifact as number;
   return out;
 }
 

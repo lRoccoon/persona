@@ -169,5 +169,6 @@
   "meetings_configure_failed": "无法开通会议能力：{error}",
   "meetings_configure_patch_scope": "无法自动更新应用配置：应用尚未开通「修改应用信息」权限（application:application:patch）。如果你已在开发者后台手动添加会议权限和两个会议事件并发布了版本，就无需再操作，可以忽略此提示；如果还未配置，请通过申请链接开通会议权限，并在开发者后台订阅两个会议事件后发布版本。",
   "meetings_configure_apply": "前往一键申请权限",
+  "meetings_configure_material_apply": "申请共享文档与聊天图片的可选权限",
   "meetings_configure_console": "打开开发者后台"
 }

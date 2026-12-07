@@ -128,14 +128,15 @@ func (h *Manager) configureBotMeeting(ctx context.Context) (larkmeetingwire.Conf
 	lang := h.botLang(ctx)
 	consoleBase := botcard.ConsoleURL(api.Domain())
 	res := larkmeetingwire.ConfigureResult{
-		OK:         !rep.Skipped && rep.Configured && rep.Published && rep.Issue == botcard.IssueNone,
-		Configured: rep.Configured,
-		Published:  rep.Published,
-		Skipped:    rep.Skipped,
-		VersionID:  larkmeetingwire.VersionID(rep.VersionID),
-		Issue:      larkmeetingwire.ConfigureIssue(rep.Issue),
-		ApplyURL:   larkmeetingwire.ApplyURL(consoleBase, api.AppID()),
-		ConsoleURL: botcard.AppConsoleURL(api.Domain(), api.AppID()),
+		OK:               !rep.Skipped && rep.Configured && rep.Published && rep.Issue == botcard.IssueNone,
+		Configured:       rep.Configured,
+		Published:        rep.Published,
+		Skipped:          rep.Skipped,
+		VersionID:        larkmeetingwire.VersionID(rep.VersionID),
+		Issue:            larkmeetingwire.ConfigureIssue(rep.Issue),
+		ApplyURL:         larkmeetingwire.ApplyURL(consoleBase, api.AppID()),
+		MaterialApplyURL: larkmeetingwire.MaterialApplyURL(consoleBase, api.AppID()),
+		ConsoleURL:       botcard.AppConsoleURL(api.Domain(), api.AppID()),
 	}
 	if !res.OK {
 		res.Reason = meetingConfigureReason(lang, rep)

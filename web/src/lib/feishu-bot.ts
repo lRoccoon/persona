@@ -132,6 +132,7 @@ export interface MeetingConfigureResult {
   issue?: string;
   reason?: string;
   apply_url?: string;
+  material_apply_url?: string;
   console_url?: string;
 }
 

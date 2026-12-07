@@ -121,9 +121,10 @@ type answerTopic struct {
 
 // answerConclusion is a conclusion of the model's answer; one that is not an object is left out (modelList).
 type answerConclusion struct {
-	Text  modelText  `json:"text"`
-	Line  modelLine  `json:"line"`
-	Photo modelPhoto `json:"photo"`
+	Text     modelText     `json:"text"`
+	Line     modelLine     `json:"line"`
+	Photo    modelPhoto    `json:"photo"`
+	Artifact modelArtifact `json:"artifact"`
 }
 
 // placed is a point or decision kept by buildMinutes with what the overview and debates need of it: the answer's topic
@@ -324,7 +325,7 @@ type topicDraft struct {
 // each with its topic in a and its bold places), or why there is none: every one of them must be under a topic with a
 // title, and there may be at most minutesTopics topics once same-titled ones are merged. Conclusions cite a line read
 // (lineAt) or a photo read (photoAt) that a bullet cites; title is the minutes', which the headline must not repeat.
-func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []placed[MinutesItem], lineAt, photoAt map[int]float64,
+func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []placed[MinutesItem], lineAt, photoAt, artifactAt map[int]float64,
 	title string) (*MinutesOverview, string) {
 	if len(points)+len(decisions) == 0 {
 		return nil, "no point or decision"
@@ -335,14 +336,14 @@ func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []p
 			return nil, "points or decisions outside topics"
 		}
 		x := p.item
-		bullets[p.topic] = append(bullets[p.topic], MinutesBullet{Text: x.Text, Strong: p.strong, At: x.At, Photo: x.Photo, Who: x.Who})
+		bullets[p.topic] = append(bullets[p.topic], MinutesBullet{Text: x.Text, Strong: p.strong, At: x.At, Photo: x.Photo, Artifact: x.Artifact, Who: x.Who})
 	}
 	for _, d := range decisions {
 		if d.topic < 0 {
 			return nil, "points or decisions outside topics"
 		}
 		x := d.item
-		bullets[d.topic] = append(bullets[d.topic], MinutesBullet{Text: x.Text, Strong: d.strong, At: x.At, Photo: x.Photo, Decision: true})
+		bullets[d.topic] = append(bullets[d.topic], MinutesBullet{Text: x.Text, Strong: d.strong, At: x.At, Photo: x.Photo, Artifact: x.Artifact, Decision: true})
 	}
 	// The topics with a bullet in the answer's order; one titled as an earlier one (any case) joins it, which keeps
 	// its title, group and icon.
@@ -392,10 +393,16 @@ func buildOverview(a minutesAnswer, points []placed[MinutesPoint], decisions []p
 			continue
 		}
 		x := MinutesConclusion{Text: text, Strong: strong}
+		artN := 0
+		if _, ok := artifactAt[c.Artifact.n]; ok && c.Artifact.n > 0 {
+			artN = c.Artifact.n
+		}
 		if sec, ok := photoAt[int(c.Photo)]; ok && c.Photo > 0 && cites[int(c.Photo)] {
-			x.At, x.Photo = sec, int(c.Photo)
+			x.At, x.Photo, x.Artifact = sec, int(c.Photo), artN
 		} else if sec, ok := lineAt[int(c.Line)]; ok {
-			x.At = sec
+			x.At, x.Artifact = sec, artN
+		} else if artN > 0 {
+			x.At, x.Artifact = artifactAt[artN], artN
 		} else {
 			continue
 		}

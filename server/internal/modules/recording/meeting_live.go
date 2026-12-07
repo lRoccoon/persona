@@ -118,6 +118,9 @@ func (s *Recordings) meetingRoutes() {
 		if rev := writersOf(e).PhotosRev(string(rec.ID)); rev > 0 { // photos has a revision and no field: GET …/photos reads them
 			view.Revs[recordingwire.PartPhotos] = rev
 		}
+		if rev := writersOf(e).ArtifactsRev(string(rec.ID)); rev > 0 { // artifacts has a revision and no field: GET …/artifacts reads them
+			view.Revs[recordingwire.PartArtifacts] = rev
+		}
 		if rec.HubTranscribed() { // the latest caption (meeting_transcribe.go), its revision its time in milliseconds
 			view.Interim = s.hubInterim(string(rec.ID))
 			if rev := s.hubInterimRev(string(rec.ID)); rev > 0 {
@@ -389,6 +392,8 @@ func (v meetingLiveView) only(parts []string) map[string]any {
 			}
 		case recordingwire.PartPhotos:
 			// Only its revision: the photos are read with GET …/photos.
+		case recordingwire.PartArtifacts:
+			// Only its revision: shared artifacts are read with GET …/artifacts.
 		case recordingwire.PartLines:
 			if v.Lines != nil { // only with ?from=
 				out[p] = *v.Lines

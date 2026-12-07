@@ -183,4 +183,9 @@ type Capture interface {
 	// ActiveCaptures lists recordings whose capture.kind matches kind (or any capture kind when kind is "")
 	// and that have not yet completed, ended, stopped, or been trimmed.
 	ActiveCaptures(ctx context.Context, kind CaptureKind) ([]ActiveCapture, error)
+	// UpsertArtifact persists or updates a shared meeting artifact (magic-share document or chat media/link)
+	// on recording id, deduplicated across retries and restart recovery.
+	UpsertArtifact(ctx context.Context, id string, in ArtifactUpsert) (Artifact, bool, error)
+	// Artifacts returns the shared artifacts already stored on recording id (used on restart recovery).
+	Artifacts(ctx context.Context, id string) ([]Artifact, error)
 }

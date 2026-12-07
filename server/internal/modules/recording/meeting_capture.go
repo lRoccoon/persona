@@ -136,6 +136,33 @@ func (c capturePort) ActiveCaptures(ctx context.Context, kind recordingwire.Capt
 	return writersOf(e).ActiveCaptures(kind), nil
 }
 
+func (c capturePort) UpsertArtifact(ctx context.Context, id string, in recordingwire.ArtifactUpsert) (recordingwire.Artifact, bool, error) {
+	e, err := c.s.kbGet(ctx)
+	if err != nil {
+		return recordingwire.Artifact{}, false, err
+	}
+	if !c.s.meetingWritable(ctx, e) {
+		return recordingwire.Artifact{}, false, kbwire.ErrReadOnly
+	}
+	art, material, err := writersOf(e).ArtifactUpsert(id, in)
+	if err != nil {
+		return recordingwire.Artifact{}, false, err
+	}
+	if material {
+		c.s.kbWake()
+	}
+	return art, material, nil
+}
+
+func (c capturePort) Artifacts(ctx context.Context, id string) ([]recordingwire.Artifact, error) {
+	e, err := c.s.kbGet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, _, err := writersOf(e).Artifacts(id)
+	return list, err
+}
+
 // audioRefusalErr picks the sentinel error wrapped by CaptureFeedError for an audioRefusal code.
 func audioRefusalErr(code string, err error) error {
 	if code == assistantwire.CodeKBReadOnly {

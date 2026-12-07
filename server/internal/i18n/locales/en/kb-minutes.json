@@ -20,6 +20,10 @@
   "owner": "{who}: ",
   "by": " ({by})",
   "photo": " (photo {n})",
+  "material": " (material {n})",
+  "material_named": " (material {n}: {title})",
+  "references": "Referenced material",
+  "material_unreadable": "content unavailable: {reason}",
   "partial": "The transcript was too long: its end is not in these minutes.",
   "ai_note": "AI-generated from the recording. Check anything important."
 }

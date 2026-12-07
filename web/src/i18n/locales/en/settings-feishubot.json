@@ -169,5 +169,6 @@
   "meetings_configure_failed": "Couldn't enable meeting permissions: {error}",
   "meetings_configure_patch_scope": "Could not update this app automatically because the \"Modify app info\" permission (application:application:patch) is not enabled. If you already added the meeting permissions and the two meeting events in the developer console and published a version, nothing else is needed and you can ignore this message. Otherwise, use the apply link to request meeting permissions, subscribe to both meeting events in the developer console, and publish a version.",
   "meetings_configure_apply": "Request meeting permissions",
+  "meetings_configure_material_apply": "Request optional permissions for shared docs & chat images",
   "meetings_configure_console": "Open developer console"
 }

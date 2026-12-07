@@ -333,4 +333,79 @@ describe("RecordingReadOnlyDetail", () => {
       expect(host.querySelectorAll("button")).toHaveLength(0);
     }
   });
+
+  it("lists stored shared artifacts (doc links, unreadable reasons, and chat images) when the recording module is off", async () => {
+    let urls = 0;
+    const createObjectURL = vi.fn(() => `blob:ro-artifact-${++urls}`);
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.endsWith("/artifacts")) {
+        return Promise.resolve(jsonResp({
+          artifacts: [
+            {
+              n: 1,
+              id: "share:sh1",
+              kind: "doc",
+              source: "magic_share",
+              at: 10,
+              sharer: "Alice",
+              title: "Performance Report",
+              url: "https://docs.example.com/docx/perf",
+              content: "P99 fell 55%",
+              has_image: false,
+              cited: true,
+              added_at: "2026-11-10T06:00:10Z",
+            },
+            {
+              n: 2,
+              id: "share:sh2",
+              kind: "doc",
+              source: "magic_share",
+              at: 15,
+              sharer: "Bob",
+              title: "Restricted Plan",
+              url: "https://docs.example.com/docx/restricted",
+              unreadable_reason: "missing Feishu app permission (docx:document:readonly)",
+              has_image: false,
+              cited: false,
+              added_at: "2026-11-10T06:00:15Z",
+            },
+            {
+              n: 3,
+              id: "chat_img:1",
+              kind: "image",
+              source: "chat",
+              at: 20,
+              sharer: "Carol",
+              title: "CPU Chart",
+              has_image: true,
+              mime: "image/png",
+              width: 16,
+              height: 12,
+              cited: true,
+              added_at: "2026-11-10T06:00:20Z",
+            },
+          ],
+        }));
+      }
+      if (url.endsWith("/artifacts/3")) return Promise.resolve(blobResp("png-bytes"));
+      return Promise.resolve(jsonResp({ photos: [] }));
+    }));
+
+    mount(recordingDetail("rec-ro-art", { paused: "module_off" }));
+    await flush();
+
+    const section = host.querySelector<HTMLElement>("[data-readonly-artifacts]");
+    expect(section).not.toBeNull();
+    expect(section!.querySelector<HTMLAnchorElement>('a[href="https://docs.example.com/docx/perf"]')?.textContent).toContain("Performance Report");
+    expect(section!.textContent).toContain("P99 fell 55%");
+    expect(section!.textContent).toContain("docx:document:readonly");
+    expect(section!.querySelector<HTMLImageElement>("img")?.src).toBe("blob:ro-artifact-1");
+    expect(host.querySelectorAll("button")).toHaveLength(0);
+
+    act(() => root.unmount());
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:ro-artifact-1");
+  });
 });

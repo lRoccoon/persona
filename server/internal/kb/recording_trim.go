@@ -24,7 +24,7 @@ import (
 // trimKept are the files a trimmed recording keeps: meeting.json too (its private mark, and its room to delete), and
 // its photos' files, of which trimPhotosLocked keeps the cited ones, and a day recording's recap (day_recap.go), not
 // its notes: they are made of the transcript.
-var trimKept = []string{"meta.json", "minutes.json", "minutes.md", meetingFile, photosFile, photosText, photosDir, recapFile,
+var trimKept = []string{"meta.json", "minutes.json", "minutes.md", meetingFile, photosFile, photosText, artifactsFile, artifactsText, photosDir, recapFile,
 	recapMarkdown}
 
 // ErrTranscriptExpired: the recording was trimmed; there is no transcript left to make minutes of.
@@ -40,49 +40,66 @@ func (s *Store) hasMinutes(id string) bool {
 // left to do (trimmed before). meta.json is written first and durably, so a crash before the files go leaves a
 // recording already trimmed, whose files the next pass removes (PruneRecordings finishes any trimmed one, also back
 // within recording_days). photos: PartPhotos' revision moved (photos went).
-func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos bool, err error) {
+func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos, artifacts bool, err error) {
 	if s.readOnly {
-		return false, false, ErrReadOnly
+		return false, false, false, ErrReadOnly
 	}
 	defer s.recordingAudio().AudioClosed(recordingwire.ID(r.ID)) // once recFilesMu is let go (audioRec.mu comes before it)
 	zone := s.Zone()
 	s.recFilesMu.Lock()
 	defer s.recFilesMu.Unlock()
 	if err := s.recoverRecordingLocked(string(r.ID)); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if !r.Trimmed() {
 		if err := s.putTrimmedMeta(r, now); err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
 		changed = true
 	}
-	// The photos the minutes cite stay; before the sweep, which leaves attachments/ to this. The audio goes with
-	// them: writes from now on are refused.
+	// The photos and artifacts the minutes keep stay; before the sweep, which leaves attachments/ to this. The audio
+	// goes with them: writes from now on are refused.
 	s.recordingAudio().AudioDropped(recordingwire.ID(r.ID), ErrTranscriptExpired)
-	kept, photos, err := s.trimPhotosLocked(r, zone)
-	changed = changed || kept
+	keptPhotos, photos, keepPhotoFiles, err := s.trimPhotosBookLocked(r, zone)
+	changed = changed || keptPhotos
 	if err != nil {
-		return changed, photos, err
+		return changed, photos, false, err
+	}
+	keptArtifacts, artifacts, keepArtifactFiles, err := s.trimArtifactsBookLocked(r, zone)
+	changed = changed || keptArtifacts
+	if err != nil {
+		return changed, photos, artifacts, err
+	}
+	keepFiles := map[string]bool{}
+	for name := range keepPhotoFiles {
+		keepFiles[name] = true
+	}
+	for name := range keepArtifactFiles {
+		keepFiles[name] = true
+	}
+	attChanged, err := s.trimAttachmentsDirLocked(string(r.ID), keepFiles)
+	changed = changed || attChanged
+	if err != nil {
+		return changed, photos, artifacts, err
 	}
 	dir := s.path(KindRecording, string(r.ID))
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		return changed, photos, err
+		return changed, photos, artifacts, err
 	}
 	for _, f := range files {
 		if slices.Contains(trimKept, f.Name()) {
 			continue
 		}
 		if err := os.RemoveAll(s.path(KindRecording, string(r.ID), f.Name())); err != nil {
-			return changed, photos, err
+			return changed, photos, artifacts, err
 		}
 		changed = true
 	}
 	if changed {
 		syncRecordingDir(dir)
 	}
-	return changed, photos, nil
+	return changed, photos, artifacts, nil
 }
 
 // putTrimmedMeta writes r's meta.json as trimmed at now: trimmed_at set, attending off, the minutes' state planned

@@ -33,6 +33,8 @@ type meetingClient = interface {
 	BotEvents(ctx context.Context, meetingID, pageToken string, pageSize int) (larkmeetingwire.EventsPage, error)
 	MeetingGet(ctx context.Context, meetingID string) (larkmeetingwire.MeetingInfo, error)
 	RealtimeEndpoint(ctx context.Context, meetingID string) (larkmeetingwire.RealtimeEndpoint, error)
+	ReadSharedDoc(ctx context.Context, rawURL string, objType larkmeetingwire.DocObjType, token larkmeetingwire.DocToken) (larkmeetingwire.SharedDoc, error)
+	Resource(ctx context.Context, messageID, key, kind string, limit int64) ([]byte, string, error)
 	Send(ctx context.Context, idType, id, msgType, content, uuid string) (string, error)
 	SendUser(ctx context.Context, openID, msgType, content, uuid string) (messageID, chatID string, err error)
 	UpdateCard(ctx context.Context, messageID, card string) error
@@ -491,6 +493,18 @@ func (s *Service) launchSession(
 	effectiveAttendance := sess.attendance
 	recID := sess.recordingID
 	sess.mu.Unlock()
+
+	// Seed already-persisted artifacts on restart recovery / re-invite so replayed events do not
+	// duplicate or unnecessarily re-fetch shared documents.
+	if existing != nil {
+		artCtx, cancelArt := context.WithTimeout(runCtx, meetingCallTimeout)
+		if arts, err := sess.capture.Artifacts(artCtx, recID); err == nil && len(arts) > 0 {
+			sess.mu.Lock()
+			sess.seedArtifactsLocked(arts)
+			sess.mu.Unlock()
+		}
+		cancelArt()
+	}
 
 	if effectiveTranscription == recordingwire.TranscriptionHub {
 		if err := sess.openFeed(runCtx, recID, effectiveAttendance); err != nil {

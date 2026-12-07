@@ -171,7 +171,9 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 		Transcript: clipMiddle(e.Store.renderTranscript(r, MeetingLines(segs)), recordingPromptChars)}
 	var out recordingSummary
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	err = e.modelFor("kb.compress").JSONMax(cctx, prompts.RenderKBRecording(e.writingOwner(e.outputLang(r))), prompts.RenderKBRecordingInput(in), 4000, &out)
+	owner := e.writingOwner(e.outputLang(r))
+	owner.Online = r.Device == recordingwire.DeviceLark
+	err = e.modelFor("kb.compress").JSONMax(cctx, prompts.RenderKBRecording(owner), prompts.RenderKBRecordingInput(in), 4000, &out)
 	cancel()
 	if err != nil {
 		return true, err

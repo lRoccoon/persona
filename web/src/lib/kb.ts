@@ -138,6 +138,8 @@ export interface MinutesPoint {
   who?: string;
   /** The meeting photo it cites instead of a transcript line (#3862 phase 3): its `n`; `at` is then the photo's. */
   photo?: number;
+  /** The shared meeting artifact it cites (`GET /api/v1/recordings/{id}/artifacts`): its `n`. */
+  artifact?: number;
 }
 
 export interface MinutesAction {
@@ -150,6 +152,21 @@ export interface MinutesAction {
   todo_id?: string;
   /** The meeting photo it cites instead of a transcript line (#3862 phase 3): its `n`; `at` is then the photo's. */
   photo?: number;
+  /** The shared meeting artifact it cites (`GET /api/v1/recordings/{id}/artifacts`): its `n`. */
+  artifact?: number;
+}
+
+/** One entry in a meeting's "Referenced material" list at the end of its minutes. */
+export interface MinutesReference {
+  n: number;
+  kind: string;
+  title?: string;
+  url?: string;
+  sharer?: string;
+  at: number;
+  cited?: boolean;
+  has_image?: boolean;
+  unreadable_reason?: string;
 }
 
 export interface RecordingMinutes {
@@ -174,6 +191,8 @@ export interface RecordingMinutes {
   /** Real disagreements and each side's stance (#16728). Read defensively on its own
    *  (modules/recording/minutes-debates.ts `minutesDebates`), so a broken block never costs the fields above. */
   debates?: unknown;
+  /** Referenced shared meeting materials listed at the end of the minutes. Read defensively via `minutesReferences`. */
+  references?: unknown;
   partial?: boolean;
   /** The same minutes as Markdown, what Copy sends; it follows the summary card when there is one. */
   markdown: string;
@@ -341,6 +360,32 @@ export interface RecordingPhoto {
   note?: string;
   cited: boolean;
   forwarded: boolean;
+  added_at: string;
+}
+
+/** One shared online-meeting artifact as `GET /api/v1/recordings/{id}/artifacts` lists them: magic-share documents
+ *  and in-meeting chat images, files, or links. When `has_image` is true, `GET …/artifacts/{n}` serves its image. */
+export interface RecordingArtifact {
+  n: number;
+  id: string;
+  kind: string;
+  source: string;
+  at: number;
+  shared_at?: string;
+  ended_at?: string;
+  sharer?: string;
+  share_id?: string;
+  title?: string;
+  url?: string;
+  content?: string;
+  caption?: string;
+  note?: string;
+  unreadable_reason?: string;
+  has_image?: boolean;
+  mime?: string;
+  width?: number;
+  height?: number;
+  cited: boolean;
   added_at: string;
 }
 

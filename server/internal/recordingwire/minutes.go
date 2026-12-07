@@ -3,31 +3,47 @@ package recordingwire
 import "time"
 
 // MinutesItem is a decision or an open question; At is seconds from the recording's start (a segment's start, or the
-// photo's time when it cites photo Photo).
+// photo's/artifact's time when it cites one).
 type MinutesItem struct {
-	Text  string  `json:"text"`
-	At    float64 `json:"at"`
-	Photo int     `json:"photo,omitempty"`
+	Text     string  `json:"text"`
+	At       float64 `json:"at"`
+	Photo    int     `json:"photo,omitempty"`
+	Artifact int     `json:"artifact,omitempty"`
 }
 
 // MinutesPoint is a point discussed; Who only when the transcript or the calendar names the person.
 type MinutesPoint struct {
-	Text  string  `json:"text"`
-	At    float64 `json:"at"`
-	Photo int     `json:"photo,omitempty"`
-	Who   string  `json:"who,omitempty"`
+	Text     string  `json:"text"`
+	At       float64 `json:"at"`
+	Photo    int     `json:"photo,omitempty"`
+	Artifact int     `json:"artifact,omitempty"`
+	Who      string  `json:"who,omitempty"`
 }
 
 // MinutesAction is an action item: a suggested to-do until the user confirms it (TodoID then).
 type MinutesAction struct {
-	ID      string  `json:"id"`
-	Who     string  `json:"who,omitempty"`
-	What    string  `json:"what"`
-	By      string  `json:"by,omitempty"`       // the deadline as said
-	DueDate string  `json:"due_date,omitempty"` // YYYY-MM-DD, when By is one date
-	At      float64 `json:"at"`
-	Photo   int     `json:"photo,omitempty"`
-	TodoID  string  `json:"todo_id,omitempty"`
+	ID       string  `json:"id"`
+	Who      string  `json:"who,omitempty"`
+	What     string  `json:"what"`
+	By       string  `json:"by,omitempty"`       // the deadline as said
+	DueDate  string  `json:"due_date,omitempty"` // YYYY-MM-DD, when By is one date
+	At       float64 `json:"at"`
+	Photo    int     `json:"photo,omitempty"`
+	Artifact int     `json:"artifact,omitempty"`
+	TodoID   string  `json:"todo_id,omitempty"`
+}
+
+// MinutesReference is one shared meeting material listed in the minutes' "Referenced material" section.
+type MinutesReference struct {
+	N                int          `json:"n"`
+	Kind             ArtifactKind `json:"kind"`
+	Title            string       `json:"title,omitempty"`
+	URL              string       `json:"url,omitempty"`
+	Sharer           string       `json:"sharer,omitempty"`
+	At               float64      `json:"at"`
+	Cited            bool         `json:"cited,omitempty"`
+	HasImage         bool         `json:"has_image,omitempty"`
+	UnreadableReason string       `json:"unreadable_reason,omitempty"`
 }
 
 // Minutes is minutes.json, and detail.minutes of GET /api/v1/kb/recordings/{id}.
@@ -48,7 +64,10 @@ type Minutes struct {
 	Overview *MinutesOverview `json:"overview,omitempty"`
 	// Debates are the real disagreements of the meeting (#16728, minutes_debates.go): omitted when there is none.
 	Debates []MinutesDebate `json:"debates,omitempty"`
-	Partial bool            `json:"partial,omitempty"` // the transcript's end was not read
+	// References are the shared meeting materials (documents, images, files, links) captured during the meeting,
+	// rendered at the end of the minutes as the "Referenced material" list; omitted when none were shared.
+	References []MinutesReference `json:"references,omitempty"`
+	Partial    bool               `json:"partial,omitempty"` // the transcript's end was not read
 	// Language is what they are written in, their Markdown's headings too (language.go): an i18n code (zh-Hans, en,
 	// ja); minutes written before it was kept have none, and are Chinese.
 	Language string `json:"language,omitempty"`

@@ -513,3 +513,126 @@ func TestStoredPhotoWithTheModule(t *testing.T) {
 		t.Errorf("the photo list of a deleted recording: %d %v", code, out)
 	}
 }
+
+func TestStoredArtifactsCoreReadRoutesAndKBGet(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	dir := t.TempDir()
+	seedModuleOffRecordings(t, dir, now)
+
+	st, err := kb.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &kb.Engine{Store: st, Owner: "Owner", Logf: func(string, ...any) {}}
+	core, rid := kb.RecordingCore(e), recordingwire.ID(moduleOffRec)
+	imgBytes := []byte("\x89PNG\r\n\x1a\nfake-chat-image-bytes")
+	book := recordingwire.ArtifactBook{
+		Next: 3,
+		Rev:  2,
+		Artifacts: []recordingwire.StoredArtifact{
+			{
+				N:       1,
+				ID:      "share:sh_perf",
+				Kind:    recordingwire.ArtifactDoc,
+				Source:  recordingwire.ArtifactSourceMagicShare,
+				At:      8,
+				Sharer:  "Alice",
+				ShareID: "sh_perf",
+				Title:   "Q3 Performance Report",
+				URL:     "https://docs.example.com/docx/perf",
+				Content: "P99 latency dropped 55% after cache rollout.",
+				AddedAt: now.UTC(),
+			},
+			{
+				N:        2,
+				ID:       "chat_img:om1:img1",
+				Kind:     recordingwire.ArtifactImage,
+				Source:   recordingwire.ArtifactSourceChat,
+				At:       16,
+				Sharer:   "Bob",
+				Title:    "Latency Chart",
+				Caption:  "Before and after cache deploy",
+				HasImage: true,
+				Mime:     recordingwire.PhotoPNG,
+				Width:    16,
+				Height:   12,
+				AddedAt:  now.UTC(),
+			},
+		},
+	}
+	files := core.Locks().Files
+	files.Lock()
+	attDir := core.Path(rid, recordingwire.DirAttachments)
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		files.Unlock()
+		t.Fatal(err)
+	}
+	if err := core.WriteDurable(filepath.Join(attDir, book.Artifacts[1].FileName()), imgBytes); err != nil {
+		files.Unlock()
+		t.Fatal(err)
+	}
+	if err := core.PutArtifactBook(rid, &book, now.Add(-2*time.Hour), core.Zone()); err != nil {
+		files.Unlock()
+		t.Fatal(err)
+	}
+	files.Unlock()
+
+	f := newFakeHub()
+	f.mu.Lock()
+	f.hello.KB = &KBSettings{}
+	f.mu.Unlock()
+	ms := &memStore{}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return ms }, Logf: testLogf(t), KB: &knowledge.Options{Dir: dir}, ModulesOff: []string{recordinghost.ModuleID}}))
+	t.Cleanup(s.knowledge.End)
+
+	listPath := "/api/v1/recordings/" + moduleOffRec + "/artifacts"
+	imgPath := "/api/v1/recordings/" + moduleOffRec + "/artifacts/2"
+
+	code, out := moduleOffRequest(t, s, "GET", listPath)
+	var arts []recordingwire.Artifact
+	_ = json.Unmarshal(out["artifacts"], &arts)
+	if code != http.StatusOK || len(arts) != 2 || arts[0].Title != "Q3 Performance Report" || !arts[1].HasImage {
+		t.Fatalf("GET %s: %d %+v", listPath, code, arts)
+	}
+	if w := moduleOffGet(s, imgPath, ""); w.Code != http.StatusOK || w.Body.String() != string(imgBytes) ||
+		w.Header().Get("Content-Type") != kb.PhotoPNG || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("GET %s: %d %q %v", imgPath, w.Code, w.Body.String(), w.Header())
+	}
+	if w := moduleOffGet(s, imgPath, roleFull); w.Code != http.StatusOK {
+		t.Errorf("GET %s full role: %d", imgPath, w.Code)
+	}
+	for _, p := range []string{listPath, imgPath} {
+		if w := moduleOffGet(s, p, "scoped"); w.Code != http.StatusForbidden {
+			t.Errorf("GET %s scoped role: %d, want 403", p, w.Code)
+		}
+	}
+	for _, p := range []string{
+		"/api/v1/recordings/" + moduleOffRec + "/artifacts/1", // doc has no stored image
+		"/api/v1/recordings/" + moduleOffRec + "/artifacts/9",
+		"/api/v1/recordings/" + moduleOffRec + "/artifacts/zero",
+		"/api/v1/recordings/" + moduleOffPending + "/artifacts/1",
+	} {
+		if w := moduleOffGet(s, p, ""); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", p, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("PUT", listPath, nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("PUT %s without module: %d, want 404", listPath, w.Code)
+	}
+	if got, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "recordings", "id": moduleOffRec}); err != nil ||
+		!strings.Contains(got, "[M1]") || !strings.Contains(got, "Q3 Performance Report") {
+		t.Errorf("kb_get missing artifacts.md: err=%v\n%s", err, got)
+	}
+	if code, _ := moduleOffRequest(t, s, "DELETE", "/api/v1/kb/recordings/"+moduleOffRec); code != http.StatusOK {
+		t.Fatalf("delete recording: %d", code)
+	}
+	if code, out := moduleOffRequest(t, s, "GET", listPath); code != http.StatusGone || string(out["code"]) != `"recording_deleted"` {
+		t.Errorf("deleted recording artifacts list: %d %v", code, out)
+	}
+	if w := moduleOffGet(s, imgPath, ""); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "recording_deleted") {
+		t.Errorf("deleted recording artifact image: %d %s", w.Code, w.Body.String())
+	}
+}
