@@ -705,6 +705,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       )}
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
+        {announcement && previewTick?.pin ? ` ${t("chat-navrail.pinned_anchor")}: ${previewTick.pin.excerpt}` : ""}
         {announcement && previewMark ? ` ${stateWord(previewMark.state)}` : ""}
         {announcement && previewHighlightWords ? ` ${previewHighlightWords}` : ""}
       </span>
@@ -935,21 +936,25 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               const isPreview = i === focusedIndex;
               const emphasized = isCurrent || tick.id === pending;
               const q = markOf(tick);
+              const isPinned = Boolean(tick.pin);
               const baseLabel = t("chat-navrail.jump", { index: tick.ordinal ?? i + 1, preview: accessibleLabelOf(tick) || tick.answerExcerpt || "" });
               const qLabel = q ? t(q.follows ? "chat-navrail.jump_follow_state" : "chat-navrail.jump_state", { label: baseLabel, state: stateWord(q.state) }) : baseLabel;
+              const pinLabel = tick.pin ? `${qLabel}. ${t("chat-navrail.pinned_anchor")}: ${tick.pin.excerpt}` : qLabel;
 
               if (!highlights) {
                 const mark = navRailMark(i, displaySlots.length, currentIndex < 0 ? null : currentIndex, focusedIndex < 0 ? null : focusedIndex);
                 const stateTone = q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
+                const tickWidth = q?.follows ? mark.width * M.followWidth : mark.width;
                 return (
                   <button
                     key={tick.id}
                     type="button"
                     data-tick={i}
                     tabIndex={-1}
-                    aria-label={qLabel}
+                    aria-label={pinLabel}
                     data-question-state={q?.state}
                     data-question-follow={q?.follows ? "" : undefined}
+                    data-nav-pinned={isPinned ? "true" : undefined}
                     aria-current={isCurrent ? "true" : undefined}
                     aria-describedby={tick.id === previewTick?.id ? previewId : undefined}
                     className={cx("relative flex w-full items-center", !isLeft && "flex-row-reverse", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
@@ -963,15 +968,23 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     <span
                       aria-hidden
                       data-nav-mark={mark.state}
-                      className={cx("shrink-0 rounded-full transition-[width,height,background-color,opacity] duration-150 motion-reduce:transition-none", stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3"))}
+                      className={cx(
+                        "shrink-0 rounded-full transition-[width,height,background-color,opacity] duration-150 motion-reduce:transition-none",
+                        isPinned ? "bg-accent" : (stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3")),
+                      )}
                       style={{
-                        // a follow-up's tick is shorter, under the question it follows
-                        width: q?.follows ? mark.width * M.followWidth : mark.width,
-                        height: mark.height,
-                        opacity: emphasized || isPreview ? 1 : q?.state === "pending" ? mark.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(mark.opacity, M.stateOpacity) : mark.opacity,
+                        // a follow-up's tick is shorter, under the question it follows; pinned ticks stay clearly legible
+                        width: isPinned ? Math.max(tickWidth, 14) : tickWidth,
+                        height: isPinned ? Math.max(mark.height, 2) : mark.height,
+                        opacity: isPinned || emphasized || isPreview ? 1 : q?.state === "pending" ? mark.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(mark.opacity, M.stateOpacity) : mark.opacity,
                       }}
                     />
-                    {q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
+                    {isPinned && (
+                      <span aria-hidden data-nav-pin-mark className="nav-pin-edge-mark">
+                        <Icon name="pin" size={7} stroke={2.2} className="fill-current" />
+                      </span>
+                    )}
+                    {!isPinned && q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
                   </button>
                 );
               }
@@ -979,14 +992,18 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               const geom = navRailHighlightGeometry(i, displaySlots.length, currentIndex < 0 ? null : currentIndex, focusedIndex < 0 ? null : focusedIndex, tick, Boolean(q?.follows));
               const spec = geom.primary ? HIGHLIGHT_TIER_STYLE[geom.primary] : null;
               const hlWords = highlightSummaryWords(tick);
-              const ariaLabel = hlWords ? `${qLabel}. ${hlWords}` : qLabel;
-              const stateTone = !spec && q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
+              const ariaLabel = hlWords ? `${pinLabel}. ${hlWords}` : pinLabel;
+              const stateTone = !spec && !isPinned && q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
               const barTone = spec
                 ? `nav-hl-tone-${spec.tone}`
-                : stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3");
-              const barOpacity = !spec && !emphasized && !isPreview
+                : isPinned
+                  ? "nav-hl-tone-accent"
+                  : stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3");
+              const barWidth = !spec && isPinned ? Math.max(geom.width, 14) : geom.width;
+              const barHeight = !spec && isPinned ? Math.max(geom.height, 2) : geom.height;
+              const barOpacity = !spec && !isPinned && !emphasized && !isPreview
                 ? q?.state === "pending" ? geom.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(geom.opacity, M.stateOpacity) : geom.opacity
-                : geom.opacity;
+                : isPinned ? 1 : geom.opacity;
               return (
                 <button
                   key={tick.id}
@@ -996,6 +1013,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                   aria-label={ariaLabel}
                   data-question-state={q?.state}
                   data-question-follow={q?.follows ? "" : undefined}
+                  data-nav-pinned={isPinned ? "true" : undefined}
                   data-highlight-primary={geom.primary ?? undefined}
                   data-highlight-origin={tick.origin ?? undefined}
                   aria-current={isCurrent ? "true" : undefined}
@@ -1009,13 +1027,17 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                   }}
                 >
                   {geom.showActiveBar && <span aria-hidden data-nav-active-bar className="nav-hl-active-bar" />}
-                  {spec && (
+                  {spec ? (
                     <span
                       aria-hidden
                       data-nav-shape={spec.shape}
                       className={cx("nav-hl-shape", `nav-hl-shape-${spec.tone}`)}
                     >
                       <HighlightShapeGlyph shape={spec.shape} size={5} />
+                    </span>
+                  ) : isPinned && (
+                    <span aria-hidden data-nav-pin-mark className="nav-hl-shape nav-hl-shape-accent">
+                      <Icon name="pin" size={6} stroke={2.2} className="fill-current" />
                     </span>
                   )}
                   <span
@@ -1024,13 +1046,14 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     data-nav-dashed={geom.dashed ? "true" : undefined}
                     className={cx("nav-hl-bar", barTone, geom.dashed && "nav-hl-bar-dashed")}
                     style={{
-                      width: geom.width,
-                      height: geom.height,
+                      width: barWidth,
+                      height: barHeight,
                       opacity: barOpacity,
                     }}
                   />
+                  {spec && isPinned && <span aria-hidden data-nav-pin-overlay className="nav-pin-overlay-dot" />}
                   {geom.starOverlay && <span aria-hidden data-nav-star-overlay className="nav-hl-star-dot" />}
-                  {!spec && q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
+                  {!spec && !isPinned && q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
                 </button>
               );
             })}
@@ -1089,6 +1112,21 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
             {highlights && previewTick.origin && (
               <div data-nav-preview-origin className="nav-hl-origin">
                 <span>{highlightOriginLabel(previewTick.origin) ?? previewTick.origin}</span>
+              </div>
+            )}
+            {previewTick.pin && (
+              <div data-nav-preview-pin className="nav-preview-pin">
+                <span data-nav-preview-pin-badge className="nav-preview-pin-badge">
+                  <Icon name="pin" size={11} className="shrink-0 fill-current" />
+                  <span>
+                    {previewTick.pin.count > 1
+                      ? t("chat-navrail.pinned_anchor_count", { count: previewTick.pin.count })
+                      : t("chat-navrail.pinned_anchor")}
+                  </span>
+                </span>
+                <p data-nav-preview-pin-excerpt className="nav-preview-pin-excerpt">
+                  {previewTick.pin.excerpt}
+                </p>
               </div>
             )}
             {isCommentOnly ? (

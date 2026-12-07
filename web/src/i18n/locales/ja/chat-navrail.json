@@ -61,5 +61,7 @@
   "important_turns_show_all": "重要なやり取りをすべて表示",
   "important_turns_turn": "{index} 回目",
   "star_turn": "お気に入りに追加",
-  "unstar_turn": "お気に入りから削除"
+  "unstar_turn": "お気に入りから削除",
+  "pinned_anchor": "固定",
+  "pinned_anchor_count_other": "{count} 件固定"
 }

@@ -6,9 +6,20 @@ import { lineItemIds } from "./chat-search";
 import { parseCommentBlock, rangeLabel } from "./comments";
 import { splitQuotes, type DraftQuote } from "./drafts";
 import { splitInlineTrailer } from "./inline-mentions";
+import type { MessagePin } from "./message-pins";
 import { isLoopTick, isOwnMessage, parseUserText, type ChatLine, type Segment, type UserMessage } from "./turns";
 import type { Item } from "./types";
 import { hasInputExcerpt, inputEntry, type UserInputIndex, type UserInputPosition } from "./user-input-index";
+
+export interface NavRailPin {
+  /** Pinned message/item identifier to jump directly to on click. */
+  id: string;
+  role: "assistant" | "user";
+  /** Single-line summary of the pinned message shown in the hover preview. */
+  excerpt: string;
+  /** How many pinned messages belong to this turn. */
+  count: number;
+}
 
 /** One of your questions in the loaded conversation: what a tick knows. */
 export interface NavRailTick {
@@ -35,6 +46,8 @@ export interface NavRailTick {
   marks?: string[];
   /** Optional non-user visible turn origin ("supervision", "scheduled_task", "conversation", "extension", "system"). */
   origin?: string;
+  /** Always-on local reading anchor pin metadata for this turn (#25420). */
+  pin?: NavRailPin;
 }
 
 /** Even a single loaded input is a useful position and selection target. */
@@ -366,5 +379,69 @@ export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items:
       ...(input.marks?.length ? { marks: input.marks } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
     }, hasInputExcerpt(input) ? input : undefined);
+  });
+}
+
+/** Attach per-conversation pinned message anchors onto their owning timeline ticks, independent of Labs highlights. */
+export function overlayPinnedTicks(
+  ticks: readonly NavRailTick[],
+  pins: readonly MessagePin[],
+  lines: readonly ChatLine[],
+): NavRailTick[] {
+  if (ticks.length === 0 || pins.length === 0) return ticks as NavRailTick[];
+
+  const itemToLine = new Map<string, string>();
+  for (const line of lines) {
+    for (const id of lineItemIds(line)) {
+      itemToLine.set(id, line.id);
+      itemToLine.set(inputEntry(id), line.id);
+    }
+  }
+
+  const lineToTick = new Map<string, number>();
+  const itemToTick = new Map<string, number>();
+  for (let i = 0; i < ticks.length; i++) {
+    const tick = ticks[i]!;
+    lineToTick.set(tick.id, i);
+    if (tick.lineId) lineToTick.set(tick.lineId, i);
+    if (tick.retainedLineId) lineToTick.set(tick.retainedLineId, i);
+    const bare = tick.id.startsWith("seg:") ? tick.id.slice(4) : tick.id;
+    itemToTick.set(bare, i);
+    itemToTick.set(inputEntry(bare), i);
+  }
+
+  const byTick = new Map<number, { latest: MessagePin; count: number }>();
+  for (const pin of pins) {
+    const resolvedLine = itemToLine.get(pin.id) ?? itemToLine.get(inputEntry(pin.id)) ?? pin.lineId;
+    const tickIndex =
+      (resolvedLine !== undefined ? lineToTick.get(resolvedLine) : undefined) ??
+      (pin.lineId !== undefined ? lineToTick.get(pin.lineId) : undefined) ??
+      lineToTick.get(`seg:${pin.id}`) ??
+      itemToTick.get(pin.id) ??
+      itemToTick.get(inputEntry(pin.id));
+    if (tickIndex === undefined) continue;
+    const existing = byTick.get(tickIndex);
+    if (!existing) {
+      byTick.set(tickIndex, { latest: pin, count: 1 });
+    } else {
+      const latest = pin.pinnedAt >= existing.latest.pinnedAt ? pin : existing.latest;
+      byTick.set(tickIndex, { latest, count: existing.count + 1 });
+    }
+  }
+
+  if (byTick.size === 0) return ticks as NavRailTick[];
+
+  return ticks.map((tick, i) => {
+    const match = byTick.get(i);
+    if (!match) return tick;
+    return {
+      ...tick,
+      pin: {
+        id: match.latest.id,
+        role: match.latest.role,
+        excerpt: match.latest.excerpt,
+        count: match.count,
+      },
+    };
   });
 }

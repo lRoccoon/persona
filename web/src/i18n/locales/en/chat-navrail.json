@@ -65,5 +65,8 @@
   "important_turns_show_all": "Show all important",
   "important_turns_turn": "Turn {index}",
   "star_turn": "Star turn",
-  "unstar_turn": "Remove star"
+  "unstar_turn": "Remove star",
+  "pinned_anchor": "Pinned",
+  "pinned_anchor_count_one": "{count} pinned",
+  "pinned_anchor_count_other": "{count} pinned"
 }

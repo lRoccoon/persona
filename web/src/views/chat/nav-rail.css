@@ -14,6 +14,86 @@
   padding-inline-start: var(--nav-compact-inset);
 }
 
+/* Always-on pinned reading anchor tick & preview styles (#25420). */
+.nav-pin-edge-mark {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-ink);
+  pointer-events: none;
+}
+
+.nav-pin-overlay-dot {
+  flex-shrink: 0;
+  width: 3px;
+  height: 3px;
+  margin-right: 2px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+[data-nav-side="left"] .nav-pin-edge-mark {
+  right: auto;
+  left: 0;
+}
+
+[data-nav-side="left"] .nav-pin-overlay-dot {
+  margin-right: 0;
+  margin-left: 2px;
+}
+
+.nav-preview-pin {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 9px 6px 12px;
+  border-radius: 8px;
+  background: var(--inset);
+}
+
+.nav-preview-pin:not(:last-child) {
+  margin-bottom: 8px;
+}
+
+.nav-preview-pin::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 9999px;
+  background: var(--accent);
+}
+
+.nav-preview-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+
+.nav-preview-pin-excerpt {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Comment preview block inside the NavRail hover card (#20075). */
 .nav-preview-comment-head {
   display: flex;

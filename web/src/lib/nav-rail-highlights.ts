@@ -282,7 +282,7 @@ export function buildNavRailSlots(
     }
   };
   for (let i = 0; i < n; i++) {
-    if (isImportantTick(ticks[i]) || ticks[i].id === activeId) keep(i);
+    if (isImportantTick(ticks[i]) || Boolean(ticks[i].pin) || ticks[i].id === activeId) keep(i);
   }
   for (let i = Math.max(0, n - NAV_RAIL_RECENT_KEEP); i < n; i++) keep(i);
 

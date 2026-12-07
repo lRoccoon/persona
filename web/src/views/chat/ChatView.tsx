@@ -194,6 +194,9 @@ import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 import { AssistantUpdateSlot } from "./AssistantUpdateSlot";
 import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 import { PinnedCardSlot } from "./PinnedCardSlot";
+import { PinnedAnchorSlot } from "./PinnedAnchorSlot";
+import type { ReturnPosition } from "./PinnedAnchorBar";
+import type { MessagePin } from "../../lib/message-pins";
 import { askChoice } from "../../lib/node-ask";
 import type { RewindEditIntent, RewindEditSnapshot } from "./RewindEditController";
 
@@ -2047,6 +2050,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // internalCompactIds tracks only `/compact` messages sent by that recovery flow (not user slash commands).
   const deliveredPayloads = useRef(new Map<string, OutgoingPayload>());
   const internalCompactIds = useRef(new Set<string>());
+  const [pinSendEpoch, setPinSendEpoch] = useState(0);
   // true: it went, or it stays in the chat as a failed bubble (`failed`); false: it never went and nothing shows it
   const deliver = useCallback(
     async (
@@ -2073,6 +2077,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         recent.set(id, { text: out.text, images: out.images.map((img) => ({ mime: img.mime, data: img.data })) });
         // this tab sent it: if Claude Code takes it back before answering (#24231), it comes back to this composer
         noteOwnSend(`${mid}/${sid}`, id, out);
+        setPinSendEpoch((n) => n + 1);
       }
       const flight = beginMessageSend(mid, sid, id, out.text);
       const queueing = deliveryModeRef.current === "queue" && !out.sendNow && !out.edit && !meta?.afterRewind &&
@@ -2931,7 +2936,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     else toast(t("chat-chatview.search_origin_changed"));
   };
   const railJump = useCallback(
-    async (lineId: string, indexed?: IndexedJump) => {
+    async (lineId: string, indexed?: IndexedJump, pinItemId?: string) => {
       const current = beginNavigation();
       const target = indexed?.input;
       const epoch = trNow.current.replaceEpoch;
@@ -2940,13 +2945,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         epoch !== trNow.current.replaceEpoch ||
         (!allowLoaded && Boolean(indexed?.history && trNow.current.history && indexed.history !== trNow.current.history));
       const locate = () => {
+        if (pinItemId && scroller.current) {
+          const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(pinItemId) : pinItemId.replace(/["\\]/g, "\\$&");
+          const matches = scroller.current.querySelectorAll<HTMLElement>(`[data-items~="${escaped}"]`);
+          const exact = [...matches].find((el) => el.matches("[data-answer], [data-user-bubble]")) ?? matches[0];
+          if (exact) return { y: exact.getBoundingClientRect().top, value: exact };
+        }
         const owner = target ? lineOfItem(linesNow.current, trNow.current.items, target.id) : lineId;
         const row = owner ? scroller.current?.querySelector<HTMLElement>(`[data-line="${CSS.escape(owner)}"]`)?.firstElementChild : null;
         return row instanceof HTMLElement ? { y: row.getBoundingClientRect().top, value: row } : null;
       };
       const landOn = (row: HTMLElement) => {
         landRow(row, -12);
-        lightRow(row.querySelector<HTMLElement>("[data-hit-target]") ?? row);
+        lightRow(row.matches("[data-answer]") ? row : (row.querySelector<HTMLElement>("[data-hit-target]") ?? row));
         return true;
       };
       if (cancelled(true)) return false;
@@ -3314,6 +3325,35 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const jumpToTopicItem = useCallback((itemId: string) => {
     landTarget(itemId, true, beginNavigation());
   }, [beginNavigation, landTarget]);
+  const jumpToPinnedMessage = useCallback((pin: MessagePin) => {
+    const sc = scroller.current;
+    if (sc) {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(pin.id) : pin.id.replace(/["\\]/g, "\\$&");
+      const matches = sc.querySelectorAll<HTMLElement>(`[data-items~="${escaped}"]`);
+      const exact = [...matches].find((el) => el.matches("[data-answer], [data-user-bubble]")) ?? matches[0];
+      if (exact) {
+        beginNavigation();
+        landRow(exact, -16);
+        lightRow(exact.matches("[data-answer]") ? exact : (exact.querySelector<HTMLElement>("[data-hit-target]") ?? exact));
+        return;
+      }
+    }
+    return landTarget(pin.id, true, beginNavigation());
+  }, [beginNavigation, landRow, lightRow, landTarget]);
+  const returnFromPin = useCallback((point: ReturnPosition) => {
+    const sc = scroller.current;
+    if (!sc) return;
+    beginNavigation();
+    if (point.line) {
+      const row = chatLineRow(sc, point.line);
+      if (row) {
+        landRow(row, -(point.offset ?? 0));
+        return;
+      }
+    }
+    follow(false);
+    glideTo(() => point.scrollTop);
+  }, [beginNavigation, follow, glideTo, landRow]);
   // a message to open the chat at: a search hit's (`?at=`, #6283) or a forward card's original (#3899, lib/forward.ts
   // jumpWhenOpen). Brought into view once the transcript is in and holds it; one further up is paged back for, as "Load
   // earlier and keep searching" does (at most SEARCH_PAGES pages, the reader scrolling away or another landing stops
@@ -4118,6 +4158,17 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             tr.reload();
             onRefresh?.();
           }}
+        />
+      )}
+      {!notFound && (
+        <PinnedAnchorSlot
+          mid={mid}
+          sid={sid}
+          scroller={scrollEl}
+          onJumpToPin={jumpToPinnedMessage}
+          onReturnToEnd={toEnd}
+          onReturnToPosition={returnFromPin}
+          sendEpoch={pinSendEpoch}
         />
       )}
       <div className="relative min-h-0 flex-1">

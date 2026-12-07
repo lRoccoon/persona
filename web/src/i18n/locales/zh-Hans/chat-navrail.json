@@ -61,5 +61,7 @@
   "important_turns_show_all": "查看全部重要轮次",
   "important_turns_turn": "第 {index} 轮",
   "star_turn": "收藏这一轮",
-  "unstar_turn": "取消收藏"
+  "unstar_turn": "取消收藏",
+  "pinned_anchor": "已固定",
+  "pinned_anchor_count_other": "{count} 条固定"
 }
