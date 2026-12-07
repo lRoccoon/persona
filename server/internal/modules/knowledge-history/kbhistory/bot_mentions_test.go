@@ -217,8 +217,9 @@ func TestHistoryPositionalDroppedBotAnchorDoesNotCoverOverlappingHumanGap(t *tes
 
 	ctx := context.Background()
 	st := &kb.HistoryState{
-		Mode:  kb.HistoryAnchor,
-		State: kb.HistoryRunning,
+		Source: testSource, // PutHistoryState requires the source (loadState sets it in the real flow)
+		Mode:   kb.HistoryAnchor,
+		State:  kb.HistoryRunning,
 		Positions: &kb.PositionState{
 			Anchors: []kb.PositionAnchor{{Pos: 100, At: msgs[100].At}},
 		},
@@ -322,8 +323,9 @@ func TestHistoryPositionalCoexistingBotAndHumanAnchorsNarrowBotPage(t *testing.T
 	// Order the human anchor first so the reverse-indexed Around selection picks pos 100 for the
 	// first step (the slice is sorted only after the page parse, as in a resumed/appended state).
 	st := &kb.HistoryState{
-		Mode:  kb.HistoryAnchor,
-		State: kb.HistoryRunning,
+		Source: testSource, // PutHistoryState requires the source (loadState sets it in the real flow)
+		Mode:   kb.HistoryAnchor,
+		State:  kb.HistoryRunning,
 		Positions: &kb.PositionState{
 			Anchors: []kb.PositionAnchor{
 				{Pos: 160, At: msgs[160].At},
