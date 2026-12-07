@@ -168,7 +168,7 @@ extension AppModel {
         #if os(iOS)
         case .machines:
             showShellPage(.machines)
-        case .persona, .newConversation, .inbox, .inboxItem, .inboxHistory, .todos, .knowledge, .settings:
+        case .persona, .newConversation, .inbox, .inboxItem, .inboxHistory, .todos, .todosCalendar, .knowledge, .settings:
             guard hubLevel else { return nil }
             openHubLevel(page)
         #else
@@ -199,12 +199,14 @@ extension AppModel {
         case .inboxHistory(let focus):
             openInboxHistory(focus: focus)
         #if os(iOS)
-        case .todos:
-            // To-dos split (#24893): its page is Tasks, where what needs the owner is, as `/todos` opens on the web
-            if TodosSplit.isOn(features: hubFeatures) {
-                TodosSurfaceRequest.shared.open(.core) { showShellPage(.todos) }
-            } else {
+        case .todos, .todosCalendar:
+            if !TodosSplit.isOn(in: self) {
                 showShellPage(.todos)
+            } else if page == .todosCalendar {
+                TodosSurfaceRequest.shared.openCalendar { showShellPage(.todos) }
+            } else {
+                // A plain /todos link opens Tasks, where the work that needs the owner is.
+                TodosSurfaceRequest.shared.open(.core) { showShellPage(.todos) }
             }
         case .knowledge:
             showShellPage(.knowledge)

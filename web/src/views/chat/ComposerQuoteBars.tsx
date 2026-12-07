@@ -44,7 +44,7 @@ export function QuoteBar({ quote, onRemove }: { quote: DraftQuote; onRemove: () 
   );
 }
 
-/** Everything waiting above the input: the message quote (at most one), then a single compact chip for all comments. */
+/** The message quote, if any, and the comment previews above the input. */
 export function QuoteBars({ draftKey, quotes, onRemove, onAddCommentImages }: {
   draftKey?: string; quotes: readonly DraftQuote[]; onRemove: (id: string) => void; onAddCommentImages?: CommentImagePicker;
 }) {

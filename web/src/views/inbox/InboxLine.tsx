@@ -3,6 +3,7 @@
 // opens where it lives. Nothing is drawn when the item has neither. A pair whose lower end is an Inbox item can be
 // unlinked; another open item can become this item's parent.
 import { useEffect, useState } from "react";
+import { useTodoDetail } from "../../features/todos/todo-reads";
 import { useAgentList } from "../../lib/agents";
 import { itemRoute, type InboxItem, type InboxParent, type InboxTree } from "../../lib/inbox";
 import { fetchInboxTree, parentRoute } from "../../lib/inbox-page";
@@ -147,7 +148,7 @@ export function LineList({
 }
 
 export function InboxLine({ item }: { item: InboxItem }) {
-  const [tree, setTree] = useState<InboxTree | null>(null);
+  const [loadedTree, setLoadedTree] = useState<{ owner: string; data: InboxTree } | null>(null);
   const [revision, setRevision] = useState(0);
   const [sameOpen, setSameOpen] = useState(false);
   const [pending, setPending] = useState<string>();
@@ -158,20 +159,22 @@ export function InboxLine({ item }: { item: InboxItem }) {
   const summaries = useStore((s) => s.sessionSummaries);
   const conversations = useStore((s) => s.assistant?.conversations);
   const parentKey = item.parent ? `${item.parent.kind}:${item.parent.id}` : "";
+  const treeOwner = JSON.stringify([item.manager, item.id, parentKey]);
+  const tree = loadedTree?.owner === treeOwner ? loadedTree.data : null;
   useEffect(() => onInboxParentChanged(() => setRevision((n) => n + 1)), []);
   useEffect(() => {
     let live = true;
-    setTree(null);
+    setLoadedTree(null);
     setSameOpen(false);
     setPending(undefined);
     // the item's manager's line (its tree is in that manager's inbox)
     fetchInboxTree("inbox", item.id, item.manager)
-      .then((fresh) => live && setTree(fresh))
+      .then((data) => live && setLoadedTree({ owner: treeOwner, data }))
       .catch(() => {}); // an older hub without the route: no line
     return () => {
       live = false;
     };
-  }, [item.id, item.manager, parentKey, revision]);
+  }, [item.id, item.manager, treeOwner, revision]);
   const rows = tree ? lineRows(tree, item.manager, {
     todos,
     scope,
@@ -181,6 +184,12 @@ export function InboxLine({ item }: { item: InboxItem }) {
       ?? summaries.find((s) => s.machine_id === mid && s.session_id === sid)
       ?? conversations?.find((s) => s.machine_id === mid && s.session_id === sid),
   }) : [];
+  // The chain can end in one to-do reference. Read its title if neither the item nor the list supplies it.
+  const todoParent = tree?.ancestors?.find((parent) => parent.kind === "todo");
+  const todoRow = todoParent && rows.find((row) => row.key === `up:todo:${todoParent.id}`);
+  const detail = useTodoDetail(todoRow && !todoRow.title ? todoParent?.id : undefined, scope.manager ?? item.manager);
+  const title = detail.data?.title.trim();
+  if (todoRow && title) todoRow.title = title;
   const detach = async (target: LineTarget) => {
     setPending(target.id);
     try {

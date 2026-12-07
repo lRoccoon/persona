@@ -741,6 +741,17 @@ export function noteSent(mid: string, sid: string, out: { text: string; images?:
   }]);
 }
 
+/** A send the conversation refused only because it was compacting its context (code compacting, nothing typed): it
+ *  waits in the bubble as queued and goes again by itself once compaction ends (#25317), never as a failed send. */
+export function waitsForCompaction(e: Pick<OutboxEntry, "state" | "code" | "inDoubt">): boolean {
+  return e.state === "failed" && !e.inDoubt && e.code === "compacting";
+}
+
+/** Sends again every message of this conversation that waits for its compaction (waitsForCompaction). */
+export function retryCompactionWaiters(mid: string, sid: string): void {
+  for (const e of list(outboxKey(mid, sid))) if (waitsForCompaction(e)) void retryOutbox(mid, sid, e.id);
+}
+
 export function retryOutbox(mid: string, sid: string, id: string, clearDraft?: string): Promise<boolean> {
   return retryOutboxEntry(mid, sid, id, clearDraft).sent;
 }

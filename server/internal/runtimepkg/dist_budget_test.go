@@ -257,8 +257,23 @@ func TestDistBudget(t *testing.T) {
 	// intervening runtime changes) grows the generated set to 430,779 B on latest main, reproduced locally with
 	// Go 1.27.1 and byte-identical at 430,709 B by the v0.11.0-beta.2 CLI/Web run 47801671663 (macOS runner,
 	// releasecheck) at the web-gate fix 6706ca7385; raise the budget to the measured size rather than weakening
-	// the gate (#25263).
-	const budget = 430_779
+	// the gate (#25263, #25264).
+	// Recovering Antigravity Assistant command-gate gate_rule denials with a single bounded policy follow-up and a
+	// fallback system notice on repeated block without reply (antigravity/lib/runtime.js; issue #25312, PR #25346) adds
+	// 733 B (430,779 B -> 431,512 B).
+	// Merging PR #25258 (issue #25251: clamp the logical conversation time against the persisted activity floor and
+	// harden zero-year timestamp parsing) onto latest main (through 451178ddd7, which already carries #25257, #25314,
+	// #25341 and the #25346 recovery above) preserves every main change and adds only the zero-year hardening:
+	// parseValidMs and historyMs trim their input before the 0000/0001 prefix guard and Date.parse, rejecting the
+	// space-separated Go zero form "0001-01-01 00:00:00+00:00" that V8's legacy parser mis-reads as 2001-01-01; the
+	// Desktop live list uses firstValidUpdatedMs over conversation state.updateTime, trajectory lastModifiedTime /
+	// createdTime, conversation metadata.createTime and session meta.createdAt, so a non-empty zero-time string cannot
+	// short-circuit the later valid fallbacks and an updated_at is emitted only for a real time. Regression tests for
+	// the space-separated form ship in the Antigravity status/desktop/history tests. The union generated set measures
+	// 431,991 B with Go 1.27.4 on the releasecheck generation path (pristine origin/main measures 431,581 B with the
+	// same toolchain, so the hardening adds 410 packed bytes on this merged base). Raise the budget to the measured
+	// union size rather than weakening the gate.
+	const budget = 431_991
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

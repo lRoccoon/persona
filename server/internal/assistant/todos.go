@@ -1283,19 +1283,13 @@ func (s *Service) todoRoutes() {
 			apierr.WriteCode(w, http.StatusBadRequest, "invalid_todo_waiting_kind", err)
 			return
 		}
-		listFields := false
-		for _, fields := range query["fields"] {
-			switch fields {
-			case "":
-			case "list":
-				listFields = true
-			default:
-				apierr.WriteCode(w, http.StatusBadRequest, "invalid_todo_fields", errors.New("fields must be list"))
-				return
-			}
+		fields, err := parseTodoListFields(query)
+		if err != nil {
+			apierr.WriteCode(w, http.StatusBadRequest, assistantwire.CodeInvalidTodoFields, err)
+			return
 		}
 		filtered := filterConvID != "" || filterWaitingKind != ""
-		key := todoListQuery{closedLimit: closedLimit, limit: limit, paged: paged, listFields: listFields, conversation: filterConvID, waitingKind: filterWaitingKind}
+		key := todoListQuery{closedLimit: closedLimit, limit: limit, paged: paged, fields: fields, conversation: filterConvID, waitingKind: filterWaitingKind}
 		if after != nil {
 			key.after = *after
 		}
@@ -1371,7 +1365,7 @@ func (s *Service) todoRoutes() {
 				rejectTodoListCache(ctx)
 			}
 			if paged {
-				writeTodoPage(w, list, p, sharedBlockers, limit, after, listFields)
+				writeTodoPage(w, list, p, sharedBlockers, limit, after, fields)
 				return
 			}
 			if !isExtension && !filtered && categoriesRead {
@@ -1390,15 +1384,22 @@ func (s *Service) todoRoutes() {
 				Counts:           counts,
 				Partial:          partial,
 			}
-			if listFields {
+			switch fields {
+			case todoFieldsList:
 				rows := make([]todoListRow, len(list))
 				for i := range list {
 					rows[i] = list[i].listRow()
 				}
 				apierr.WriteJSON(w, projectedTodosList{todosList: response, Todos: rows})
-				return
+			case todoFieldsNotes:
+				rows := make([]todoNotesRow, len(list))
+				for i := range list {
+					rows[i] = list[i].notesRow()
+				}
+				apierr.WriteJSON(w, notesTodosList{todosList: response, Todos: rows})
+			default:
+				apierr.WriteJSON(w, response)
 			}
-			apierr.WriteJSON(w, response)
 		})
 	})
 	s.handle("GET /api/v1/todos/revision", s.todoRevisionRead)

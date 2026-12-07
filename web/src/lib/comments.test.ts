@@ -10,13 +10,13 @@ import {
   lineRange,
   MAX_CODE_LINES,
   MAX_COMMENT_CHARS,
-  openSpot,
   parseCommentBlock,
   rangeLabel,
   relativeTo,
   textQuote,
   truncateLines,
 } from "./comments";
+import { openSpot } from "./open-comment-spot";
 import { addQuote, cancelNote, getQuotes, parseQuotes, removeQuote, setNote, setQuotes, splitQuotes, storedQuotes, withQuoteBlock, type DraftQuote } from "./drafts";
 import { markedLines } from "./comment-target";
 import { parseDiff } from "./files";

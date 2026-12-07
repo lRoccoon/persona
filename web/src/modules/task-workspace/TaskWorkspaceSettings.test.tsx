@@ -192,6 +192,10 @@ describe("TaskWorkspaceSettings (P4-8)", () => {
     const prefSelect = host.querySelector<HTMLSelectElement>(
       `select[aria-label="${t("settings-assistantsettings.workspace_preference")}"]`,
     )!;
+    const prefClasses = prefSelect.className.split(/\s+/);
+    expect(prefClasses).not.toContain("w-full");
+    expect(prefClasses).toContain("w-auto");
+    expect(prefClasses).toContain("max-sm:w-full");
     expect(prefSelect.value).toBe("prefer-existing");
     await act(async () => setControlValue(prefSelect, "prefer-new"));
     await flush();

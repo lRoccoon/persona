@@ -37,7 +37,7 @@ import { BindSteps, ChannelTargetControls } from "./ChannelControls";
 import { LarkCLIDocuments, LarkCLITriage, useActions } from "./ConnectorControls";
 import { SignInSteps } from "./ConnectorSignIn";
 import { LarkSyncSection } from "../LarkSyncSection";
-import { Group, Row, settingsInputClass, SettingsHint, Switch } from "../SettingsParts";
+import { Group, Row, settingsFieldClass, settingsInputClass, SettingsHint, Switch } from "../SettingsParts";
 import { useChannelController } from "./ChannelSection";
 import { ConnectorConnectionBlock } from "./ConnectorSection";
 import {
@@ -54,6 +54,12 @@ import { useDetailConnectors } from "./useDetailConnectors";
 import { useScopedAssistant } from "./useScopedAssistant";
 
 const SOURCE_REPORT_DELAYS = [0, 1, 2, 5, 10, 15, 30, 60];
+
+function meetingConfigureReason(res: MeetingConfigureResult | null): string {
+  if (!res || res.ok) return "";
+  if (res.issue === "patch_scope") return t("settings-feishubot.meetings_configure_patch_scope");
+  return res.reason ?? "";
+}
 
 const BOT_DOT: Record<"green" | "red" | "orange", string> = {
   green: "bg-green",
@@ -542,8 +548,9 @@ export function FeishuBotDetail({
       setMeetingConfigResult(res);
       if (res.ok) {
         toast(t("settings-feishubot.meetings_configure_ok"), "ok");
-      } else if (res.reason) {
-        toast(res.reason, "error");
+      } else {
+        const msg = meetingConfigureReason(res);
+        if (msg) toast(msg, "error");
       }
     } catch (e) {
       toast(t("settings-feishubot.meetings_configure_failed", { error: errorText(e) }), "error");
@@ -766,6 +773,7 @@ export function FeishuBotDetail({
   const reportDelay = status?.source_report_delay_minutes;
   const fullReply = status?.source_report_full_reply;
   const canConfigureMeetings = Boolean(botEditable && status?.owner && features.meetings !== undefined);
+  const meetingFailureReason = meetingConfigureReason(meetingConfigResult);
   const meetingActionLink = meetingConfigResult
     ? safeWebURL(meetingConfigResult.apply_url || meetingConfigResult.console_url, true)
     : "";
@@ -852,9 +860,9 @@ export function FeishuBotDetail({
                       {t("settings-feishubot.meetings_configure_button")}
                     </Button>
                   </div>
-                  {meetingConfigResult && !meetingConfigResult.ok && meetingConfigResult.reason && (
+                  {meetingConfigResult && !meetingConfigResult.ok && meetingFailureReason && (
                     <div className="mt-2 ml-7 space-y-1.5 text-submeta text-orange">
-                      <div>{meetingConfigResult.reason}</div>
+                      <div>{meetingFailureReason}</div>
                       {meetingActionLink && (
                         <a
                           href={meetingActionLink}
@@ -869,23 +877,27 @@ export function FeishuBotDetail({
                   )}
                 </div>
               )}
-              <div className="flex items-start gap-3 px-4 py-2.5">
-                <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-meta text-ink">{t("settings-feishubot.nudge_title")}</div>
-                  <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.nudge_detail")}</div>
+              <div className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-start sm:gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-meta text-ink">{t("settings-feishubot.nudge_title")}</div>
+                    <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.nudge_detail")}</div>
+                  </div>
                 </div>
-                <select
-                  value={nudgeAfter}
-                  disabled={saving}
-                  aria-label={t("settings-feishubot.nudge_title")}
-                  onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ nudge_after: Number(e.target.value) }, client))}
-                  className={cx(settingsInputClass, "w-auto shrink-0")}
-                >
-                  {nudgeChoices(nudgeAfter).map((m) => (
-                    <option key={m} value={m}>{nudgeLabel(m)}</option>
-                  ))}
-                </select>
+                <div className="pl-7 sm:shrink-0 sm:pl-0">
+                  <select
+                    value={nudgeAfter}
+                    disabled={saving}
+                    aria-label={t("settings-feishubot.nudge_title")}
+                    onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ nudge_after: Number(e.target.value) }, client))}
+                    className={cx(settingsFieldClass, "w-auto max-sm:w-full")}
+                  >
+                    {nudgeChoices(nudgeAfter).map((m) => (
+                      <option key={m} value={m}>{nudgeLabel(m)}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
               {fullReply !== undefined && (
                 <div className="flex items-start gap-3 px-4 py-2.5">
@@ -904,25 +916,29 @@ export function FeishuBotDetail({
                 </div>
               )}
               {reportDelay !== undefined && (
-                <div className="flex items-start gap-3 px-4 py-2.5">
-                  <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-meta text-ink">{t("settings-feishubot.source_report_delay_title")}</div>
-                    <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_delay_detail")}</div>
+                <div className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-start sm:gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-meta text-ink">{t("settings-feishubot.source_report_delay_title")}</div>
+                      <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_delay_detail")}</div>
+                    </div>
                   </div>
-                  <select
-                    value={reportDelay}
-                    disabled={saving}
-                    aria-label={t("settings-feishubot.source_report_delay_title")}
-                    onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_delay_minutes: Number(e.target.value) }, client))}
-                    className={cx(settingsInputClass, "w-auto min-h-11 shrink-0")}
-                  >
-                    {[...new Set([...SOURCE_REPORT_DELAYS, reportDelay])].sort((a, b) => a - b).map((minutes) => (
-                      <option key={minutes} value={minutes}>
-                        {minutes === 0 ? t("settings-feishubot.source_report_delay_now") : t("settings-feishubot.source_report_delay_minutes", { minutes })}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="pl-7 sm:shrink-0 sm:pl-0">
+                    <select
+                      value={reportDelay}
+                      disabled={saving}
+                      aria-label={t("settings-feishubot.source_report_delay_title")}
+                      onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_delay_minutes: Number(e.target.value) }, client))}
+                      className={cx(settingsFieldClass, "w-auto max-sm:w-full")}
+                    >
+                      {[...new Set([...SOURCE_REPORT_DELAYS, reportDelay])].sort((a, b) => a - b).map((minutes) => (
+                        <option key={minutes} value={minutes}>
+                          {minutes === 0 ? t("settings-feishubot.source_report_delay_now") : t("settings-feishubot.source_report_delay_minutes", { minutes })}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
             </div>

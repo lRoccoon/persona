@@ -125,7 +125,12 @@ items:
         note: Opens `/tasks` via `tasks_contracts_v1` discovery. The sidebar shows Personal To-dos once its module loads and the browser shows it. Direct links offer setup while the module is off.
       ios:
         status: experiment
-        note: "`apple/Packages/TasksKernel` (`TasksKernel` and `PersonalTodos`), `apple/project.yml`, `TasksKernelTransport.swift`, `TasksKernelSession.swift`, `TasksKernelPlaceView.swift`, `CoreTasksListView.swift`, `CoreTaskDetailView.swift`, `PersonalTodosView.swift`, `PersonalTodosCalendar.swift` (the to-dos calendar, `TodoCalendarView`, over the module's calendar, #24892), `TodosSplit.swift` and `PersonalTodosStartingView.swift` (To-dos split into Personal To-dos and Tasks as soon as the Task Kernel is on, Personal To-dos' page while its module is not up, #24893), and `TasksKernelLabSection.swift` wire manager-scoped `TasksDiscovery`, assistant-scoped `tasks_kernel` Labs toggle, server-ordered `/api/v1/tasks` cursor/ETag/revision split views, isolated Personal To-dos CRUD/calendar/delegation to Core `TaskAddress`, and smooth fallback to `TodosView` when `tasks_contracts_v1` is absent."
+        note: >-
+          On supporting hubs, Tasks replaces To-dos by default in the sidebar, More, and Sidebar Pages (#25201).
+          Personal To-dos joins once its module loads. Item links and the calendar can open setup while the module is off (#24893).
+          Labs can return to standard To-dos, which older hubs without `tasks_contracts_v1` also use.
+          The split views use manager-scoped `TasksDiscovery`, server-ordered Core Tasks cursor/ETag/revision reads,
+          and Personal To-dos CRUD, calendar (#24892), and delegation to Core `TaskAddress`.
       android:
         status: gap
         note: No Core Tasks `/tasks` view or `tasks_kernel` capability routing; remains on the existing To-dos surface.
@@ -151,6 +156,8 @@ items:
         - apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift
         - apple/Persona/Features/TasksKernel/PersonalTodosView.swift
         - apple/Persona/Features/TasksKernel/TasksKernelLabSection.swift
+        - apple/Persona/Features/TasksKernel/TodosSplit.swift
+        - apple/Persona/Features/NavigationSchedules/SidebarNavigationController.swift
         - harmony/entry/src/main/ets/core/LabsSettings.ts
         - harmony/entry/src/main/ets/core/TasksKernel.ts
         - harmony/entry/src/main/ets/core/TodoScopeFilter.ts

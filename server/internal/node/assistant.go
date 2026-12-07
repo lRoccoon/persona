@@ -102,6 +102,8 @@ type assistantProc struct {
 	categories sessionCategoriesState
 	// guest: started as a guest conversation (no Bash, no gateEnv / PERSONA_CATEGORIES).
 	guest bool
+	// guestLaunchDone: the one-shot pre-start launcher.env bootstrap for a local Claude guest has completed.
+	guestLaunchDone atomic.Bool
 	// origin is set before the process can make its first model tool call, including while Codex still has a proc-* id.
 	origin string
 	// stderrDone closes when its stderr ends (watchAssistantStderr has read all of it): what a failed start printed
@@ -1870,6 +1872,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			break
 		}
 		timing.mark("start_attempt_failed", false)
+		failed := p
 		n.stopAssistantProcess(id)
 		if round.rewind {
 			// Fail closed: never silently fall back to plain --resume <id>, which would expose truncated history (#18238).
@@ -1886,6 +1889,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// must confirm the same request, just like an ordinary retry.
 			n.noteModes(id, retryMode, retryEffort)
 			n.persistModesIn(id, cwd, retryMode, retryEffort)
+			waitRunnerRetiredForRestart(failed)
 			if p, err = n.spawnAssistant(id, cwd, launcher, resume && n.transcriptPath(id) != "", false, execution); err != nil {
 				return "", err
 			}
@@ -1918,6 +1922,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// Keep the original choices when retrying that transient startup failure.
 		n.noteModes(id, retryMode, retryEffort)
 		n.persistModesIn(id, cwd, retryMode, retryEffort)
+		// The failed attempt's runner holds the conversation's launch slot until it has been reaped (see the restart
+		// block above): wait for it, or the retry is refused as a conversation still running.
+		waitRunnerRetiredForRestart(failed)
 		if p, err = n.spawnAssistantWith(id, cwd, launcher, resume && !forceFreshRewind && n.transcriptPath(id) != "", false, round, execution); err != nil {
 			if rewindBackupPath != "" {
 				n.restorePendingRewindReset(id, rewindOrigPath, rewindBackupPath)

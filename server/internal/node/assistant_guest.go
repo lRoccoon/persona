@@ -857,6 +857,47 @@ func (n *Node) guestOrUnloadedAssistantSockCaller(ctx context.Context, c net.Con
 	return n.guestCaller(c) || n.closedRuntimeWorkerCaller(c)
 }
 
+// localGuestLauncherBootstrap reports whether c is the initial `personad launch` bootstrap of a local Claude guest
+// process this node just spawned (such as a meeting room or extension guest using a managed launcher) before Claude
+// itself has started. Runtime guest workers, closed/revoked workers, revoked or corrupted guest records, already-
+// started guests, guests whose one-shot bootstrap was already consumed, and requests for another managed launcher
+// than a directly managed guest's own launcher all return nil, false.
+func (n *Node) localGuestLauncherBootstrap(ctx context.Context, c net.Conn, launcherName string) (*assistantProc, bool) {
+	if c == nil || strings.TrimSpace(launcherName) == "" {
+		return nil, false
+	}
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return nil, false
+	}
+	if n.closedRuntimeWorkerCaller(c) {
+		return nil, false
+	}
+	pid, err := peerPID(c)
+	if err != nil {
+		return nil, false
+	}
+	id, local, ok := n.assistantOriginInLine(lineage(pid, parentPID), parentPID)
+	if !ok || !local || id == "" {
+		return nil, false
+	}
+	n.mu.Lock()
+	p := n.procs[id]
+	n.mu.Unlock()
+	if p == nil || !p.guest || p.agent != "claude" || !p.attributable() || p.hasStarted() || p.guestLaunchDone.Load() {
+		return nil, false
+	}
+	if isGuest, _, _, guestTools, _ := n.guestSessionInfo(id, p.cwd); !isGuest || checkGuestTools(guestTools) != nil {
+		return nil, false
+	}
+	if p.launcher == "" || p.launcher == "claude" {
+		return nil, false
+	}
+	if _, managed := n.managedLauncher(p.launcher); managed && launcherName != p.launcher {
+		return nil, false
+	}
+	return p, true
+}
+
 func (n *Node) isMeetingRoomTranscriptPath(src string) bool {
 	if src == "" {
 		return false

@@ -259,7 +259,7 @@ func (s *Service) startedAssistantMatcher(ctx context.Context, m fleetMachine) s
 }
 
 func (s *Service) isStartedAssistant(ctx context.Context, machine string, m fleetMachine, sess *proto.Session) bool {
-	if sess == nil || sess.SessionID == "" || sess.PaneID != "" || sess.Cwd == "" {
+	if sess == nil || sess.SessionID == "" || sess.PaneID != "" || sess.Cwd == "" || sess.IsAgentIntroduced() {
 		return false
 	}
 	if !s.startedAssistantOn(ctx, machine, sess.SessionID) {

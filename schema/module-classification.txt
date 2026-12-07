@@ -125,6 +125,7 @@ go server/internal/assistant/conversationtopics/topicprogress core
 go server/internal/assistant/custody core
 go server/internal/assistant/custody/custodyadapt core
 go server/internal/assistant/dbpools core
+go server/internal/assistant/decisionformat core
 go server/internal/assistant/devicelist core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
@@ -172,6 +173,7 @@ go server/internal/assistant/lifecycle core
 go server/internal/assistant/localimage core
 go server/internal/assistant/logicalrow core
 go server/internal/assistant/mcpdedup core
+go server/internal/assistant/memoryapp core
 go server/internal/assistant/memrecall core
 go server/internal/assistant/modeleval core
 go server/internal/assistant/models core

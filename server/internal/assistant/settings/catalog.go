@@ -692,11 +692,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"assistant.memory_extension_standing_bytes": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_memory_extension_standing_bytes"),
 			About: "how many bytes of the memory extension's standing (always-in-context) entries each conversation's standing context carries: " +
-				"4096 (4 KB, the default), 8192 (8 KB) or 16384 (16 KB), in bytes of entry text; no other value is accepted. " +
+				"4096 (4 KB, the default), 8192 (8 KB), 16384 (16 KB) or 32768 (32 KB); no other value is accepted. " +
 				"It is the budget when the extension states none, and the most it may state when above 8192 (an extension's own " +
 				"stated budget up to 8192 holds as before). Past it the most important entries are kept and the rest left out whole. " +
 				"Applies from the next message, no restart; a larger choice adds up to that many bytes to every main-conversation snapshot",
-			Value: "4096, 8192 or 16384 (bytes)",
+			Value: "4096, 8192, 16384 or 32768 (bytes)",
 		},
 	}
 })

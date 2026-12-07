@@ -170,7 +170,7 @@ struct TasksKernelLabSection: View {
                 )
                 SettingsSwitchRow(
                     title: String(localized: "New To-dos: Personal To-dos and Tasks [To-dos Split]"),
-                    detail: String(localized: "Off by default. Splits To-dos into Personal To-dos and Tasks, turns Personal To-dos on and restarts the assistant once (about a minute). [To-dos Split]"),
+                    detail: String(localized: "On by default. Tasks has its own page. [To-dos Split]"),
                     symbol: Theme.Icon.todo,
                     accessibilityID: "settings.labs.tasksKernel",
                     isOn: binding
@@ -196,11 +196,11 @@ struct TasksKernelLabSection: View {
                     )
                     detailLine(
                         label: String(localized: "Takes effect [Tasks Kernel]"),
-                        value: String(localized: "When turned on: Personal To-dos turns on with it and the assistant restarts once, here. [To-dos Split]")
+                        value: String(localized: "Turning this back on also sets up Personal To-dos unless you turned that module off. Setup may restart the assistant. [To-dos Split]")
                     )
                     detailLine(
                         label: String(localized: "Going back [Tasks Kernel]"),
-                        value: String(localized: "Turn this off anytime to return to the previous To-dos view. Your existing items and notes are kept. [Tasks Kernel]")
+                        value: String(localized: "Turn this off anytime to return to standard To-dos. Your existing items and notes are kept. [Tasks Kernel]")
                     )
                 }
                 .padding(.vertical, Theme.Space.xxs)

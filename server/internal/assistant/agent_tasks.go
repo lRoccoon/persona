@@ -156,6 +156,9 @@ func (s *Service) superviseOpenTodoOf(ctx context.Context, machine, session stri
 // Session.Assistant is left as it is: it decides the Chat tab and which conversations this assistant's tools reach,
 // and another manager's conversations are none of those.
 func (s *Service) assistantsConversation(ctx context.Context, machine string, c proto.Session) bool {
+	if c.IsAgentIntroduced() {
+		return false
+	}
 	if s.isAssistantRow(c) || c.PaneID == "" && c.Cwd != "" && identity.IsAssistantDir(c.Cwd) {
 		return true
 	}

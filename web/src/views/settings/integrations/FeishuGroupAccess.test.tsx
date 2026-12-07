@@ -277,4 +277,13 @@ describe("FeishuGroupAccess", () => {
     expect(groupsContent.querySelector('[role="alert"]')?.textContent).toContain("save failed");
     expect(api.toast).toHaveBeenCalledWith(expect.stringContaining("save failed"), "error");
   });
+
+  it("keeps the hourly cap select content-width on desktop without a conflicting w-full class", async () => {
+    api.get.mockResolvedValue(access());
+    await render();
+    const classes = select(t("settings-feishubot.group_access_per_hour")).className.split(/\s+/);
+    expect(classes).not.toContain("w-full");
+    expect(classes).toContain("w-auto");
+    expect(classes).toContain("max-sm:w-full");
+  });
 });

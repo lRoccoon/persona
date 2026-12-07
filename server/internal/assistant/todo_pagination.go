@@ -145,7 +145,7 @@ func todoAfterCursor(row listedTodo, c todoPageCursor) bool {
 // more rows remain. A first row larger than the budget is the page's only row and is flagged oversized: the row is
 // never cut to fit and the next page still follows. The page holds the rows' encoded bytes from the budget pass; those
 // bytes are the answer's "todos" as-is, with no second marshal.
-func todoPageOf(list []listedTodo, limit int, after *todoPageCursor, listFields bool) (page []json.RawMessage, next string, hasMore, oversized bool) {
+func todoPageOf(list []listedTodo, limit int, after *todoPageCursor, fields string) (page []json.RawMessage, next string, hasMore, oversized bool) {
 	start := 0
 	if after != nil {
 		start = sort.Search(len(list), func(i int) bool { return todoAfterCursor(list[i], *after) })
@@ -157,9 +157,12 @@ func todoPageOf(list []listedTodo, limit int, after *todoPageCursor, listFields 
 			break
 		}
 		var row any
-		if listFields {
+		switch fields {
+		case todoFieldsList:
 			row = list[i].listRow()
-		} else {
+		case todoFieldsNotes:
+			row = list[i].notesRow()
+		default:
 			row = list[i]
 		}
 		raw, err := json.Marshal(row)
@@ -224,9 +227,9 @@ func boundedTodoList(list []listedTodo, closedLimit int) (rows []listedTodo, nex
 
 // writeTodoPage answers GET /api/v1/todos's paginated read; p is the projection of the whole visible list, which the
 // counts describe.
-func writeTodoPage(w http.ResponseWriter, list []listedTodo, p todoProjection, sharedBlockers []assistantwire.TodoSharedBlocker, limit int, after *todoPageCursor, listFields bool) {
+func writeTodoPage(w http.ResponseWriter, list []listedTodo, p todoProjection, sharedBlockers []assistantwire.TodoSharedBlocker, limit int, after *todoPageCursor, fields string) {
 	counts := p.counts()
-	page, next, hasMore, oversized := todoPageOf(list, limit, after, listFields)
+	page, next, hasMore, oversized := todoPageOf(list, limit, after, fields)
 	apierr.WriteJSON(w, todoPage{
 		Todos:            page,
 		Counts:           counts,

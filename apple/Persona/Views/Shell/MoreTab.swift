@@ -107,8 +107,8 @@ struct MorePage: View {
     }
 
     private func grid(_ list: [Card]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: Theme.Space.m), GridItem(.flexible(), spacing: Theme.Space.m)],
-                  spacing: Theme.Space.m) {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: Theme.Space.m, alignment: .top), count: 2)
+        return LazyVGrid(columns: columns, spacing: Theme.Space.m) {
             ForEach(list) { card in
                 MoreCard(card: card) { go(card.target) }
             }
@@ -172,7 +172,8 @@ struct MorePage: View {
             hasMessages: false, // a tab of its own while it is on
             hasStarred: StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
-            todosSplit: TodosSplit.isOn(features: model.hubFeatures),
+            todosSplit: TodosSplit.isOn(in: model),
+            hasPersonalTodos: TodosSplit.hasPersonalTodos(in: model),
             hasHealth: Modules.registry.shellPage(id: SidebarRoute.healthPage) != nil,
             extensionPages: places
         )

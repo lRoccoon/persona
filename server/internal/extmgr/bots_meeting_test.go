@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 )
 
@@ -495,6 +496,27 @@ func TestBotMeetingConfigureEndpoint(t *testing.T) {
 		if out["apply_url"] != wantApplyURL {
 			t.Fatalf("apply_url = %v, want %q", out["apply_url"], wantApplyURL)
 		}
+
+		// Verify all three locales clarify that manual console setup (permissions + events + published version) needs no further action.
+		rep := botcard.ConfigureReport{Issue: botcard.IssuePatchScope}
+		enReason := meetingConfigureReason(i18n.En, rep)
+		for _, want := range []string{"application:application:patch", "already added", "two meeting events", "published", "ignore", "apply link"} {
+			if !strings.Contains(enReason, want) {
+				t.Errorf("en patch_scope reason %q missing %q", enReason, want)
+			}
+		}
+		zhReason := meetingConfigureReason(i18n.ZhHans, rep)
+		for _, want := range []string{"application:application:patch", "手动添加", "两个会议事件", "发布了版本", "忽略", "申请链接"} { // i18n-ignore: verifying localized zh-Hans hub-bots copy
+			if !strings.Contains(zhReason, want) {
+				t.Errorf("zh-Hans patch_scope reason %q missing %q", zhReason, want)
+			}
+		}
+		jaReason := meetingConfigureReason(i18n.Ja, rep)
+		for _, want := range []string{"application:application:patch", "会議権限", "2つの会議イベント", "公開済み", "無視", "申請リンク"} { // i18n-ignore: verifying localized ja hub-bots copy
+			if !strings.Contains(jaReason, want) {
+				t.Errorf("ja patch_scope reason %q missing %q", jaReason, want)
+			}
+		}
 	})
 
 	t.Run("tenant admin review (210302) returns reason and apply link", func(t *testing.T) {
@@ -517,6 +539,27 @@ func TestBotMeetingConfigureEndpoint(t *testing.T) {
 		}
 		if out["apply_url"] != wantApplyURL {
 			t.Fatalf("apply_url = %v, want %q", out["apply_url"], wantApplyURL)
+		}
+
+		// Verify all three locales clarify that manual console setup (permissions + events + published version) needs no further action.
+		rep := botcard.ConfigureReport{Issue: botcard.IssuePatchScope}
+		enReason := meetingConfigureReason(i18n.En, rep)
+		for _, want := range []string{"application:application:patch", "already added", "two meeting events", "published", "ignore", "apply link"} {
+			if !strings.Contains(enReason, want) {
+				t.Errorf("en patch_scope reason %q missing %q", enReason, want)
+			}
+		}
+		zhReason := meetingConfigureReason(i18n.ZhHans, rep)
+		for _, want := range []string{"application:application:patch", "手动添加", "两个会议事件", "发布了版本", "忽略", "申请链接"} { // i18n-ignore: verifying localized zh-Hans hub-bots copy
+			if !strings.Contains(zhReason, want) {
+				t.Errorf("zh-Hans patch_scope reason %q missing %q", zhReason, want)
+			}
+		}
+		jaReason := meetingConfigureReason(i18n.Ja, rep)
+		for _, want := range []string{"application:application:patch", "会議権限", "2つの会議イベント", "公開済み", "無視", "申請リンク"} { // i18n-ignore: verifying localized ja hub-bots copy
+			if !strings.Contains(jaReason, want) {
+				t.Errorf("ja patch_scope reason %q missing %q", jaReason, want)
+			}
 		}
 	})
 

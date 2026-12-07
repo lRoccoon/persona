@@ -33,8 +33,9 @@ func (n *Node) resetAssistantPermissions(ctx context.Context, id string) (restar
 		return false, nil
 	}
 	// A graceful stop can reap the launcher before its agent child exits, leaving cached
-	// permissions alive. Revocation terminates the entire process group immediately.
-	if err := osproc.StopGroup(p.cmd.Process.Pid, true); err != nil && p.alive() {
+	// permissions alive. Revocation terminates the launcher's whole session immediately: a shell with job control runs
+	// the agent in a process group of its own, which a signal to the launcher's group misses.
+	if err := osproc.StopSession(p.cmd.Process.Pid, true); err != nil && p.alive() {
 		return true, fmt.Errorf("stop assistant permission cache: %w", err)
 	}
 	// A child forked while that signal went out can miss it (macOS): sweep until the group is empty, so nothing of

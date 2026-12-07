@@ -39,6 +39,9 @@ vi.mock("../../lib/connectors", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: () => {} }));
 import { t } from "../../i18n";
+import enFeishuBotLocale from "../../i18n/locales/en/settings-feishubot.json";
+import jaFeishuBotLocale from "../../i18n/locales/ja/settings-feishubot.json";
+import zhHansFeishuBotLocale from "../../i18n/locales/zh-Hans/settings-feishubot.json";
 import { FeishuBotDetail, useFeishuBotController, type FeishuBotController } from "./integrations/FeishuBotSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -877,14 +880,32 @@ describe("topic group policies", () => {
     expect(homeSelect().value).toBe(group.chat_id);
   });
 
-  it("shows meeting permissions action for paired bots and renders reason and apply link on failure", async () => {
+  it("keeps advanced tuning select rows content-width on desktop without a conflicting w-full class and stackable on narrow screens", async () => {
+    await open(saved({ owner, source_report_delay_minutes: 5 }));
+    await tuning();
+    for (const key of ["settings-feishubot.nudge_title", "settings-feishubot.source_report_delay_title"] as const) {
+      const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${t(key)}"]`);
+      expect(select).not.toBeNull();
+      const classes = select!.className.split(/\s+/);
+      expect(classes).not.toContain("w-full");
+      expect(classes).toContain("w-auto");
+      expect(classes).toContain("max-sm:w-full");
+      const row = select!.parentElement!.parentElement!;
+      const rowClasses = row.className.split(/\s+/);
+      expect(rowClasses).toContain("flex-col");
+      expect(rowClasses).toContain("sm:flex-row");
+      expect(row.querySelector(".min-w-0.flex-1")?.textContent).toContain(t(key));
+    }
+  });
+
+  it("shows meeting permissions action for paired bots and renders patch-scope manual-setup guidance plus apply link", async () => {
     configureBotMeeting.mockReset();
     configureBotMeeting.mockResolvedValueOnce({
       ok: false,
       configured: false,
       published: false,
       issue: "patch_scope",
-      reason: "Permission application:application:patch is required.",
+      reason: "Older hub message without manual setup guidance.",
       apply_url: "https://open.feishu.cn/app/cli_saved/auth?q=vc:meeting.bot.join:write",
     });
     await open(saved({ owner, features: { ...saved().features, meetings: false } }));
@@ -893,8 +914,27 @@ describe("topic group policies", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await clickText(t("settings-feishubot.meetings_configure_button"));
     expect(configureBotMeeting).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain("Permission application:application:patch is required.");
+    expect(host.textContent).toContain(t("settings-feishubot.meetings_configure_patch_scope"));
+    expect(host.textContent).not.toContain("Older hub message without manual setup guidance.");
     const link = host.querySelector<HTMLAnchorElement>('a[href="https://open.feishu.cn/app/cli_saved/auth?q=vc:meeting.bot.join:write"]');
     expect(link).not.toBeNull();
+    expect(link!.textContent).toContain(t("settings-feishubot.meetings_configure_apply"));
+
+    // All three locales clarify that manually adding permissions + two events and publishing needs no further action.
+    expect(enFeishuBotLocale.meetings_configure_patch_scope).toMatch(/already added.*two meeting events.*published.*ignore/i);
+    expect(zhHansFeishuBotLocale.meetings_configure_patch_scope).toMatch(/手动添加.*会议权限.*两个会议事件.*发布了版本.*忽略/);
+    expect(jaFeishuBotLocale.meetings_configure_patch_scope).toMatch(/会議権限.*2つの会議イベント.*公開済み.*無視/);
+
+    // Other meeting-configure failures keep displaying the hub's localized reason directly.
+    configureBotMeeting.mockResolvedValueOnce({
+      ok: false,
+      configured: true,
+      published: true,
+      issue: "under_review",
+      reason: "Waiting for tenant admin review.",
+      apply_url: "https://open.feishu.cn/app/cli_saved/auth?q=vc:meeting.bot.join:write",
+    });
+    await clickText(t("settings-feishubot.meetings_configure_button"));
+    expect(host.textContent).toContain("Waiting for tenant admin review.");
   });
 });

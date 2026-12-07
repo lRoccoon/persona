@@ -285,13 +285,7 @@ extension AppModel {
             openNavigationEntry(.inbox)
         case .record: MeetingRecorder.openRecordings()
         case .today, .todos:
-            #if os(iOS)
-            // To-dos split (#24893): the to-dos widgets show the day's to-dos, Personal To-dos' calendar
-            if TodosSplit.isOn(features: hubFeatures) {
-                return TodosSurfaceRequest.shared.openCalendar { openNavigationEntry(.todos) }
-            }
-            #endif
-            openNavigationEntry(.todos)
+            openNavigationEntry(.todosCalendar)
         case .usage, .computers: showShellPage(.machines)
         case .health, .water, .protein, .healthToday: showShellPage(.health)
         }

@@ -42,7 +42,7 @@ export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string;
           {parts.map((part, i) => (
             <div key={i} className="flex flex-col gap-2">
               {i > 0 && <span aria-hidden className="mx-auto h-[2px] w-6 rounded-full bg-ink/20" />}
-              <MergedPart text={part} item={canMapParts ? rawTexts[i] : undefined} mid={mid} sid={sid} />
+              <MergedPart text={part} item={canMapParts ? rawTexts[i] : undefined} mid={mid} sid={sid} images={msg.images} />
             </div>
           ))}
         </div>
@@ -53,14 +53,14 @@ export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string;
 }
 
 /** One of the merged messages; one sent with "Quote" starts with its quote card (Quote.tsx). */
-function MergedPart({ text, item, mid, sid }: { text: string; item?: Item; mid: string; sid: string }) {
+function MergedPart({ text, item, mid, sid, images }: { text: string; item?: Item; mid: string; sid: string; images: Item[] }) {
   const full = useFullText(item, mid, sid);
   const resolved = full.loaded && full.text ? parseUserText(full.text).text : full.more ? withoutCutMark(text) : text;
   const split = splitQuotes(resolved);
   const words = split ? split.rest : resolved;
   return (
     <>
-      {split && <QuoteStack blocks={split.quotes} mid={mid} sid={sid} />}
+      {split && <QuoteStack blocks={split.quotes} mid={mid} sid={sid} images={item && images} imageOwner={item?.id} />}
       {words && (
         <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
           <PathTextOnDemand text={words} mid={mid} cwd={getSession(mid, sid)?.cwd} />

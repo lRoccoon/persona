@@ -394,3 +394,47 @@ func TestSignInstalledLeavesTheProgram(t *testing.T) {
 		})
 	}
 }
+
+func TestSignInstalledSkipsUnmanagedAndAppBundleManagers(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", "")
+	t.Setenv("INVOCATION_ID", "")
+	old, _ := fixtures(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "personad")
+	if err := copyFile(old, exe); err != nil {
+		t.Fatal(err)
+	}
+	before := hash(t, exe)
+	m := NewForTest("old", exe, func(string) {}, Options{Signer: &fakeSigner{}})
+	t.Cleanup(m.Close)
+	if m.Executable() != exe {
+		t.Fatalf("Executable() = %q, want %q", m.Executable(), exe)
+	}
+	if m.SignInstalled(t.Context()) {
+		t.Fatal("SignInstalled modified an unmanaged executable")
+	}
+	if hash(t, exe) != before || signedAs(exe, "cert") {
+		t.Fatal("unmanaged executable was altered by SignInstalled")
+	}
+
+	bundleDir := filepath.Join(dir, "Persona Link.app", "Contents", "Helpers")
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundleExe := filepath.Join(bundleDir, "persona-node")
+	if err := copyFile(old, bundleExe); err != nil {
+		t.Fatal(err)
+	}
+	bundleBefore := hash(t, bundleExe)
+	supervisedBundle := NewForTest("old", bundleExe, func(string) {}, Options{Supervised: true, Signer: &fakeSigner{}})
+	t.Cleanup(supervisedBundle.Close)
+	if supervisedBundle.SignInstalled(t.Context()) {
+		t.Fatal("SignInstalled modified a .app bundle executable")
+	}
+	if hash(t, bundleExe) != bundleBefore || signedAs(bundleExe, "cert") {
+		t.Fatal("bundle executable was altered by SignInstalled")
+	}
+}

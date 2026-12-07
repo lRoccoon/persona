@@ -1054,6 +1054,8 @@ Use an invalidation revision as the task key and handle the flag after completio
 
 ## Chat lists and scrolling
 
+- **A view pinned inside a scrolling row takes the list's top from a named space on the list, not from `.scrollView`** (#25186): `geometry.bounds(of: .scrollView(axis: .vertical))` is the scroll view's visible content area, which leaves out its content margins. The chat keeps the open Agents header's whole height as a content margin (`contentMargins(.bottom, headerRoom…)` on the flipped list), so a code block's title bar pinned from that space sat about 100 pt under a folded header. A `.coordinateSpace(.named(…))` on the list itself (after its flip) gives its frame; the header's height as folded now goes on top of that. A `visualEffect` reading both converts through the list's and the rows' flips by itself, so no special case for the upside-down list was needed, and nothing is written to state while scrolling (`PinnedCodeBar`, `CodeBarPin`).
+
 - New-shell sidebar menus, chat names and body text use the same Dynamic Type level; do not apply `.shellScaled()` to the entire sidebar, since it enlarges another step (17 pt → 19 pt at standard settings),
   making two `Theme.Font.body` labels different. The Persona title keeps `display`, still following system and small / standard / large settings.
 

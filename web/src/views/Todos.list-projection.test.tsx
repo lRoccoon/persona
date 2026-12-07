@@ -35,8 +35,9 @@ const projected: Todo = {
 };
 const fullNotes = "Review the build output\n\nInclude the packaging regression.";
 const detailURL = "/api/v1/todos/task-1";
-const listURL = "/api/v1/todos?closed_limit=50&fields=list";
-const searchURL = "/api/v1/todos?closed_limit=50";
+const listURL = "/api/v1/todos?closed_limit=20&fields=list";
+const legacySearchURL = "/api/v1/todos?closed_limit=50";
+const searchURL = `${legacySearchURL}&fields=notes`;
 const machine = { id: "release-computer", name: "Release computer", online: true };
 let row: Todo;
 let full: Todo;
@@ -94,7 +95,11 @@ beforeEach(() => {
       const validators = { ETag: etag, "X-Persona-Todos-Revision": listRevision };
       return tag === etag ? new Response(null, { status: 304, headers: validators }) : Response.json({ todos: [row] }, { headers: validators });
     }
-    if (url === searchURL) return holdSearch ?? Response.json({ todos: [full] });
+    if (url === searchURL) {
+      const { id, manager, notes } = full;
+      return holdSearch ?? Response.json({ todos: [{ id, manager, notes }] });
+    }
+    if (url === legacySearchURL) return Response.json({ todos: [full] });
     if (url === detailURL) {
       if (init?.method === "PATCH") {
         const patch = JSON.parse(String(init.body)) as { notes: string };
@@ -328,7 +333,7 @@ it("reads the same manager and id again after the credentials change", async () 
 });
 
 it("refreshes the open detail if the revision probe skips the list read", async () => {
-  getState().features = ["todo_revision"];
+  getState().features = ["todo_revision", "todo_list_notes"];
   await act(refreshTodos);
   const scope = [row];
   function ActiveSearch() {
@@ -378,7 +383,8 @@ it("hands a full list row with empty notes to an agent while the detail refresh 
   expect(launch.mock.calls[0][0].text).toContain('url=""></persona-context>');
 });
 
-it("searches full notes only on demand and shares the bounded read across keystrokes", async () => {
+it("requests the bounded notes projection only on demand and shares it across keystrokes", async () => {
+  getState().features = ["todo_list_notes"];
   row = { ...row, manager: undefined };
   full = { ...full, manager: undefined };
   const pending = deferred();
@@ -390,13 +396,31 @@ it("searches full notes only on demand and shares the bounded read across keystr
   await enter(search, "packaging");
   await enter(search, "packaging regression");
   expect(getCalls(searchURL)).toHaveLength(1);
+  expect(getCalls(legacySearchURL)).toHaveLength(0);
   expect(host.querySelector('[data-id="task-1"]')).toBeNull();
-  await act(async () => pending.resolve(Response.json({ todos: [full] })));
+  await act(async () => pending.resolve(Response.json({ todos: [{ id: row.id, notes: fullNotes }] })));
   expect(host.querySelector('[data-id="task-1"]')).not.toBeNull();
   expect(getState().todos[0].notes).toBeUndefined();
 });
 
+it.each([
+  { scenario: "the hub does not advertise support", features: [], requests: [legacySearchURL] },
+  { scenario: "a manager rejects the projection", features: ["todo_list_notes"], requests: [searchURL, legacySearchURL] },
+])("reads full notes through the legacy window when $scenario", async ({ features, requests }) => {
+  getState().features = features;
+  holdSearch = Promise.resolve(Response.json({ code: "invalid_todo_fields", error: "fields must be list" }, { status: 400 }));
+  const rows = [row];
+  function Results() {
+    const searchNotes = useTodoSearchNotes(rows, true);
+    return <div>{searchNotes(row)}</div>;
+  }
+  await show(<Results />);
+  expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(requests);
+  expect(host.textContent).toBe(fullNotes);
+});
+
 it("searches individual notes after the bounded read fails and prefers the recovered window", async () => {
+  getState().features = ["todo_list_notes"];
   const older = { ...row, id: "older", done_at: at };
   const olderFull = { ...older, notes: "Review the build output\n\nCheck the earlier build." };
   const olderURL = "/api/v1/todos/older";
@@ -417,6 +441,7 @@ it("searches individual notes after the bounded read fails and prefers the recov
   expect(getCalls(olderURL)).toHaveLength(0);
 
   await act(async () => pending.reject(new TypeError("Failed to fetch")));
+  expect(getCalls(legacySearchURL)).toHaveLength(0);
   expect(host.textContent).toBe(row.id);
   expect(getCalls(detailURL)).toHaveLength(1);
   expect(getCalls(olderURL)).toHaveLength(1);
@@ -431,6 +456,7 @@ it("searches individual notes after the bounded read fails and prefers the recov
 });
 
 it("fetches already loaded older rows outside the bounded search window from their manager", async () => {
+  getState().features = ["todo_list_notes"];
   const old = { ...row, id: "older", done_at: at };
   const rows = [row, old];
   const response = vi.mocked(fetch).getMockImplementation()!;

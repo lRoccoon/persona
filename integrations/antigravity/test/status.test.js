@@ -210,16 +210,22 @@ test('native running conversations are discovered before transcript export', { t
   assert.equal(await refresh(), undefined, 'an inactive conversation without a transcript leaves the live inventory')
 })
 
-for (const zero of ['0001-01-01T00:00:00Z', '0000-12-31T00:00:00Z']) {
-  test(`a zero native timestamp ${zero} never dates a listed conversation before the epoch`, { timeout: 15_000 }, async (t) => {
+// The space-separated Go zero form '0001-01-01 00:00:00+00:00' is the one conversation_summaries.db
+// actually stores for a 0-step session. V8's legacy Date.parse turns it into 2001-01-01T00:00:00Z
+// (the two-digit-year fallback), and a leading whitespace bypasses a prefix regex that does not trim;
+// parseValidMs must reject all of these before Date.parse so the now-fallback dates the row instead.
+for (const zero of ['0001-01-01T00:00:00Z', '0000-12-31T00:00:00Z', '0001-01-01 00:00:00+00:00', ' 0001-01-01 00:00:00+00:00']) {
+  test(`a zero native timestamp ${JSON.stringify(zero)} never dates a listed conversation before the epoch`, { timeout: 15_000 }, async (t) => {
     const before = Date.now()
     // agy reports an unset Go time as year 0001; it must not sort the conversation as the oldest one or
-    // reach Persona as updated_at 0001-01-01.
+    // reach Persona as updated_at 0001-01-01 (or the V8-mis-parsed 2001-01-01 for the space form).
     const { node } = await fixture(t, [], { status: 'CASCADE_RUN_STATUS_RUNNING', last_modified_time: zero },
       { noTranscript: true, meta: { summary: { Title: 'Zero time', UpdatedAt: zero } } })
     const row = node.last('runtime.sessions').sessions[0]
     assert.equal(row.session_id, SESSION)
-    assert.ok(Date.parse(row.updated_at) >= before - 1000, `updated_at ${row.updated_at}`)
+    const parsed = Date.parse(row.updated_at)
+    assert.ok(Number.isFinite(parsed) && parsed >= before - 1000, `updated_at ${row.updated_at} parsed to ${parsed}`)
+    assert.ok(parsed >= Date.UTC(2026, 0, 1), `zero timestamp leaked as ${row.updated_at}`)
   })
 }
 

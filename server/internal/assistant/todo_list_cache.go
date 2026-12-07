@@ -20,7 +20,7 @@ const (
 type todoListQuery struct {
 	closedLimit, limit int
 	paged              bool
-	listFields         bool
+	fields             string
 	after              todoPageCursor
 	conversation       string
 	waitingKind        string

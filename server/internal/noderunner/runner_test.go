@@ -74,6 +74,12 @@ func TestRunnerChild(t *testing.T) {
 }
 func startHost(t *testing.T, orphan time.Duration) (runnerproto.Metadata, <-chan error, context.CancelFunc) {
 	t.Helper()
+	return startHostCommand(t, orphan, []string{os.Args[0], "-test.run=^TestRunnerChild$"})
+}
+
+// startHostCommand is startHost with command as the hosted child.
+func startHostCommand(t *testing.T, orphan time.Duration, command []string) (runnerproto.Metadata, <-chan error, context.CancelFunc) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "nr-")
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +90,7 @@ func startHost(t *testing.T, orphan time.Duration) (runnerproto.Metadata, <-chan
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{dataDir: dir, conv: "test", command: []string{os.Args[0], "-test.run=^TestRunnerChild$"}, orphanTimeout: orphan})
+		done <- Run(ctx, Options{dataDir: dir, conv: "test", command: command, orphanTimeout: orphan})
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()

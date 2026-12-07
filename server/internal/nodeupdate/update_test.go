@@ -897,6 +897,63 @@ func TestCapabilityRequiresResidentSupervisor(t *testing.T) {
 	}
 }
 
+func TestUnmanagedManagerPopulatesExecutableAndRefusesRemoteUpdate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XPC_SERVICE_NAME", "")
+	t.Setenv("INVOCATION_ID", "")
+	old, next := fixtures(t)
+	data, err := os.ReadFile(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "personad")
+	if err := copyFile(old, exe); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "personad-link")
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+
+	oldCurrentExe := currentExecutable
+	t.Cleanup(func() { currentExecutable = oldCurrentExe })
+	currentExecutable = func() (string, error) { return link, nil }
+
+	m := New("old", func(string) {}, Options{})
+	t.Cleanup(m.Close)
+	if got := m.Executable(); got != exe {
+		t.Fatalf("Executable() = %q, want resolved %q", got, exe)
+	}
+	ok, reason := m.Capability()
+	if ok || reason == "" {
+		t.Fatalf("Capability() = (%v, %q), want (false, non-empty)", ok, reason)
+	}
+	if _, err := m.Begin(spec(data, "next")); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("Begin() error = %v, want error containing %q", err, reason)
+	}
+	if err := m.Confirm("old"); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("Confirm() error = %v, want error containing %q", err, reason)
+	}
+	if m.RestartRequired() {
+		t.Fatal("unmanaged node should not require restart")
+	}
+
+	// Best-effort executable resolution failure must preserve the unmanaged capability reason.
+	currentExecutable = func() (string, error) { return "", errors.New("procfs unavailable") }
+	mErr := New("old", func(string) {}, Options{})
+	t.Cleanup(mErr.Close)
+	if got := mErr.Executable(); got != "" {
+		t.Fatalf("Executable() after resolution failure = %q, want empty", got)
+	}
+	if ok2, reason2 := mErr.Capability(); ok2 || reason2 != reason {
+		t.Fatalf("Capability() = (%v, %q), want (false, %q)", ok2, reason2, reason)
+	}
+}
+
 func TestNewProcessCrashAndMissingConfirmationRollbackWithoutHub(t *testing.T) {
 	old, next := fixtures(t)
 	for _, crash := range []bool{true, false} {

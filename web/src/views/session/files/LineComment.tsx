@@ -7,7 +7,7 @@ import { lineRange } from "../../../lib/comments";
 import { Icon } from "../../../ui/icons";
 import type { CommentBarAnchor, CommentBarBounds } from "../../chat/CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "../../chat/CommentBarOverlay";
-import { NumberDot } from "../../chat/CommentCard";
+import { NumberDot } from "../../chat/CommentNumber";
 import { t } from "../../../i18n";
 
 export interface LinePick {

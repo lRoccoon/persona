@@ -2,6 +2,7 @@ import type { TodoBoardProjection, TodoBoardRead } from "../../lib/todo-board-wi
 import { api, credentialOwner } from "../../lib/api";
 import { shownManager, stampedHeaders } from "../../lib/manager-choice";
 import { applyScopedTodoBoard, getState } from "../../lib/store";
+import { TODO_LIST_CLOSED_LIMIT } from "../../lib/todos";
 
 export { applyTodoCountDelta } from "./board-local";
 
@@ -14,7 +15,9 @@ export async function refreshScopedTodoBoard(manager: string, source: TodoBoardP
   const request = requested = { manager, source };
   const owner = credentialOwner();
   try {
-    const answer = await api<TodoBoardRead>("/todos", { query: { closed_limit: "50", fields: "list" }, headers: stampedHeaders(manager) });
+    const answer = await api<TodoBoardRead>("/todos", {
+      query: { closed_limit: TODO_LIST_CLOSED_LIMIT, fields: "list" }, headers: stampedHeaders(manager),
+    });
     if (requested !== request) return;
     if (getState().todoBoard === source && shownManager() === manager && credentialOwner() === owner) {
       applyScopedTodoBoard({ manager, board: answer.board ?? null, countRevision: answer.count_revision }, source);

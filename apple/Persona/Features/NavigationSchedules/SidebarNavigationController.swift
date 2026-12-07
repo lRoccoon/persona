@@ -124,7 +124,8 @@ enum SidebarNavigationCatalog {
         hasMessages: Bool,
         hasStarred: Bool,
         hasTodos: Bool,
-        todosSplit: Bool = false,
+        todosSplit: Bool,
+        hasPersonalTodos: Bool,
         hasHealth: Bool,
         extensionPages: [ExtensionUIPlace]
     ) -> [PageItem] {
@@ -137,9 +138,10 @@ enum SidebarNavigationCatalog {
         if hasStarred {
             items.append(PageItem(id: starred, title: String(localized: "Starred"), subtitle: nil, symbol: Theme.Icon.starredMessage, defaultVisible: true, isExtension: false))
         }
-        if hasTodos && todosSplit {
-            // To-dos split (#24893): Personal To-dos and Tasks in its place, as on the web
-            items.append(PageItem(id: personalTodos, title: String(localized: "Personal To-dos [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
+        if todosSplit {
+            if hasPersonalTodos {
+                items.append(PageItem(id: personalTodos, title: String(localized: "Personal To-dos [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))
+            }
             items.append(PageItem(id: tasks, title: String(localized: "Tasks [Tasks Kernel]"), subtitle: nil, symbol: Theme.Icon.goal, defaultVisible: true, isExtension: false))
         } else if hasTodos {
             items.append(PageItem(id: todos, title: String(localized: "To-dos"), subtitle: nil, symbol: Theme.Icon.todo, defaultVisible: true, isExtension: false))

@@ -13,9 +13,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -64,6 +66,9 @@ import persona.core.contracts.api.ComposerOperationException
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.HubExtension
+import persona.core.contracts.api.PairingStage
+import persona.core.contracts.api.SshHostKey
+import persona.core.contracts.api.TunnelException
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.hubCodedFailure
@@ -127,6 +132,9 @@ import persona.spacepro.photo.SendGate
 import persona.spacepro.platform.LaunchActivity
 import persona.spacepro.remote.HubScreenPage
 import persona.spacepro.remote.ScreenPhase
+import persona.spacepro.tunnel.SpaceProSshTunnel
+import persona.spacepro.tunnel.SpaceProTunnelStore
+import persona.spacepro.tunnel.SshTunnelForm
 import persona.spacepro.ui.SpatialDictationHold
 import persona.spacepro.voice.HubDictationConfig
 import persona.spacepro.voice.ImeVoiceTriggerOutcome
@@ -193,6 +201,7 @@ class SpatialAppController(
     private var connectionStateJob: Job? = null
     private var routeStateJob: Job? = null
     private var featureStateJob: Job? = null
+    private var tunnelStatusJob: Job? = null
     private val reviewLoadSeq = mutableMapOf<SessionKey, Long>()
     private val reviewLoadJobs = mutableMapOf<SessionKey, Job>()
     private val reviewStartingKeys = mutableSetOf<SessionKey>()
@@ -200,6 +209,10 @@ class SpatialAppController(
     private val terminalGridsLock = Any()
     private val hubStorageLock = Any()
     private val pairing = PairingJobs(hubStorageLock)
+    /** The headset's SSH tunnel: its route and device key, and the tunnels pairing and the live connection go through. */
+    private val sshTunnel = SpaceProSshTunnel().also { tunnel -> tunnel.onRouteChanged = { applySshRoute() } }
+    /** Settings › Connection › SSH tunnel, with the tunnel's status. */
+    val sshTunnelView: Flow<SshTunnelForm> get() = sshTunnel.view
     // Monotonic hub-lifecycle generation guarded by hubStorageLock (lock order: hubStorageLock -> terminalGridsLock).
     private var lifecycleGen: Long = 0L
     // Monotonic approval-receipt sequence guarded by hubStorageLock so out-of-order resolves never clobber newer receipts.
@@ -406,6 +419,7 @@ class SpatialAppController(
         }
         val captures = File(app.cacheDir, PhotoCaptureActivity.CAPTURE_DIRECTORY)
         scope.launch(Dispatchers.IO) { sweepPhotoCaptures(captures) }
+        sshTunnel.attach(SpaceProTunnelStore(app))
         val restored = restoreSavedHubIfPresent(app)
         if (!restored) {
             probeLocalMacHub()
@@ -1519,84 +1533,138 @@ class SpatialAppController(
         attempt: Job,
         isAutoPair: Boolean,
     ) {
-        val addresses = listOf(parsed.url) + parsed.alternates
         val isLoopbackInitiated = PairingInputParser.isLoopbackPairing(parsed)
-        var client: HubPairingClient? = null
-        try {
-            client = HubPairingClient(
-                expectedHubId = parsed.hubId,
-                fingerprint = parsed.fingerprint,
-                addresses = addresses,
-                version = BuildConfig.VERSION_NAME,
-                systemOrigins = parsed.systemOrigins,
+        val paired = pairThroughWay(parsed, attempt)
+        val activation = pairing.whileCurrent(attempt) {
+            val allowedUrls = pairedHubUrls(paired, SecureHubStore.load(context), isLoopbackInitiated)
+            if (allowedUrls.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        autoPairingInProgress = false,
+                        pairingStatus = PairingStatus.Failed("invalid_hub_endpoint"),
+                    )
+                }
+                return@whileCurrent null
+            }
+            val primaryAddress = allowedUrls.first()
+            val filteredCandidates = allowedUrls.drop(1)
+            val persisted = persistPairedHub(
+                context = context,
+                hubId = paired.hubId,
+                address = primaryAddress,
+                token = paired.token,
+                fingerprint = paired.fingerprint,
+                deviceId = paired.deviceId,
+                candidates = filteredCandidates,
+                systemOrigins = paired.systemOrigins,
             )
-            val paired = client.pair(
-                token = parsed.token,
-                deviceName = "PICO Space Pro",
-                deviceId = parsed.deviceId,
-            ) { progress ->
-                pairing.whileCurrent(attempt) {
-                    _state.update { it.copy(pairingStatus = PairingStatus.Connecting(progress.stage.name)) }
+            if (!persisted) {
+                _state.update {
+                    it.copy(
+                        autoPairingInProgress = false,
+                        pairingStatus = PairingStatus.Failed("secure_storage_unavailable"),
+                    )
                 }
+                return@whileCurrent null
             }
-            val activation = pairing.whileCurrent(attempt) {
-                val allowedUrls = pairedHubUrls(paired, SecureHubStore.load(context), isLoopbackInitiated)
-                if (allowedUrls.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            autoPairingInProgress = false,
-                            pairingStatus = PairingStatus.Failed("invalid_hub_endpoint"),
-                        )
-                    }
-                    return@whileCurrent null
-                }
-                val primaryAddress = allowedUrls.first()
-                val filteredCandidates = allowedUrls.drop(1)
-                val persisted = persistPairedHub(
-                    context = context,
-                    hubId = paired.hubId,
-                    address = primaryAddress,
-                    token = paired.token,
-                    fingerprint = paired.fingerprint,
-                    deviceId = paired.deviceId,
-                    candidates = filteredCandidates,
-                    systemOrigins = paired.systemOrigins,
-                )
-                if (!persisted) {
-                    _state.update {
-                        it.copy(
-                            autoPairingInProgress = false,
-                            pairingStatus = PairingStatus.Failed("secure_storage_unavailable"),
-                        )
-                    }
-                    return@whileCurrent null
-                }
-                connectLiveHubLocked(
-                    hubId = paired.hubId,
-                    address = primaryAddress,
-                    token = paired.token,
-                    fingerprint = paired.fingerprint,
-                    deviceId = paired.deviceId,
-                    candidates = filteredCandidates,
-                    systemOrigins = paired.systemOrigins,
-                    landOnAssistant = isAutoPair,
-                )
-            } ?: return
-            cancelVoiceListening()
-            activation.previousResources.first?.close()
-            activation.previousResources.second?.close()
-            if (isCurrentLiveConnection(activation.generation, activation.connection)) {
-                activation.connection.reconnect()
-            }
-        } finally {
-            client?.close()
+            connectLiveHubLocked(
+                hubId = paired.hubId,
+                address = primaryAddress,
+                token = paired.token,
+                fingerprint = paired.fingerprint,
+                deviceId = paired.deviceId,
+                candidates = filteredCandidates,
+                systemOrigins = paired.systemOrigins,
+                landOnAssistant = isAutoPair,
+            )
+        } ?: return
+        cancelVoiceListening()
+        activation.previousResources.first?.close()
+        activation.previousResources.second?.close()
+        if (isCurrentLiveConnection(activation.generation, activation.connection)) {
+            activation.connection.reconnect()
         }
+    }
+
+    /** Pairs at the link's addresses, or through the SSH tunnel when they do not answer ([SpaceProSshTunnel.pair]). */
+    private suspend fun pairThroughWay(parsed: ParsedPairingInput, attempt: Job): PairedHub = sshTunnel.pair(
+        addresses = listOf(parsed.url) + parsed.alternates,
+        loopbackLink = PairingInputParser.isLoopbackPairing(parsed),
+        onTunnel = {
+            pairing.whileCurrent(attempt) {
+                _state.update { it.copy(pairingStatus = PairingStatus.Connecting(SSH_TUNNEL_STAGE)) }
+            }
+        },
+    ) { addresses, onStage -> redeemPairing(parsed, addresses, attempt, onStage) }
+
+    private suspend fun redeemPairing(
+        parsed: ParsedPairingInput,
+        addresses: List<String>,
+        attempt: Job,
+        onStage: (PairingStage) -> Unit,
+    ): PairedHub = HubPairingClient(
+        expectedHubId = parsed.hubId,
+        fingerprint = parsed.fingerprint,
+        addresses = addresses,
+        version = BuildConfig.VERSION_NAME,
+        systemOrigins = parsed.systemOrigins,
+    ).use { client ->
+        client.pair(
+            token = parsed.token,
+            deviceName = SpaceProSshTunnel.DEVICE_NAME,
+            deviceId = parsed.deviceId,
+        ) { progress ->
+            onStage(progress.stage)
+            pairing.whileCurrent(attempt) {
+                _state.update { it.copy(pairingStatus = PairingStatus.Connecting(progress.stage.name)) }
+            }
+        }
+    }
+
+    fun loadSshKey() {
+        scope.launch { sshTunnel.loadKey() }
+    }
+
+    fun editSshTunnel(
+        host: String? = null,
+        port: String? = null,
+        user: String? = null,
+        targetHost: String? = null,
+        targetPort: String? = null,
+    ) = sshTunnel.edit(host, port, user, targetHost, targetPort)
+
+    fun setSshAlways(on: Boolean) {
+        scope.launch { val _ = sshTunnel.setAlways(on) }
+    }
+
+    /** [trust]: the server key the user confirmed after the first test showed it. */
+    fun testAndSaveSshTunnel(trust: SshHostKey? = null) {
+        scope.launch { val _ = sshTunnel.testAndSave(trust) }
+    }
+
+    fun dismissSshQuestion() = sshTunnel.dismissQuestion()
+
+    fun deleteSshTunnel() {
+        scope.launch { val _ = sshTunnel.delete() }
+    }
+
+    /** A saved, switched or removed route reaches the live connection, which picks its way again when that may change. */
+    private fun applySshRoute() {
+        val (connection, tunnels) = synchronized(hubStorageLock) {
+            val connection = activeLiveConnection ?: return
+            val hubId = activeHubId ?: return
+            val address = activeHubUrl ?: return
+            connection to sshTunnel.tunnelsFor(hubId, address)
+        }
+        connection.updateTunnels(tunnels)
     }
 
     fun disconnectHub(context: Context) {
         val app = context.applicationContext
         appContext = app
+        var previousHubId: String? = null
         val previousResources = synchronized(hubStorageLock) {
+            previousHubId = activeHubId
             val resources = teardownActiveHubLocked(cancelPairing = true)
             clearPersistedHub(app)
             _state.update {
@@ -1613,6 +1681,8 @@ class SpatialAppController(
         cancelVoiceListening()
         previousResources.first?.close()
         previousResources.second?.close()
+        // Unpaired: its tunnel is not started early next time, and its last failure goes.
+        previousHubId?.let { sshTunnel.ways.close(it) }
         probeLocalMacHub()
     }
 
@@ -3074,6 +3144,7 @@ class SpatialAppController(
             version = BuildConfig.VERSION_NAME,
             systemOrigins = systemOrigins,
             deviceId = deviceId,
+            tunnels = sshTunnel.tunnelsFor(hubId, activeAddress),
         )
         lateinit var chatTransport: HubChatTransport
         lateinit var messageTransport: HttpMessageTransport
@@ -3095,6 +3166,7 @@ class SpatialAppController(
                 )
             },
             connectOnCreation = false,
+            ways = sshTunnel.ways,
         )
         chatTransport = HubChatTransport(connection)
         messageTransport = HttpMessageTransport(hubScope, connection, childScope)
@@ -3190,6 +3262,17 @@ class SpatialAppController(
                 }
             }
         }
+        tunnelStatusJob?.cancel()
+        tunnelStatusJob = childScope.launch {
+            combine(connection.state, connection.tunnel) { connState, tunnel -> (connState == ConnectionState.Online) to (tunnel != null) }
+                .collect { (online, routed) ->
+                    synchronized(hubStorageLock) {
+                        if (lifecycleGen != hubGen || activeLiveConnection !== connection) return@collect
+                        sshTunnel.show(hubId, online, routed)
+                    }
+                }
+        }
+        sshTunnel.show(hubId)
         routeStateJob?.cancel()
         routeStateJob = childScope.launch {
             connection.route.collect { route ->
@@ -3547,7 +3630,10 @@ class SpatialAppController(
         connectionStateJob?.cancel()
         routeStateJob?.cancel()
         featureStateJob?.cancel()
+        tunnelStatusJob?.cancel()
         hubJob?.cancel()
+        tunnelStatusJob = null
+        sshTunnel.show(null)
         eventCollectorJob = null
         noticeCollectorJob = null
         connectionStateJob = null
@@ -3722,6 +3808,10 @@ class SpatialAppController(
         /** How old a capture file must be before the start-up sweep may delete it. */
         private const val CAPTURE_SWEEP_GRACE_MILLIS = 10 * 60 * 1000L
         const val DEFAULT_LOCAL_HUB_URL = "http://127.0.0.1:18660"
+        /** Pairing's stage while it goes through the SSH tunnel. */
+        internal const val SSH_TUNNEL_STAGE = "ssh_tunnel"
+        /** Pairing failed in the SSH tunnel; [localizedPairingError] points at the tunnel's section. */
+        internal const val SSH_TUNNEL_FAILED = "ssh_tunnel_failed"
         val shared: SpatialAppController = SpatialAppController()
 
         /**
@@ -4100,6 +4190,8 @@ class SpatialAppController(
         }
 
         internal fun formatPairingFailure(error: Throwable, languageTag: String = ""): String {
+            // The tunnel's own words are under Settings › Connection › SSH tunnel.
+            if (generateSequence(error) { it.cause }.take(16).any { it is TunnelException }) return SSH_TUNNEL_FAILED
             val raw = error.message?.trim().orEmpty()
             val lower = raw.lowercase(Locale.ROOT)
             if (lower in CANONICAL_PAIRING_ERROR_CODES || lower.startsWith("password_login_")) {

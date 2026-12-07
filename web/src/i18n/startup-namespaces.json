@@ -119,6 +119,7 @@
   "chat-outboxbubbles.open_terminal",
   "chat-outboxbubbles.retry",
   "chat-outboxbubbles.undo",
+  "chat-outboxbubbles.waiting_compaction",
   "chat-quote.collapse",
   "chat-quote.expand",
   "chat-quote.task_title",

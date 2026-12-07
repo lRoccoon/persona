@@ -5,9 +5,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,34 +165,6 @@ func TestInboxAgentOriginAndTitle(t *testing.T) {
 	for _, v := range h.f.lastSnapshot().Sessions {
 		if v.SessionID == id && !v.Archived {
 			t.Fatal("a new Inbox handling chat must stay out of the default conversation lists")
-		}
-	}
-}
-
-func TestGuessOrigin(t *testing.T) {
-	relay := prompts.RenderRelay(prompts.Relay{FromID: "abcd-1234", FromTitle: "1105 | 研究 | 竞品", Tool: "conversation_new", Hop: 1, MaxHops: 3, Text: "去查"})
-	ev := originEvidence{inbox: map[string]*InboxItem{"in": {ID: "mail:1"}}, tasks: map[string]string{"run": "morning"}}
-	for _, c := range []struct {
-		id, title, by, origin, ref string
-	}{
-		{"in", "随便什么", "", OriginInbox, "mail:1"},
-		{"run", "随便什么", "", OriginTask, "morning"},
-		{"x", "1101 | 定时 | 早报", titleByTask, OriginTask, ""},
-		{"x", "1101 | 收件箱 | 张三", titleByInbox, OriginInbox, ""},
-		{"x", "这是收件箱里的一件事，你作为我的 AI 分身先处理它…", "", OriginInbox, ""},
-		{"x", inboxProcessingPrompt("t1", "这是收件箱里的一件事，你作为我的 AI 分身先处理它…"), "", OriginInbox, ""},
-		{"x", prompts.ProtectUserMessage(inboxProcessingPrompt("t1", "这是收件箱里的一件事，你作为我的 AI 分身先处理它…")), "", OriginUser, ""},
-		{"x", prompts.MessageSourceText("这是收件箱里的一件事，你作为我的 AI 分身先处理它…", &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}), "", OriginUser, ""},
-		{"x", prompts.MessageSourceText(`<persona-context kind="context">nested</persona-context>`+"\n这是收件箱里的一件事", inboxProcessingSource()), "", OriginUser, ""},
-		{"x", prompts.MessageSourceText(prompts.RenderRelay(prompts.Relay{FromID: "abcd-1234", FromTitle: "1105 | 研究 | 竞品", Tool: "conversation_new", Hop: 1, MaxHops: 3, Text: "这是收件箱里的一件事"}), &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "abcd-1234", Title: "1105 | 研究 | 竞品"}), "", OriginUser, ""},
-		{"x", "⏰ 早报（定时任务）", "", OriginTask, ""},
-		{"x", relay, titleAuto, OriginSpawned, "abcd-1234"},
-		{"x", `<persona-context kind="instructions" title="给 Agent 的说明">` + "\n我在飞书「群」里用 /agent 叫你。", titleAuto, OriginLarkAgent, ""},
-		{"x", "帮我看看明天的会", titleAuto, OriginUser, ""},
-		{"x", "", "", OriginUser, ""},
-	} {
-		if o, ref := guessOrigin(c.id, c.title, c.by, ev); o != c.origin || ref != c.ref {
-			t.Errorf("guessOrigin(%q, %q, %q) = %q %q", c.id, c.title, c.by, o, ref)
 		}
 	}
 }
@@ -452,6 +426,164 @@ func TestOpenedByIsTheExtensionThatAsked(t *testing.T) {
 	s.publish(ctx)
 	if got := openedBy("old"); got != "" {
 		t.Fatalf("noted before opened_by was: %q", got)
+	}
+}
+
+func originBackfillFixture(t *testing.T, store Store, ids ...string) (*Service, *fakeHub) {
+	t.Helper()
+	f := newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server"}
+	origins := map[string]*convOrigin{}
+	for _, id := range ids {
+		origins[id] = &convOrigin{MachineID: "server", Origin: OriginUser, By: originByBackfill}
+	}
+	if err := store.PutSetting(t.Context(), originsKey, origins); err != nil {
+		t.Fatal(err)
+	}
+	return newServiceOn(t, f, store), f
+}
+
+func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{}, "sub")
+	row := proto.Session{SessionID: "sub", Assistant: true, Cwd: "/home/me/.persona/assistant"}
+	row.SetAgentIntroduced(true)
+	if isAssistantSession(&row, row.Cwd, s.id) || s.assistantsConversation(t.Context(), "server", row) {
+		t.Fatal("an agent-introduced session was classified as an assistant conversation")
+	}
+	s.publish(t.Context())
+	for _, machine := range []string{"other", "server"} {
+		if _, err := s.backfillOrigins(t.Context(), machine, []proto.Session{row}, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := originOf(f, "sub"); (got != "") != (machine == "other") {
+			t.Fatalf("after processing %s, published origin = %q", machine, got)
+		}
+	}
+}
+
+type originFailStore struct {
+	Store
+	err error
+}
+
+func (st *originFailStore) PutSetting(ctx context.Context, key string, val any) error {
+	if key == originsKey && st.err != nil {
+		return st.err
+	}
+	return st.Store.PutSetting(ctx, key, val)
+}
+
+func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
+	st := &originFailStore{Store: &memStore{}}
+	s, f := originBackfillFixture(t, st, "sub")
+	rows := []proto.Session{{SessionID: "sub"}, {SessionID: "real", Assistant: true, Title: "Ordinary chat"}}
+	rows[0].SetAgentIntroduced(true)
+	st.err = errors.New("db write failed")
+	for _, list := range [][]proto.Session{rows[:1], rows} {
+		if _, err := s.backfillOrigins(t.Context(), "server", list, false); !errors.Is(err, st.err) {
+			t.Fatalf("backfill error = %v, want %v", err, st.err)
+		}
+		s.publish(t.Context())
+		sub, _ := originOf(f, "sub")
+		real, _ := originOf(f, "real")
+		if sub != OriginUser || real != "" {
+			t.Fatalf("after failed save: sub = %q, real = %q", sub, real)
+		}
+	}
+	st.err = nil
+	if res, err := s.backfillOrigins(t.Context(), "server", rows, false); err != nil || res.Filled[OriginUser] != 1 {
+		t.Fatalf("retry after save failure: %+v, %v", res, err)
+	}
+}
+
+func TestOriginsChangedQueuesConcurrentMachines(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{})
+	f.sessions["other"] = nil
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	f.answerNodeLoopback(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		close(started)
+		<-release
+		return map[string]any{"items": []proto.Item{}}, nil
+	})
+	s.originsChanged("server", []proto.Session{{SessionID: "first", Assistant: true}})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first machine did not start its transcript read")
+	}
+	s.originsChanged("other", []proto.Session{{SessionID: "second", Title: "Ordinary chat", Assistant: true}})
+	unblock()
+	waitFor(t, "the other machine's queued backfill", func() bool {
+		o, _ := originOf(f, "second")
+		s.origins.mu.Lock()
+		defer s.origins.mu.Unlock()
+		return o == OriginUser && !s.origins.running
+	})
+}
+
+func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{}, "offline", "ordinary")
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		item := proto.Item{Role: "system", Kind: proto.KindNotice, Text: "Subagent · Worker"}
+		if p.SessionID == "ordinary" {
+			item = proto.Item{Role: "user", Kind: proto.KindText, Text: "Ordinary chat"}
+		}
+		return map[string]any{"items": []proto.Item{item}}, nil
+	})
+	live := []proto.Session{{SessionID: "live", Assistant: true, LogicalPlaceholder: true}}
+	for _, redo := range []bool{false, true} {
+		if res, err := s.backfillOrigins(t.Context(), "server", live, redo); err != nil || len(res.Filled) != 0 {
+			t.Fatalf("backfill redo=%v: %+v, %v", redo, res, err)
+		}
+	}
+	for id, want := range map[string]string{"live": OriginSubagent, "offline": OriginSubagent, "ordinary": OriginUser} {
+		if got, _ := originOf(f, id); got != want {
+			t.Fatalf("%s origin = %q, want %q", id, got, want)
+		}
+	}
+	s.fleet.rep.sessions = map[string]SessionView{}
+	for _, view := range f.lastSnapshot().Sessions {
+		s.fleet.rep.sessions[view.SessionID] = view
+	}
+	if other := s.decorateInventory("other", []proto.Session{live[0]}, true)[0]; other.IsSubagent || other.IsAgentIntroduced() {
+		t.Fatalf("subagent markers leaked across machines: %+v", other)
+	}
+	decorated := s.decorateInventory("server", live, true)
+	if len(decorated) != 1 || !decorated[0].IsSubagent || !decorated[0].IsAgentIntroduced() || decorated[0].Origin != "" {
+		t.Fatalf("expected a hidden subagent, got %+v", decorated)
+	}
+	if _, err := s.backfillOrigins(t.Context(), "server", decorated, true); err != nil {
+		t.Fatal(err)
+	}
+	if origin, _ := originOf(f, "live"); origin != OriginSubagent {
+		t.Fatalf("redo with decorated rows lost the subagent origin: %q", origin)
+	}
+}
+
+func TestDecorateInventorySameHostView(t *testing.T) {
+	s := newFleetTestNoStore(t).s
+	view := SessionView{MachineID: "m1", SessionID: "shared", Title: "Private title", Archived: true,
+		Tags: []string{"tag"}, Origin: OriginInbox, OriginRef: "mail:1", OpenedBy: "example",
+		ModelPick: &proto.ModelPick{Launcher: "test"}, Queued: []string{"queued"}, Undelivered: []proto.UndeliveredMessage{{ID: "pending"}}}
+	s.fleet.rep.sessions = map[string]SessionView{"shared": view}
+	row := func(machine string) proto.Session {
+		return s.decorateInventory(machine, []proto.Session{{SessionID: "shared", Title: "Local", Assistant: true, LogicalPlaceholder: true}}, true)[0]
+	}
+	if got := row("m1"); got.Title != view.Title || !got.Archived || got.Tags == nil || len(*got.Tags) != 1 || got.Origin != view.Origin ||
+		got.OriginRef != view.OriginRef || got.OpenedBy != view.OpenedBy || got.ModelPick == nil || len(got.Queued) != 1 || got.Undelivered == nil {
+		t.Fatalf("local view did not apply: %+v", got)
+	}
+	if got := row("m4"); got.Title != "Local" || got.Archived || got.Tags != nil || got.Origin != "" ||
+		got.OriginRef != "" || got.OpenedBy != "" || got.ModelPick != nil || len(got.Queued) != 0 || got.Undelivered != nil {
+		t.Fatalf("metadata leaked across machines: %+v", got)
 	}
 }
 

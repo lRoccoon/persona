@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 // The merged to-dos list carries a validator: the same list again answers 304 with no body, a changed one 200 with a
@@ -49,6 +52,96 @@ func TestTodosListValidator(t *testing.T) {
 	failed := get(tag, answers("a", http.StatusServiceUnavailable))
 	if failed.Code != http.StatusServiceUnavailable || failed.Header().Get("ETag") != "" {
 		t.Fatalf("an error: %d %q, want 503 and no tag", failed.Code, failed.Header().Get("ETag"))
+	}
+}
+
+func TestTodosListNotesMergeAndValidator(t *testing.T) {
+	const first, second = assistantwire.AssistantID, "m-example"
+	h := newTestHub(t)
+	h.bus.mu.Lock()
+	h.bus.current = map[string]*busConn{second: {presence: busPresence{ID: second, Role: bus.RoleManager}}}
+	h.bus.mu.Unlock()
+
+	get := func(fields, tag string, rejectNotes bool) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/todos?closed_limit=2&fields="+fields, nil)
+		r.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		h.mergeList(w, r, "todos", func(w http.ResponseWriter, asked *http.Request, id string) {
+			if asked.URL.RawQuery != r.URL.RawQuery || asked.Header.Get("If-None-Match") != "" {
+				t.Errorf("%s received wrong query or client ETag", id)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case fields == "list" && id == first:
+				_, _ = w.Write([]byte(`{"todos":[{"id":"todo_first","notes_preview":"First line"}]}`))
+			case fields == "list" && id == second:
+				_, _ = w.Write([]byte(`{"todos":[{"id":"todo_second"}]}`))
+			case id == first:
+				_, _ = w.Write([]byte(`{"todos":[{"id":"todo_first","notes":"First line\nFull notes"}]}`))
+			case id == second && rejectNotes:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"invalid_todo_fields","error":"fields must be list"}`))
+			case id == second:
+				_, _ = w.Write([]byte(`{"todos":[{"id":"todo_second","manager":"m-stale","notes":""}]}`))
+			default:
+				t.Fatalf("unexpected manager %s", id)
+			}
+		})
+		return w
+	}
+
+	list := get("list", "", false)
+	listTag := list.Header().Get("ETag")
+	if list.Code != http.StatusOK || listTag == "" {
+		t.Fatalf("list: status %d, tag %q", list.Code, listTag)
+	}
+	merged := get("notes", listTag, false)
+	tag := merged.Header().Get("ETag")
+	if merged.Code != http.StatusOK || !strings.HasPrefix(tag, `W/"t1-`) || tag == listTag {
+		t.Fatalf("notes with list validator: status %d, tag %q, body %s", merged.Code, tag, merged.Body)
+	}
+	var out struct {
+		Todos []map[string]string `json:"todos"`
+	}
+	want := []map[string]string{
+		{"id": "todo_first", "manager": first, "notes": "First line\nFull notes"},
+		{"id": "todo_second", "manager": second, "notes": ""},
+	}
+	if err := json.Unmarshal(merged.Body.Bytes(), &out); err != nil || !reflect.DeepEqual(out.Todos, want) {
+		t.Fatalf("merged notes: %s, decode error %v", merged.Body, err)
+	}
+	if h.todoOwner("todo_first") != first || h.todoOwner("todo_second") != second {
+		t.Fatal("the notes rows did not register their owners")
+	}
+	if same := get("notes", tag, false); same.Code != http.StatusNotModified || same.Body.Len() != 0 {
+		t.Fatalf("same notes: status %d, body %s", same.Code, same.Body)
+	}
+	if mixed := get("notes", tag, true); mixed.Code != http.StatusBadRequest || mixed.Header().Get("ETag") != "" ||
+		!strings.Contains(mixed.Body.String(), `"code":"invalid_todo_fields"`) {
+		t.Fatalf("a manager rejected notes: status %d, tag %q, body %s", mixed.Code, mixed.Header().Get("ETag"), mixed.Body)
+	}
+}
+
+func TestTodosListNotesFeatureRequiresAllManagers(t *testing.T) {
+	const feature = "todo_list_notes"
+	h, _, first, second, _, _ := todoViewHub(t)
+	listed := func() bool { return slices.Contains(h.features(), feature) }
+	todoViewCapabilities(t, first, feature)
+	if listed() {
+		t.Fatal("the feature was advertised with an older manager")
+	}
+	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{Features: []string{feature}})
+	if listed() {
+		t.Fatal("an extension advertised the fleet feature")
+	}
+	todoViewCapabilities(t, second, feature)
+	if !listed() {
+		t.Fatal("the feature was missing after both managers announced it")
+	}
+	todoViewCapabilities(t, second)
+	if listed() {
+		t.Fatal("the feature was kept after a manager downgraded")
 	}
 }
 

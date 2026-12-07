@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n";
 import type { HubConnector } from "../../../lib/connectors";
+import { bindScopedAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
+import { GitHubInbox } from "./ConnectorControls";
 import { ConnectorConnectionBlock, showHubSideNote } from "./ConnectorSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -357,5 +359,23 @@ describe("ConnectorConnectionBlock", () => {
     expect(groupTitles()).toContain(t("settings-hubconnector.fix_title"));
     expect(groupTitles()).not.toContain(signInTitle());
     expect(blockButtons().some((b) => (b.textContent ?? "").trim() === signInStartLabel("Chat Bridge"))).toBe(false);
+  });
+
+  it("keeps the GitHubInbox CI failures select content-width without a conflicting w-full class", () => {
+    act(() => {
+      root.render(
+        <GitHubInbox
+          client={bindScopedAssistant(ownedAssistant("assistant"), { kind: "connector", id: "github" })}
+          options={{ ci: "all", muted_repos: [] }}
+          onSaved={() => {}}
+        />,
+      );
+    });
+    const ciSelect = host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-hubconnector.ci_failures")}"]`);
+    expect(ciSelect).not.toBeNull();
+    const classes = ciSelect!.className.split(/\s+/);
+    expect(classes).not.toContain("w-full");
+    expect(classes).toContain("w-auto");
+    expect(classes).toContain("min-w-[140px]");
   });
 });

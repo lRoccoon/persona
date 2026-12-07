@@ -328,10 +328,18 @@ func TestOwnerLinesCarryTheSenderTheMatcherFound(t *testing.T) {
 	f.clock = f.clock.Add(4 * time.Second)
 	f.round()
 	f.round()
+	// u2's search found no sender, but too soon after it arrived to settle it: the sending call may not be on disk yet
+	// (#25394). It waits, and is looked up again until ownerLinesSettleAfter has passed.
+	if got := f.all(); len(got) != 2 || got[0].Item != "u1#0" || got[1].Item != "u3#0" {
+		t.Fatalf("taken %+v, want u1 and the command, u2 still looked for", got)
+	}
+	f.clock = f.clock.Add(ownerLinesSettleAfter)
+	f.round()
 	got := f.all()
 	if len(got) != 3 {
 		t.Fatalf("taken %+v, want 3 lines", got)
 	}
+	got = []assistantwire.OwnerLine{got[0], got[2], got[1]} // u1, u2, the command
 	if s := got[0].Sender; got[0].Search != assistantwire.OwnerLineSearchComplete || s == nil || s.Key != "u1#0" || s.Session != olSender || s.DelayMS != 1200 {
 		t.Errorf("u1 = search %q sender %+v, want the matcher's sender keyed by its item", got[0].Search, got[0].Sender)
 	}
@@ -341,8 +349,8 @@ func TestOwnerLinesCarryTheSenderTheMatcherFound(t *testing.T) {
 	if got[2].Search != "" || got[2].Sender != nil {
 		t.Errorf("a command was looked up: %+v", got[2])
 	}
-	if len(asked) != 1 || len(asked[0]) != 2 {
-		t.Fatalf("asked %+v, want one call for u1 and u2", asked)
+	if len(asked) < 2 || len(asked[0]) != 2 || len(asked[len(asked)-1]) != 1 {
+		t.Fatalf("asked %+v, want a first call for u1 and u2, then u2 alone until it settles", asked)
 	}
 	q := asked[0][1]
 	windows, lookback := proto.SenderWindows("deploy with " + secret + " once the build is green")

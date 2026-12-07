@@ -31,7 +31,7 @@
   "group_access_tool_bad": "{tool} is not a read-only connector tool",
   "group_access_needs_owner": "Pair the bot first: group access is the owner's",
   "group_access_conflict": "Group access was changed elsewhere. Reload and try again.",
-  "meeting_config_patch_scope": "Could not update this app automatically because the \"Modify app info\" permission (application:application:patch) is not enabled. Use the apply link to request meeting permissions and subscribe to the meeting events in the developer console.",
+  "meeting_config_patch_scope": "Could not update this app automatically because the \"Modify app info\" permission (application:application:patch) is not enabled. If you already added the meeting permissions and the two meeting events in the developer console and published a version, nothing else is needed and you can ignore this message. Otherwise, use the apply link to request meeting permissions, subscribe to both meeting events in the developer console, and publish a version.",
   "meeting_config_under_review": "Meeting permissions were saved, but the app version requires administrator review before taking effect. Check the approval status or request permissions in the developer console.",
   "meeting_config_bot_capability": "Turn on the app's bot capability in the developer console before enabling meeting permissions.",
   "meeting_config_incompatible": "This app could not be updated for meetings automatically. Use the apply link, or pair Persona with a custom app created in the developer console.",

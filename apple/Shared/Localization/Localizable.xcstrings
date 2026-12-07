@@ -151951,29 +151951,6 @@
         }
       }
     },
-    "Off by default. Splits To-dos into Personal To-dos and Tasks, turns Personal To-dos on and restarts the assistant once (about a minute). [To-dos Split]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Off by default. Splits To-dos into Personal To-dos and Tasks, turns Personal To-dos on and restarts the assistant once (about a minute)."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "既定でオフです。ToDo を個人ToDoとタスクに分け、個人ToDoをオンにしてアシスタントを一度再起動します（1分ほど）。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "默认关闭。打开后「待办」分成「个人待办」和「任务」，并一并打开个人待办、重启一次助手（大约一分钟）。"
-          }
-        }
-      }
-    },
     "Off by default. When an Agent Persona started is done, cancelled or quits, its terminal tab closes too. Busy Agents and terminals you opened yourself are never closed; the conversation is kept and can be resumed.": {
       "extractionState": "manual",
       "localizations": {
@@ -153636,6 +153613,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "通话中，通话结束后才能听写"
+          }
+        }
+      }
+    },
+    "On by default. Tasks has its own page. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On by default. Tasks has its own page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定でオンです。タスクは専用ページに表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认开启。任务有独立页面。"
           }
         }
       }
@@ -254681,25 +254681,25 @@
         }
       }
     },
-    "Turn this off anytime to return to the previous To-dos view. Your existing items and notes are kept. [Tasks Kernel]": {
+    "Turn this off anytime to return to standard To-dos. Your existing items and notes are kept. [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turn this off anytime to return to the previous To-dos view. Your existing items and notes are kept."
+            "value": "Turn this off anytime to return to standard To-dos. Your existing items and notes are kept."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "いつでもオフにして従来の ToDo ビューに戻せます。既存の項目やメモはすべて保持されます。"
+            "value": "いつでもオフにして従来のToDo表示に戻せます。既存の項目やメモは保持されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可随时关闭以切回原有待办视图，现有事项与备注都会保留。"
+            "value": "可随时关闭以切回标准待办。现有事项与备注都会保留。"
           }
         }
       }
@@ -254885,6 +254885,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Turning this back on also sets up Personal To-dos unless you turned that module off. Setup may restart the assistant. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turning this back on also sets up Personal To-dos unless you turned that module off. Setup may restart the assistant."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人ToDoをオフにしていなければ、スイッチを再びオンにすると個人ToDoも有効になり、必要に応じてアシスタントが再起動します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果你未关闭个人待办模块，重新打开开关时也会启用个人待办，并按需重启助手。"
+          }
+        }
+      }
     },
     "Turns on the built-in extension “Phone control” on your hub. You can turn it off again in Settings › Extensions.": {
       "localizations": {
@@ -266884,6 +266907,29 @@
         }
       }
     },
+    "Waiting on You [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting on You"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたの回答待ち"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你回答"
+          }
+        }
+      }
+    },
     "Waiting on Your Computer": {
       "localizations": {
         "en": {
@@ -270923,29 +270969,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "このプリセットを使う場面の説明"
-          }
-        }
-      }
-    },
-    "When turned on: Personal To-dos turns on with it and the assistant restarts once, here. [To-dos Split]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When turned on: Personal To-dos turns on with it and the assistant restarts once, here."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オンにするとすぐに有効です：個人ToDoも一緒にオンになり、アシスタントがその場で一度再起動します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开后立即生效：个人待办随之打开，助手就地重启一次。"
           }
         }
       }

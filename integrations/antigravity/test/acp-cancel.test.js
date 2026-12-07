@@ -970,7 +970,7 @@ test('permission cards forward always_label, honor always responses, and never s
     assert.equal(row()?.turn_error, undefined)
   })
 
-  await t.test('explicit deny with owner note delivers refusal follow-up after turn ends while plain and gate_rule denies do not', async (t) => {
+  await t.test('explicit deny with owner note delivers refusal follow-up after turn ends while plain denies do not', async (t) => {
     const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
     const askSpec = {
       toolCall: { name: 'run_command', rawInput: { CommandLine: `ol POST /conversations/c1/messages '{"text":"verbose"}'` } },
@@ -1001,23 +1001,171 @@ test('permission cards forward always_label, honor always responses, and never s
     await until('session idle after plain deny', () => status(pid) !== 'working', SLOW)
     assert.equal(prompts().length, 3, 'plain deny without note must not start a follow-up turn')
 
-    // 3. Gate-rule deny (reason: gate_rule) does not send an extra turn.
-    n.resolve = () => ({ allow: false, message: '这个操作按配置不允许', reason: 'gate_rule' })
-    await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(askSpec)}`, assistant: true })
-    await until('rule deny answered', () => permissionAnswers(record).length === 3, SLOW)
-    assert.deepEqual(permissionAnswers(record)[2].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
-    await until('rule deny turn ended', () => received(record).filter((m) => m.ended === SESSION).length === 4, SLOW)
-    await until('session idle after rule deny', () => status(pid) !== 'working', SLOW)
-    assert.equal(prompts().length, 4, 'gate_rule deny must not start a follow-up turn')
-
-    // 4. Interrupting a turn that received a deny note drops the pending refusal follow-up.
+    // 3. Interrupting a turn that received a deny note drops the pending refusal follow-up.
     const holdAskSpec = { ...askSpec, endOnAnswer: false }
     n.resolve = () => ({ allow: false, message: 'Should be dropped on cancel' })
     await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(holdAskSpec)}`, assistant: true })
-    await until('hold deny answered', () => permissionAnswers(record).length === 4, SLOW)
+    await until('hold deny answered', () => permissionAnswers(record).length === 3, SLOW)
     await n.peer.call('session.interrupt', { session_id: pid })
     await until('cancelled turn settled', () => status(pid) !== 'working', SLOW)
-    assert.equal(prompts().length, 5, 'interrupted turn must drop its queued refusal note')
+    assert.equal(prompts().length, 4, 'interrupted turn must drop its queued refusal note')
+  })
+
+  await t.test('Assistant gate_rule denial cancels ACP permission and delivers one policy follow-up with the reason', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const askSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: true,
+      endStopReason: 'cancelled',
+      followUps: [{ reply: 'Process environment reads are blocked by policy.' }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    const reason = 'Reading /proc/*/environ is forbidden by Persona policy.'
+    n.resolve = () => ({ allow: false, message: `  ${reason}  `, reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('gate_rule answered cancelled', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+    await until('policy follow-up delivered and settled', () => prompts().length === 2 && status(pid) !== 'working', SLOW)
+    const followUpText = prompts()[1].params.prompt[0].text
+    assert.match(followUpText, /Persona command policy blocked the command \(not a manual user rejection\)/)
+    assert.ok(followUpText.includes(reason), 'follow-up must include the verbatim gate_rule reason')
+    const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+    assert.equal(row?.queued, undefined)
+    assert.equal(row?.turn_error, undefined)
+    assert.equal(row?.last_text, 'Process environment reads are blocked by policy.')
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text === '已中断'), false)
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text.includes('Command blocked by Persona policy')), false)
+  })
+
+  await t.test('Assistant gate_rule denial caps automatic follow-ups at one per user turn chain and shows a system notice when blocked again with no reply', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const blockedCall = { name: 'run_command', rawInput: { CommandLine: 'env -u LARKSUITE_CLI_PROFILE lark-cli auth status' } }
+    const askSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      endStopReason: 'cancelled',
+      followUps: [{
+        ask: {
+          toolCallId: 'call-retry',
+          toolCall: blockedCall,
+          options: fullOptions,
+          endOnAnswer: true,
+          endStopReason: 'cancelled',
+        },
+      }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    let calls = 0
+    n.resolve = () => (++calls === 1
+      ? { allow: false, message: 'Profile override is blocked.', reason: 'gate_rule' }
+      : { allow: false, message: 'Repeated profile override is blocked.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('both gate_rule denials cancelled', () => permissionAnswers(record).length === 2, SLOW)
+    assert.deepEqual(permissionAnswers(record).map((a) => a.result), [cancelled, cancelled])
+    await until('follow-up turn ended and session settled idle', () => received(record).filter((m) => m.ended === SESSION).length === 2 && status(pid) !== 'working', SLOW)
+    await delay(100)
+    assert.equal(prompts().length, 2, 'must not loop beyond one automatic policy follow-up per user turn chain')
+    const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+    assert.equal(row?.turn_error, undefined)
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text === '已中断'), false)
+    const policyNotice = items.items.find((it) => it.role === 'system' && it.kind === 'notice' && it.text.includes('Repeated profile override is blocked.'))
+    assert.ok(policyNotice, 'second gate_rule block without a reply must surface a visible system notice')
+    assert.equal(policyNotice.text, 'Command blocked by Persona policy: Repeated profile override is blocked.')
+
+    // A new user message starts a fresh user turn chain with its own single policy follow-up budget.
+    const nextSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      followUps: [{ reply: 'Recovered on the next user turn.' }],
+    }
+    n.resolve = () => ({ allow: false, message: 'Blocked on next turn.', reason: 'gate_rule' })
+    await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(nextSpec)}`, assistant: true })
+    await until('next user turn policy follow-up recovered', () => prompts().length === 4 && status(pid) !== 'working', SLOW)
+    assert.ok(prompts()[3].params.prompt[0].text.includes('Blocked on next turn.'))
+    assert.equal(n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.last_text, 'Recovered on the next user turn.')
+  })
+
+  await t.test('Assistant gate_rule second block omits the fallback notice when the follow-up still produces a reply', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const blockedCall = { name: 'run_command', rawInput: { CommandLine: 'cat /proc/self/environ' } }
+    const askSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      followUps: [{
+        ask: {
+          toolCallId: 'call-retry-replied',
+          toolCall: blockedCall,
+          options: fullOptions,
+          endOnAnswer: true,
+          replyAfterAnswer: 'That command is blocked, so I skipped it.',
+        },
+      }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Environment read blocked.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('follow-up replied after second block', () => received(record).filter((m) => m.ended === SESSION).length === 2 && status(pid) !== 'working', SLOW)
+    assert.equal(prompts().length, 2)
+    assert.equal(n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.last_text, 'That command is blocked, so I skipped it.')
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text.includes('Command blocked by Persona policy')), false)
+  })
+
+  await t.test('explicit interrupt during an Assistant gate_rule turn suppresses the policy follow-up', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const askSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: false,
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Blocked while interrupted.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('gate_rule cancelled permission', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+    await n.peer.call('session.interrupt', { session_id: pid })
+    await until('interrupted gate_rule turn settled', () => status(pid) !== 'working', SLOW)
+    assert.equal(prompts().length, 1, 'explicit interrupt must drop the pending policy follow-up')
+  })
+
+  await t.test('gate_rule recovery stays limited to the Assistant command gate and leaves non-Assistant and non-Bash denials unchanged', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Should not trigger policy follow-up.', reason: 'gate_rule' })
+
+    // 1. Non-Assistant Bash denial keeps reject_once and no follow-up.
+    const bashSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: true,
+    }
+    const agentPid = await start(`ask-full ${JSON.stringify(bashSpec)}`)
+    await until('non-assistant gate_rule answered reject_once', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+    await until('non-assistant turn settled', () => received(record).filter((m) => m.ended === SESSION).length === 1 && status(agentPid) !== 'working', SLOW)
+    assert.equal(prompts().length, 1)
+
+    // 2. Assistant non-Bash tool denial keeps reject_once and no follow-up.
+    const writeSpec = {
+      toolCall: { name: 'write_file', rawInput: { Path: '/tmp/blocked.txt', Content: 'no' } },
+      options: fullOptions,
+      endOnAnswer: true,
+    }
+    await n.peer.call('session.send', { session_id: agentPid, text: `ask-full ${JSON.stringify(writeSpec)}`, assistant: true })
+    await until('assistant non-bash gate_rule answered reject_once', () => permissionAnswers(record).length === 2, SLOW)
+    assert.deepEqual(permissionAnswers(record)[1].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+    await until('assistant non-bash turn settled', () => received(record).filter((m) => m.ended === SESSION).length === 2 && status(agentPid) !== 'working', SLOW)
+    assert.equal(prompts().length, 2)
   })
 
   await t.test('explicit interrupt withdraws pending and sibling asks without executing either', async (t) => {

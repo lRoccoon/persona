@@ -32,7 +32,7 @@ import { Icon } from "../../ui/icons";
 import { WorkspaceNamingPreview, WorkspaceRulesEditor } from "../../ui/WorkspaceNaming";
 import { ConfigurationManager } from "../../views/settings/ConfigurationManager";
 import { DirectionNotes } from "../../views/settings/DirectionNotes";
-import { Group, Row, SettingsHint, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
+import { Group, Row, SettingsHint, settingsFieldClass, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
 import { SettingsChapter } from "../../views/settings/SettingsToc";
 import { TodosV2AttentionPrefs } from "../../views/settings/TodosV2AttentionPrefs";
 import {
@@ -296,7 +296,7 @@ function TaskWorkspaceSettingsForManager({
               aria-label={t("settings-assistantsettings.workspace_preference")}
               value={profile?.task_workspace_preference ?? "prefer-existing"}
               disabled={!profile || profile.manager !== manager || prefBusy}
-              className={`${settingsInputClass} w-full sm:w-auto pointer-coarse:min-h-11`}
+              className={`${settingsFieldClass} w-auto max-sm:w-full`}
               onChange={(e) => void setPreference(e.target.value as WorkspaceTaskPreference)}
             >
               <option value="prefer-existing">{t("settings-assistantsettings.workspace_prefer_existing")}</option>

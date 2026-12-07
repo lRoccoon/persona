@@ -16,8 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../lib/comment-marks", () => ({
   jumpToComment: mocks.jumpToComment,
 }));
-vi.mock("../../lib/comments", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../lib/comments")>(),
+vi.mock("../../lib/open-comment-spot", () => ({
   openSpot: mocks.openSpot,
 }));
 vi.mock("../../lib/panel", () => ({
@@ -148,7 +147,7 @@ describe("CommentCard with controlled handlers", () => {
     expect(target.scrollIntoView).toHaveBeenCalled();
     expect(document.activeElement).toBe(target);
     expect(goToComment(quote, { mid: "m", sid: "missing" })).toBe(false);
-    expect(mocks.toast).toHaveBeenCalledWith(t("chat-comments.jump_image_gone"));
+    expect(mocks.toast).toHaveBeenCalledWith(t("chat-comments.jump_reply_gone"));
   });
 
   it("routes code spot and text comments through controlled callbacks without touching default singletons", () => {

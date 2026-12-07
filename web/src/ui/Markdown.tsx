@@ -599,6 +599,7 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
               type="button"
               aria-label={t("ui-markdown.copy_code")}
               title={t("ui-markdown.copy_code")}
+              data-code-copy
               onClick={handleCopy}
               className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
                 copied ? "text-green" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
@@ -612,6 +613,7 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
               aria-label={t("ui-markdown.toggle_wrap")}
               title={t("ui-markdown.toggle_wrap")}
               aria-pressed={wrapped}
+              data-code-wrap
               onClick={() => setWrapped((w) => !w)}
               className={`touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 transition-colors duration-150 ${
                 wrapped ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"

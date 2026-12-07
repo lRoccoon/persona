@@ -368,6 +368,8 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	if !found {
 		h.sessions = append(h.sessions, s)
 	}
+	delete(h.stopCauses, s.SessionID)
+	delete(h.closed, s.SessionID)
 	if known {
 		if h.transcripts == nil {
 			h.transcripts = map[string]string{}

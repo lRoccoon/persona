@@ -849,7 +849,7 @@ const (
 
 // memoryExtensionStandingBytesInvalid is the refusal of a standing budget that is not one of
 // memoryExtensionStandingOptions, from PUT /api/v1/assistant and persona_settings alike.
-const memoryExtensionStandingBytesInvalid = "memory_extension_standing_bytes must be 4096, 8192 or 16384 (bytes: 4 KB, 8 KB or 16 KB)"
+const memoryExtensionStandingBytesInvalid = "memory_extension_standing_bytes must be 4096, 8192, 16384 or 32768 (bytes: 4 KB, 8 KB, 16 KB or 32 KB)"
 
 // clipped is a value as the card shows it, in l.
 func clipped(l i18n.Lang, s string) string {

@@ -26,6 +26,10 @@ nonisolated enum HubPage: Equatable, Hashable, Sendable {
     case inboxHistory(focus: String?)
     /// The to-do list (`/todos`).
     case todos
+    #if os(iOS)
+    /// The To-dos calendar opened by a Home Screen widget.
+    case todosCalendar
+    #endif
     /// The knowledge base (`/kb`), at one kind of its entries (`/kb/<kind>`).
     case knowledge(kind: String?)
     /// One knowledge entry (`/kb/<kind>/<id>`); meetings and recordings are kinds.

@@ -12,6 +12,9 @@ import (
 const (
 	RouteTodoReconcileConfirm = "POST /api/v1/todos/{id}/reconcile/confirm"
 	RouteTodoReconcileDismiss = "POST /api/v1/todos/{id}/reconcile/dismiss"
+
+	TodoFieldsNotes       = "notes"
+	CodeInvalidTodoFields = "invalid_todo_fields"
 )
 
 // todoRoutes are the to-dos' relayed routes listed since the central Routes literal (bus.go) closed; the hub relays
