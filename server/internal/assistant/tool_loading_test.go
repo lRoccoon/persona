@@ -16,8 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
-// deferringExt is guestExt with every tool arriving deferred, as a connector program sending defer_loading would
-// have it: the manager's rule alone decides.
+// deferringExt is guestExt with every tool arriving deferred, as a connector program sending defer_loading would have it: the manager's rule alone decides.
 type deferringExt struct{ *guestExt }
 
 func (deferringExt) AgentTools(context.Context, bool) (agents, assistantOnly []proto.Tool) {
@@ -32,11 +31,8 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
-	// This test locks the pre-ST4 legacy DeferLoading marks across the ordinary/guest/agent roles; run it on the
-	// explicit-off folding path. The ST4 default-on marks and the S2 baseline are covered by the toolfold/foldadapt/
-	// mcpserver suites (#23568).
-	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
-	s.SetExtensions(deferringExt{&guestExt{}}) // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy DeferLoading marks fixture (#23568)
+	s.SetExtensions(deferringExt{&guestExt{}})                          // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
 	ctx := context.Background()
 	if err := s.guestSet(ctx, "mac", "g1", []string{"lark_agent_reply", "lark_chats"}); err != nil {
 		t.Fatal(err)
@@ -154,8 +150,7 @@ func TestLoadAllToolsReachesRunningConversations(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
-	// This test pins the pre-ST4 legacy DeferLoading marks byte-for-byte; run it on the explicit-off path.
-	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy DeferLoading marks fixture (#23568)
 	ctx := context.Background()
 	// poll is one call of the watch as personad mcp makes it: how many tools are listed and how many of them deferred,
 	// and the revision to watch from next; listed is 0 when the call ran out of time unchanged.

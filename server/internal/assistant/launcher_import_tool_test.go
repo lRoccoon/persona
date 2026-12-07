@@ -49,9 +49,7 @@ func launcherImportToolService(t *testing.T, aliases []models.ZshrcAlias, discov
 		return aliases, discoverErr
 	}
 	t.Cleanup(func() { models.ZshrcAliases = old })
-	// launcher_import is an S2 tool; this fixture tests the import/commit/redaction flow, so pin the explicit-off
-	// folding path (the ST4 S2 baseline is covered by its own subpackage suites).
-	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off })
+	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy S2 import-flow fixture (#23568)
 	return s
 }
 
@@ -342,9 +340,7 @@ func TestLauncherImportToolCommitHideOriginals(t *testing.T) {
 	s, _ := hideTestHub(t, []models.ZshrcAlias{hideAlias}, map[string][]proto.Launcher{
 		"m1": {{Name: "acc", BaseURL: "https://a.example.com", Model: "a1"}},
 	})
-	// launcher_import is an S2 tool; this fixture exercises the commit/approval/hide flow, so pin the explicit-off
-	// folding path (the ST4 S2 baseline is covered by its own subpackage suites), matching launcherImportToolService.
-	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy S2 commit/approval fixture (#23568)
 	result := runManagedProfileTool(t, s, "launcher_import", map[string]any{
 		"action": "commit", "machine": "m1", "names": []string{"acc"}, "hide_originals": true,
 	}, true, nil, nil)

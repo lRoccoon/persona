@@ -20,13 +20,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// secret_run (secret_run.go) and the hardening of cards with secret fields that came with it (#1137). The password
-// is a made-up value; every test checks it never shows up where it must not.
+// secret_run (secret_run.go) and the hardening of cards with secret fields that came with it (#1137). The password is a made-up value; every test checks it never shows up where it must not.
 
 const testPassword = "hunter2-SECRET-xyz"
 
-// secretRig is a manager with the fleet on, the assistant's computer "server" and the target "mac" (named "Mac
-// mini"), a node there that answers secret.run, and everything the manager writes, logs or tells kept for a look.
+// secretRig is a manager with the fleet on, the assistant's computer "server" and the target "mac" (named "Mac mini"), a node there that answers secret.run, and everything the manager writes, logs or tells kept for a look.
 type secretRig struct {
 	t   *testing.T
 	s   *Service
@@ -65,10 +63,7 @@ func newSecretRig(t *testing.T, st Store) *secretRig {
 		st = r.mem
 	}
 	r.s = withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return st }, Logf: r.logf, Devices: d}))
-	// The secretRig exercises the secret_run S2 business flow (password cards, delivery, redaction). Pin the
-	// explicit-off folding path here so the ST4 S2 scene baseline — covered by the dedicated toolfold/foldadapt/
-	// mcpserver suites — does not preempt the flow under test.
-	setSettings(t, r.s, func(v *Settings) { off := false; v.ToolFolding = &off })
+	setSettings(t, r.s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy secret_run flow fixture (#23568)
 	r.s.fleetEnded = func(ix proto.Interaction, res *proto.Resolution) {
 		b, _ := json.Marshal(map[string]any{"ix": ix, "resolution": res})
 		r.mu.Lock()

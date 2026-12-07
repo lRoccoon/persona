@@ -58,9 +58,7 @@ func mcpSkillFixture(t *testing.T) (*Service, []byte, string) {
 		t.Fatal(err)
 	}
 	s := newTestService(t, f)
-	// skill_import is an S2 tool; these tests exercise the import protocol/redaction flow, so pin the explicit-off
-	// folding path (the ST4 S2 baseline is covered by its own subpackage suites).
-	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off })
+	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy S2 skill-import fixture (#23568)
 	return s, b.Bytes(), filepath.Join(root, "skills", "example-skill")
 }
 

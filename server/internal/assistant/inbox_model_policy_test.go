@@ -18,8 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// policyExtensions is an extension registry whose read/write declarations and calls can be observed without any
-// connector running. Embedding keeps this test double small while ToolAccess and CallTool are the policy boundary.
+// policyExtensions is an extension registry whose read/write declarations and calls can be observed without any connector running. Embedding keeps this test double small while ToolAccess and CallTool are the policy boundary.
 type policyExtensions struct {
 	ExtensionTools
 	read       map[string]bool
@@ -72,18 +71,11 @@ func requireInboxRefusal(t *testing.T, res proto.ToolResult, name string) {
 	}
 }
 
-// The model-facing entry points are default-deny for Inbox handling chats. Connector actions are classified by the
-// extension's declared interface, not by a list of send-shaped names, so a future action cannot slip through.
+// The model-facing entry points are default-deny for Inbox handling chats. Connector actions are classified by the extension's declared interface, not by a list of send-shaped names, so a future action cannot slip through.
 func TestInboxModelOutboundToolsDenied(t *testing.T) {
 	h, _, _ := handledHub(t)
-	// This test pins the Inbox model outbound policy (the inbox_suggest guidance). The ST4 S2 scene baseline
-	// independently excludes S2 tools (model_probe, launcher_import, …) in ordinary scenes with its own localized
-	// refusal; that behavior is covered in the toolfold/foldadapt/mcpserver suites, so run this policy test on the
-	// explicit-off legacy folding path to keep the two policy layers independent.
-	setSettings(t, h.Service, func(v *Settings) {
-		off := false
-		v.ToolFolding = &off
-	})
+	// Keep the Inbox policy layer independent of the ST4 S2 baseline; pin the legacy folding path (#23568).
+	setSettings(t, h.Service, func(v *Settings) { off := false; v.ToolFolding = &off })
 	ext := &policyExtensions{read: map[string]bool{
 		"mail_send": false, "github_comment": false, "github_review": false,
 		"lark_image": false, "lark_agent_reply": false, "example_future_write": false, "computer_run": false,
@@ -126,8 +118,7 @@ func TestInboxModelOutboundToolsDenied(t *testing.T) {
 	}
 }
 
-// Read-only connector investigation, knowledge-base reads and suggestion submission remain available at the model
-// entry point. The suggestion itself is stored; no reply is sent before the owner's action.
+// Read-only connector investigation, knowledge-base reads and suggestion submission remain available at the model entry point. The suggestion itself is stored; no reply is sent before the owner's action.
 func TestInboxModelReadOnlyInvestigationAndSuggestion(t *testing.T) {
 	h, lark, it := handledHub(t)
 	ext := &policyExtensions{read: map[string]bool{"lark_chats": true, "lark_image": true, "mail_search": true, "subscription_list": true}}
@@ -240,8 +231,7 @@ func TestUnknownInboxReadProfileFailsClosed(t *testing.T) {
 	}
 }
 
-// A native child Agent shares its parent's assistant process and MCP identity. The manager therefore sees the same
-// Inbox origin for the child's calls too; this is deliberately a separate acceptance case from the parent table.
+// A native child Agent shares its parent's assistant process and MCP identity. The manager therefore sees the same Inbox origin for the child's calls too; this is deliberately a separate acceptance case from the parent table.
 func TestInboxNativeChildAgentCannotSend(t *testing.T) {
 	h, _, _ := handledHub(t)
 	ext := &policyExtensions{read: map[string]bool{"mail_send": false}}
@@ -255,8 +245,7 @@ func TestInboxNativeChildAgentCannotSend(t *testing.T) {
 	}
 }
 
-// The initial node request attests origin before startOn can add the session to the manager's origin book. No prior
-// originSet is performed here: an early tool call must still be denied.
+// The initial node request attests origin before startOn can add the session to the manager's origin book. No prior originSet is performed here: an early tool call must still be denied.
 func TestInboxOriginHintDeniesBeforeOriginBook(t *testing.T) {
 	h := agentHub(t)
 	h.f.setSessions("server", proto.Session{SessionID: "early-session", Status: proto.StatusWorking})
@@ -266,8 +255,7 @@ func TestInboxOriginHintDeniesBeforeOriginBook(t *testing.T) {
 	}
 }
 
-// Main/user, scheduled, spawned and task-plan conversations retain the tools the Inbox policy removes. Each tool is
-// actually executed against the fake hub; this is not merely a negative assertion on the Inbox refusal helper.
+// Main/user, scheduled, spawned and task-plan conversations retain the tools the Inbox policy removes. Each tool is actually executed against the fake hub; this is not merely a negative assertion on the Inbox refusal helper.
 func TestOrdinaryOriginsKeepNotifyDelegationAndConversationSend(t *testing.T) {
 	origins := []struct{ name, origin string }{
 		{"main or user", OriginUser},
@@ -344,8 +332,7 @@ func TestInboxStartUsesOnlyItsOwnPermissionOverride(t *testing.T) {
 		t.Fatalf("configured Inbox start params=%v session mode=%q", inboxStart, sess.PermissionMode)
 	}
 
-	// A legacy record can contain a mode this build does not know. The manager must normalize it before assistant.send;
-	// otherwise the node's generic mode validation rejects it before the Inbox-specific default fallback can run.
+	// A legacy record can contain a mode this build does not know. The manager must normalize it before assistant.send; otherwise the node's generic mode validation rejects it before the Inbox-specific default fallback can run.
 	setModel(t, h.Service, models.PurposeAgent, ModelBinding{Provider: "launcher.claude", PermissionMode: "future-mode"})
 	inboxStart, sess = start(StartParams{Text: "Investigate with an unknown saved mode", Purpose: models.PurposeAgent, Origin: OriginInbox})
 	if inboxStart["permission_mode"] != proto.ModeDefault || sess.PermissionMode != proto.ModeDefault {
@@ -387,8 +374,7 @@ func TestInboxLaterSendReattestsManagerOrigin(t *testing.T) {
 	}
 }
 
-// The real continuation path is deliverNotes -> sendToSession -> session.send, not assistant.send's SendParams.
-// Re-attest there too: the manager's origin book, not a caller-supplied field or the node's pre-reload memory, is authoritative.
+// The real continuation path is deliverNotes -> sendToSession -> session.send, not assistant.send's SendParams. Re-attest there too: the manager's origin book, not a caller-supplied field or the node's pre-reload memory, is authoritative.
 func TestInboxDeliverNotesReattestsSessionSendOrigin(t *testing.T) {
 	h, _, it := handledHub(t)
 	h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
@@ -410,8 +396,7 @@ func TestInboxDeliverNotesReattestsSessionSendOrigin(t *testing.T) {
 	}
 }
 
-// An origin-book read failure is unknown, not an explicit ordinary decision. Both assistant.model's SendParams and the
-// real session.send decoration omit the attestation so the node retains a persisted Inbox decision or fails closed.
+// An origin-book read failure is unknown, not an explicit ordinary decision. Both assistant.model's SendParams and the real session.send decoration omit the attestation so the node retains a persisted Inbox decision or fails closed.
 func TestInboxAttestationStoreErrorStaysUnknown(t *testing.T) {
 	h := agentHub(t)
 	noDirectionsTimers(h.Service)
@@ -450,8 +435,7 @@ func TestInboxAttestationStoreErrorStaysUnknown(t *testing.T) {
 	}
 }
 
-// A missing origin-book entry is not an ordinary attestation: the asynchronous backfill may not have reached a legacy
-// Inbox conversation yet. A positive ordinary record remains sufficient once the backfill has actually classified it.
+// A missing origin-book entry is not an ordinary attestation: the asynchronous backfill may not have reached a legacy Inbox conversation yet. A positive ordinary record remains sufficient once the backfill has actually classified it.
 func TestInboxAttestationMissingOriginStaysUnknown(t *testing.T) {
 	h := agentHub(t)
 	const session = "legacy-before-origin-backfill"
@@ -474,8 +458,7 @@ func TestInboxAttestationMissingOriginStaysUnknown(t *testing.T) {
 	}
 }
 
-// The hub forwards session.send_once to session.send. Attestation must therefore be attached at the manager's device
-// call boundary, including on CI/view-action paths that do not pass through SendParams.
+// The hub forwards session.send_once to session.send. Attestation must therefore be attached at the manager's device call boundary, including on CI/view-action paths that do not pass through SendParams.
 func TestInboxSendOnceReattestsManagerOrigin(t *testing.T) {
 	h := agentHub(t)
 	const session = "inbox-send-once"

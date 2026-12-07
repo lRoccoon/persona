@@ -10,8 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The node discovers MCP tools while assistant.send is still starting its process.
-// Run that callback outside fakeHub's mutex, since MCP calls read the hub too.
+// The node discovers MCP tools while assistant.send is still starting its process. Run that callback outside fakeHub's mutex, since MCP calls read the hub too.
 type startingPrivacyHub struct {
 	Hub
 	onStart func(DeviceCall) error
@@ -29,9 +28,7 @@ func (h *startingPrivacyHub) DeviceCall(ctx context.Context, p DeviceCall) (json
 func assertStartingAssistantTools(t *testing.T, s *Service, machine, session string, allowed bool) {
 	t.Helper()
 	names := privacyTools(t, s, machine, session, true)
-	// Probes are assistant-only tools that disappear when assistant discovery falls back to the agent set.
-	// Use a non-S2 built-in (agents_list) so the ST4 Ordinary-scene S2 baseline does not remove the probe;
-	// computer_run is an S2 tool and is intentionally excluded in that scene.
+	// Non-S2 assistant-only probes; computer_run is S2 and excluded in the Ordinary scene (#23568).
 	for _, name := range []string{"kb_search", "lark_chats", "agents_list"} {
 		if slices.Contains(names, name) != allowed {
 			t.Fatalf("%s/%s: %s allowed=%v, tools=%v", machine, session, name, allowed, names)
@@ -66,8 +63,7 @@ func TestAssistantStartAuthorizesRuntimeDiscovery(t *testing.T) {
 				if p.Device != "other" {
 					t.Fatalf("started on %s", p.Device)
 				}
-				// Claude can discover tools without a session ID; Codex initially uses a
-				// temporary process ID. Neither has a persisted origin at this point.
+				// Claude can discover tools without a session ID; Codex initially uses a temporary process ID. Neither has a persisted origin at this point.
 				assertStartingAssistantTools(t, s, "other", "", true)
 				assertStartingAssistantTools(t, s, "other", "proc-starting", true)
 				assertStartingAssistantTools(t, s, "work", "proc-starting", false)
@@ -88,8 +84,7 @@ func TestAssistantStartAuthorizesRuntimeDiscovery(t *testing.T) {
 			if err != nil || started != 1 || session.MachineID != "other" || session.SessionID == "" {
 				t.Fatalf("start=%+v, callbacks=%d, error=%v", session, started, err)
 			}
-			// The temporary machine grant is gone. Only the manager-recorded session
-			// can call tools. Runtime hosts may rediscover tools without a session ID.
+			// The temporary machine grant is gone. Only the manager-recorded session can call tools. Runtime hosts may rediscover tools without a session ID.
 			assertStartingAssistantTools(t, s, "other", session.SessionID, true)
 			assertAssistantDiscoveryOnly(t, s, "other")
 			assertStartingAssistantTools(t, s, "other", "proc-starting", false)

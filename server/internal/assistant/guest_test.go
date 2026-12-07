@@ -57,8 +57,7 @@ func TestGuestConversationStart(t *testing.T) {
 	}
 }
 
-// A guest's first tool discovery can happen before assistant.send answers. Its registered id and declared tools must
-// already exist at that point, not after the node has started a model with an empty list.
+// A guest's first tool discovery can happen before assistant.send answers. Its registered id and declared tools must already exist at that point, not after the node has started a model with an empty list.
 func TestGuestConversationRegistersBeforeDiscovery(t *testing.T) {
 	f, s, _ := guestService(t)
 	devices := newFleetDevs()
@@ -127,8 +126,7 @@ func TestGuestConversationFailedStartForgetsRegistration(t *testing.T) {
 	}
 }
 
-// A guest keeps the purpose's launcher and model, on Claude Code's CLI: a record an older hub stored with the Agent
-// SDK runtime starts it with no runtime. Its no-built-in-tools restriction is the node's.
+// A guest keeps the purpose's launcher and model, on Claude Code's CLI: a record an older hub stored with the Agent SDK runtime starts it with no runtime. Its no-built-in-tools restriction is the node's.
 func TestGuestConversationKeepsThePurposesModel(t *testing.T) {
 	f, s, _ := guestService(t)
 	if err := s.store().PutSetting(context.Background(), models.ModelRecordKey("lark.agent"),
@@ -148,8 +146,7 @@ func TestGuestConversationKeepsThePurposesModel(t *testing.T) {
 	}
 }
 
-// guest.tools are a connector's tools only, one to eight of them; a guest is not the main conversation or in a space;
-// a node without guest conversations starts none.
+// guest.tools are a connector's tools only, one to eight of them; a guest is not the main conversation or in a space; a node without guest conversations starts none.
 func TestGuestConversationRefusals(t *testing.T) {
 	f, s, _ := guestService(t)
 	for _, body := range []string{
@@ -185,15 +182,12 @@ func TestGuestConversationRefusals(t *testing.T) {
 	}
 }
 
-// A guest conversation is listed and may call only its own tools; an ordinary conversation keeps every tool, and a
-// conversation the node says is a guest the hub does not know gets none.
+// A guest conversation is listed and may call only its own tools; an ordinary conversation keeps every tool, and a conversation the node says is a guest the hub does not know gets none.
 func TestGuestConversationTools(t *testing.T) {
 	ft := newFleetTest(t) // the nodes' requests are the fleet's
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
-	// The ordinary-list sanity assertion expects the legacy catalog (including the S2 tool computer_run); pin the
-	// explicit-off folding path. Guest isolation itself is unchanged by ST4 and is the subject of this test (#23568).
-	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy catalog/guest fixture (#23568)
 	ext := &guestExt{}
 	s.SetExtensions(ext)
 	ctx := context.Background()
@@ -314,14 +308,12 @@ func TestGoldenGuestClaudeMD(t *testing.T) {
 	golden(t, "guest_claude_md", f.guestPrepared[0]["claude_md"].(string))
 }
 
-// While the record of guests cannot be read, a conversation's tools are refused (the guest's could be any), but the
-// user's own conversations keep their snapshot and their picks: the node keeps those from a guest by itself.
+// While the record of guests cannot be read, a conversation's tools are refused (the guest's could be any), but the user's own conversations keep their snapshot and their picks: the node keeps those from a guest by itself.
 func TestGuestRecordUnreadable(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
 	s.SetExtensions(&guestExt{})
-	// Isolate the guest-record failure: an unreadable deletion ledger separately
-	// refuses conversation access, including an otherwise ordinary conversation.
+	// Isolate the guest-record failure: an unreadable deletion ledger separately refuses conversation access, including an otherwise ordinary conversation.
 	ft.st.FailKey(guestsKey, errors.New("database down"))
 	ctx := context.Background()
 	raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": "o1", "name": "lark_chats", "args": map[string]any{}})
