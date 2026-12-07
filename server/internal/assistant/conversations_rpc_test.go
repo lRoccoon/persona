@@ -12,14 +12,14 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// assistant.conversations / assistant.messages (conversations_rpc.go, #1288): what an extension granted
-// assistant.read reads of the assistant's conversations.
-
+// assistant.conversations / assistant.messages (#1288): what an extension granted assistant.read reads.
 func TestExtensionConversationsListOnlyTheAssistantsOwn(t *testing.T) {
 	s, _ := conversationsService(t)
 	var res assistantwire.AssistantConversationsResult
@@ -67,11 +67,9 @@ func TestExtensionConversationsListOnlyTheAssistantsOwn(t *testing.T) {
 		}
 	}
 }
-
 func convItem(seq int, role, kind, text string) proto.Item {
 	return proto.Item{ID: "i" + string(rune('a'+seq)), Seq: seq, TS: convDay.Add(time.Duration(seq) * time.Minute), Role: role, Kind: kind, Text: text}
 }
-
 func TestExtensionMessagesKeepOnlyWords(t *testing.T) {
 	s, f := conversationsService(t)
 	from := convItem(8, "user", proto.KindText, "来自另一个会话的话")
@@ -109,7 +107,6 @@ func TestExtensionMessagesKeepOnlyWords(t *testing.T) {
 			t.Fatalf("%d: %+v, want %+v", i, res.Messages[i], want[i])
 		}
 	}
-	// A time range.
 	res = assistantwire.AssistantMessagesResult{}
 	if err := askConversations(t, s, assistantwire.MethodAssistantMessages, `{"id":"main-0000-0000","since":"2026-01-02T09:02:00Z","until":"2026-01-02T09:09:00Z"}`, &res); err != nil {
 		t.Fatal(err)
@@ -118,7 +115,6 @@ func TestExtensionMessagesKeepOnlyWords(t *testing.T) {
 		t.Fatalf("range %+v", res)
 	}
 }
-
 func TestExtensionMessagesPageBySeq(t *testing.T) {
 	s, f := conversationsService(t)
 	f.itemsPage = 3
@@ -153,7 +149,6 @@ func TestExtensionMessagesPageBySeq(t *testing.T) {
 		t.Fatalf("paged %v", got)
 	}
 }
-
 func TestExtensionMessagesRefuse(t *testing.T) {
 	s, _ := conversationsService(t)
 	var res assistantwire.AssistantMessagesResult
@@ -178,7 +173,6 @@ func TestExtensionMessagesRefuse(t *testing.T) {
 		t.Fatal("another method answered here")
 	}
 }
-
 func TestExtensionReadRPCRejectsUnknownParams(t *testing.T) {
 	s, _ := conversationsService(t)
 	for _, method := range []string{
@@ -197,7 +191,6 @@ func TestExtensionReadRPCRejectsUnknownParams(t *testing.T) {
 		}
 	}
 }
-
 func TestExtensionReadRPCWire(t *testing.T) {
 	s, f := conversationsService(t)
 	f.items = []proto.Item{convItem(1, "user", proto.KindText, "x < y & z > w")}
@@ -208,7 +201,6 @@ func TestExtensionReadRPCWire(t *testing.T) {
 		t.Fatalf("assistant read: %s, %v, want %s", out, err, want)
 	}
 }
-
 func TestExtensionReadRPCDispatch(t *testing.T) {
 	s, _ := conversationsService(t)
 	for _, tc := range []struct {
@@ -254,4 +246,85 @@ func TestExtensionMessagesScanOnPastToolWork(t *testing.T) {
 	if len(res.Messages) != 1 || res.Messages[0].Seq != last || res.NextSeq != nil {
 		t.Fatalf("second call %+v", res)
 	}
+}
+
+// privateSegmentRPCHub answers the history scan and gives each physical segment its own readable source.
+type privateSegmentRPCHub struct {
+	Hub
+	history []proto.Session
+}
+
+func (h *privateSegmentRPCHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+	if call.Method == "sessions.history" {
+		return json.Marshal(map[string]any{"rows": h.history, "complete": true})
+	}
+	if call.Method == DeviceSessionItems {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(call.Params, &p); err != nil {
+			return nil, err
+		}
+		text := map[string]string{"root-chat": "first segment", "segment-two": "second segment"}[p.SessionID]
+		items := []proto.Item{convItem(1, "assistant", proto.KindText, text)}
+		return json.Marshal(map[string]any{"items": items, "history": "history-" + p.SessionID})
+	}
+	return h.Hub.DeviceCall(ctx, call)
+}
+func TestExtensionConversationsAndMessagesHidePrivateSegments(t *testing.T) {
+	s, _ := conversationsService(t)
+	frozen := 1
+	first := reloadSegment("one", 1, "root-chat", "claude", "claude", "retired")
+	first.Offset, first.FrozenEnd, first.SourceHistory = 0, &frozen, "history-root-chat"
+	second := reloadSegment("two", 2, "segment-two", "claude", "claude", "active")
+	second.Offset, second.SourceHistory = 1, "history-segment-two"
+	var c db.LogicalConversation
+	c.MachineID, c.SessionID, c.Epoch, c.History = "server", "root-chat", 1, "logical:test"
+	c.Segments = []conversationlog.Segment{first, second}
+	st := &memLogicalStore{Store: s.store(), convs: map[[2]string]*db.LogicalConversation{
+		{"server", "root-chat"}: &c,
+	}}
+	s.setStore(func() Store { return st })
+	s.logicalChanged()
+	s.hub = &privateSegmentRPCHub{Hub: s.hub, history: []proto.Session{
+		{MachineID: "server", SessionID: "root-chat", Assistant: true, Cwd: "/work/assistant", UpdatedAt: convDay.Add(time.Hour)},
+		{MachineID: "server", SessionID: "segment-two", Assistant: true, Cwd: "/work/assistant", UpdatedAt: convDay.Add(2 * time.Hour)},
+	}}
+	var list assistantwire.AssistantConversationsResult
+	if err := askConversations(t, s, assistantwire.MethodAssistantConversations,
+		`{"since":"2026-01-02T00:00:00Z","include_archived":true}`, &list); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, item := range list.Items {
+		ids = append(ids, item.ID)
+	}
+	if !containsString(ids, "root-chat") || containsString(ids, "segment-two") {
+		t.Fatalf("conversation ids = %v, want root-chat but not segment-two", ids)
+	}
+	var messages assistantwire.AssistantMessagesResult
+	if err := askConversations(t, s, assistantwire.MethodAssistantMessages, `{"id":"root-chat"}`, &messages); err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, msg := range messages.Messages {
+		texts = append(texts, msg.Text)
+	}
+	if strings.Join(texts, ",") != "first segment,second segment" {
+		t.Fatalf("root messages = %v, want both segments", texts)
+	}
+	if err := askConversations(t, s, assistantwire.MethodAssistantMessages, `{"id":"segment-two"}`, &messages); convCode(err) != assistantwire.CodeConversationNotFound {
+		t.Fatalf("private segment messages error = %v, want %s", err, assistantwire.CodeConversationNotFound)
+	}
+	if err := conversationsCallError(logicalRefusal(context.Background(), "private_segment")); convCode(err) != assistantwire.CodeConversationNotFound {
+		t.Fatalf("racing private-segment refusal = %v, want %s", err, assistantwire.CodeConversationNotFound)
+	}
+}
+func containsString(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
 }
