@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -138,7 +137,7 @@ func TestJudgeDelegateWith(t *testing.T) {
 	in := prompts.AgentDelegateInput{Now: "2026-11-10 10:00 Tue", Agent: "Fix a crash", Machine: "mac", Task: "Fix the crash",
 		Questions: []prompts.DelegateQuestion{{Question: "用哪个分支？", Options: []prompts.DelegateOption{{Label: "feat/x"}, {Label: "main"}}}}}
 	m := &cannedJSON{answer: `{"decision":"answer","answers":{"用哪个分支？":"feat/x"},"reason":"the task is on feat/x"}`}
-	res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), i18n.Default)
+	res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), "；")
 	if err != nil || !res.Answer || res.Answers["用哪个分支？"] != "feat/x" || res.Reason != "the task is on feat/x" {
 		t.Fatalf("got %+v %v", res, err)
 	}
@@ -151,13 +150,13 @@ func TestJudgeDelegateWith(t *testing.T) {
 
 	// A red line is the user's whatever the model says, with its pick recommended.
 	m = &cannedJSON{answer: `{"decision":"answer","answers":{"CI 过了，现在合并 PR 吗？":"合并"},"reason":"CI passed"}`}
-	if res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion(), i18n.Default); err != nil || res.Answer || res.Ask == nil {
+	if res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion(), "；"); err != nil || res.Answer || res.Ask == nil {
 		t.Fatalf("a merge: %+v %v", res, err)
 	}
 
 	// The model failing is an error and no decision.
 	m = &cannedJSON{err: errors.New("no model")}
-	if res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), i18n.Default); err == nil || res.Answer || res.Ask != nil {
+	if res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), "；"); err == nil || res.Answer || res.Ask != nil {
 		t.Fatalf("a failing model: %+v %v", res, err)
 	}
 }

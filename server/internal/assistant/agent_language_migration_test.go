@@ -11,7 +11,6 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/closeout"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -159,7 +158,7 @@ func TestAgentLanguageJudgeBoundaries(t *testing.T) {
 		sys := prompts.AgentDelegate{Language: lang, Rules: "Source policy 原文"}
 		in := prompts.AgentDelegateInput{Language: "wrong", Reply: "Original reply 原文"}
 		m := &cannedJSON{answer: `{"decision":"answer","answers":{"CI 过了，现在合并 PR 吗？":"合并"},"reason":"passed"}`}
-		res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion(), i18n.Default)
+		res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion(), "；")
 		if err != nil || res.Answer || res.Ask == nil {
 			t.Fatalf("red-line gate bypassed: %+v %v", res, err)
 		}

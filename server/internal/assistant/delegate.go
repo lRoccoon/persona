@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -125,7 +124,7 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 	}
 	in := s.delegateInput(ctx, ix, c)
 	sys := prompts.AgentDelegate{Language: answerLanguage(hello.Locale), Owner: strings.TrimSpace(hello.Owner), Rules: strings.TrimSpace(hello.Agents.Delegate.Rules)}
-	res, err := judgeDelegateWith(ctx, s.models().PurposeModel("agent.delegate"), sys, in, ix, i18n.Lang(hello.Locale).Or(i18n.Default))
+	res, err := judgeDelegateWith(ctx, s.models().PurposeModel("agent.delegate"), sys, in, ix, answeredT(s.lang(ctx), "answer_sep"))
 	if err != nil {
 		s.workEvent(ix.MachineID, ix.SessionID, "delegate_failed", map[string]any{"error": clip(err.Error(), 200)})
 		return asIs, err
@@ -139,22 +138,20 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 }
 
 // judgeDelegateWith asks m whether the assistant answers ix for the user, with sys (the user's rules) and in (what was
-// read around the question), and applies the hub's rules to what it answers (delegateResult), wording the hub's own
-// part of the ask in l, the user's language. It reads nothing else, so a behaviour check can run it on written-out
-// questions (#2586, delegate_judge_live_test.go).
-func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction, l i18n.Lang) (DelegateResult, error) {
+// read around the question), and applies the hub's rules to what it answers (delegateResult, sep its answer separator).
+// It reads nothing else, so a behaviour check can run it on written-out questions (#2586, delegate_judge_live_test.go).
+func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction, sep string) (DelegateResult, error) {
 	in.Language = sys.Language // System and data wrappers use the same captured locale.
 	var out delegateOut
 	if err := m.JSON(ctx, prompts.RenderAgentDelegate(sys), prompts.RenderAgentDelegateInput(in), &out); err != nil {
 		return DelegateResult{}, err
 	}
-	return delegateResult(ix, out, time.Now(), l), nil
+	return delegateResult(ix, out, time.Now(), sep), nil
 }
 
 // delegateResult turns the model's answer into the hub's: an answer only when it is a full, valid one that sets off
-// nothing on a red line; anything else is left to the user, with the context the model gave. What the hub words itself
-// (the picks it recommends, joined) is in l, the user's language.
-func delegateResult(ix proto.Interaction, out delegateOut, now time.Time, l i18n.Lang) DelegateResult {
+// nothing on a red line; anything else is left to the user, with the context the model gave (picks joined by sep).
+func delegateResult(ix proto.Interaction, out delegateOut, now time.Time, sep string) DelegateResult {
 	ask := &proto.Delegate{What: clip(oneLine(out.What), 120), WhyNow: clip(oneLine(out.WhyNow), 120),
 		Recommend: clip(oneLine(out.Rec), 120), Cost: clip(oneLine(out.Cost), 120), Reason: clip(oneLine(out.Reason), 120)}
 	deadline := now.Add(delegateDeadline).UTC()
@@ -179,7 +176,7 @@ func delegateResult(ix proto.Interaction, out delegateOut, now time.Time, l i18n
 	}
 	if cardpolicy.PicksRisky(ix, answers, risky) {
 		// It would have the agent do something on a red line: the user's, with what the model picked recommended.
-		ask.Reason, ask.Recommend = "", cardpolicy.AnswerLine(ix, answers, answeredT(l, "answer_sep"), clip)
+		ask.Reason, ask.Recommend = "", cardpolicy.AnswerLine(ix, answers, sep, clip)
 		return DelegateResult{Ask: ask}
 	}
 	return DelegateResult{Answer: true, Answers: answers, Reason: clip(oneLine(out.Reason), 120)}

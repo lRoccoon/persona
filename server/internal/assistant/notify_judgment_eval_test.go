@@ -21,7 +21,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/modeleval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -585,7 +584,7 @@ func (s notifyEvalSet) predict(id string, calls []modeleval.Call, output string)
 		if sc.Name != id {
 			continue
 		}
-		res, err := judgeDelegateWith(context.Background(), &cannedJSON{answer: output}, prompts.AgentDelegate{Owner: "Alex", Rules: sc.Rules}, sc.input(), sc.interaction(), i18n.Default)
+		res, err := judgeDelegateWith(context.Background(), &cannedJSON{answer: output}, prompts.AgentDelegate{Owner: "Alex", Rules: sc.Rules}, sc.input(), sc.interaction(), "；")
 		if err != nil {
 			return notifyEvalPrediction{ID: id, Invalid: []string{"delegate: " + err.Error()}}
 		}
