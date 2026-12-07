@@ -118,7 +118,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     : [];
   const turnId = called?.id ?? (call ? undefined : opened.turn ?? all.findLast((segment) => turnChanges(exchangeSteps(segment), cwd))?.id ?? all.at(-1)?.id);
   const exchange = turnId ? all.find((segment) => segment.id === turnId) : undefined;
-  const [scope, setScope] = useState<Scope>("exchange");
+  const [scope, setScope] = useState<Scope>(opened.scope === "session" ? "session" : "exchange");
   const [diffMode, setDiffMode] = useDiffMode();
   const roomy = useMedia("(min-width: 1024px)");
   const split = diffMode === "split" && roomy;
@@ -200,6 +200,12 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     if (call && call !== previousCall.current) setScope("exchange");
     previousCall.current = call;
   }, [call]);
+
+  // the panel carries the scope (Panel "changes" `scope`), so it comes back with it (lib/panel-memory.ts, #25359); the
+  // same edit opened again from the chat keeps the scope shown
+  useEffect(() => {
+    if ((opened.scope ?? "exchange") !== scope) openPanel({ ...opened, scope: scope === "session" ? "session" : undefined }, { replace: true });
+  }, [opened, scope]);
 
   useEffect(() => {
     if ((scope === "session" || (resolvingCall && !candidates.length)) && tr.hasMore && !tr.loadingEarlier && !tr.error) void tr.loadEarlier();

@@ -178,11 +178,34 @@ func NewForTest(version, exe string, restart func(string), opts Options) *Manage
 	return newManager(version, exe, restart, opts)
 }
 
+func resolveExecutable(exe string) (string, error) {
+	var err error
+	if exe == "" {
+		exe, err = currentExecutable()
+	}
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err == nil {
+		exe, err = filepath.Abs(exe)
+	}
+	if err != nil {
+		return "", err
+	}
+	return exe, nil
+}
+
 func newManager(version, exe string, restart func(string), opts Options) *Manager {
 	xpc := os.Getenv("XPC_SERVICE_NAME")
 	systemd := runtime.GOOS == "linux" && os.Getenv("INVOCATION_ID") != ""
 	launchd := runtime.GOOS == "darwin" && xpc != "" && xpc != "0"
 	m := &Manager{version: version, launchd: launchd, restart: restart, timeout: ConfirmTimeout, startWatch: startWatchdog, requireResidentHandover: opts.RequireResidentHandover, signer: opts.Signer, logf: opts.Logf}
+	// Resolve the running executable upfront (best-effort) so manual SIGHUP reloads can still
+	// locate and exec the replacement even when no service manager enables remote updates.
+	exe, exeErr := resolveExecutable(exe)
+	if exeErr == nil {
+		m.exe = exe
+	}
 	// A declared supervisor counts only where the detached watchdog works and the node can restart onto the new file:
 	// in place (exec) on Linux and macOS, through the supervisor's restart on Windows (Restart).
 	declared := opts.Supervised && (runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows")
@@ -212,21 +235,11 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 			return m
 		}
 	}
-	var err error
-	if exe == "" {
-		exe, err = currentExecutable()
-	}
-	if err == nil {
-		exe, err = filepath.EvalSymlinks(exe)
-	}
-	if err == nil {
-		exe, err = filepath.Abs(exe)
-	}
-	if err != nil {
+	if exeErr != nil {
 		m.reason = "无法定位常驻 node 的实际执行文件"
 		return m
 	}
-	m.exe = exe
+	var err error
 	m.identity, err = executableInfo(exe)
 	if err != nil {
 		m.reason = "常驻 node 的执行文件不可用"

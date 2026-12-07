@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 )
 
 func memoryWireIDs(b memoryExtensionBatch) []string {
@@ -17,8 +18,7 @@ func memoryWireIDs(b memoryExtensionBatch) []string {
 	return out
 }
 
-// The assembler takes entries oldest first and spends its budgets newest first, so memoryExtensionBatchOf puts the
-// most important last: standing ones, then higher ranks, the extension's own order kept among entries alike.
+// The assembler takes entries oldest first and spends its budgets newest first, so memoryExtensionBatchOf puts the most important last: standing ones, then higher ranks, the extension's own order kept among entries alike.
 func TestMemoryExtensionBatchOfOrder(t *testing.T) {
 	page := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
 		{ID: "qa-a", Text: "qa: plain first", Status: "active"},
@@ -36,8 +36,7 @@ func TestMemoryExtensionBatchOfOrder(t *testing.T) {
 	}
 }
 
-// Tagged is the promise of every page: one page without it, or no page at all, and nothing a missing field means is
-// known.
+// Tagged is the promise of every page: one page without it, or no page at all, and nothing a missing field means is known.
 func TestMemoryExtensionBatchOfTagged(t *testing.T) {
 	one := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{{ID: "qa-1", Text: "qa: one", Status: "active"}}}
 	two := wire.MemoryEntriesResult{Tagged: false, Entries: []wire.MemoryEntry{{ID: "qa-2", Text: "qa: two", Status: "active"}}}
@@ -56,8 +55,7 @@ func TestMemoryExtensionBatchOfTagged(t *testing.T) {
 	}
 }
 
-// An entry is carried only when it is active and holds to the schema's rules; one that breaks a rule is dropped,
-// never repaired, and an id seen before is dropped.
+// An entry is carried only when it is active and holds to the schema's rules; one that breaks a rule is dropped, never repaired, and an id seen before is dropped.
 func TestMemoryExtensionBatchOfDrops(t *testing.T) {
 	ok := wire.MemoryEntry{ID: "qa-ok", Text: "  qa: kept, trimmed  ", Status: "active", OriginSpace: "qa-finance",
 		Categories: []string{"finance"}, Facet: "world"}
@@ -69,10 +67,10 @@ func TestMemoryExtensionBatchOfDrops(t *testing.T) {
 		{ID: "", Text: "qa: no id", Status: "active"},
 		{ID: "qa bad id", Text: "qa: a space in its id", Status: "active"},
 		{ID: "qa-empty", Text: "   ", Status: "active"},
-		{ID: "qa-long", Text: strings.Repeat("x", memoryEntryTextMost+1), Status: "active"},
+		{ID: "qa-long", Text: strings.Repeat("x", memoryapp.EntryTextMost+1), Status: "active"},
 		{ID: "qa-space", Text: "qa: an odd space", Status: "active", OriginSpace: "QA Finance"},
-		{ID: "qa-cats", Text: "qa: too many categories", Status: "active", Categories: make([]string, memoryEntryCategoriesMost+1)},
-		{ID: "qa-rank", Text: "qa: rank out of range", Status: "active", Rank: memoryEntryRankMost + 1},
+		{ID: "qa-cats", Text: "qa: too many categories", Status: "active", Categories: make([]string, memoryapp.EntryCategoriesMost+1)},
+		{ID: "qa-rank", Text: "qa: rank out of range", Status: "active", Rank: memoryapp.EntryRankMost + 1},
 		{ID: "qa-negative", Text: "qa: negative rank", Status: "active", Rank: -1},
 		{ID: "qa-ok", Text: "qa: the same id again", Status: "active"},
 	}
@@ -86,8 +84,7 @@ func TestMemoryExtensionBatchOfDrops(t *testing.T) {
 	}
 }
 
-// Standing is carried on the entry, not only used for the order: the standing channel takes only standing entries,
-// the rest come in by relevance.
+// Standing is carried on the entry, not only used for the order: the standing channel takes only standing entries, the rest come in by relevance.
 func TestMemoryExtensionBatchOfStanding(t *testing.T) {
 	page := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
 		{ID: "qa-resident", Text: "qa: always in context", Status: "active", Standing: true},
@@ -102,15 +99,14 @@ func TestMemoryExtensionBatchOfStanding(t *testing.T) {
 	}
 }
 
-// Categories go through as written (an unknown one makes the entry not known downstream); subjects become tags, on
-// one line, the empty, the over-long and repeated ones dropped, at most 16.
+// Categories go through as written (an unknown one makes the entry not known downstream); subjects become tags, on one line, the empty, the over-long and repeated ones dropped, at most 16.
 func TestMemoryExtensionBatchOfFields(t *testing.T) {
-	subjects := []string{" budget\n envelope ", "", "budget envelope", strings.Repeat("y", memoryEntrySubjectMost+1)}
-	for i := range memoryEntrySubjectsMost + 2 {
+	subjects := []string{" budget\n envelope ", "", "budget envelope", strings.Repeat("y", memoryapp.EntrySubjectMost+1)}
+	for i := range memoryapp.EntrySubjectsMost + 2 {
 		subjects = append(subjects, fmt.Sprintf("qa-subject-%d", i))
 	}
 	w := wire.MemoryEntry{ID: "qa-fields", Text: "qa: fields", Status: "active", Categories: []string{"qa-not-a-category"}, Facet: "workflow",
-		Subjects: subjects}
+		Subjects: subjects, Where: &wire.MemoryWhere{Mode: "any"}}
 	b := memoryExtensionBatchOf([]wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{w}}})
 	if len(b.Entries) != 1 {
 		t.Fatalf("entries %v", memoryWireIDs(b))
@@ -119,10 +115,13 @@ func TestMemoryExtensionBatchOfFields(t *testing.T) {
 	if e.Facet != "workflow" {
 		t.Errorf("facet = %q, want workflow", e.Facet)
 	}
+	if e.Where == nil || e.Where.Mode != "any" {
+		t.Errorf("applicability triple not carried onto the assembler entry: %+v", e.Where)
+	}
 	if !slices.Equal(e.Categories, []string{"qa-not-a-category"}) {
 		t.Errorf("categories %v, want them as written", e.Categories)
 	}
-	if len(e.Tags) != memoryEntrySubjectsMost || e.Tags[0] != "budget envelope" || e.Tags[1] != "qa-subject-0" {
+	if len(e.Tags) != memoryapp.EntrySubjectsMost || e.Tags[0] != "budget envelope" || e.Tags[1] != "qa-subject-0" {
 		t.Errorf("tags %q", e.Tags)
 	}
 	// The mapped entry is the adapter's input: from a tagged batch an unknown category makes it not known.

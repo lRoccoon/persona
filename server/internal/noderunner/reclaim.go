@@ -67,7 +67,7 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 		}
 		// A runner gone without its cleanup may leave its CLI running in a group of its own.
 		if child := (osproc.ProcIdentity{Start: m.ChildStartTime}); m.ChildPID > 1 && child.StillIs(m.ChildPID) {
-			_ = osproc.StopGroup(m.ChildPID, true)
+			_ = osproc.StopSession(m.ChildPID, true)
 		}
 	}
 	// Removal order keeps a new owner safe: a new runner binds the socket before it writes metadata or its spill
@@ -182,7 +182,7 @@ func stopRunner(ctx context.Context, m runnerproto.Metadata) {
 		return
 	}
 	if m.ChildPID > 1 && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
-		_ = osproc.StopGroup(m.ChildPID, true)
+		_ = osproc.StopSession(m.ChildPID, true)
 	}
 	_ = identity.KillIfStill(m.PID)
 	if waitGone(ctx, identity, m.PID, time.Second) {

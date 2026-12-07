@@ -202,7 +202,7 @@ func NewBusHub(o BusOptions) *BusHub {
 				capabilities = append(capabilities, assistantwire.CapabilityProjectReview)
 			}
 			capabilities = append(capabilities, assistantwire.CapabilityIntegrationsProjection, assistantwire.CapabilityFeedTail,
-				assistantwire.CapabilityNavigationTabs)
+				assistantwire.CapabilityNavigationTabs, assistantwire.CapabilityTodoListNotes)
 			b.mu.Lock()
 			svc := b.svc
 			b.mu.Unlock()

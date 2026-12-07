@@ -1501,7 +1501,8 @@ extension AssistantSidebar {
             hasMessages: openMessages != nil,
             hasStarred: openStarred != nil && StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
-            todosSplit: TodosSplit.isOn(features: model.hubFeatures),
+            todosSplit: TodosSplit.isOn(in: model),
+            hasPersonalTodos: TodosSplit.hasPersonalTodos(in: model),
             hasHealth: openHealth != nil && hasHealth,
             extensionPages: extensionPlaces
         )

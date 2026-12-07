@@ -234,10 +234,11 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(ctx.textContent).toContain("Retry with exponential backoff");
   });
 
-  it("keeps the composer to a single compact chip row even with 3+ comments, and popover supports jump and remove", () => {
+  it("previews the first three draft comments and can jump or remove from the preview and the full list", () => {
     const id1 = addQuote(draftKey, { ...textQuote("first passage", undefined), comment: { body: "note one" } }, false);
     const id2 = addQuote(draftKey, { ...textQuote("second passage", undefined), comment: { body: "" } }, false);
     const id3 = addQuote(draftKey, { ...textQuote("third passage", undefined), comment: { body: "note three" } }, false);
+    const id4 = addQuote(draftKey, { ...textQuote("fourth passage", undefined), comment: { body: "note four" } }, false);
     const jumped: string[] = [];
     const offJump = onJumpToComment((id) => {
       jumped.push(id);
@@ -262,33 +263,36 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
 
     try {
       renderBars();
-      // Only a single compact chip row — no stacked full comment cards
       expect(host.querySelectorAll("[data-comment-chip-row]")).toHaveLength(1);
-      expect(host.querySelectorAll("[data-comment-card]")).toHaveLength(0);
+      expect([...host.querySelectorAll("[data-comment-preview-excerpt]")].map((el) => el.textContent)).toEqual(["first passage", "second passage", "third passage"]);
+      expect([...host.querySelectorAll("[data-comment-preview-note]")].map((el) => el.textContent)).toEqual(["note one", "note three"]);
       const chip = host.querySelector<HTMLButtonElement>("[data-comment-chip]")!;
-      expect(chip.textContent).toContain(t("chat-comments.count", { count: 3 }));
+      expect(chip.textContent).toContain(t("chat-comments.more", { count: 1 }));
+      act(() => host.querySelector<HTMLButtonElement>("[data-comment-preview-excerpt]")!.click());
+      expect(jumped).toEqual([id1]);
 
       // Open popover
       act(() => chip.click());
       const popover = document.querySelector<HTMLElement>("[data-comment-popover]")!;
       expect(popover).toBeTruthy();
       const items = popover.querySelectorAll("[data-comment-item]");
-      expect(items).toHaveLength(3);
+      expect(items).toHaveLength(4);
       expect(items[0].textContent).toContain("1");
       expect(items[0].textContent).toContain("first passage");
       expect(items[0].textContent).toContain("note one");
 
       // Jump to comment 2
       act(() => popover.querySelector<HTMLButtonElement>('[data-comment-jump="2"]')!.click());
-      expect(jumped).toEqual([id2]);
+      expect(jumped).toEqual([id1, id2]);
       expect(document.querySelector("[data-comment-popover]")).toBeNull();
 
       // Reopen popover and remove comment 1
       act(() => chip.click());
       act(() => document.querySelector<HTMLButtonElement>('[data-comment-remove="1"]')!.click());
-      expect(getQuotes(draftKey).list.map((q) => q.id)).toEqual([id2, id3]);
-      expect(host.querySelector<HTMLButtonElement>("[data-comment-chip]")!.textContent).toContain(t("chat-comments.count", { count: 2 }));
-      expect(id1).toBeTruthy();
+      expect(getQuotes(draftKey).list.map((q) => q.id)).toEqual([id2, id3, id4]);
+      expect(chip.textContent).toContain(t("chat-comments.list_label"));
+      act(() => host.querySelector<HTMLButtonElement>("[data-comment-preview-remove]")!.click());
+      expect(getQuotes(draftKey).list.map((q) => q.id)).toEqual([id3, id4]);
     } finally {
       offJump();
     }
@@ -713,7 +717,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(onSave).toHaveBeenCalledWith("line one\nline two");
   });
 
-  it("persists a dirty popover edit when clicking the comments chip", () => {
+  it("persists a dirty inline edit when opening the comments list", () => {
     const restored = parseCommentBlock(["Comment 1", "Selected text:", "> passage", "", "initial note"].join("\n"))!;
     const id = addQuote(draftKey, restored, false);
 
@@ -725,8 +729,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
 
     renderBars();
     const chip = host.querySelector<HTMLButtonElement>("[data-comment-chip]")!;
-    act(() => chip.click());
-    act(() => document.querySelector<HTMLButtonElement>('[data-comment-edit="1"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>("[data-comment-preview-edit]")!.click());
 
     const field = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
     act(() => setInputValue(field, "dirty note before chip click"));

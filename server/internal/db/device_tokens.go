@@ -34,7 +34,7 @@ func (d *DB) CreateDeviceToken(ctx context.Context, t DeviceToken, hash string) 
 // DeviceTokenByHash finds a token that is neither revoked nor expired; nil when there is none.
 func (d *DB) DeviceTokenByHash(ctx context.Context, hash string) (*DeviceToken, error) {
 	var t DeviceToken
-	err := d.pool.QueryRow(ctx, `SELECT id, name, kind, role, created_at, last_seen, COALESCE(machine_id, ''), scopes, expires_at FROM device_tokens
+	err := d.pool.QueryRow(Control(ctx), `SELECT id, name, kind, role, created_at, last_seen, COALESCE(machine_id, ''), scopes, expires_at FROM device_tokens
 		WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, hash).Scan(&t.ID, &t.Name, &t.Kind, &t.Role, &t.CreatedAt, &t.LastSeen, &t.MachineID, &t.Scopes, &t.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

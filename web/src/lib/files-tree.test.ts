@@ -1,42 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { FsEntry, FsListing } from "./files";
 import { syncBadge, type GitStatus } from "./files";
-import { ancestors, CACHE_FOLDERS, expandedKey, ListingCache, listingBytes, listingCache, readExpanded, revealDirs, sameTreePath, toggleExpanded, treeRows, visibleDirs, withExpanded, writeExpanded, type Listed } from "./files-tree";
+import { ancestors, CACHE_FOLDERS, ListingCache, listingBytes, listingCache, revealDirs, sameTreePath, toggleExpanded, treeRows, visibleDirs, withExpanded, type Listed } from "./files-tree";
 
 const file = (name: string, extra: Partial<FsEntry> = {}): FsEntry => ({ name, dir: false, size: 1, ...extra });
 const dir = (name: string, extra: Partial<FsEntry> = {}): FsEntry => ({ name, dir: true, size: 0, ...extra });
 const list = (path: string, entries: FsEntry[], truncated = false): FsListing => ({ path, entries, truncated });
 
 describe("expanded folders", () => {
-  const mem = () => {
-    const m = new Map<string, string>();
-    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
-  };
-
-  it("are kept per session and come back", () => {
-    const s = mem();
-    const a = expandedKey("m1", "s1"),
-      b = expandedKey("m1", "s2");
-    expect(a).not.toBe(b);
-    writeExpanded(s, a, ["/w/src", "/w/doc"]);
-    expect(readExpanded(s, a)).toEqual(["/w/src", "/w/doc"]);
-    expect(readExpanded(s, b)).toEqual([]);
-  });
-
-  it("forget everything once none is open, and survive junk", () => {
-    const s = mem();
-    const k = expandedKey("m1", "s1");
-    writeExpanded(s, k, ["/w/src"]);
-    writeExpanded(s, k, []);
-    expect(s.m.size).toBe(0);
-    s.setItem(k, "not json");
-    expect(readExpanded(s, k)).toEqual([]);
-    s.setItem(k, JSON.stringify(["/ok", 3, "", null]));
-    expect(readExpanded(s, k)).toEqual(["/ok"]);
-    s.setItem(k, JSON.stringify({ a: 1 }));
-    expect(readExpanded(s, k)).toEqual([]);
-  });
-
+  // where they are kept: lib/panel-memory.test.ts
   it("closing a folder closes the ones inside it, not its neighbours", () => {
     expect(toggleExpanded(["/w/src"], "/w/doc")).toEqual(["/w/src", "/w/doc"]);
     expect(toggleExpanded(["/w/src", "/w/src/a", "/w/srcx", "/w/doc"], "/w/src")).toEqual(["/w/srcx", "/w/doc"]);

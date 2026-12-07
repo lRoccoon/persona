@@ -1392,6 +1392,11 @@ Each entry (`MemoryEntry`):
 | `standing` | The extension kept it in every conversation (its own always-in-context entries). Only a standing entry goes to a standing channel (usage still decides); an entry without it comes in only by relevance, its `subjects` or text matched in a recall, a hand-off or the Inbox, as the extension's own "included when named" entries did. Until the source is wired in, the flag only orders entries among the extension's own. |
 | `rank` | 0 to 1000, higher first, among entries alike in `standing`; left out means 0. |
 | `subjects` | Up to 16 names (1 to 80 characters each) whose mention brings the entry in (its own "included when named" entries): a task's or a message's words are matched with them as well as with the text. |
+| `where` | Optional applicability location block `{mode, places?, excluded?}`. `mode` is `limited`, `any` or `unstated` (the three-way value: named places, unrestricted, or never stated). `places`/`excluded` are up to 32 `{kind, id, name?}` refs on the wide-to-narrow line `system` › `space` › `project` › `task`; `excluded` lists places the owner corrected as not applicable. The hub decodes and validates the block; assembly filtering on it is a later hub package, so omitting it keeps today's behavior. |
+| `who` | Optional applicability actor block `{mode, executors?}`; `executors` is up to 4 of `main` (main conversation), `leader` (direction supervisor), `worker` (dispatched agent), `background`. Same three-way `mode`. Decoded and validated only in this version. |
+| `when` | Optional validity window block `{mode, start?, end?}`; `start` and `end.date` are `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; `end` is `{date?}` or `{event: "todo_closed", ref?, label?}` (an event that closes the window). Same three-way `mode`; an ended window is filtered by a later hub package. |
+
+A malformed `where`/`who`/`when` block, an unknown `mode`/place kind/executor/event or a value over the stated bounds breaks the entry's rule and drops that entry alone, exactly like a bad `status`; the page and every sibling entry are kept. Extensions that do not fill the blocks need no change: the entries decode and render exactly as before.
 
 - **`tagged`** is a promise for the whole page: the extension writes `origin_space` and `categories` on every entry and
   leaves them out only when empty. The manager reads a batch as tagged only when every page says so. Untagged, a missing
@@ -1399,7 +1404,7 @@ Each entry (`MemoryEntry`):
 - **`standing_bytes`** (#15312) is the bytes of standing entries' text the extension wants a standing channel to carry,
   say its own setting for how much it keeps resident. The hub keeps this budget apart from its own memory ledger's
   (neither spends the other's), takes the largest any page or source states, and caps it at 8192, or at the owner's
-  choice when that is larger (`assistant.memory_extension_standing_bytes`: 4096 by default, 8192 or 16384); left out or
+  choice when that is larger (`assistant.memory_extension_standing_bytes`: 4096 by default, 8192, 16384 or 32768); left out or
   0 means that choice, 4096 by default. A negative value, or one that is not an integer, fails the page like the other page fields. Past the budget the
   usual rule holds: the most important entries first, one that does not fit is left out and a smaller one after it may
   still go (`docs/assistant/health.md` "Memory by scene", "Budgets").
@@ -5176,8 +5181,11 @@ appearance. Once the owning assistant confirms Settings v2 is enabled, Web reads
 opens or a saved token theme needs to be restored. It validates the full declaration, including both schemes and
 all supplied text colors, before applying it.
 
-The theme styles ordinary reply prose and message bubbles. In mixed content, only the prose and bubble words
-receive theme styles. Approval and permission cards, identity chrome, and recovery controls use built-in styles.
+The theme gives an ordinary Markdown reply one reading surface, including its inline code, file links, quotes,
+code blocks, tables, formulas, images, and footnotes. Image controls and the shell toolbar use built-in styles.
+A reply containing an embedded card or an unrecognized widget uses built-in styles
+throughout to keep its controls independent of the theme. A bubble with a quote or forward can theme its own
+words separately. Approval, permission, and decision cards, identity chrome, and recovery controls use built-in styles.
 The content and bubble palettes use their declared text and surface together when switching between light and
 dark. Without a supplied bubble palette, the bubble uses built-in colors.
 

@@ -36,7 +36,7 @@ vi.mock("./store", () => {
 vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryOutbox, sendToSession, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
 import { ApiError } from "./api";
@@ -226,6 +226,23 @@ describe("sending from another page", () => {
     expect(again.clear_draft).toBe("old");
     discardOutbox("m", "s", again.client_msg_id);
     expect(outbox()["m/s"]).toBeUndefined();
+  });
+
+  it("waits a send refused while compacting and sends it again by itself (#25317)", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ code: "compacting", error: "对话仍在压缩中。", delivered: "none" }, 409))
+      .mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await sendToSession("m", "s", { text: "压缩时发的" })).toBe(false);
+    const waiting = outbox()["m/s"][0];
+    expect(waiting).toMatchObject({ state: "failed", code: "compacting" });
+    expect(waitsForCompaction(waiting)).toBe(true);
+    expect(waitsForCompaction({ ...waiting, code: "input_draft" })).toBe(false);
+    expect(waitsForCompaction({ ...waiting, inDoubt: true })).toBe(false);
+    retryCompactionWaiters("m", "s");
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetcher.mock.calls[1][1].body).text).toBe("压缩时发的");
+    await vi.waitFor(() => expect(outbox()["m/s"]?.[0]?.state).toBe("sent"));
   });
 
   it("keeps an existing conversation's launcher and model on sends and Retry, and drops both on Default", async () => {

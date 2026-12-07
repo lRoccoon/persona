@@ -257,4 +257,27 @@ describe("UI 6：行内控件", () => {
     expect(hub.toasts).toEqual([]);
     expect(sw().getAttribute("aria-checked")).toBe("false");
   });
+
+  it("keeps the view filter select content-width without a conflicting w-full class", async () => {
+    await open({
+      search: { placeholder: "Search items", action: { id: "search" } },
+      filter: {
+        name: "status",
+        title: "Status",
+        value: "all",
+        action: { id: "filter" },
+        choices: [
+          { value: "all", title: "All" },
+          { value: "open", title: "Open" },
+        ],
+      },
+      sections: [{ items: [lamp(false)] }],
+    });
+    const filterSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Status"]');
+    expect(filterSelect).not.toBeNull();
+    const classes = filterSelect!.className.split(/\s+/);
+    expect(classes).not.toContain("w-full");
+    expect(classes).toContain("w-auto");
+    expect(classes).toContain("max-w-[200px]");
+  });
 });

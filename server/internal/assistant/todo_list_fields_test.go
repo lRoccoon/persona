@@ -77,6 +77,49 @@ func TestTodosListFieldsKeepsLegacyBytes(t *testing.T) {
 	}
 }
 
+func TestTodosListFieldsNotesPreservesFullTextAndWindow(t *testing.T) {
+	const latestID, earlierID = "todo_bench000002", "todo_bench000001"
+	notes := "  " + strings.Repeat("draft ", 40) + "  \r\n\nThe final paragraph.\n"
+	wantNotes := map[string]string{latestID: notes, earlierID: ""}
+	s := manyTodos(3)
+	s.todos.mu.Lock()
+	for id, text := range wantNotes {
+		s.todos.todos[id].Notes = text
+	}
+	s.todos.mu.Unlock()
+
+	for _, query := range []string{"?closed_limit=2", "?limit=2"} {
+		t.Run(query, func(t *testing.T) {
+			full, fullEnvelope := readTodoListJSON(t, s, query)
+			list, listEnvelope := readTodoListJSON(t, s, query+"&fields=list")
+			projected, envelope := readTodoListJSON(t, s, query+"&fields=notes")
+			if len(full) != 2 || len(list) != 2 || len(projected) != 2 {
+				t.Fatalf("row counts: full=%d list=%d notes=%d", len(full), len(list), len(projected))
+			}
+			if !reflect.DeepEqual(envelope, fullEnvelope) || !reflect.DeepEqual(envelope, listEnvelope) {
+				t.Fatal("fields=notes changed the list envelope")
+			}
+			for i, id := range []string{latestID, earlierID} {
+				got := todoListJSON[map[string]string](t, projected[i])
+				want := map[string]string{"id": id, "notes": wantNotes[id]}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("row %d: got %v, want %v", i, got, want)
+				}
+				fullRow := todoListJSON[map[string]json.RawMessage](t, full[i])
+				listRow := todoListJSON[map[string]json.RawMessage](t, list[i])
+				if !bytes.Equal(fullRow["id"], listRow["id"]) || todoListJSON[string](t, fullRow["id"]) != id ||
+					todoListJSON[string](t, fullRow["notes"]) != got["notes"] || listRow["notes"] != nil {
+					t.Fatalf("row %s differs between representations", id)
+				}
+				if preview, has := listRow["notes_preview"]; has != (got["notes"] != "") ||
+					has && !strings.HasPrefix(strings.TrimSpace(got["notes"]), todoListJSON[string](t, preview)) {
+					t.Fatalf("row %s has a mismatched notes preview: %s", id, preview)
+				}
+			}
+		})
+	}
+}
+
 func TestTodosListFieldsProjectsRowsAfterRead(t *testing.T) {
 	const parkedID, acceptedID, decisionID, plainID = "todo_bench000003", "todo_bench000002", "todo_bench000001", "todo_bench000000"
 	prefix := strings.Repeat("界", 160) // i18n-ignore
@@ -383,7 +426,7 @@ func TestTodosListFieldsPageBudgetUsesProjectedBytes(t *testing.T) {
 
 func TestTodosListFieldsRejectsInvalidValues(t *testing.T) {
 	s := manyTodos(0)
-	for _, query := range []string{"?fields=full", "?closed_limit=1&fields=List", "?limit=1&fields=list&fields=unknown"} {
+	for _, query := range []string{"?fields=full", "?closed_limit=1&fields=List", "?limit=1&fields=list&fields=unknown", "?fields=list&fields=notes"} {
 		w := serve(s, http.MethodGet, "/api/v1/todos"+query, "")
 		body := todoListJSON[struct{ Code string }](t, w.Body.Bytes())
 		if w.Code != http.StatusBadRequest || body.Code != "invalid_todo_fields" {
@@ -403,7 +446,7 @@ func TestTodosListFieldsKeepsExtensionScope(t *testing.T) {
 	brief := s.tbriefs.briefs[s.tbriefs.links[hidden].Brief]
 	brief.st.Log = []BriefEvent{{Kind: briefEventScope, By: "h0", Todo: hidden}}
 	s.tbriefs.mu.Unlock()
-	for _, query := range []string{"?fields=list", "?closed_limit=1&fields=list", "?limit=2&fields=list"} {
+	for _, query := range []string{"?fields=list", "?closed_limit=1&fields=list", "?limit=2&fields=list", "?fields=notes"} {
 		w := serveAs(s, roleExtension, http.MethodGet, "/api/v1/todos"+query, "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", query, w.Code, w.Body)

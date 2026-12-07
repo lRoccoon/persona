@@ -20,6 +20,7 @@ const send = (o) => process.stdout.write(`${JSON.stringify(o)}\n`)
 
 let nextId = 1
 const turns = new Map() // sessionId -> { id, mode, cancelled, open: Set of permission request ids }
+const followUpQueue = new Map() // sessionId -> scripted behaviors for subsequent prompts
 
 function askPermission(sessionId, toolCallId, toolCall = { title: 'run_command', rawInput: { command: 'ls' } }, options) {
   const id = `perm-${nextId++}`
@@ -105,6 +106,26 @@ function onRequest(msg) {
       }
       const turn = { id, mode, cancelled: false, open: new Set() }
       turns.set(sessionId, turn)
+      const scripted = !mode.startsWith('ask') && !mode.startsWith('elicit ') && mode !== 'updates' && mode !== 'unrelated-updates' && mode !== 'ignore-cancel'
+        ? followUpQueue.get(sessionId)?.shift()
+        : undefined
+      if (scripted) {
+        if (scripted.reply) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: scripted.reply } } } })
+          turns.delete(sessionId)
+          record({ ended: sessionId, stopReason: scripted.endStopReason || 'end_turn' })
+          return answer({ stopReason: scripted.endStopReason || 'end_turn' })
+        }
+        if (scripted.ask) {
+          const spec = scripted.ask
+          turn.endOnAnswer = !!spec.endOnAnswer
+          turn.endStopReason = spec.endStopReason || 'end_turn'
+          turn.replyAfterAnswer = spec.replyAfterAnswer || ''
+          turn.open.add(askPermission(sessionId, spec.toolCallId || `call-${nextId}`, spec.toolCall, spec.options))
+          return
+        }
+      }
       if (mode === 'ask' || mode.startsWith('ask-shape ')) {
         const toolCall = mode === 'ask' ? undefined : JSON.parse(mode.slice('ask-shape '.length))
         turn.open.add(askPermission(sessionId, 'call-1', toolCall))
@@ -114,10 +135,13 @@ function onRequest(msg) {
         turn.open.add(askPermission(sessionId, 'call-1', undefined, options))
       }
       if (mode.startsWith('ask-full ')) {
-        const { toolCall, options, waitFile, endOnAnswer, asks, askOnCancel, nextAsk } = JSON.parse(mode.slice('ask-full '.length))
+        const { toolCall, options, waitFile, endOnAnswer, endStopReason, replyAfterAnswer, followUps, asks, askOnCancel, nextAsk } = JSON.parse(mode.slice('ask-full '.length))
         turn.endOnAnswer = !!endOnAnswer
+        turn.endStopReason = endStopReason || 'end_turn'
+        turn.replyAfterAnswer = replyAfterAnswer || ''
         turn.askOnCancel = askOnCancel || null
         turn.nextAsk = nextAsk || null
+        if (Array.isArray(followUps)) followUpQueue.set(sessionId, [...followUps])
         if (Array.isArray(asks) && asks.length) {
           for (const spec of asks) {
             turn.open.add(askPermission(sessionId, spec.toolCallId || `call-${nextId}`, spec.toolCall, spec.options ?? options))
@@ -191,9 +215,14 @@ function onAnswer(msg) {
         turn.nextAsk = null
         turn.open.add(askPermission(sessionId, spec.toolCallId || 'call-2', spec.toolCall, spec.options))
       } else if (turn.endOnAnswer && !turn.cancelled && turn.open.size === 0) {
+        if (turn.replyAfterAnswer) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: turn.replyAfterAnswer } } } })
+        }
+        const stopReason = turn.endStopReason || 'end_turn'
         turns.delete(sessionId)
-        record({ ended: sessionId, stopReason: 'end_turn' })
-        send({ jsonrpc: '2.0', id: turn.id, result: { stopReason: 'end_turn' } })
+        record({ ended: sessionId, stopReason })
+        send({ jsonrpc: '2.0', id: turn.id, result: { stopReason } })
       } else {
         endIfDone(sessionId)
       }

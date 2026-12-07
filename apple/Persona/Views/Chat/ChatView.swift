@@ -2766,6 +2766,13 @@ struct ChatView: View {
         chrome.fold(to: up ? chrome.maxCollapse : 0, animation: Theme.Motion.layout)
     }
 
+    /// Where a long code block's title bar stays while the block scrolls under the header (`ReplyCodeBlock`, #25186): under
+    /// the Agents header as it is folded now, read where the bar is drawn; under the others' room, which does not fold.
+    private var codeBarTop: CodeBarTop {
+        if backgroundActivity { return .room(0) }
+        return style == .dev && !sideBars ? .header : .room(headerRoom)
+    }
+
     /// The custom header's full height (Agents; the assistant's floating bar): the other panes sit below it, the chat
     /// list scrolls under it.
     private var headerRoom: CGFloat {
@@ -4058,6 +4065,9 @@ struct ChatView: View {
         // Two statements: as one expression Swift 6.2 could not type-check it in time.
         let list = ScrollView {
             chatRows(store: store, lines: lines, pending: pending, questionLayout: questionLayout)
+                // A long code block's title bar stays under the header while the block scrolls (#25186).
+                .environment(\.codeBarTop, codeBarTop)
+                .environment(chrome)
         }
         .id(listBuild) // built again after a fold that left it drawing nothing (`listBuild`)
         // Side margins as scroll content margins, not padding: jumping to a row aligns its leading edge with the
@@ -4082,6 +4092,7 @@ struct ChatView: View {
             #endif
         }
         .flippedBack() // the scroll view itself upside down; every row above is flipped back
+        .coordinateSpace(.named(CodeBarTop.list)) // the list's frame, margins and all: where a pinned code bar's line starts
         // Safe areas would land on the wrong ends of a flipped scroll view: ignore them and add the room ourselves.
         // (Content top = the composer side on screen, content bottom = the navigation side.) The newest end has the
         // room that says the conversation ends there (`endRoom`); it scrolls with the rows, so a little way up they still
@@ -9343,6 +9354,10 @@ final class ChatChrome {
     /// The list's offset (0 = newest), kept for deciding where to settle.
     @ObservationIgnored var offset: CGFloat = 0
     var maxCollapse: CGFloat { Self.folds ? max(0, height - Self.compactHeight) : 0 }
+    /// How tall the header is drawn as it is folded now (`ChromeHeaderStack`); 0 until it is measured.
+    var shownHeight: CGFloat {
+        height > 0 ? max(height - min(max(collapse, 0), maxCollapse), Self.compactHeight) : 0
+    }
     /// The header's height once a landing has settled: the slim bar, or all of it where it does not fold.
     var settledHeight: CGFloat { Self.folds ? Self.compactHeight : height }
 
@@ -9495,7 +9510,7 @@ private struct ChromeHeaderStack<Full: View, Compact: View>: View {
                     .opacity(Double(max(0, (p - 0.5) * 2)))
             }
         }
-        .frame(height: chrome.height > 0 ? max(chrome.height - c, ChatChrome.compactHeight) : nil, alignment: .top)
+        .frame(height: chrome.height > 0 ? chrome.shownHeight : nil, alignment: .top)
         .clipped()
     }
 }

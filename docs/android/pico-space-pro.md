@@ -42,6 +42,34 @@ Connect the headset to your computer with ADB, start the Persona hub and run
 runtimes available on that computer. To switch hubs or recover a connection, open **Settings → Connection**.
 For hands-free input, grant microphone access when you open voice input.
 
+## Connecting through an SSH tunnel
+
+A headset that cannot reach the hub's addresses (another network, no VPN) can go through an SSH server that can, the
+same way the phone apps do (`docs/operations/network.md` "Connecting to hub through SSH (fallback when direct access
+fails)"; #25397). **Settings › Connection › SSH tunnel** holds one route for the headset: host, port, user, tunnel target,
+the pinned server key and **Always use SSH**.
+
+- **Set it up before pairing** when the headset has no other way to the hub. Pairing first asks the link's addresses
+  (they are the hub's own, so a headset on the hub's network never needs the tunnel), then, when none of them answered,
+  redeems the code through the tunnel; with **Always use SSH** it goes through the tunnel first. A code that reached the
+  hub is never sent again through the tunnel (it is used up), and an `adb reverse` link (`http://127.0.0.1`) never takes
+  it. The hub is saved under the link's addresses and the ones it lists, never the tunnel's loopback port.
+- **The live connection** passes the route to `OkHttpHubConnection` as its tunnel, so it picks its way in the phone's
+  order (`HubWay`): direct first, the tunnel when no address answers (direct is asked again every 2 minutes), or the
+  tunnel first with **Always use SSH**. While it goes through the tunnel, the connection, the hub's web pages and Remote
+  Screen use `http://127.0.0.1:<port>`, which the WebViews accept as an explicit loopback tunnel.
+- **Device key**: one Ed25519 key per headset, made the first time the section opens, its seed encrypted with Space
+  Pro's Android Keystore key (`SpaceProTunnelStore`, beside `SecureHubStore`; the app allows no backups). The section shows
+  the restricted line for the server (`restrict,port-forwarding,permitopen="<target>" ssh-ed25519 … persona-PICO-Space-Pro`)
+  with a copy button. An unreadable key is reported, never replaced.
+- **Server key**: **Test connection and save** signs in and opens one forward to the target; a server key not pinned yet,
+  or another one, is shown for the user to confirm before anything is saved.
+- The route and key stay when the hub is disconnected: they are how this headset reaches its hub, not part of a pairing.
+  Deleting the tunnel leaves the server's `authorized_keys` line to the user.
+
+The code is in `android/spacepro/src/main/kotlin/persona/spacepro/tunnel/`; the tunnels themselves are the phone's
+(`android/core/hub/src/main/kotlin/persona/core/hub/tunnel/`). There is no local SOCKS5 proxy or in-app tunnel on Space Pro.
+
 ## Native module architecture (`android/spacepro`)
 
 `:spacepro` reuses Persona's pure-Kotlin and shared core modules instead of duplicating protocol or domain rules:

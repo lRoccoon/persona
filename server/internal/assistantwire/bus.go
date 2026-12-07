@@ -135,6 +135,8 @@ const (
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
 	// merges names it; older and mixed fleets keep reading the complete list after a push.
 	CapabilityTodoRevision = "todo_revision"
+	// CapabilityTodoListNotes names support for the full-notes projection of GET /api/v1/todos.
+	CapabilityTodoListNotes = "todo_list_notes"
 	// TodoRevisionHeader carries the manager's or merged hub's lightweight to-do validator on GET /api/v1/todos and
 	// GET /api/v1/todos/revision. It is separate from the full body's ETag.
 	TodoRevisionHeader = "X-Persona-Todos-Revision"

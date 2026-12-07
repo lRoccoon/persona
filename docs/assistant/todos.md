@@ -457,8 +457,8 @@ When the hub merges several managers' lists, `boards_by_manager` maps the IDs of
 their complete board objects. A request scoped to one manager can use its existing `board` field.
 
 The manager reuses the serialized `GET /api/v1/todos` response across full-access clients with the same
-effective filters, paging or closed-row limit, field selection, and language. The default full response
-and `fields=list` use separate entries. After a change, one reader rebuilds an entry while overlapping
+effective filters, paging or closed-row limit, field selection, and language. The full response,
+`fields=list`, and `fields=notes` use separate entries. After a change, one reader rebuilds an entry while overlapping
 readers of that variant wait. This is an internal optimization, separate from the client revision endpoint;
 scoped readers, including extensions, and the assistant's `todo_list` tool do not use it.
 

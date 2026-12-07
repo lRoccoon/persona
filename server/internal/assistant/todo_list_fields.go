@@ -1,6 +1,8 @@
 package assistant
 
 import (
+	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +12,29 @@ import (
 )
 
 const todoListPreviewRunes = 160
+
+const (
+	todoFieldsFull  = ""
+	todoFieldsList  = "list"
+	todoFieldsNotes = assistantwire.TodoFieldsNotes
+)
+
+func parseTodoListFields(query url.Values) (string, error) {
+	selected := todoFieldsFull
+	for _, field := range query["fields"] {
+		switch field {
+		case todoFieldsFull:
+			continue
+		case todoFieldsList, todoFieldsNotes:
+			if selected == todoFieldsFull || selected == field {
+				selected = field
+				continue
+			}
+		}
+		return todoFieldsFull, errors.New("fields must select either list or notes")
+	}
+	return selected, nil
+}
 
 // todoListRow is the opt-in wire row for fields=list (#22313). The explicit fields shadow the corresponding
 // full fields at JSON encoding time. Every other field comes from the fully prepared listedTodo.
@@ -25,6 +50,21 @@ type todoListRow struct {
 type projectedTodosList struct {
 	todosList
 	Todos []todoListRow `json:"todos"`
+}
+
+// todoNotesRow carries the complete notes for search. The hub stamps the manager on each row.
+type todoNotesRow struct {
+	ID    string `json:"id"`
+	Notes string `json:"notes"`
+}
+
+type notesTodosList struct {
+	todosList
+	Todos []todoNotesRow `json:"todos"`
+}
+
+func (row *listedTodo) notesRow() todoNotesRow {
+	return todoNotesRow{ID: row.ID, Notes: row.Notes}
 }
 
 // Keep brief presence for task classification and request time and words for grouping and quoting requests.

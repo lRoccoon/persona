@@ -8,13 +8,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 )
 
 // What the manager takes of a memory extension's memory.entries answers (schema/extension/memory.schema.json,
 // docs/extensions/extensions.md "Memory sources", #13532): the pages, re-checked and mapped to the assembler's input
 // (memoryExtensionBatch, memory_assemble_entry.go). Pure: the extensions' manager calls the extension
 // (extmgr/memory_sources.go) and memory_extension_source.go maps what it answered with memoryExtensionBatchOf.
+//
+// The per-entry schema rules and the optional where/who/when applicability triple are validated in the pure
+// component package server/internal/assistant/memoryapp (H1, memoryapp.Validate); this file keeps the page-read
+// bounds and the batch ordering, and maps the validated wire entry to the root assembler's memoryExtensionEntry.
 
 // The bounds of reading one complete memory_sources contribution into the shared cache.
 const (
@@ -31,20 +35,6 @@ const (
 	// memoryExtensionAnswerMost is the most bytes one answer may hold; a longer one counts as failed. limit only caps
 	// the entries on a page: the extension ends a page early (has_more, after) to stay within it.
 	memoryExtensionAnswerMost = 1 << 20
-)
-
-// The bounds of one MemoryEntry, as memory.schema.json states them.
-const (
-	memoryEntryTextMost       = 4096
-	memoryEntryCategoriesMost = 8
-	memoryEntrySubjectsMost   = 16
-	memoryEntrySubjectMost    = 80
-	memoryEntryRankMost       = 1000
-)
-
-var (
-	memoryEntryIDPattern    = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	memoryEntrySpacePattern = lazyre.New(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
 
 // memoryExtensionBatchOf is what pages, a contribution's memory.entries answers in the order they were read, hand the
@@ -104,26 +94,27 @@ func memoryExtensionBatchOf(pages []wire.MemoryEntriesResult) memoryExtensionBat
 	return b
 }
 
-// memoryExtensionEntryOf is w as the assembler takes it, ok when it is active and holds to the schema's rules.
+// memoryExtensionEntryOf maps a memory.entries wire entry to the root
+// assembler's memoryExtensionEntry. The schema rules and the applicability
+// triple are validated in memoryapp.Validate (the pure component); this keeps
+// the trimmed text and the subjects-as-tags normalization the assembler uses.
+// ok is false when the entry must be dropped alone.
 func memoryExtensionEntryOf(w wire.MemoryEntry) (memoryExtensionEntry, bool) {
-	text := strings.TrimSpace(w.Text)
-	switch {
-	case w.Status != "active", !memoryEntryIDPattern.MatchString(w.ID), text == "",
-		utf8.RuneCountInString(w.Text) > memoryEntryTextMost,
-		w.OriginSpace != "" && !memoryEntrySpacePattern.MatchString(w.OriginSpace),
-		len(w.Categories) > memoryEntryCategoriesMost, w.Rank < 0, w.Rank > memoryEntryRankMost:
+	where, who, when, ok := memoryapp.Validate(w)
+	if !ok {
 		return memoryExtensionEntry{}, false
 	}
+	text := strings.TrimSpace(w.Text)
 	var tags []string
 	for _, s := range w.Subjects {
 		s = strings.Join(strings.Fields(s), " ")
-		if s == "" || utf8.RuneCountInString(s) > memoryEntrySubjectMost || slices.Contains(tags, s) {
+		if s == "" || utf8.RuneCountInString(s) > memoryapp.EntrySubjectMost || slices.Contains(tags, s) {
 			continue
 		}
-		if tags = append(tags, s); len(tags) == memoryEntrySubjectsMost {
+		if tags = append(tags, s); len(tags) == memoryapp.EntrySubjectsMost {
 			break
 		}
 	}
 	return memoryExtensionEntry{ID: w.ID, Text: text, OriginSpace: w.OriginSpace, Categories: slices.Clone(w.Categories),
-		Tags: tags, Facet: w.Facet, Standing: w.Standing, Rank: w.Rank}, true
+		Tags: tags, Facet: w.Facet, Standing: w.Standing, Rank: w.Rank, Where: where, Who: who, When: when}, true
 }

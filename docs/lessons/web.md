@@ -1,5 +1,17 @@
 # Lessons: web UI and interactions
 
+## Keep a scroll position while scrolling, not on the way out (#25359)
+
+A view that saves where it was scrolled in an effect's cleanup reads a detached element: React runs passive cleanups
+after the DOM is gone, so `scrollTop` is 0 and the saved place is the top. Record the position as the user scrolls
+(rAF-throttled, `useKeepScroll` in `views/session/files/FileView.tsx`) and only write the last one on the way out. Rendered
+Markdown with `content-visibility: auto` changes its block heights as they come into view, so keep its place as a block
+and an offset into it, never as a pixel `scrollTop`.
+
+State moved from React into the panel descriptor (`lib/panel.ts`) so it comes back with the panel: an outside open
+(the chat opening the same edit again) replaces the descriptor without it. Keep it in React too and mirror it into the
+descriptor (the Changes panel's scope), or the outside open silently resets what the user chose.
+
 ## Clamp Markdown to whole lines, never to a height in `lh` (#23466)
 
 A relayed message folded its Markdown body with `max-height: 3lh`. A paragraph's margin pushed the third line across

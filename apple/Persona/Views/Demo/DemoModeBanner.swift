@@ -9,11 +9,13 @@ struct DemoModeBanner: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.sm) {
-            Image(systemName: "sparkles")
-                .font(.caption.weight(.bold))
+            // The style's own AI mark (`ThemedIcon`), at the label level's bold: `Theme.Font.labelHeavy` is
+            // `.caption.weight(.bold)`, what this drew before it was a token.
+            ThemedIcon(Theme.Icon.ai)
+                .font(Theme.Font.labelHeavy)
                 .accessibilityHidden(true)
             Text("Demo mode — sample data")
-                .font(Theme.Font.caption.weight(.semibold))
+                .font(Theme.Font.captionStrong)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Spacer(minLength: Theme.Space.xs)
@@ -21,7 +23,7 @@ struct DemoModeBanner: View {
                 model.unpair()
             } label: {
                 Text("Exit")
-                    .font(Theme.Font.caption.weight(.bold))
+                    .font(Theme.Font.captionHeavy)
                     .padding(.horizontal, Theme.Space.sm)
                     .padding(.vertical, Theme.Space.xs / 2)
             }
@@ -41,5 +43,4 @@ struct DemoModeBanner: View {
 
 #Preview {
     DemoModeBanner()
-        .frame(width: 390)
 }

@@ -235,6 +235,9 @@ func (h *Hub) mergeList(w http.ResponseWriter, r *http.Request, key string, ask 
 		answers = append(answers, ans)
 	}
 	if key == "todos" {
+		if slices.Contains(r.URL.Query()["fields"], assistantwire.TodoFieldsNotes) && writeUnsupportedTodoNotes(w, answers) {
+			return
+		}
 		writeTaggedList(w, r, key, answers, todoListSums(answers)) // the counts added up (todo_view.go)
 		return
 	}

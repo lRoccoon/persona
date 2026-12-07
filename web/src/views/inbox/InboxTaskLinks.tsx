@@ -2,6 +2,7 @@ import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { t } from "../../i18n";
 import { deleteExternalBinding } from "../../features/external-sources/api";
 import { confirmInboxItemTaskLink, unlinkInboxItemFromTask } from "../../features/tasks/api";
+import { useTodoDetail } from "../../features/todos/todo-reads";
 import { errorText } from "../../lib/api";
 import { useKnownDefault } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
@@ -90,12 +91,25 @@ function DefaultInboxTaskLinks(props: InboxTaskLinksProps) {
   const itemScope = useInboxWorkScope()(props.item.manager);
   const scope = props.scope ?? itemScope;
   const projected = scope.tasksKernel && hasInboxWorkProjection(props.item, scope);
-  const storedTodos = useStore((s) => projected ? undefined : s.todos);
+  const storedTodos = useStore((s) => projected || props.todos !== undefined ? undefined : s.todos);
+  const todos = props.todos ?? storedTodos ?? [];
+  const fallback = props.defaultManager ?? knownDefault;
+  const manager = props.item.manager ?? fallback;
+  const agentTodoId = props.item.agent?.todo_id;
+  const forwarded = props.item.todo_forward;
+  const missing = (id: string | undefined) => id && !projected && props.todos === undefined &&
+    !(forwarded?.todo_id === id && forwarded?.todo_title) &&
+    !todos.some((todo) => todo.id === id && (todo.manager ?? fallback) === manager) ? id : undefined;
+  const agentTodo = useTodoDetail(missing(agentTodoId), manager || undefined).data;
+  const forwardedTodo = useTodoDetail(
+    forwarded?.todo_id === agentTodoId ? undefined : missing(forwarded?.todo_id), manager || undefined,
+  ).data;
+  const details = [agentTodo, forwardedTodo].filter((todo): todo is Todo => Boolean(todo));
   return (
     <InboxTaskLinksView
       {...props}
-      defaultManager={props.defaultManager ?? knownDefault}
-      todos={props.todos ?? storedTodos ?? []}
+      defaultManager={fallback}
+      todos={details.length ? [...todos, ...details] : todos}
       scope={scope}
       resolveHref={props.resolveHref ?? href}
       onRouteClick={props.onRouteClick ?? onLinkClick}

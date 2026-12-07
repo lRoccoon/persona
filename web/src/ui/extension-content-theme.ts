@@ -61,18 +61,44 @@ export function allowedContentTheme(value: unknown): value is ContentTheme {
     validThemeTokens(value.tokens);
 }
 
-// Style only the transcript's ordinary prose and words. If a reply or bubble mixes text and UI, paint the ordinary
-// siblings, never the wrapper that holds both. Controls and complex blocks keep their own rendering even inside a reply.
-const PROSE_TAGS = ":is(a,br,code,del,em,h1,h2,h3,h4,h5,h6,hr,li,ol,p,small,span,strong,sub,sup,ul)";
-const NON_PROSE = `:has(:not(${PROSE_TAGS}), [role])`;
-const TEXT_ONLY = `:not([role], ${NON_PROSE})`;
+// Admit only the markup produced by the prose renderers. An unrecognized control anywhere in a reply keeps the
+// whole reply at its built-in appearance so even inherited colors and fonts stay out of that control.
+const COPY_CODE = 'code[data-copy-code][role="button"]';
+const CODE_HEAD = ".code-block[data-code-block] > div[data-code-head]";
+const CODE_TOOLS = `${CODE_HEAD} > div[data-code-bar] > div`;
+const QUOTE = "blockquote[data-reply-quote]";
+const TABLE_COPY = ".md-table > span[data-table-copy]";
+const REPLY_IMAGES = ":is(div, span)[data-reply-images]";
+const IMAGE_GATE = 'button:is([data-external-image="gate"], [data-external-image="retry"])';
+const KATEX_MATHML = ".katex > .katex-mathml > math";
+const PROSE_BUTTON = `:is(
+  ${CODE_TOOLS} > button:is([data-code-copy], [data-code-wrap], [data-put-in-terminal]),
+  ${QUOTE} > button:is([data-quote-copy], [data-quote-fold]), ${TABLE_COPY} > button,
+  ${REPLY_IMAGES} button:is([data-reply-picture], [data-local-image-retry]), ${IMAGE_GATE}
+)[type="button"]`;
+const PROSE_ICON = `:is(
+  svg[aria-hidden="true"]:is(a.path-link .path-link-glyph, ${QUOTE} > .quote-mark, ${PROSE_BUTTON} svg),
+  .katex > .katex-html[aria-hidden="true"] svg
+)`;
+const PROSE_ELEMENTS = `:is(
+  a,blockquote,br,code,del,em,h1,h2,h3,h4,h5,h6,hr,img,li,ol,p,pre,small,span,strong,sub,sup,table,tbody,td,th,thead,tr,ul,
+  input[type="checkbox"][disabled], div.md-table, div.code-block[data-code-block],
+  ${CODE_HEAD}, ${CODE_HEAD} > div[data-code-bar], ${CODE_HEAD} > div[data-code-notice]:empty, ${CODE_TOOLS},
+  ${REPLY_IMAGES}, ${REPLY_IMAGES} div, section[data-footnotes], div[data-math-pending="display"],
+  ${KATEX_MATHML}, ${KATEX_MATHML} :not(button,iframe,input,select,summary,textarea),
+  ${QUOTE} > div, ${PROSE_BUTTON}, ${PROSE_ICON}, ${PROSE_ICON} :is(g,path,rect,circle,ellipse,line,polyline,polygon)
+)`;
+const CARD = ":is(.card-ui, [data-assistant-card], [data-pending-card], [data-card], [data-html-recovery])";
+const CONTROL = `:is(${CARD}, [contenteditable], :is([role], [tabindex]):not(${COPY_CODE}))`;
+const NON_PROSE = `:is(:not(${PROSE_ELEMENTS}), ${CONTROL})`;
+const TEXT_ONLY = `:not(${CONTROL}, :has(${NON_PROSE}))`;
 const REPLY = "[data-answer] > .prose-j";
 const BALLOON = "[data-user-bubble] [data-hit-target]";
 const WORDS = "[data-bubble-text]";
-const PLAIN_BUBBLE = `${BALLOON}:has(> ${WORDS}:only-child):not(:has(${WORDS} :not(${PROSE_TAGS}), ${WORDS}[role], ${WORDS} [role]))`;
+const PLAIN_BUBBLE = `${BALLOON}:has(> ${WORDS}:only-child):not(${CONTROL}, :has(> ${WORDS}${CONTROL}, > ${WORDS} ${NON_PROSE}))`;
 const SURFACES = {
-  content: `:is(${REPLY}${TEXT_ONLY}, ${REPLY}${NON_PROSE} > :is(p,h1,h2,h3,h4,h5,h6,ol,ul)${TEXT_ONLY})`,
-  bubble: `:is(${PLAIN_BUBBLE}, ${BALLOON} > ${WORDS}:not(:only-child)${TEXT_ONLY})`,
+  content: `${REPLY}${TEXT_ONLY}:not(${CARD} *)`,
+  bubble: `:is(${PLAIN_BUBBLE}, ${BALLOON} > ${WORDS}:not(:only-child)${TEXT_ONLY}):not(${CARD} *)`,
 };
 
 const FONT: Record<string, string> = { system: "system-ui", sans: "var(--font-sans)", serif: "ui-serif, Georgia, serif" };
@@ -103,11 +129,29 @@ function surfaceRules(root: string, scope: keyof typeof SURFACES, tokens: ThemeT
     (shadows.length || tokens.shadow === "none" || plain) && `box-shadow: ${shadows.join(", ") || "none"};`,
   ].filter(Boolean);
   if (!declarations.length) return "";
+  const nativeFont = tokens.typography
+    ? `${selector} :is(${CODE_HEAD}, ${REPLY_IMAGES}, ${IMAGE_GATE}) { font-family: var(--font-sans); }\n`
+    : "";
+  const muted = pair?.muted_text ?? pair?.text;
   const colors = pair && [
+    `${selector} :is(${CODE_HEAD}, ${REPLY_IMAGES}) { color: var(--ink); }`,
     `${selector} :is(a, a code) { color: ${pair.text}; }`,
-    `${selector} :is(h4, small, code:not(a code)), ${selector} li::marker { color: ${pair.muted_text ?? pair.text}; }`,
+    `${selector} :is(h4, small, blockquote, th, code:not(a code, pre code)), ${selector} li::marker { color: ${muted}; }`,
+    `${selector} code[data-copy-code] { background-color: transparent; }`,
+    `${selector} code[data-copy-code]:hover { text-decoration: underline; }`,
+    // Quotes and tables read on the validated content surface. Fences keep their own inset and syntax palette.
+    `${selector} :is(blockquote, th) { background: none; }`,
+    `${selector} :is(blockquote, hr, th, td) { border-color: color-mix(in srgb, currentColor ${BORDER.strong}%, transparent); }`,
+    `${selector} ${QUOTE} > :is(.quote-mark, [data-quote-fold]) { color: inherit; }`,
+    `${selector} :is(.code-block, pre, table) { box-shadow: none; }`,
+    `${selector} pre {
+      color: var(--ink);
+      --hl-type: color-mix(in srgb, var(--term-cyan), var(--ink) 35%);
+      --hl-keyword: color-mix(in srgb, var(--term-magenta), var(--ink) 35%);
+    }`,
+    `${selector} ${TABLE_COPY} { background-image: linear-gradient(to right, transparent, ${pair.surface} 40%); }`,
   ].join("\n");
-  return `${selector} { ${declarations.join(" ")} }\n${colors ?? ""}`;
+  return `${selector} { ${declarations.join(" ")} }\n${nativeFont}${colors ?? ""}`;
 }
 
 /** Insert rules for both schemes so switching appearance updates the entire pair in the same paint. */

@@ -7,6 +7,7 @@ import { clearDesktopBadge } from "./attention-signals";
 import { clearFeedCache } from "./feed-cache";
 import { forgetForwards } from "./forward-memory";
 import { forgetHandOffs } from "./handoff-memory-storage";
+import { forgetPanels } from "./panel-memory";
 import { keepUnrevoked } from "./auth";
 import { BASE } from "./base";
 import { storeCredentials, storedCredentials } from "./compatibility";
@@ -75,6 +76,7 @@ export function signOutHere(unrevoked = "") {
   }
   forgetHandOffs(); // where Hand to AI sent each source's items: ids on a hub this browser leaves (#2121)
   forgetForwards(); // and where forwards went (#3899)
+  forgetPanels(); // and the side panels' folders and files, of computers this browser leaves (#25359)
   if (unrevoked) keepUnrevoked(unrevoked);
   reset();
   location.href = BASE + "/";

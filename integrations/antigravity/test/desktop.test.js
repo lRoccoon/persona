@@ -944,6 +944,100 @@ test('desktop merges trajectory-only sessions when ListConversations returns emp
     node.last('runtime.sessions').sessions[0].session_id === legacySession)
 })
 
+test('desktop list never reports the Go zero space timestamp that V8 parses as 2001', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-zero-time-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const zeroId = 'dddddddd-1111-4222-8333-555555555555'
+  const zeroSession = 'desktop-agy-' + zeroId
+  // The exact value conversation_summaries.db / trajectory records carry for a 0-step session:
+  // a space (not T) separator and an explicit offset. V8 Date.parse maps it to 2001-01-01.
+  const zeroSpace = '0001-01-01 00:00:00+00:00'
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    pollMs: 25,
+    workingPollMs: 0,
+    refreshMs: 0,
+    discover: async () => ({ httpPort: 12345, csrfToken: 'tok' }),
+    conversationCall: async (_, method) => method === 'ListConversations' ? { conversations: [] } : {},
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [zeroId]: {
+              summary: 'Zero-time empty trajectory',
+              lastModifiedTime: zeroSpace,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              stepCount: 0,
+            },
+          },
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+  await waitUntil('zero-time running trajectory listed', () =>
+    node.last('runtime.sessions')?.sessions?.some(s => s.session_id === zeroSession))
+  const row = node.last('runtime.sessions').sessions.find(s => s.session_id === zeroSession)
+  assert.ok(row, 'the running zero-time trajectory must stay listed (pinned active)')
+  // The raw space zero string must never reach the wire as updated_at; with no real time source the
+  // field is omitted and the Go node stamps ingestion time (or a normalized recent ISO is sent).
+  assert.ok(row.updated_at === undefined || row.updated_at === null || Date.parse(row.updated_at) >= Date.UTC(2026, 0, 1),
+    `zero timestamp leaked as updated_at=${JSON.stringify(row.updated_at)} (parsed ${Date.parse(row.updated_at)})`)
+  assert.notEqual(row.updated_at, zeroSpace)
+  assert.notEqual(row.updated_at, '2001-01-01T00:00:00.000Z')
+})
+
+test('desktop list falls through a zero-space lastModifiedTime to a valid createdTime', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-zero-fallback-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fallbackId = 'eeeeeeee-1111-4222-8333-666666666666'
+  const fallbackSession = 'desktop-agy-' + fallbackId
+  const createdIso = '2026-12-01T00:05:00.000Z'
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    pollMs: 25,
+    workingPollMs: 0,
+    refreshMs: 0,
+    discover: async () => ({ httpPort: 12345, csrfToken: 'tok' }),
+    conversationCall: async (_, method) => method === 'ListConversations' ? { conversations: [] } : {},
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [fallbackId]: {
+              summary: 'Zero modified but valid created',
+              // Non-empty Go zero time: a plain || chain would short-circuit here and drop createdTime.
+              lastModifiedTime: '0001-01-01 00:00:00+00:00',
+              createdTime: createdIso,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              stepCount: 1,
+            },
+          },
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+  await waitUntil('fallback trajectory listed', () =>
+    node.last('runtime.sessions')?.sessions?.some(s => s.session_id === fallbackSession))
+  const row = node.last('runtime.sessions').sessions.find(s => s.session_id === fallbackSession)
+  assert.ok(row, 'the trajectory must stay listed')
+  // The invalid zero lastModifiedTime must not short-circuit the priority chain: the valid createdTime wins.
+  assert.equal(row.updated_at, createdIso)
+  assert.notEqual(row.updated_at, '0001-01-01 00:00:00+00:00')
+  assert.ok(Date.parse(row.updated_at) > Date.UTC(2026, 0, 1), `fallback time too old: ${row.updated_at}`)
+})
+
 test('desktop findHub skips symlinked and null-JSON hub files, postJson rejects non-object/oversized replies, and send wraps context cleanly', async t => {
   // 1. postJson rejects null/primitive JSON and oversized (>16 MiB) responses cleanly once.
   const rpcServer = createServer((req, res) => {

@@ -49,7 +49,15 @@ func (n *Node) assistantCaller(c net.Conn) (string, bool) {
 // It walks pid's lineage nearest-first and stops at any tracked runtime worker (closed, revoked, or unbound) so a
 // descendant of a closed/unbound guest or inbox worker can never escalate to an outer assistant process.
 func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool) {
-	line := lineage(pid, parent)
+	id, _, ok := n.assistantOriginInLine(lineage(pid, parent), parent)
+	return id, ok
+}
+
+// assistantOriginInLine resolves the nearest assistant conversation in process lineage line, reporting whether it
+// belongs to a local assistantProc (local=true) rather than an attested runtime worker. It stops at any tracked
+// runtime worker (closed, revoked, or unbound) so a descendant of a runtime worker can never escalate to an outer
+// local assistant process.
+func (n *Node) assistantOriginInLine(line []int, parent func(int) (int, error)) (id string, local bool, ok bool) {
 	localRoots := n.localAssistantRoots()
 	activeBound := map[int]string{}
 	allTracked := map[int]struct{}{}
@@ -67,16 +75,16 @@ func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool
 	}
 	for _, p := range line {
 		if id, ok := localRoots[p]; ok {
-			return id, true
+			return id, true, true
 		}
 		if id, ok := activeBound[p]; ok {
-			return id, true
+			return id, false, true
 		}
 		if _, tracked := allTracked[p]; tracked {
-			return "", false
+			return "", false, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // assistantIn is the assistant conversation whose process is one of pids, the first one found.

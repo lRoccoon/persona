@@ -16,6 +16,7 @@ import {
 } from "../../lib/preview";
 import { sessionCan } from "../../lib/format";
 import { hasFinePointer } from "../../lib/viewport";
+import { keepPreview, keptPreview } from "../../lib/panel-memory";
 import { navigate } from "../../lib/router";
 import { hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, IconButton, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
@@ -27,25 +28,15 @@ import { PanelHeader } from "../../ui/PanelHeader";
 import { Empty } from "./files/parts";
 import { LineBox } from "./files/LineComment";
 
-const KEEP = "persona.preview.";
 const MAX_DPR = 2;
 
-/** The server last shown for a session, so the panel opens on it again. */
+/** The server last shown for a session, so the panel opens on it again (lib/panel-memory.ts, kept in this browser). */
 function remembered(mid: string, sid: string): { port: number; path: string } | null {
-  try {
-    const v = JSON.parse(sessionStorage.getItem(KEEP + `${mid}/${sid}`) ?? "null");
-    return v && typeof v.port === "number" ? { port: v.port, path: typeof v.path === "string" ? v.path : "/" } : null;
-  } catch {
-    return null;
-  }
+  return keptPreview(mid, sid);
 }
 
 function remember(mid: string, sid: string, port: number, path: string) {
-  try {
-    sessionStorage.setItem(KEEP + `${mid}/${sid}`, JSON.stringify({ port, path }));
-  } catch {
-    // private mode: it opens on the first server next time
-  }
+  keepPreview(mid, sid, { port, path });
 }
 
 type Phase =
@@ -113,10 +104,13 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
     void load(() => !gone).then((res) => {
       if (gone || !res) return;
       const opts = previewOptions(res, ports ?? []);
+      // a server kept from before that no longer runs gives way to the first one that does (#25359); one a link asks
+      // for is tried even when the list does not have it
       const want = port ? { port, path: path ?? "/" } : remembered(mid, sid);
-      const pick = want ? opts.find((o) => o.port === want.port) : opts.find((o) => o.listening);
-      if (want && (pick?.listening ?? true)) show({ port: want.port, path: want.path, name: pick?.name ?? `:${want.port}` });
-      else if (pick?.listening) show({ port: pick.port, path: pick.path, name: pick.name });
+      const pick = want ? opts.find((o) => o.port === want.port) : undefined;
+      const first = opts.find((o) => o.listening);
+      if (want && (pick?.listening ?? Boolean(port))) show({ port: want.port, path: want.path, name: pick?.name ?? `:${want.port}` });
+      else if (first && !(port && pick)) show({ port: first.port, path: first.path, name: first.name });
       else setPhase({ kind: "choose" });
     });
     return () => {
@@ -524,7 +518,7 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
   const [page, setPage] = useState({ url: "", title: "", loading: true, back: false, forward: false });
   const [address, setAddress] = useState(path);
   const [editing, setEditing] = useState(false);
-  const [phone, setPhone] = useState(false);
+  const [phone, setPhone] = useState(() => keptPreview(mid, sid)?.phone === true);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<PickedElement | null>(null);
   const [bar, setBar] = useState<Bar | null>(() => (initialNotice ? { kind: "mode_notice", code: initialNotice } : null));
@@ -1253,7 +1247,7 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
           />
         </form>
         {(direct ? !iframeLoaded : page.loading && conn.kind === "open") && <Spinner />}
-        <IconButton icon={phone ? "phone" : "monitor"} label={phone ? t("preview.size_phone") : t("preview.size_desktop")} active={phone} onClick={() => { dismissSelect(true, false); setPhone((p) => !p); }} />
+        <IconButton icon={phone ? "phone" : "monitor"} label={phone ? t("preview.size_phone") : t("preview.size_desktop")} active={phone} onClick={() => { dismissSelect(true, false); setPhone(!phone); keepPreview(mid, sid, { port, phone: !phone }); }} />
         <IconButton icon="target" label={t("preview.pick")} active={!direct && picking} onClick={() => togglePick(!picking)} disabled={!direct && (conn.kind !== "open" || (temporaryAction !== null && !picking))} />
         <IconButton icon="image" label={t("preview.screenshot")} onClick={shotMenu.open} disabled={temporaryAction !== null || (!direct && conn.kind !== "open")} />
         {shotMenu.anchor && (

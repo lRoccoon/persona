@@ -290,14 +290,27 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		}
 		resp = n.handleDecision(ctx, req) // personad decision: non-blocking, never spooled
 	case nodeclient.KBPutDocKind: // personad kb put-doc (kb_cli.go): owner write forwarded to the manager's knowledge module
-		if n.asideCaller(c) {
+		if err := n.awaitStateLoaded(ctx); err != nil || n.asideCaller(c) || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
 			resp = kbPutDocSockReply{OK: false, Code: "unavailable", Error: asideScriptRefusal}
 			break
 		}
 		resp = n.handleKBPutDocCLI(ctx, req)
 	case "launcher.env": // personad launch <name>
 		if n.guestOrUnloadedAssistantSockCaller(ctx, c) {
-			resp = map[string]any{"error": asideScriptRefusal}
+			p, ok := n.localGuestLauncherBootstrap(ctx, c, req.Name)
+			if !ok {
+				resp = map[string]any{"error": asideScriptRefusal}
+				break
+			}
+			if refused := n.launchKeyRefusal(req); refused != nil {
+				resp = refused
+				break
+			}
+			if !p.guestLaunchDone.CompareAndSwap(false, true) {
+				resp = map[string]any{"error": asideScriptRefusal}
+				break
+			}
+			resp = n.launcherEnv(req.Name)
 			break
 		}
 		resp = n.launcherEnvFor(req)

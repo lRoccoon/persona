@@ -137,6 +137,44 @@ describe("PersonalTodosPage", () => {
     expect(shownManager()).toBe("alpha");
   });
 
+  // D2 (#24893): a search narrows the list and the board to what has the words, the filters' counts stay whole, and
+  // nothing found says so with the way back
+  it("searches titles, notes, sections and steps, keeps the counts, and offers Clear Search when nothing matches", async () => {
+    const items = [
+      makeItem({ id: "todo_a", title: "Buy oat milk", notes: "Two cartons" }),
+      makeItem({ id: "todo_b", title: "Book the dentist", notes: "", section: "Health" }),
+      makeItem({ id: "todo_c", title: "Pack for the trip", notes: "", checklist: [{ id: "s1", title: "Passport", done: false }] }),
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ items }));
+    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await settle();
+    const field = host.querySelector<HTMLInputElement>(`input[placeholder="${t("personal-todos.search_placeholder")}"]`)!;
+    expect(field).not.toBeNull();
+    const type = async (text: string) => {
+      act(() => setControlValue(field, text));
+      await settle();
+    };
+    const shown = () => host.querySelector('[data-testid="personal-todos-list"]')?.textContent ?? "";
+    await type("CARTONS");
+    expect(shown()).toContain("Buy oat milk");
+    expect(shown()).not.toContain("Book the dentist");
+    await type("health");
+    expect(shown()).toContain("Book the dentist");
+    await type("  passport ");
+    expect(shown()).toContain("Pack for the trip");
+    expect(shown()).not.toContain("Buy oat milk");
+    expect(host.textContent).toContain(`${t("personal-todos.filter_active")} (3)`);
+    await type("ryokan");
+    const missed = host.querySelector('[data-testid="personal-todos-search-empty"]');
+    expect(missed?.textContent).toContain(t("personal-todos.search_empty_title", { query: "ryokan" }));
+    const clear = [...missed!.querySelectorAll("button")].find((b) => b.textContent === t("personal-todos.search_clear"))!;
+    act(() => clear.click());
+    await settle();
+    expect(field.value).toBe("");
+    expect(shown()).toContain("Buy oat milk");
+    expect(shown()).toContain("Book the dentist");
+  });
+
   it("shows a Settings action when a direct visit reaches an assistant without the collection route", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("404 page not found", { status: 404 }));
     await act(async () => root.render(<PersonalTodosPage path={[]} />));
@@ -604,88 +642,72 @@ describe("PersonalTodosPage", () => {
     personalTodoHandOffs.configure({ windowMs: 5000 });
   });
 
-  it("renders Month and Day calendar views against /calendar, opens slide-out drawer on entry click, and prefills quick-add for a day", async () => {
+  // D3 (#24893): the calendar is the To-dos page's own, over the module's /calendar; a tick goes through the module, and a
+  // task with a personal schedule opens instead of ticking
+  it("draws the To-dos calendar over /calendar, opens a to-do in the drawer, ticks through the module, and opens a schedule-only one", async () => {
     const today = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
     const calendarRequests: string[] = [];
-
-    const openEntry: PersonalCalendarEntry = {
-      id: "todo_cal1",
-      title: "Call mom",
-      day: todayStr,
-      due_at: `${todayStr}T15:30:00Z`,
-      all_day: false,
-      done: false,
-      reminding: true,
-    };
-    const doneEntry: PersonalCalendarEntry = {
-      id: "todo_cal2",
-      title: "Water plants",
-      day: todayStr,
-      all_day: true,
-      done: true,
-      reminding: false,
-    };
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const patches: Array<{ id: string; body: unknown }> = [];
+    const openEntry: PersonalCalendarEntry = { id: "todo_cal1", title: "Call mom", day: todayStr, all_day: true, done: false, reminding: true };
+    const scheduled: PersonalCalendarEntry = { id: "todo_cal3", title: "Ship the report", day: todayStr, all_day: true, done: false, reminding: false, schedule_only: true };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, "http://localhost");
-      if (url.pathname === "/api/v1/modules/personal-todos/items") {
-        return Response.json({ items: [] });
+      if (url.pathname === "/api/v1/modules/personal-todos/items") return Response.json({ items: [] });
+      if (url.pathname.startsWith("/api/v1/modules/personal-todos/items/") && init?.method === "PATCH") {
+        const id = url.pathname.split("/").at(-1)!;
+        patches.push({ id, body: JSON.parse(String(init.body)) });
+        return Response.json({ item: makeItem({ id, title: "Call mom", done_at: new Date().toISOString() }) });
       }
-      if (url.pathname === "/api/v1/modules/personal-todos/items/todo_cal1") {
-        return Response.json({
-          item: makeItem({ id: "todo_cal1", title: "Call mom", due_at: `${todayStr}T15:30:00Z` }),
-        });
-      }
-      if (url.pathname === "/api/v1/modules/personal-todos/items/todo_cal1/handoff") {
-        return Response.json(makeOffers());
+      if (url.pathname.endsWith("/handoff")) return Response.json(makeOffers());
+      if (url.pathname.startsWith("/api/v1/modules/personal-todos/items/")) {
+        const id = url.pathname.split("/").at(-1)!;
+        return Response.json({ item: makeItem({ id, title: id === "todo_cal3" ? "Ship the report" : "Call mom", schedule_only: id === "todo_cal3" }) });
       }
       if (url.pathname === "/api/v1/modules/personal-todos/calendar") {
         calendarRequests.push(url.search);
-        const showDone = url.searchParams.get("show_done") === "true";
-        return Response.json({
-          time_zone: "Asia/Shanghai",
-          entries: showDone ? [openEntry, doneEntry] : [openEntry],
-        });
+        return Response.json({ time_zone: "UTC", entries: [openEntry, scheduled] });
       }
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={["calendar"]} />));
+    act(() => root.render(<PersonalTodosPage path={["calendar", "month", todayStr]} />));
     await settle();
 
-    expect(host.querySelector('[data-testid="personal-calendar-month"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="todo-calendar-month"]')).not.toBeNull();
     expect(host.textContent).toContain("Call mom");
-    expect(host.textContent).not.toContain("Water plants");
-    expect(calendarRequests[0]).toMatch(/from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/);
+    expect(host.textContent).toContain("Ship the report");
+    // the range the month draws, done ones read too (the calendar's Show Done hides them)
+    expect(calendarRequests[0]).toMatch(/from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}&show_done=true$/);
 
-    // Click calendar entry -> opens right-hand slide-out drawer without leaving calendar
-    act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-calendar-entry"]')!.click());
+    const entry = (title: string) => [...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-entry"]')].find((e) => e.textContent?.includes(title))!;
+    act(() => entry("Call mom").click());
     await settle();
-    expect(host.querySelector('[data-testid="personal-todo-drawer"]')).not.toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>('[data-testid="drawer-title-input"]')?.value).toBe("Call mom");
     act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("personal-todos.drawer_close")}"]`)!.click());
     await settle();
-    expect(host.querySelector('[data-testid="personal-todo-drawer"]')).toBeNull();
 
-    // Toggle Show completed
-    act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-calendar-show-done"]')!.click());
+    const tick = (title: string) => entry(title).parentElement!.querySelector<HTMLElement>('[data-testid="todo-calendar-tick"]') ?? entry(title).querySelector<HTMLElement>('[data-testid="todo-calendar-tick"]');
+    act(() => tick("Call mom")!.click());
     await settle();
-    expect(host.textContent).toContain("Water plants");
-    expect(calendarRequests.at(-1)).toContain("show_done=true");
+    expect(patches).toEqual([{ id: "todo_cal1", body: { done: true } }]);
 
-    // Click today's cell -> Day view with both all-day and timed groups
-    const todayCell = host.querySelector<HTMLElement>(`[data-testid="personal-calendar-day-cell"][data-day="${todayStr}"]`)!;
-    act(() => todayCell.click());
+    act(() => tick("Ship the report")!.click());
     await settle();
-    expect(host.querySelector('[data-testid="personal-calendar-day"]')).not.toBeNull();
-    expect(host.querySelectorAll('[data-testid="personal-calendar-agenda-row"]')).toHaveLength(2);
+    expect(patches).toHaveLength(1);
+    expect(host.querySelector<HTMLTextAreaElement>('[data-testid="drawer-title-input"]')?.value).toBe("Ship the report");
+  });
 
-    // Click "Add for this day" -> returns to List with date prefilled
-    act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-calendar-add-day"]')!.click());
+  it("opens the calendar at the address's level and day", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, "http://localhost");
+      if (url.pathname === "/api/v1/modules/personal-todos/calendar") return Response.json({ time_zone: "UTC", entries: [] });
+      return Response.json({ items: [] });
+    });
+    act(() => root.render(<PersonalTodosPage path={["calendar", "year", "2026-12-09"]} />));
     await settle();
-    expect(host.querySelector<HTMLInputElement>('[data-testid="personal-todos-due-date"]')?.value).toBe(todayStr);
+    expect(host.querySelector('[data-testid="todo-calendar-year"]')).not.toBeNull();
   });
 
   it("imports Apple Reminders JSON or plain lines and displays created/updated/unchanged/skipped feedback", async () => {
@@ -850,7 +872,7 @@ describe("PersonalTodosPage", () => {
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={["calendar"]} />));
+    act(() => root.render(<PersonalTodosPage path={["calendar", "month", todayStr]} />));
     await settle();
     expect(host.textContent).toContain("Alpha standup");
     expect(calendarManagers).toEqual(["alpha"]);
@@ -861,11 +883,6 @@ describe("PersonalTodosPage", () => {
     expect(host.textContent).toContain("Beta planning");
     expect(host.textContent).not.toContain("Alpha standup");
 
-    const todayCell = host.querySelector<HTMLElement>(`[data-testid="personal-calendar-day-cell"][data-day="${todayStr}"]`)!;
-    act(() => todayCell.click());
-    await settle();
-    const openLink = host.querySelector<HTMLAnchorElement>('[data-testid="personal-calendar-agenda-row"] a');
-    expect(openLink?.getAttribute("href")).toBe("/tasks/todo_cal_b?manager=beta");
   });
 
   it("supports inline checklist rename/delete to empty array, rolls back optimistic auto-save on error, and closes drawer via backdrop", async () => {

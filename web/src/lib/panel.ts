@@ -63,14 +63,16 @@ export type TaskPanelAgent = { mid: string; sid: string; awaitingLink?: boolean 
 
 export type Panel =
   /** `path`: the folder to open at; `file`: a file open in it (a panel brought back, lib/panel-memory.ts); `highlight`: a name
-   *  in the folder to mark (the viewer's Show in Files, #5827). */
-  | { kind: "files"; mid: string; sid: string; cwd: string; path?: string; file?: string; highlight?: string }
+   *  in the folder to mark (the viewer's Show in Files, #5827); `kept`: brought back by lib/panel-memory.ts, so a folder or
+   *  file gone since falls back quietly (#25359). */
+  | { kind: "files"; mid: string; sid: string; cwd: string; path?: string; file?: string; highlight?: string; kept?: boolean }
   | { kind: "git"; mid: string; sid: string; cwd: string; at?: GitSpot }
   /** Reviewing the session's changes (#151): `scope` to open at, `at` a comment's file and line to go to, or a changed
    *  file to scroll to (`path` from the repository's root, or a full path inside it; no `line`). */
   | { kind: "review"; mid: string; sid: string; cwd: string; scope?: "uncommitted" | "branch" | "commit" | "turn" | "session"; base?: string; target?: string; live?: boolean; at?: ReviewSpot }
-  /** The transcript's own edits, by exchange or session: `turn` scopes the exchange and `at` selects a file / call. */
-  | { kind: "changes"; mid: string; sid: string; turn?: string; at?: { path: string; call?: string } }
+  /** The transcript's own edits, by exchange or session: `turn` scopes the exchange, `scope` "session" shows the whole
+   *  session's instead (kept with the panel, #25359), and `at` selects a file / call. */
+  | { kind: "changes"; mid: string; sid: string; turn?: string; scope?: "session"; at?: { path: string; call?: string } }
   /** `sid`: the session whose message box takes the comments made in it (else the one last used). `readOnly`: suppress
    *  edit and Show-in-Files write entries (for read-only archive views such as disabled Health data). */
   | { kind: "file"; mid: string; path: string; cwd?: string; line?: number; to?: number; sid?: string; readOnly?: boolean; navigationId?: string; markdown?: MarkdownAnchor }
@@ -199,6 +201,9 @@ const sub = (l: () => void) => {
   return () => listeners.delete(l);
 };
 const emit = () => listeners.forEach((l) => l());
+
+/** Calls `l` whenever the open panel or the back stack changes; returns the unsubscribe. */
+export const subscribePanel = sub;
 
 export function openPanel(p: Panel | null, options?: OpenPanelOptions) {
   // a subagent's conversation is not opened (#5030): its parent's chat, at the subagent's card

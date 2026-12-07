@@ -154,7 +154,7 @@ extension HubPage {
     var navigationPage: HubNavigationPage? {
         switch self {
         case .inbox, .inboxItem: .inbox
-        case .todos, .todo: .todos
+        case .todos, .todosCalendar, .todo: .todos
         default: nil
         }
     }

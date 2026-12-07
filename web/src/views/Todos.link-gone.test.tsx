@@ -75,21 +75,21 @@ afterEach(async () => {
 });
 
 describe("to-do detail links", () => {
-  it("opens the 51st closed to-do without fetching another list page", async () => {
-    const recent = Array.from({ length: 50 }, (_, i) => ({
+  it("opens the 21st closed to-do without fetching another list page", async () => {
+    const recent = Array.from({ length: 20 }, (_, i) => ({
       ...todo(`closed-${i + 1}`, `Recent to-do ${i + 1}`), done_at: iso(i * 60_000),
     }));
-    const older = { ...todo("closed-51", "Older completed task"), done_at: iso(50 * 60_000) };
+    const older = { ...todo("closed-21", "Older completed task"), done_at: iso(20 * 60_000) };
     seed({ todos: recent });
-    api.mockImplementation(async (path) => path === "/todos/closed-51" ? { todo: older } : {});
+    api.mockImplementation(async (path) => path === "/todos/closed-21" ? { todo: older } : {});
 
-    const url = "/todos/closed-51";
+    const url = "/todos/closed-21";
     await open(url);
 
     expect(title()).toBe(older.title);
     expect(address()).toBe(url);
     expect(gone()).toHaveLength(0);
-    expect(api.mock.calls.filter(([path]) => path === "/todos/closed-51")).toHaveLength(1);
+    expect(api.mock.calls.filter(([path]) => path === url)).toHaveLength(1);
     expect(api.mock.calls.some(([path]) => path.startsWith("/todos?") && path.includes("cursor="))).toBe(false);
     expect(getState().todos).toEqual(recent);
   });

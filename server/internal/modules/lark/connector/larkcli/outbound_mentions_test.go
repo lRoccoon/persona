@@ -121,11 +121,11 @@ if [ "${1:-}" = "im" ] && { [ "${2:-}" = "+messages-send" ] || [ "${2:-}" = "+me
     if [ "$prev" = "--as" ]; then ident="$arg"; fi
     prev="$arg"
   done
-  if [ "$msgtype" != "text" ] || [ -z "$content" ]; then
-    printf '%s\n' 'missing --msg-type text --content' >&2
+  if { [ "$msgtype" != "text" ] && [ "$msgtype" != "interactive" ]; } || [ -z "$content" ]; then
+    printf '%s\n' 'missing --msg-type text|interactive --content' >&2
     exit 2
   fi
-  printf '%s|%s|%s' "${2}" "$ident" "$content" > "` + sentPath + `"
+  printf '%s|%s|%s|%s' "${2}" "$ident" "$msgtype" "$content" > "` + sentPath + `"
   printf '%s\n' '{"ok":true,"data":{"message_id":"om_synthetic_sent_1"}}'
   exit 0
 fi
@@ -149,23 +149,31 @@ func TestLarkCLIRealMentionResolutionPrepareSendAndReply(t *testing.T) {
 	newConn := func() *Connector {
 		return NewWithRunner(adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second}))
 	}
-	readLastSent := func(t *testing.T) string {
+	readLastSentRecord := func(t *testing.T) (cmd, ident, msgType, content string) {
 		t.Helper()
 		b, err := os.ReadFile(sentPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		parts := strings.SplitN(string(b), "|", 3)
-		if len(parts) != 3 {
+		parts := strings.SplitN(string(b), "|", 4)
+		if len(parts) != 4 {
 			t.Fatalf("unexpected sent record %q", string(b))
+		}
+		return parts[0], parts[1], parts[2], parts[3]
+	}
+	readLastSent := func(t *testing.T) string {
+		t.Helper()
+		cmd, ident, msgType, content := readLastSentRecord(t)
+		if msgType != "text" {
+			t.Fatalf("sent msgType = %q, want text (content=%q)", msgType, content)
 		}
 		var payload struct {
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(parts[2]), &payload); err != nil {
-			t.Fatalf("sent content not valid text JSON %q: %v", parts[2], err)
+		if err := json.Unmarshal([]byte(content), &payload); err != nil {
+			t.Fatalf("sent content not valid text JSON %q: %v", content, err)
 		}
-		return parts[0] + "|" + parts[1] + "|" + payload.Text
+		return cmd + "|" + ident + "|" + payload.Text
 	}
 	readLog := func() string {
 		b, _ := os.ReadFile(logPath)
@@ -278,12 +286,87 @@ func TestLarkCLIRealMentionResolutionPrepareSendAndReply(t *testing.T) {
 			if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
 				t.Fatalf("SendOutbound(%s) = %+v, err=%v", ident, res, err)
 			}
-			got := readLastSent(t)
-			wantPrefix := "+messages-send|" + ident + "|"
-			if !strings.HasPrefix(got, wantPrefix) {
-				t.Fatalf("sent record = %q, want prefix %q", got, wantPrefix)
+			cmd, gotIdent, msgType, rawContent := readLastSentRecord(t)
+			if cmd != "+messages-send" || gotIdent != ident {
+				t.Fatalf("sent record = (%q, %q, %q), want (+messages-send, %q)", cmd, gotIdent, msgType, ident)
 			}
-			sentText := strings.TrimPrefix(got, wantPrefix)
+			// Protected spans, emails, invalid boundaries, @all labels, and ambiguous/no-ou_ members stay plain text.
+			protectedSpans := []string{
+				"```\n@Alice Chen\n```",
+				"inline `@Alice Chen` and ``@Helper Bot``",
+				`[见 [1] @Alice Chen](https://example.com/a_(b))`,
+				"https://example.com/@Alice Chen",
+				"user@Alice Chen.com cc@Alice Chen café@Alice Chen @Alice Chen_2 @Alice Chenhttps://example.com",
+				"skip @all @所有人 @Everyone @全体成员 @全員",
+				"conflicts @Carol @Dave @Cross Bot @NoOpenID Bot",
+			}
+			if ident == "bot" {
+				// Structured Markdown bot send renders as Card JSON 2.0 with real <at id=...> bindings in the footer.
+				if msgType != "interactive" {
+					t.Fatalf("(bot) structured Markdown msgType = %q, want interactive", msgType)
+				}
+				var card struct {
+					Schema string `json:"schema"`
+					Body   struct {
+						Elements []map[string]any `json:"elements"`
+					} `json:"body"`
+				}
+				if err := json.Unmarshal([]byte(rawContent), &card); err != nil || card.Schema != "2.0" || len(card.Body.Elements) < 3 {
+					t.Fatalf("(bot) invalid Card JSON 2.0: err=%v raw=%s", err, rawContent)
+				}
+				var bodyParts []string
+				for _, el := range card.Body.Elements[:len(card.Body.Elements)-2] {
+					if c, ok := el["content"].(string); ok {
+						bodyParts = append(bodyParts, c)
+					}
+				}
+				cardBody := strings.Join(bodyParts, "\n")
+				for _, wantInline := range []string{
+					`请@Alice Chen今天看下，抄送 @Helper Bot 和 @R&D &lt;Core&gt; "A" 'B'`,
+					`已有标签 @R&D &lt;Bob&gt;`,
+					"```\n@Helper Bot\n```",
+				} {
+					if !strings.Contains(cardBody, wantInline) {
+						t.Fatalf("(bot) card body missing %q:\n%s", wantInline, cardBody)
+					}
+				}
+				for _, mustStayPlain := range protectedSpans {
+					if !strings.Contains(cardBody, mustStayPlain) {
+						t.Fatalf("(bot) protected/conflict text unexpectedly rewritten, missing %q in:\n%s", mustStayPlain, cardBody)
+					}
+				}
+				hrEl := card.Body.Elements[len(card.Body.Elements)-2]
+				footerEl := card.Body.Elements[len(card.Body.Elements)-1]
+				footerContent, _ := footerEl["content"].(string)
+				if hrEl["tag"] != "hr" || footerEl["text_size"] != "notation" {
+					t.Fatalf("(bot) unexpected footer elements: hr=%#v footer=%#v", hrEl, footerEl)
+				}
+				for _, wantID := range []string{
+					"<at id=ou_synthetic_alice></at>",
+					"<at id=ou_synthetic_helper_bot></at>",
+					"<at id=ou_synthetic_rd></at>",
+					"<at id=ou_synthetic_bob></at>",
+				} {
+					if !strings.Contains(footerContent, wantID) {
+						t.Fatalf("(bot) footer missing %q: %q", wantID, footerContent)
+					}
+				}
+				if strings.Contains(rawContent, "ou_synthetic_cjk_short") || strings.Contains(rawContent, "ou_synthetic_short_alice") {
+					t.Fatalf("(bot) unexpected short-prefix hijack: %q", rawContent)
+				}
+				continue
+			}
+
+			if msgType != "text" {
+				t.Fatalf("(user) msgType = %q, want text", msgType)
+			}
+			var payload struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(rawContent), &payload); err != nil {
+				t.Fatalf("(user) invalid text JSON: %v", err)
+			}
+			sentText := payload.Text
 			// Verify exact first line conversions (numeric Alice Chen, bare Helper Bot, bare XML-escaped R&D <Core> "A" 'B').
 			wantLine1 := `请<at user_id="ou_synthetic_alice">Alice Chen</at>今天看下，抄送 <at user_id="ou_synthetic_helper_bot">Helper Bot</at> 和 <at user_id="ou_synthetic_rd">R&amp;D &lt;Core&gt; &quot;A&quot; &#39;B&#39;</at>`
 			if !strings.HasPrefix(sentText, wantLine1+"\n") {
@@ -293,17 +376,7 @@ func TestLarkCLIRealMentionResolutionPrepareSendAndReply(t *testing.T) {
 			if !strings.Contains(sentText, `已有标签 <at user_id="ou_synthetic_bob">R&amp;D &lt;Bob&gt;</at>`) {
 				t.Fatalf("(%s) existing <at> tag corrupted or double-escaped: %q", ident, sentText)
 			}
-			// Protected spans, emails, invalid boundaries, @all labels, and ambiguous/no-ou_ members stay plain text.
-			for _, mustStayPlain := range []string{
-				"```\n@Alice Chen\n```",
-				"~~~\n@Helper Bot\n~~~",
-				"inline `@Alice Chen` and ``@Helper Bot``",
-				`[见 [1] @Alice Chen](https://example.com/a_(b))`,
-				"https://example.com/@Alice Chen",
-				"user@Alice Chen.com cc@Alice Chen café@Alice Chen @Alice Chen_2 @Alice Chenhttps://example.com",
-				"skip @all @所有人 @Everyone @全体成员 @全員",
-				"conflicts @Carol @Dave @Cross Bot @NoOpenID Bot",
-			} {
+			for _, mustStayPlain := range append([]string{"~~~\n@Helper Bot\n~~~"}, protectedSpans...) {
 				if !strings.Contains(sentText, mustStayPlain) {
 					t.Fatalf("(%s) protected/conflict text unexpectedly rewritten, missing %q in:\n%s", ident, mustStayPlain, sentText)
 				}

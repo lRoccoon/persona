@@ -11,6 +11,9 @@ import { useShownManager } from "../../lib/manager-choice";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { Button, Dialog, IconButton, Loading, Menu, Pill, cx, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { dayKey, type CalendarMode, type DuePatch } from "../../lib/todo-calendar";
+import type { CalendarSlot } from "../../views/TodoCalendar";
+import { SearchField } from "../../ui/SearchField";
 import { Empty, Field, Segmented, fieldClass, inputClass, textareaClass } from "../../views/assistant/parts";
 import {
   PERSONAL_TODO_SECTION_MAX,
@@ -55,6 +58,10 @@ import {
   saveView,
   validateSectionName,
   type PersonalTodoViewMode,
+  matchesPersonalSearch,
+  calendarDayAt,
+  calendarModeAt,
+  saveCalendarMode,
 } from "./sections";
 import "./personal-todos.css";
 
@@ -92,7 +99,12 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   const pathSegment = path[0];
   const linkedItemId = pathSegment === "items" ? path[1] : undefined;
   const [view, setView] = useState<PersonalTodoViewMode>(() => resolveInitialView(path));
+  // the calendar's level and day (D3): from the address, else the level last used and today
+  const calendarMode = calendarModeAt(path);
+  const calendarAnchor = calendarDayAt(path);
   const [filter, setFilter] = useState<ListFilter>("active");
+  // The search (D2, #24893): kept on this page only, never saved, as the other search fields
+  const [query, setQuery] = useState("");
   const [items, setItems] = useState<PersonalTodo[]>([]);
   const [savedSections, setSavedSections] = useState<string[]>(() => readSavedSections(manager));
   const [loading, setLoading] = useState(true);
@@ -262,11 +274,33 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
 
   const visibleItems = useMemo(() => {
     return items.filter((item) => {
+      if (!matchesPersonalSearch(item, query)) return false;
       if (filter === "done") return isItemDone(item);
       if (filter === "someday") return isItemSomeday(item, now);
       return !isItemDone(item) && !isItemSomeday(item, now);
     });
-  }, [items, filter, now]);
+  }, [items, filter, now, query]);
+
+  // the search field beside the filter: on a phone a row of its own; the same field as the To-dos page's search
+  const searchField = (
+    <SearchField
+      tone="inset"
+      value={query}
+      onChange={setQuery}
+      placeholder={t("personal-todos.search_placeholder")}
+      className="w-full sm:w-60"
+    />
+  );
+  // nothing the search found: said in the results' place, with the way back
+  const searchMissed = query.trim() !== "" && visibleItems.length === 0 && items.length > 0 ? (
+    <div className="rounded-card bg-surface shadow-card" data-testid="personal-todos-search-empty">
+      <Empty
+        icon="search"
+        title={t("personal-todos.search_empty_title", { query: query.trim() })}
+        action={<Button size="sm" tone="secondary" onClick={() => setQuery("")}>{t("personal-todos.search_clear")}</Button>}
+      />
+    </div>
+  ) : null;
 
   const defaultSectionLabel = t("personal-todos.section_default");
 
@@ -451,7 +485,8 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     }
   };
 
-  const handleToggleCalendarEntryDone = async (entry: PersonalCalendarEntry) => {
+  /** A calendar tick: the list's own (optimistic, Undo in its toast); an item the list has not read, through the module. */
+  const handleToggleCalendarEntryDone = async (entry: PersonalCalendarEntry, done: boolean) => {
     if (entry.schedule_only) return;
     const existing = items.find((x) => x.id === entry.id);
     if (existing) {
@@ -460,7 +495,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     }
     const gen = scopeGen.current;
     try {
-      const saved = await editPersonalTodo(entry.id, { done: !entry.done }, manager);
+      const saved = await editPersonalTodo(entry.id, { done }, manager);
       if (scopeGen.current !== gen) return;
       upsertItem(saved);
       bumpRefresh();
@@ -469,12 +504,38 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     }
   };
 
-  const handleAddForCalendarDay = (day: string) => {
+  /** A to-do dragged to another time or day (D3): its due date through the module, the other one cleared. True once
+   *  saved; a failure is said, and the calendar puts it back. */
+  const handleMoveCalendarEntry = async (entry: PersonalCalendarEntry, patch: DuePatch): Promise<boolean> => {
+    const gen = scopeGen.current;
+    try {
+      const saved = await editPersonalTodo(entry.id, { due_at: patch.due_at ?? null, due_date: patch.due_date ?? null }, manager);
+      if (scopeGen.current !== gen) return false;
+      if (items.some((x) => x.id === saved.id)) upsertItem(saved);
+      return true;
+    } catch (err) {
+      if (scopeGen.current === gen) toast(t("personal-todos.move_failed", { error: errorText(err) }), "error");
+      return false;
+    }
+  };
+
+  /** A click on an empty slot: the quick add, due there (its time in a day or a week). */
+  const handleAddForCalendarSlot = (slot: CalendarSlot) => {
     handleChangeView("list");
     setFilter("active");
-    setQuickDueDate(day);
+    setQuickDueDate(dayKey(slot.day));
+    if (slot.at !== undefined) {
+      const at = new Date(slot.at);
+      setQuickDueTime(`${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`);
+    }
     setShowQuickDetails(true);
     requestAnimationFrame(() => quickInputRef.current?.focus());
+  };
+
+  /** The calendar's level and day, in the address (/personal-todos/calendar/<mode>/<day>); a new day replaces it. */
+  const showCalendarAt = (mode: CalendarMode, day: number, replace = false) => {
+    saveCalendarMode(mode);
+    navigate({ name: "module", module: "personal-todos", base: "personal-todos", path: ["calendar", mode, dayKey(day)], manager: routeManager }, replace);
   };
 
   const handleInlineCreate = useCallback(
@@ -746,9 +807,16 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
               <PersonalCalendarView
                 manager={manager}
                 refreshSeq={refreshSeq}
-                onSelectEntry={(entry) => void handleSelectCalendarEntry(entry)}
-                onToggleEntryDone={(entry) => void handleToggleCalendarEntryDone(entry)}
-                onAddForDay={handleAddForCalendarDay}
+                mode={calendarMode}
+                anchor={calendarAnchor}
+                selectedId={selectedItem?.id}
+                onMode={(m, day) => showCalendarAt(m, day ?? calendarAnchor)}
+                onAnchor={(day) => showCalendarAt(calendarMode, day, true)}
+                onOpen={(entry) => void handleSelectCalendarEntry(entry)}
+                onToggleDone={(entry, done) => void handleToggleCalendarEntryDone(entry, done)}
+                onMove={handleMoveCalendarEntry}
+                onAdd={handleAddForCalendarSlot}
+                onShowList={() => handleChangeView("list")}
               />
             ) : view === "board" ? (
               <>
@@ -764,6 +832,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                     ]}
                     onChange={setFilter}
                   />
+                  {searchField}
                 </div>
 
                 {error && (
@@ -779,6 +848,8 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                   <div className="flex flex-1 items-center justify-center rounded-card bg-surface py-12 shadow-card">
                     <Loading />
                   </div>
+                ) : searchMissed ? (
+                  searchMissed
                 ) : (
                   <PersonalTodoBoardView
                     columns={boardColumns}
@@ -937,6 +1008,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                     ]}
                     onChange={setFilter}
                   />
+                  {searchField}
                 </div>
 
                 {error && (
@@ -952,6 +1024,8 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                   <div className="flex items-center justify-center rounded-card bg-surface py-12 shadow-card">
                     <Loading />
                   </div>
+                ) : searchMissed ? (
+                  searchMissed
                 ) : visibleItems.length === 0 ? (
                   <div className="rounded-card bg-surface shadow-card">
                     <Empty

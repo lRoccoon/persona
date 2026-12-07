@@ -7,9 +7,10 @@ until /mock/reset.
 =off and =restart: the module not loaded yet (#24893), the hello's `modules` without it: switched off, or switched on
 and waiting for the assistant's restart (GET / PUT /api/v1/assistant/modules). POST /api/v1/managers/{id}/restart
 loads it three seconds later, after which a new hello names it and its routes answer.
+With the split on, Personal To-dos joins navigation when the module loads. Item and calendar links can open setup before then.
 
 The assistant's `tasks_kernel` setting (Labs' switch, #24893) is served beside the others on GET / PUT /api/v1/assistant
-for a named assistant: on with MOCK_CORE_TASKS=1, off otherwise, and PUT changes it."""
+for a named assistant. MOCK_CORE_TASKS=1 starts the fixture with the setting on, and PUT changes the settings response."""
 import copy
 import os
 import threading

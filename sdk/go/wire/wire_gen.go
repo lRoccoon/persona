@@ -8607,6 +8607,58 @@ type AssistantLedgerEntry struct {
 	Rule        *AssistantEntryRule     `json:"rule,omitempty"`
 	// The structured part of a managed factbook entry (type "fact"). Its book is mirrored as the tag factbook:<book>.
 	Fact *AssistantFactEntry `json:"fact,omitempty"`
+	// Optional applicability location (where the entry's rule or fact holds), decoded by the memory source component;
+	// absent on legacy entries.
+	Where *AssistantEntryWhere `json:"where,omitempty"`
+	// Optional applicability actor (main conversation, direction supervisor, dispatched worker, background).
+	Who *AssistantEntryWho `json:"who,omitempty"`
+	// Optional validity window (start/end dates or a closing event).
+	When *AssistantEntryWhen `json:"when,omitempty"`
+}
+
+// AssistantApplicabilityMode: three-way applicability value: limited names the places/actors/window; any states the
+// dimension is unrestricted; unstated means the entry never says how far it reaches.
+const (
+	AssistantApplicabilityModeLimited  = "limited"
+	AssistantApplicabilityModeAny      = "any"
+	AssistantApplicabilityModeUnstated = "unstated"
+)
+
+// AssistantApplicabilityModes are the values of AssistantApplicabilityMode, in order.
+var AssistantApplicabilityModes = []string{"limited", "any", "unstated"}
+
+type AssistantEntryPlace struct {
+	// One level of the wide-to-narrow place line.
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	// Human-readable place name rendered with the entry.
+	Name string `json:"name,omitempty"`
+}
+
+type AssistantEntryWhere struct {
+	Mode string `json:"mode"`
+	// Places where the entry was said or used.
+	Places []AssistantEntryPlace `json:"places,omitempty"`
+	// Places the owner corrected as not applicable.
+	Excluded []AssistantEntryPlace `json:"excluded,omitempty"`
+}
+
+type AssistantEntryWho struct {
+	Mode      string   `json:"mode"`
+	Executors []string `json:"executors,omitempty"`
+}
+
+type AssistantEntryWhenEnd struct {
+	Date  string `json:"date,omitempty"`
+	Event string `json:"event,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Label string `json:"label,omitempty"`
+}
+
+type AssistantEntryWhen struct {
+	Mode  string                 `json:"mode"`
+	Start string                 `json:"start,omitempty"`
+	End   *AssistantEntryWhenEnd `json:"end,omitempty"`
 }
 
 type AssistantEntriesParams struct {
@@ -10210,9 +10262,9 @@ type MemoryEntriesResult struct {
 	After string `json:"after,omitempty"`
 	// The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub
 	// keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192, or
-	// at the owner's choice of 8192 or 16384 bytes when larger (assistant.memory_extension_standing_bytes: 4096 by
-	// default, 8192 or 16384); left out or 0: that choice, 4096 by default. Entries past it are left out, the most
-	// important kept.
+	// at the owner's choice of 8192, 16384 or 32768 bytes when larger (assistant.memory_extension_standing_bytes: 4096
+	// by default, 8192, 16384 or 32768); left out or 0: that choice, 4096 by default. Entries past it are left out, the
+	// most important kept.
 	StandingBytes int `json:"standing_bytes,omitempty"`
 }
 
@@ -10245,6 +10297,94 @@ type MemoryEntry struct {
 	// The names whose mention brings the entry in (a person, a project, a place): what a task's or a message's words are
 	// matched with, besides its text.
 	Subjects []string `json:"subjects,omitempty"`
+	// Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space,
+	// project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension
+	// states no location condition and the hub's current behavior is unchanged. A malformed block or an unknown enum
+	// drops this entry alone, never the page.
+	Where *MemoryWhere `json:"where,omitempty"`
+	// Optional applicability actor (who is doing the work the entry is for): main conversation, direction supervisor,
+	// dispatched worker assistant or background processing, with the same three-way mode. Left out: no actor condition
+	// and current behavior unchanged. A malformed block or an unknown enum drops this entry alone.
+	Who *MemoryWho `json:"who,omitempty"`
+	// Optional validity window (start and end, a date or an event that closes the window), with the same three-way mode.
+	// Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown enum drops
+	// this entry alone.
+	When *MemoryWhen `json:"when,omitempty"`
+}
+
+// MemoryApplicabilityMode: the three-way value of one applicability dimension. limited: the entry names the places,
+// actors or window it is for and the collections carry the evidence; any: the entry or the owner states the dimension
+// is unrestricted (everywhere, or long-lived with no end); unstated: the entry never says how far it reaches, so the
+// hub neither narrows it to its origin nor widens it to global — it is carried with its own conditions and
+// provenance.
+const (
+	MemoryApplicabilityModeLimited  = "limited"
+	MemoryApplicabilityModeAny      = "any"
+	MemoryApplicabilityModeUnstated = "unstated"
+)
+
+// MemoryApplicabilityModes are the values of MemoryApplicabilityMode, in order.
+var MemoryApplicabilityModes = []string{"limited", "any", "unstated"}
+
+// MemoryPlaceRef: one place on the wide-to-narrow applicability line. kind is the level: system (the product or
+// platform the words were said on), space (a space slug, the same vocabulary as origin_space), project (a project or
+// workspace), task (one task or session). id is the stable slug or id the hub compares against the conversation's
+// facts (same shape as an entry id); name is the human-readable name rendered with the entry so the line stands on
+// its own. A place and an ancestor place count as the same line when the hub checks the block.
+type MemoryPlaceRef struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	// The place's display name, written out so a rendered line never leaves a bare reference such as 'this workspace'.
+	Name string `json:"name,omitempty"`
+}
+
+// MemoryWhere: the where dimension of applicability. mode is the three-way value; places is the set of places the
+// entry was said in or has been used at (evidence that it holds there); excluded is the set of places the owner
+// corrected as not applicable to it. The hub's assembly check (a later package) matches the receiving conversation's
+// place on the same wide-to-narrow line; this protocol version only decodes and validates the block and never filters
+// on it.
+type MemoryWhere struct {
+	Mode string `json:"mode"`
+	// Places where the entry was said or used, most specific evidence first; duplicates are the decoder's to normalize.
+	Places []MemoryPlaceRef `json:"places,omitempty"`
+	// Places the owner said the entry does not apply to; corrections are evidence on the entry itself.
+	Excluded []MemoryPlaceRef `json:"excluded,omitempty"`
+}
+
+// MemoryWho: the who dimension of applicability: which kind of actor the entry is for. executors lists the roles the
+// entry explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or
+// supervisor conversation), worker (an agent dispatched on a task), background (background processing). The hub's
+// assembly check (a later package) maps the receiving conversation and the dispatch path to these roles; this version
+// only decodes and validates.
+type MemoryWho struct {
+	Mode string `json:"mode"`
+	// The roles the entry is for; only meaningful with mode limited.
+	Executors []string `json:"executors,omitempty"`
+}
+
+// MemoryWhenEnd: the end of a validity window. Give date at day (YYYY-MM-DD), month (YYYY-MM) or year (YYYY)
+// precision, or event with todo_closed when the window ends when a to-do closes (ref is the optional stable to-do id,
+// label its short title); the extension settles the calendar date once the event arrives. date and event are
+// alternatives; an end block with neither is malformed.
+type MemoryWhenEnd struct {
+	Date  string `json:"date,omitempty"`
+	Event string `json:"event,omitempty"`
+	// The stable id of the event's subject (the to-do id for todo_closed).
+	Ref string `json:"ref,omitempty"`
+	// A short human-readable label of the ending event, rendered with the entry.
+	Label string `json:"label,omitempty"`
+}
+
+// MemoryWhen: the when dimension of applicability: the entry's own validity window, independent of its category. mode
+// is the three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a
+// statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
+// time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. The hub's assembly check (a
+// later package) drops an entry whose window has ended; this version only decodes and validates.
+type MemoryWhen struct {
+	Mode string `json:"mode"`
+	// The window's start at day, month or year precision; left out when the entry has no stated start.
+	Start string         `json:"start,omitempty"`
+	End   *MemoryWhenEnd `json:"end,omitempty"`
 }
 
 // OffloadState: whether the provider can work on this computer: ready; needs_install (its tool is not on the
@@ -12676,6 +12816,11 @@ var newDef = map[string]func() any{
 	"AssistantEntryScopeFilter":      func() any { return new(AssistantEntryScopeFilter) },
 	"AssistantEntryDecision":         func() any { return new(AssistantEntryDecision) },
 	"AssistantLedgerEntry":           func() any { return new(AssistantLedgerEntry) },
+	"AssistantEntryPlace":            func() any { return new(AssistantEntryPlace) },
+	"AssistantEntryWhere":            func() any { return new(AssistantEntryWhere) },
+	"AssistantEntryWho":              func() any { return new(AssistantEntryWho) },
+	"AssistantEntryWhenEnd":          func() any { return new(AssistantEntryWhenEnd) },
+	"AssistantEntryWhen":             func() any { return new(AssistantEntryWhen) },
 	"AssistantEntriesParams":         func() any { return new(AssistantEntriesParams) },
 	"AssistantEntriesResult":         func() any { return new(AssistantEntriesResult) },
 	"AssistantEntryRule":             func() any { return new(AssistantEntryRule) },
@@ -12784,6 +12929,11 @@ var newDef = map[string]func() any{
 	"MemoryEntriesParams":            func() any { return new(MemoryEntriesParams) },
 	"MemoryEntriesResult":            func() any { return new(MemoryEntriesResult) },
 	"MemoryEntry":                    func() any { return new(MemoryEntry) },
+	"MemoryPlaceRef":                 func() any { return new(MemoryPlaceRef) },
+	"MemoryWhere":                    func() any { return new(MemoryWhere) },
+	"MemoryWho":                      func() any { return new(MemoryWho) },
+	"MemoryWhenEnd":                  func() any { return new(MemoryWhenEnd) },
+	"MemoryWhen":                     func() any { return new(MemoryWhen) },
 	"OffloadTool":                    func() any { return new(OffloadTool) },
 	"OffloadItem":                    func() any { return new(OffloadItem) },
 	"OffloadMore":                    func() any { return new(OffloadMore) },

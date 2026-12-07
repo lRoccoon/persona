@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -71,13 +72,13 @@ const maxTitleRefinementTurn = 3
 
 // Who named a conversation.
 const (
-	titlePending = "pending" // started by the hub, named when its first turn ends
-	titleAuto    = "auto"
-	titleByTask  = "task"
-	titleByInbox = "inbox" // the inbox's AI twin: "inbox | the item's title"
+	titlePending = conversationhistory.TitlePending // started by the hub, named when its first turn ends
+	titleAuto    = conversationhistory.TitleAuto
+	titleByTask  = conversationhistory.TitleByTask
+	titleByInbox = conversationhistory.TitleByInbox // the inbox's AI twin: "inbox | the item's title"
 	titleByUser  = "user"
 	// The assistant renamed it (conversation_rename): not replaced by the automatic title, the user's rename wins.
-	titleByAssistant = "assistant"
+	titleByAssistant = conversationhistory.TitleByAssistant
 	// An extension named a conversation the hub never noted (titleHinted): shown until someone renames it.
 	titleByExtension = "extension"
 )

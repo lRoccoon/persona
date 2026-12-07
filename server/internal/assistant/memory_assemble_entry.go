@@ -161,6 +161,10 @@ type memoryExtensionEntry struct {
 	Standing bool
 	// Rank is the extension's importance rank (0..1000), used to order recall and entity-triggered matches.
 	Rank int
+	// Where, Who and When are the optional applicability triple decoded by memoryapp (H1); nil when the extension omits the blocks. Carried onto proto.AssistantEntry for the later H2 assembly check; never filtered here.
+	Where *proto.AssistantEntryWhere
+	Who   *proto.AssistantEntryWho
+	When  *proto.AssistantEntryWhen
 }
 
 // memoryExtensionBatch is what a source hands over at once. Tagged says the extension that wrote the entries sets
@@ -178,11 +182,11 @@ type memoryExtensionBatch struct {
 }
 
 // standingBudget is the bytes of b's standing entries a standing channel carries (#15312), with owner the owner's
-// choice (assistant.memory_extension_standing_bytes: 4096, 8192 or 16384; anything else is the default 4096): what the
+// choice (assistant.memory_extension_standing_bytes: 4096, 8192, 16384 or 32768; anything else is the default 4096): what the
 // extension stated, at most the larger of owner and memoryExtensionStandingMost, else owner. So the default choice
 // keeps the budgets from before the choice existed (4096 unless stated, a stated one up to 8192), and a larger choice
-// lets an extension that states none, or states more, carry up to that choice. It is the extension's own, never spent
-// by the ledger's entries.
+// lets an extension that states none, or states more, carry up to that choice (the 32768 tier is capped by
+// memoryExtensionStandingCeiling in the assembler). It is the extension's own, never spent by the ledger's entries.
 func (b memoryExtensionBatch) standingBudget(owner int) int {
 	if !slices.Contains(memoryExtensionStandingOptions, owner) {
 		owner = memoryExtensionStandingDefault
@@ -214,12 +218,13 @@ func (s *Service) memoryExtensionEntries(ctx context.Context, personal bool) mem
 	return b
 }
 
-// assistantEntries are b's entries as the assembler carries them: personal, for any executor, ids prefixed.
+// assistantEntries are b's entries as the assembler carries them: personal, for any executor, ids prefixed. The applicability triple is carried through untouched (H1); the hardcoded scope line stays until H2 reads the blocks.
 func (b memoryExtensionBatch) assistantEntries() []proto.AssistantEntry {
 	out := make([]proto.AssistantEntry, 0, len(b.Entries))
 	for _, e := range b.Entries {
 		out = append(out, proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + e.ID), Text: e.Text, OriginSpace: e.OriginSpace,
-			Category: e.Categories, Tag: e.Tags, Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}, Status: "active"})
+			Category: e.Categories, Tag: e.Tags, Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}, Status: "active",
+			Where: e.Where, Who: e.Who, When: e.When})
 	}
 	return out
 }

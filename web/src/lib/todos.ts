@@ -28,6 +28,9 @@ import { byTime } from "./times";
 import { serverWaitReason, stateName, waitName } from "./state-labels";
 import { usageLimitAgent } from "./usage-limit";
 
+/** Number of closed rows per manager in the web's initial list projection. */
+export const TODO_LIST_CLOSED_LIMIT = "20";
+
 export type TodoAgentSource = "manual" | "space" | "spawned" | "chat";
 
 export interface TodoAgent {

@@ -7,5 +7,6 @@
   "checking": "確認中…",
   "delete": "削除",
   "deleted": "メッセージを削除しました",
-  "undo": "元に戻す"
+  "undo": "元に戻す",
+  "waiting_compaction": "送信待ち：圧縮が終わると自動で送信されます"
 }

@@ -156,6 +156,8 @@ func (n *Node) runtimeCloseTarget(id string) (*runtimeConn, bool) {
 	return h, true
 }
 
+type runtimeRetireCloseKey struct{}
+
 // runtimeClose uses the runtime's own close for a live, terminal-less runtime session. The runtime's close is the
 // existing session.close path, including its capability check and gate release; retire reports it as closed only when
 // that call succeeds.
@@ -164,7 +166,7 @@ func (n *Node) runtimeClose(ctx context.Context, h *runtimeConn, id string) (boo
 	if err != nil {
 		return false, err
 	}
-	_, err, handled := n.runtimeHandle(ctx, h, "session.close", params)
+	_, err, handled := n.runtimeHandle(context.WithValue(ctx, runtimeRetireCloseKey{}, true), h, "session.close", params)
 	if !handled {
 		return false, refusal(notRetirable, "this runtime session has no close", nil)
 	}

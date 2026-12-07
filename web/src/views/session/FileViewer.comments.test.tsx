@@ -185,12 +185,12 @@ describe("selection comments from the Agent's file panel", () => {
     await writeNote("Check this heading.");
     const text = await send();
     await act(async () => root.render(<><QuoteStack blocks={splitQuotes(text)!.quotes} mid={MID} sid={SID} /><SidePanel /></>));
-    // the bubble folds its comments into a chip (SentCommentsChip); its card holds each comment and its jump
+    // The row's details keep the file jump available alongside the full quote.
     const jumpButton = () => document.querySelector<HTMLButtonElement>('[data-sent-comments-popover] [data-comment-block="1"] button');
     const jump = async () => {
       expect(document.querySelector("[data-sent-comments-popover]")).toBeNull();
-      await vi.waitFor(() => expect(host.querySelector("[data-sent-comments-live]")).not.toBeNull());
-      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comments-chip]")!.click());
+      await vi.waitFor(() => expect(host.querySelector("[data-sent-comment-details]")).not.toBeNull());
+      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
       await vi.waitFor(() => expect(jumpButton()).not.toBeNull());
       await act(async () => jumpButton()!.click());
       expect(document.querySelector("[data-sent-comments-popover]")).toBeNull(); // a jump closes the card
@@ -237,8 +237,8 @@ describe("selection comments from the Agent's file panel", () => {
       if (edited) Object.assign(FILES.markdown, { revision: "r2", text: "# Review notes\n\nUnrelated passage.\n\n# Review notes" });
       Object.defineProperty(HTMLElement.prototype, "scrollTo", { value: scroll, configurable: true });
       await act(async () => root.render(<><QuoteStack blocks={blocks} mid={MID} sid={SID} /><SidePanel /></>));
-      await vi.waitFor(() => expect(host.querySelector("[data-sent-comments-live]")).not.toBeNull());
-      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comments-chip]")!.click());
+      await vi.waitFor(() => expect(host.querySelector("[data-sent-comment-details]")).not.toBeNull());
+      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
       const jump = () => document.querySelector<HTMLButtonElement>("[data-sent-comments-popover] [data-comment-block] button");
       await vi.waitFor(() => expect(jump()).not.toBeNull());
       expect(document.querySelector("[data-sent-comments-popover] [data-comment-excerpt]")?.textContent).toBe("Review notes");
@@ -247,7 +247,7 @@ describe("selection comments from the Agent's file panel", () => {
         await vi.waitFor(() => expect([...host.querySelectorAll('[role="status"]')].map((el) => el.textContent)).toContain(t("session-files-fileview.markdown_anchor_lost")));
         expect(flash.size).toBe(0);
         expect(scroll).not.toHaveBeenCalled();
-        act(() => host.querySelector<HTMLButtonElement>("[data-sent-comments-chip]")!.click());
+        act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
         await vi.waitFor(() => expect(document.querySelector("[data-sent-comments-popover] [data-comment-excerpt]")?.textContent).toBe("Review notes"));
       } else {
         await vi.waitFor(() => expect([...flash.get("persona-comment-flash") ?? []].map(String)).toEqual(["Review notes"]));

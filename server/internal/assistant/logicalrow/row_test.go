@@ -1,6 +1,7 @@
 package logicalrow
 
 import (
+	"sort"
 	"testing"
 	"time"
 
@@ -96,4 +97,72 @@ func TestApplyIdentityAndSeenFallback(t *testing.T) {
 			t.Fatalf("non-placeholder UpdatedAt should stay zero, got %v", regular.UpdatedAt)
 		}
 	})
+}
+
+// TestApplyIdentityActivityTimeFloor covers the 2001-01-01 regression: an old node or a 0-step
+// prepared Antigravity segment can report a native Go zero time that V8's legacy Date.parse turns
+// into 2001-01-01T00:00:00Z (or another time older than the persisted logical history). The
+// projection must keep the logical conversation's real last-activity time instead of rewinding it.
+func TestApplyIdentityActivityTimeFloor(t *testing.T) {
+	// The affected conversation really was active on 2026-12-07 (the Feishu-originated Claude root
+	// segment keeps its items and history); the bad report comes from the empty agy active segment.
+	persisted := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	incident2001 := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name     string
+		live     time.Time
+		persist  time.Time
+		want     time.Time
+		wantKeep bool // when false, the projected time must equal the persisted floor
+	}{
+		{name: "v8 mis-parsed space zero time 2001 clamps to persisted history", live: incident2001, persist: persisted, want: persisted},
+		{name: "exact incident report 2001-01-01T00:00:00Z", live: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), persist: persisted, want: persisted},
+		{name: "Go year-zero time is zero and inherits persisted", live: time.Time{}, persist: persisted, want: persisted},
+		{name: "RFC3339 year 0001 decodes to the Go zero time", live: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), persist: persisted, want: persisted},
+		{name: "pre-2000 sentinel clamps to persisted", live: time.Date(1999, 12, 31, 23, 59, 59, 0, time.UTC), persist: persisted, want: persisted},
+		{name: "genuinely older real activity never rewinds persisted history", live: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), persist: persisted, want: persisted},
+		{name: "equal times stay equal", live: persisted, persist: persisted, want: persisted},
+		{name: "newer live activity wins over persisted", live: time.Date(2026, 12, 8, 8, 30, 0, 0, time.UTC), persist: persisted, want: time.Date(2026, 12, 8, 8, 30, 0, 0, time.UTC)},
+		{name: "zero persisted keeps a sane live time", live: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), persist: time.Time{}, want: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)},
+		{name: "both zero stay zero", live: time.Time{}, persist: time.Time{}, want: time.Time{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := proto.Session{Status: proto.StatusIdle, Assistant: true, UpdatedAt: tc.live}
+			conv := &db.LogicalConversation{
+				MachineID: "mac-book",
+				SessionID: "10000000-0000-4000-8000-000000000001",
+				Epoch:     2,
+				Revision:  12,
+				UpdatedAt: tc.persist,
+			}
+			ApplyIdentity(&row, true, conv, "mac-book", "mac-book", true)
+			if !row.UpdatedAt.Equal(tc.want) {
+				t.Fatalf("ApplyIdentity UpdatedAt = %v, want %v (live=%v persisted=%v)", row.UpdatedAt, tc.want, tc.live, tc.persist)
+			}
+			if row.MachineID != conv.MachineID || row.SessionID != conv.SessionID {
+				t.Fatalf("identity overwritten: %s/%s", row.MachineID, row.SessionID)
+			}
+		})
+	}
+}
+
+// TestApplyIdentity2001DoesNotReorderList mirrors the conversations_list ordering input: the
+// projected row for the affected conversation must sort at its real 2026 position, not at 2001.
+func TestApplyIdentity2001DoesNotReorderList(t *testing.T) {
+	real := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	affected := proto.Session{SessionID: "affected", Assistant: true, UpdatedAt: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}
+	older := proto.Session{SessionID: "older-real", Assistant: true, UpdatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
+	conv := &db.LogicalConversation{MachineID: "mac", SessionID: "affected", Epoch: 2, UpdatedAt: real}
+	ApplyIdentity(&affected, true, conv, "mac", "mac", true)
+
+	rows := []proto.Session{affected, older}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].UpdatedAt.After(rows[j].UpdatedAt) })
+	if rows[0].SessionID != "affected" {
+		t.Fatalf("affected conversation sorted to position %d after clamp; order=%s,%s", 0, rows[0].SessionID, rows[1].SessionID)
+	}
+	if got := affected.UpdatedAt.Format("2006-01-02"); got != "2026-12-07" {
+		t.Fatalf("projected date = %s, want 2026-12-07", got)
+	}
 }

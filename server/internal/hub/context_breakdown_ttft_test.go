@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestHubSessionContextBreakdownPreservedInPushAndSummary(t *testing.T) {
+func TestHubSessionContextBreakdownPreservedInPush(t *testing.T) {
 	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 	bd := &proto.ContextBreakdown{
 		Source:               proto.ContextBreakdownEstimated,
@@ -57,19 +57,6 @@ func TestHubSessionContextBreakdownPreservedInPushAndSummary(t *testing.T) {
 	}
 	if strings.Contains(string(encoded[0].raw), `"tools_and_mcp"`) {
 		t.Fatalf("unavailable tools_and_mcp must stay omitted: %s", encoded[0].raw)
-	}
-
-	// Summary row encoding via runtimeSummary must also retain context_breakdown.
-	sumRaw, err := json.Marshal(runtimeSummary(s))
-	if err != nil {
-		t.Fatalf("marshal runtimeSummary: %v", err)
-	}
-	var decoded proto.Session
-	if err := json.Unmarshal(sumRaw, &decoded); err != nil {
-		t.Fatalf("unmarshal runtimeSummary: %v", err)
-	}
-	if !decoded.ContextBreakdown().Equal(bd) {
-		t.Fatalf("runtimeSummary lost ContextBreakdown:\ngot  %+v\nwant %+v", decoded.ContextBreakdown(), bd)
 	}
 }
 

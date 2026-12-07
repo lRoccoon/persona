@@ -338,10 +338,10 @@ struct TasksKernelSessionTests {
         func set() { lock.withLock { restarted = true } }
     }
 
-    @Test func labModelTogglesTasksKernelAndHandlesUnsupportedHub() async {
+    @Test func labModelReadsDefaultOnAndCanOptOutWithoutStartingPersonalToDos() async {
         let mock = MockHTTP()
-        await mock.on("GET", "/api/v1/assistant", json: #"{"tasks_kernel":false}"#)
-        await mock.on("PUT", "/api/v1/assistant", json: #"{"tasks_kernel":true}"#)
+        await mock.on("GET", "/api/v1/assistant", json: #"{"tasks_kernel":true}"#)
+        await mock.on("PUT", "/api/v1/assistant", json: #"{"tasks_kernel":false}"#)
 
         let lab = TasksKernelLabModel()
         lab.configure(.init(
@@ -354,16 +354,19 @@ struct TasksKernelSessionTests {
 
         await lab.load()
         #expect(lab.isSupported)
-        #expect(!lab.isEnabled)
-
-        await lab.setEnabled(true)
         #expect(lab.isEnabled)
+
+        await lab.setEnabled(false)
+        #expect(!lab.isEnabled)
         #expect(lab.savedNotice)
+        #expect(lab.split == .idle)
 
-        let putReq = await mock.requests.first { $0.method == "PUT" && $0.url.path == "/api/v1/assistant" }
-        #expect(putReq?.managerHeader == "assistant")
+        let requests = await mock.requests
+        #expect(requests.map { "\($0.method) \($0.url.path)" } == ["GET /api/v1/assistant", "PUT /api/v1/assistant"])
+        #expect(requests.last?.managerHeader == "assistant")
+    }
 
-        // Older assistant omitting tasks_kernel reports unsupported.
+    @Test func labModelReportsUnsupportedWhenTheHubOmitsTheSetting() async {
         let oldMock = MockHTTP()
         await oldMock.on("GET", "/api/v1/assistant", json: #"{}"#)
         let oldLab = TasksKernelLabModel()

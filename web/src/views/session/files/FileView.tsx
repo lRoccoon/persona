@@ -36,6 +36,8 @@ import { PanelHeader } from "../../../ui/PanelHeader";
 import { TOKEN_CLASS } from "./file-data";
 import { GutterNumber, LineBox, useLinePick, type LinePick } from "./LineComment";
 import { BackHeader, Empty, FileGlyph, Segmented, useWindow } from "./parts";
+import { HeaderActions, type HeaderAction } from "../../../ui/HeaderActions";
+import type { MenuItem } from "../../../ui/menu-model";
 import { parseNotebook } from "../../../lib/notebook";
 import { HtmlPreview } from "./HtmlPreview";
 import { FileSelection, type FileCommentTarget } from "./FileSelection";
@@ -49,6 +51,7 @@ import { hubHas, useStore } from "../../../lib/store";
 import { formatNumber, t } from "../../../i18n";
 import { snapshotRevision } from "../../../lib/text-digest";
 import { findMarkdownRange, revealMarkdownRange } from "./markdown-anchor";
+import { keepSource, keepSpot, keptSource, keptSpot, type Spot } from "../../../lib/panel-memory";
 
 const LazyArchiveView = lazy(() => import("./ArchiveView").then((m) => ({ default: m.ArchiveView })));
 
@@ -231,6 +234,7 @@ export function FileView({
   onClose,
   onOpenPath,
   onShowInFolder,
+  onMissing,
 }: {
   mid: string;
   /** The session whose message box takes the comments made on this file's lines (else the box last used). */
@@ -250,11 +254,25 @@ export function FileView({
   onOpenPath: (path: string) => void;
   /** Show in Files (#5827): the Files panel at the file's folder with the file marked. */
   onShowInFolder?: (path: string) => void;
+  /** The file is not on the computer: the caller shows something else instead of a page saying so. */
+  onMissing?: () => void;
 }) {
   const doc = useFileDoc(mid, path, cwd);
   const f = doc.file;
   const kind = f ? viewKind(f) : null;
-  const [mode, setMode] = useState<Mode>(line ? "source" : "rendered");
+  // Where the file was asked for: a path the conversation gave relative is in its folder.
+  const askedAt = !cwd || /^[/~]/.test(path) || WINDOWS_PATH.test(path) ? path : joinPath(cwd, path);
+  // Preview or Source as last chosen for this file, kept in this browser (lib/panel-memory.ts, #25359); a line asked for is
+  // in the source, an anchor in the preview
+  const [mode, setShownMode] = useState<Mode>(() => (line ? "source" : markdown ? "rendered" : keptSource(mid, askedAt) ? "source" : "rendered"));
+  const setMode = (m: Mode) => {
+    setShownMode(m);
+    keepSource(mid, askedAt, m === "source");
+  };
+  const keep = { mid, path: askedAt, view: mode };
+  useEffect(() => {
+    if (doc.missing) onMissing?.();
+  }, [doc.missing, onMissing]);
   const [saving, setSaving] = useState(false);
   const features = useStore((s) => s.features);
   // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
@@ -331,36 +349,54 @@ export function FileView({
 
   const name = f?.name || fileName(path);
   const full = f?.path || path;
-  // Where the file was asked for: a path the conversation gave relative is in its folder.
-  const askedAt = !cwd || /^[/~]/.test(path) || WINDOWS_PATH.test(path) ? path : joinPath(cwd, path);
   const comment = !readOnly && f && commentKey(mid, sid) ? { path: full, mid, sid, cwd } : undefined;
   const where = kind === "directory" ? shortPath(full) : shortPath(dirName(full)) || full; // the name is the title
-  const actions = (
-    <>
-      {kind === "markdown" && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_preview")], ["source", t("session-files-fileview.mode_source")]]} />}
-      {kind === "json" && json?.pretty != null && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_formatted")], ["source", t("session-files-fileview.mode_raw")]]} />}
-      {kind === "image" && typeof f?.text === "string" && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_image")], ["source", t("session-files-fileview.mode_source")]]} />}
-      {kind === "html" && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_preview")], ["source", t("session-files-fileview.mode_source")]]} />}
-      {kind === "notebook" && notebook?.nb && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_notebook")], ["source", t("session-files-fileview.mode_source_file")]]} />}
-      {kind === "sheet" && typeof f?.text === "string" && <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={[["rendered", t("session-files-fileview.mode_sheet")], ["source", t("session-files-fileview.mode_source_file")]]} />}
-      {canWrite && kind !== "directory" && kind !== "image" && f && (
-        <IconButton
-          icon="pencil"
-          label={editProblem(f, doc.next === 0) ?? t("files-editor.edit")}
-          onClick={() => setEditing(true)}
-          disabled={editProblem(f, doc.next === 0) !== null || doc.changed}
-        />
-      )}
-      {!readOnly && onShowInFolder && kind !== "directory" && <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />}
-      <IconButton icon="copy" label={t("session-files-fileview.copy_path")} onClick={() => copyText(f?.path || path)} />
-      {kind !== "directory" && <IconButton icon="arrowDown" label={saving ? t("session-files-fileview.downloading") : t("session-files-fileview.download")} onClick={download} disabled={!f || saving || doc.changed} />}
-    </>
-  );
+  // the Preview / Source switch, as this kind of file names its two views
+  const views: [Mode, string][] | null =
+    kind === "markdown" || kind === "html" ? [["rendered", t("session-files-fileview.mode_preview")], ["source", t("session-files-fileview.mode_source")]]
+    : kind === "json" && json?.pretty != null ? [["rendered", t("session-files-fileview.mode_formatted")], ["source", t("session-files-fileview.mode_raw")]]
+    : kind === "image" && typeof f?.text === "string" ? [["rendered", t("session-files-fileview.mode_image")], ["source", t("session-files-fileview.mode_source")]]
+    : kind === "notebook" && notebook?.nb ? [["rendered", t("session-files-fileview.mode_notebook")], ["source", t("session-files-fileview.mode_source_file")]]
+    : kind === "sheet" && typeof f?.text === "string" ? [["rendered", t("session-files-fileview.mode_sheet")], ["source", t("session-files-fileview.mode_source_file")]]
+    : null;
+  const problem = f ? editProblem(f, doc.next === 0) : null;
+  const downloadLabel = saving ? t("session-files-fileview.downloading") : t("session-files-fileview.download");
+  // the buttons fold into ⋯ from the end as the panel narrows, the switch last (ui/HeaderActions.tsx)
+  const items: HeaderAction[] = [
+    ...(views ? [{
+      key: "view",
+      node: <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={views} />,
+      menu: views.map(([v, text]): MenuItem => ({ key: `view-${v}`, label: text, icon: v === "source" ? "code" : "eye", radio: true, checked: v === mode, onSelect: () => setMode(v) })),
+    }] : []),
+    ...(canWrite && kind !== "directory" && kind !== "image" && f ? [{
+      key: "edit",
+      node: <IconButton icon="pencil" label={problem ?? t("files-editor.edit")} onClick={() => setEditing(true)} disabled={problem !== null || doc.changed} />,
+      menu: [{ key: "edit", label: t("files-editor.edit"), detail: problem ?? undefined, icon: "pencil" as const, disabled: problem !== null || doc.changed, onSelect: () => setEditing(true) }],
+    }] : []),
+    ...(!readOnly && onShowInFolder && kind !== "directory" ? [{
+      key: "folder",
+      node: <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />,
+      menu: [{ key: "folder", label: t("files-nav.show_in_files"), icon: "folder" as const, onSelect: () => onShowInFolder(f?.path || path) }],
+    }] : []),
+    {
+      key: "copy",
+      node: <IconButton icon="copy" label={t("session-files-fileview.copy_path")} onClick={() => copyText(f?.path || path)} />,
+      menu: [{ key: "copy", label: t("session-files-fileview.copy_path"), icon: "copy", onSelect: () => copyText(f?.path || path) }],
+    },
+    ...(kind !== "directory" ? [{
+      key: "download",
+      node: <IconButton icon="arrowDown" label={downloadLabel} onClick={download} disabled={!f || saving || doc.changed} />,
+      menu: [{ key: "download", label: downloadLabel, icon: "arrowDown" as const, disabled: !f || saving || doc.changed, onSelect: () => void download() }],
+    }] : []),
+  ];
+  const actions = <HeaderActions items={items} label={t("session-files-fileview.more_actions")} />;
 
   let body: React.ReactNode;
   if (doc.changed) {
     body = <Empty icon="info" title={t("session-files-fileview.file_changed")} detail={t("session-files-fileview.file_changed_detail")}
       action={<Button icon="retry" onClick={doc.reload}>{t("session-files-fileview.reload")}</Button>} />;
+  } else if (doc.missing && onMissing) {
+    body = null; // the caller shows something else
   } else if (doc.missing) {
     // A file that is gone (#18227): say so and where it was, with no Retry; trying again would not bring it back.
     body = <Empty icon="file" title={t("session-files-fileview.open_failed")}
@@ -434,7 +470,7 @@ export function FileView({
       );
     }
   } else if (kind === "markdown" && mode === "rendered") {
-    body = <MarkdownView doc={doc} file={f} mid={mid} onOpenPath={onOpenPath} comment={comment} jump={markdown} />;
+    body = <MarkdownView doc={doc} file={f} mid={mid} onOpenPath={onOpenPath} comment={comment} jump={markdown} keep={keep} />;
   } else {
     const shown = kind === "json" && mode === "rendered" && json?.pretty != null ? json.pretty : doc.text;
     const note =
@@ -453,7 +489,7 @@ export function FileView({
             : json?.error
               ? t("session-files-fileview.invalid_json", { error: json.error })
               : "";
-    body = <CodeView doc={doc} file={f} text={shown} line={line} lineTo={lineTo} note={note} where={{ mid, sid, cwd, readOnly }} source={shown === doc.text} />;
+    body = <CodeView key={mode} doc={doc} file={f} text={shown} line={line} lineTo={lineTo} note={note} where={{ mid, sid, cwd, readOnly }} source={shown === doc.text} keep={keep} />;
   }
 
   if (editing && canWrite && f) {
@@ -492,7 +528,49 @@ export function FileView({
 
 // ── code ──────────────────────────────────────────────────
 
-function CodeView({ doc, file, text, line, lineTo, note, where, source }: { doc: FileDoc; file: FileContent; text: string; line?: number; lineTo?: number; note: string; where: { mid: string; sid?: string; cwd?: string; readOnly?: boolean }; source: boolean }) {
+/** Where a view of a file keeps how far it was scrolled (lib/panel-memory.ts). */
+type KeepAt = { mid: string; path: string; view: Mode };
+
+/** Calls `save` a moment after the scrolling of `el` stops, and once more on the way out if it had not yet. `spot` reads
+ *  where it is while the element is still on the page. */
+function useKeepScroll(el: React.RefObject<HTMLDivElement | null>, keep: KeepAt | undefined, spot: (el: HTMLDivElement) => Spot | undefined, shown: boolean) {
+  const read = useRef(spot);
+  useEffect(() => {
+    read.current = spot;
+  });
+  const { mid, path, view } = keep ?? {};
+  useEffect(() => {
+    const box = el.current;
+    if (!box || !mid || !path || !view) return;
+    let last: Spot | undefined;
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const save = () => {
+      timer = undefined;
+      keepSpot(mid, path, view, last);
+    };
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        last = box.scrollTop > 0 ? read.current(box) : undefined;
+        clearTimeout(timer);
+        timer = setTimeout(save, 300);
+      });
+    };
+    box.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      box.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        save();
+      }
+    };
+  }, [el, mid, path, view, shown]);
+}
+
+function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: { doc: FileDoc; file: FileContent; text: string; line?: number; lineTo?: number; note: string; where: { mid: string; sid?: string; cwd?: string; readOnly?: boolean }; source: boolean; keep?: KeepAt }) {
   const name = file.name;
   const lines = useMemo(() => splitLines(text), [text]);
   const lang = useMemo<Lang | null>(() => (text.length <= COLOR_BYTES && lines.length <= COLOR_LINES ? languageOf(name, lines[0]) : null), [name, text.length, lines]);
@@ -518,6 +596,20 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source }: { doc:
     placed.current = true;
     el.scrollTop = Math.max(0, PAD + (line - 1) * LH - el.clientHeight / 3);
   }, [line, lines.length]);
+
+  // Opened without a line: back where it was last scrolled (its first line on screen), read on until that is there.
+  const back = useRef(line || !keep ? 0 : (keptSpot(keep.mid, keep.path, keep.view)?.line ?? 0));
+  useEffect(() => {
+    if (back.current > lines.length && next > 0 && !loadingMore && !pageError) void more();
+  }, [lines.length, next, loadingMore, pageError, more]);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const want = back.current;
+    if (!want || !el || (want > lines.length && next > 0 && !pageError)) return;
+    back.current = 0;
+    el.scrollTop = PAD + (Math.min(want, lines.length) - 1) * LH;
+  }, [lines.length, next, pageError]);
+  useKeepScroll(scroller, keep, (el) => ({ line: Math.floor(Math.max(0, el.scrollTop - PAD) / LH) + 1 }), lines.length > 0);
 
   // comments on lines (LineComment.tsx): the + in the gutter, the box under the code, the cards' numbers beside their lines
   const key = where.readOnly ? null : commentKey(where.mid, where.sid);
@@ -676,8 +768,25 @@ function MarkdownJumpNotice() {
   return <div role="status" className="px-5 py-2 text-xs text-ink-2">{t("session-files-fileview.markdown_anchor_lost")}</div>;
 }
 
-function MarkdownView({ doc, file, mid, onOpenPath, comment, jump }: {
-  doc: FileDoc; file: FileContent; mid: string; onOpenPath: (p: string) => void; comment?: FileCommentTarget; jump?: MarkdownAnchor;
+const blocksOf = (el: HTMLElement) => el.querySelectorAll<HTMLElement>("[data-markdown-chunk]");
+
+/** The rendered block at the top of `el` and how far into it `el` is scrolled (found by halves: a long file has many). */
+function blockAt(el: HTMLElement): Spot | undefined {
+  const blocks = blocksOf(el);
+  if (!blocks.length) return undefined;
+  const top = el.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = blocks.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (blocks[mid].getBoundingClientRect().top <= top) lo = mid;
+    else hi = mid - 1;
+  }
+  return { block: lo, offset: Math.max(0, Math.round(top - blocks[lo].getBoundingClientRect().top)) };
+}
+
+function MarkdownView({ doc, file, mid, onOpenPath, comment, jump, keep }: {
+  doc: FileDoc; file: FileContent; mid: string; onOpenPath: (p: string) => void; comment?: FileCommentTarget; jump?: MarkdownAnchor; keep?: KeepAt;
 }) {
   const chunks = useMemo(() => markdownChunks(simplifyHTML(doc.text)), [doc.text]);
   const box = useRef<HTMLDivElement>(null);
@@ -709,6 +818,33 @@ function MarkdownView({ doc, file, mid, onOpenPath, comment, jump }: {
     else locate(file.revision);
     return () => { active = false; clear?.(); };
   }, [jump, mid, file.path, file.revision, file.size, text, complete, next, all, pageError]);
+
+  // Opened without an anchor: back where it was last scrolled (the block at the top and how far into it), read on until
+  // that block is there. The blocks lay out as they come into view (content-visibility), so it settles once more a frame
+  // later.
+  const back = useRef(jump || !keep ? undefined : keptSpot(keep.mid, keep.path, "rendered"));
+  const { more, loadingMore } = doc;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const want = back.current;
+    if (!want || !el) return;
+    const block = want.block ?? 0;
+    if (block >= chunks.length && next > 0 && !pageError) {
+      if (!loadingMore) void more();
+      return;
+    }
+    back.current = undefined;
+    const go = () => {
+      const blocks = blocksOf(el);
+      const at = blocks[Math.min(block, blocks.length - 1)];
+      if (at) el.scrollTop += at.getBoundingClientRect().top - el.getBoundingClientRect().top + (want.offset ?? 0);
+    };
+    go();
+    const frame = requestAnimationFrame(go);
+    return () => cancelAnimationFrame(frame);
+  }, [chunks, next, pageError, loadingMore, more]);
+  useKeepScroll(scroller, keep, blockAt, true);
+
   const base = dirName(file.path);
   const openFile = useCallback((ref: string) => {
     const path = resolveRef(base, ref);

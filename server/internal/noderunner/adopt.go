@@ -79,7 +79,7 @@ func ReleaseGate(ctx context.Context, dataDir, conv string) error {
 // end, and then removes only this runner's own names once its exact identity is gone.
 func Settle(m runnerproto.Metadata) {
 	if m.ChildPID > 1 && m.ChildStartTime != "" && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
-		_ = osproc.StopGroup(m.ChildPID, true)
+		_ = osproc.StopSession(m.ChildPID, true)
 	}
 	if m.PID < 2 || !waitGone(context.Background(), osproc.ProcIdentity{Start: m.StartTime}, m.PID, 10*time.Second) {
 		return

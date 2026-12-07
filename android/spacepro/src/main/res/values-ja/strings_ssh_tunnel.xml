@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings › Connection › SSH tunnel (docs/android/pico-space-pro.md "Connecting through an SSH tunnel"). -->
+<resources>
+    <string name="spacepro_ssh_title">SSHトンネル</string>
+    <string name="spacepro_ssh_not_set">未設定</string>
+    <string name="spacepro_ssh_summary_always">%1$s・常に</string>
+    <string name="spacepro_ssh_summary_fallback">%1$s・予備</string>
+    <string name="spacepro_ssh_intro">このヘッドセットからハブのアドレスに届かない場合（別のネットワーク、VPN未接続など）は、ハブにアクセスできるSSHサーバーを経由できます。ペアリングの前に設定すると、ペアリングもこのトンネルを通ります。</string>
+    <string name="spacepro_ssh_device_key">このヘッドセットの公開鍵</string>
+    <string name="spacepro_ssh_copy_line">authorized_keysの行をコピー</string>
+    <string name="spacepro_ssh_show_qr">QRコードを表示</string>
+    <string name="spacepro_ssh_hide_qr">QRコードを隠す</string>
+    <string name="spacepro_ssh_qr_description">authorized_keysの行のQRコード</string>
+    <string name="spacepro_ssh_qr_hint">スマートフォンのカメラでスキャンすると行を取得できます。それをSSHサーバーに追加してください。</string>
+    <string name="spacepro_ssh_copied">コピーしました</string>
+    <string name="spacepro_ssh_key_footer">「authorized_keysの行」をSSHサーバー上のこのユーザーの~/.ssh/authorized_keysに追加します。restrictとpermitopenが付いているため、この鍵は下のトンネルの宛先への転送にしか使えず、シェルにはログインできません。秘密鍵はこのヘッドセットにだけ暗号化して保存されます。</string>
+    <string name="spacepro_ssh_key_unavailable">このヘッドセットのSSH鍵を読み込めません。しばらくしてからもう一度お試しください。</string>
+    <string name="spacepro_ssh_server">SSHサーバー</string>
+    <string name="spacepro_ssh_host">ホスト</string>
+    <string name="spacepro_ssh_username_hint">user または user:target</string>
+    <string name="spacepro_ssh_server_footer">このヘッドセットからアクセスでき、かつハブにアクセスできるSSHサーバーです。Warpgateのような踏み台サーバーでは、ユーザー名をuser:targetの形式で入力します。</string>
+    <string name="spacepro_ssh_target">トンネルの宛先</string>
+    <string name="spacepro_ssh_target_footer">SSHサーバーから見たハブのアドレスです。ハブがそのサーバー上にある場合は127.0.0.1:18660を使います。</string>
+    <string name="spacepro_ssh_fingerprint">サーバーのフィンガープリント</string>
+    <string name="spacepro_ssh_verified_algorithm">%1$s・確認済み</string>
+    <string name="spacepro_ssh_always">常にSSHを使う</string>
+    <string name="spacepro_ssh_always_footer">オフのときはまずハブに直接接続し、つながらない場合だけSSHトンネルを使います。その後は2分ごとに直接接続が戻ったかを確認します。トンネルが切断されると自動で再試行します。</string>
+    <string name="spacepro_ssh_test_save">接続をテストして保存</string>
+    <string name="spacepro_ssh_testing">テスト中…</string>
+    <string name="spacepro_ssh_test_footer">上の設定でSSHサーバーにログインし、トンネルの宛先への転送を1回開きます。</string>
+    <string name="spacepro_ssh_delete">SSHトンネルを削除</string>
+    <string name="spacepro_ssh_delete_title">SSHトンネルを削除しますか？</string>
+    <string name="spacepro_ssh_delete_body">Personaはこのサーバーを経由してハブに接続しなくなります。サーバー上のauthorized_keysの行はご自身で削除してください。</string>
+    <string name="spacepro_ssh_delete_confirm">削除</string>
+    <string name="spacepro_ssh_saved">SSHトンネルを保存しました</string>
+    <string name="spacepro_ssh_save_failed">保存できませんでした。しばらくしてからもう一度お試しください。</string>
+    <string name="spacepro_ssh_verify_title">SSHサーバーのフィンガープリントを確認</string>
+    <string name="spacepro_ssh_verify_body">%1$s %2$s
+
+サーバーでssh-keygen -lfを実行してホスト公開鍵を確認し、フィンガープリントが一致したら信頼してください。今後フィンガープリントが変わると接続を拒否します。</string>
+    <string name="spacepro_ssh_trust_save">信頼して保存</string>
+    <string name="spacepro_ssh_changed_title">SSHサーバーのフィンガープリントが変わりました</string>
+    <string name="spacepro_ssh_changed_body">固定済み：%1$s
+現在：%2$s
+
+サーバーの再インストールや鍵の変更のほか、中間者攻撃の可能性もあります。サーバーの鍵が変わったことを確認してから信頼してください。</string>
+    <string name="spacepro_ssh_trust_new">新しいフィンガープリントを信頼</string>
+    <string name="spacepro_ssh_status_connected">SSHトンネル経由でハブに接続済み</string>
+    <string name="spacepro_ssh_status_connecting">SSHトンネル経由で接続中…</string>
+    <string name="spacepro_ssh_status_not_in_use">未使用：ハブへの直接接続は正常です</string>
+    <string name="spacepro_ssh_status_not_connected">未接続</string>
+    <string name="spacepro_ssh_last_failure">前回の失敗：%1$s</string>
+    <string name="spacepro_ssh_problem_unreachable">%1$s:%2$sに接続できません（%3$s）。アドレスとポート、このヘッドセットからアクセスできるかを確認してください。</string>
+    <string name="spacepro_ssh_problem_host_key_unknown">先にサーバーのフィンガープリントを確認する必要があります</string>
+    <string name="spacepro_ssh_problem_host_key_changed">サーバーのフィンガープリントが変わったため、接続を拒否しました</string>
+    <string name="spacepro_ssh_problem_not_authorized">SSHサーバーがこのヘッドセットの公開鍵を受け入れませんでした。「authorized_keysの行をコピー」でコピーした行をサーバー上の%1$sの~/.ssh/authorized_keysに追加し、もう一度お試しください。</string>
+    <string name="spacepro_ssh_problem_handshake">SSHハンドシェイクに失敗しました（%1$s）。サーバーがEd25519、ECDSA、RSA-SHA2のいずれかのホスト鍵に対応しているか確認してください。</string>
+    <string name="spacepro_ssh_problem_target_refused">ログインしましたが、サーバーが%1$sへの転送を開けませんでした（%2$s）。トンネルの宛先、ハブがそのポートで動いているか、authorized_keysのpermitopenのアドレスがここと一致しているかを確認してください。</string>
+    <string name="spacepro_ssh_problem_timed_out">SSH接続がタイムアウトしました</string>
+    <string name="spacepro_ssh_problem_stopped">トンネルが確立中に閉じられました。もう一度お試しください。</string>
+    <string name="spacepro_pair_error_ssh_tunnel">SSHトンネル経由でもハブに接続できませんでした。詳しくは下の「SSHトンネル」を確認してください。</string>
+</resources>

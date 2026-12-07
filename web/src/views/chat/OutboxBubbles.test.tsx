@@ -106,6 +106,17 @@ describe("OutboxBubbles", () => {
     ]);
   });
 
+  it("shows a send refused while compacting as queued, not as a failure (#25317)", async () => {
+    await initI18n("en");
+    const waiting = entry({ id: "w1", text: "Go on", state: "failed", code: "compacting", error: "still compacting" });
+    act(() => root.render(<OutboxBubbles mid="m" sid="s" entries={[waiting]} />));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    const status = host.querySelector("[data-waits-compaction]");
+    expect(status?.textContent).toContain(t("chat-outboxbubbles.waiting_compaction"));
+    expect(host.textContent).not.toContain("Not sent");
+    expect([...status!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([t("chat-outboxbubbles.delete")]);
+  });
+
   it.each([
     { name: "missing target", patch: {} },
     { name: "partial target", patch: { dialogMachine: "box" } },

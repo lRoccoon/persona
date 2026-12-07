@@ -203,6 +203,9 @@ type runtimeConn struct {
 	// stopCauses are stop causes observed for runtime-owned sessions Persona did not start. They stay on this
 	// connection: such sessions have no node session record (see stateFile), and a reconnect loses this observation.
 	stopCauses map[string]proto.StopCause
+	// closed tracks sessions whose session.close RPC already succeeded on this connection until a post-close
+	// runtime.sessions snapshot removes or marks them offline/archived (bridging debounced or in-flight pre-close lists).
+	closed map[string]bool
 	// pendingPlanModes records approved plan target modes awaiting post-apply mode.set confirmation from the runtime.
 	pendingPlanModes map[string]pendingPlanMode
 	codexThreads     map[string]string
@@ -667,6 +670,24 @@ func (h *runtimeConn) clearStopCause(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.stopCauses, id)
+}
+
+func (h *runtimeConn) isClosed(id string) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed[id]
+}
+
+func (h *runtimeConn) clearClosed(id string) {
+	if h == nil || id == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.closed, id)
 }
 
 type pendingPlanMode struct {

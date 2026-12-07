@@ -7,5 +7,6 @@
   "checking": "正在核对…",
   "delete": "删除",
   "deleted": "消息已删除",
-  "undo": "撤销"
+  "undo": "撤销",
+  "waiting_compaction": "已排队，压缩结束后自动发送"
 }
