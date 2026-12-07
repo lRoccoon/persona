@@ -19,6 +19,15 @@ nonisolated enum ActionTray: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+/// A card's request to open a tray over a conversation's composer (`TasksStore.trayRequest`): the Today card's
+/// "N tasks in progress" opens In Progress, the one way to the list of running work (the card audit's S16).
+nonisolated struct TrayRequest: Equatable, Sendable {
+    var conversation: String
+    var tray: ActionTray
+    /// A second request for the same tray is a new one.
+    var id = UUID()
+}
+
 /// Which entry each task, Agent, plan and message card goes to (#3387). A port of the web's `assistantEntries`; a change
 /// to the rule changes all three platforms and the shared fixture.
 nonisolated enum AssistantEntries {
@@ -691,6 +700,12 @@ struct AssistantActionBar: View {
         // Keeps QuestionDockState synchronized for scroll-collapse and non-occlusion without making ChatView observe TasksStore (#22140).
         .onChange(of: dockIDs, initial: true) { _, ids in dock?.syncCards(ids) }
         .onChange(of: inMain) { _, inMain in if !inMain { wrapUpOpen = false } }
+        // A card asked for a tray of this conversation (the Today card's "N tasks in progress").
+        .onChange(of: store.trayRequest, initial: true) { _, request in
+            guard let request, request.conversation == conversation else { return }
+            store.trayRequest = nil
+            withAnimation(Theme.Motion.state) { open = request.tray } // as its capsule's tap
+        }
         #if DEBUG
         .onAppear {
             if let value = UserDefaults.standard.string(forKey: "showActionTray"), let tray = ActionTray(rawValue: value) {
@@ -1357,48 +1372,15 @@ struct AssistantActionBar: View {
     }
 
     /// What follows a row's words on the right.
-    private enum Trail { case none, open, folded, expanded }
+    private typealias Trail = TaskRowTrail
 
+    /// A row of the tray: the Assistant's one task row (`TaskRowLine`).
     private func line<Mark: View>(title: String, detail: String, tint: Color? = nil, subtitle: String? = nil, subtitleTint: Color? = nil, subtitleLines: Int? = 1,
                                   trail: Trail = .open, activity: AssistantTrayActivity = .init(),
                                   @ViewBuilder mark: () -> Mark) -> some View {
-        HStack(spacing: Theme.Space.s) {
-            mark().scaledFrame(width: Theme.Size.markM)
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                HStack(spacing: Theme.Space.s) {
-                    Text(title).font(Theme.Font.body).lineLimit(1)
-                    Spacer(minLength: Theme.Space.s)
-                    // Its words, never wider than a part of the row: a long wait line cut at the tail, not the row (and the
-                    // tray with it) wider than the screen (#13656).
-                    Text(detail).font(Theme.Font.caption).lineLimit(1).truncationMode(.tail)
-                        .scaledFrame(maxWidth: Theme.Size.box160, alignment: .trailing)
-                        .layoutPriority(1)
-                        .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
-                }
-                if let subtitle {
-                    Text(subtitle).font(Theme.Font.caption).lineLimit(subtitleLines)
-                        .foregroundStyle(subtitleTint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
-                        .accessibilityIdentifier("action-tray.subtitle")
-                }
-                if activity.isActive {
-                    AssistantTrayActivityLine(activity: activity)
-                }
-            }
-            // A row that opens in place turns the shared fold's chevron (3.10.1, as the web's trays since #24685); one
-            // that opens elsewhere keeps its ›.
-            if trail == .folded || trail == .expanded {
-                DisclosureChevron(open: trail == .expanded)
-                    .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
-            } else if trail == .open {
-                ThemedIcon(Theme.Icon.disclosure)
-                    .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
+        let shown = mark()
+        return TaskRowLine(title: title, detail: detail, tint: tint, subtitle: subtitle, subtitleTint: subtitleTint,
+                           subtitleLines: subtitleLines, trail: trail, activity: activity, mark: { shown })
     }
 }
 

@@ -588,7 +588,28 @@ nonisolated struct AnsweredItem: Hashable, Sendable {
 
 /// The Today card's content (docs/protocol/protocol.md「Tasks and the chat feed」, kind `today`), built by the hub.
 nonisolated struct TodayBody: Codable, Hashable, Sendable {
-    nonisolated struct TaskRef: Codable, Hashable, Sendable { var id: String; var title: String }
+    /// A task the card lists. `at` (#25119): when it got where the card lists it (done: when it finished; pending_review:
+    /// when it began waiting for review; waiting: when its Agent began waiting on the owner); nil on a card made before it.
+    nonisolated struct TaskRef: Codable, Hashable, Sendable {
+        var id: String
+        var title: String
+        var at: Date?
+
+        enum CodingKeys: String, CodingKey { case id, title, at }
+
+        init(id: String, title: String, at: Date? = nil) {
+            self.id = id
+            self.title = title
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+            at = ((try? c.decodeIfPresent(String.self, forKey: .at)) ?? nil).flatMap(JSON.parseDate)
+        }
+    }
     nonisolated struct Meeting: Codable, Hashable, Sendable { var start: Date; var end: Date; var title: String }
     nonisolated struct Chat: Codable, Hashable, Sendable { var name: String; var unread: Int?; var preview: String? }
     /// One thing that did not go through overnight (#4124): `task`, a dispatched task whose agent did not start (`id` its
@@ -606,6 +627,8 @@ nonisolated struct TodayBody: Codable, Hashable, Sendable {
     var date: String
     var done: [TaskRef]?
     var waiting: [TaskRef]?
+    /// This chat's open supervised tasks waiting for review, oldest first (#4889); only here, never also in the others.
+    var pendingReview: [TaskRef]?
     var working: Int?
     var meetings: [Meeting]?
     var atMe: [Chat]?
@@ -617,7 +640,7 @@ nonisolated struct TodayBody: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case date, done, waiting, working, meetings, unread, failed
-        case atMe = "at_me", failedTotal = "failed_total"
+        case atMe = "at_me", failedTotal = "failed_total", pendingReview = "pending_review"
     }
 }
 

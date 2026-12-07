@@ -188,6 +188,8 @@ nonisolated struct BriefBody: Decodable, Hashable, Sendable {
 
     /// The routine's name.
     var title: String
+    /// When the run started, the card's own time (its head says it, S16); nil from a hub that left it out.
+    var at: Date?
     var hours: Int
     /// The cards waiting were not read yet (the hub had just started): `waiting` is empty for want of knowing.
     var waitingUnknown: Bool
@@ -207,15 +209,16 @@ nonisolated struct BriefBody: Decodable, Hashable, Sendable {
     var setup: [Setup]
 
     enum CodingKeys: String, CodingKey {
-        case title, hours, waiting, failed, done, accept, later, progress, setup
+        case title, at, hours, waiting, failed, done, accept, later, progress, setup
         case waitingUnknown = "waiting_unknown", failedTotal = "failed_total", doneTotal = "done_total",
              laterTotal = "later_total", progressTotal = "progress_total"
     }
 
-    init(title: String = "", hours: Int = 12, waitingUnknown: Bool = false, waiting: [Row] = [], failed: [TodayBody.Failed] = [],
+    init(title: String = "", at: Date? = nil, hours: Int = 12, waitingUnknown: Bool = false, waiting: [Row] = [], failed: [TodayBody.Failed] = [],
          failedTotal: Int? = nil, done: [Done] = [], doneTotal: Int? = nil, accept: [Row] = [], later: [Row] = [],
          laterTotal: Int? = nil, progress: [Progress] = [], progressTotal: Int? = nil, setup: [Setup] = []) {
         self.title = title
+        self.at = at
         self.hours = hours
         self.waitingUnknown = waitingUnknown
         self.waiting = waiting
@@ -242,7 +245,7 @@ nonisolated struct BriefBody: Decodable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(title: c.text(.title) ?? "", hours: c.whole(.hours) ?? 12,
+        self.init(title: c.text(.title) ?? "", at: c.text(.at).flatMap(JSON.parseDate), hours: c.whole(.hours) ?? 12,
                   waitingUnknown: (try? c.decodeIfPresent(Bool.self, forKey: .waitingUnknown)) == true,
                   waiting: c.rows(.waiting), failed: c.rows(.failed), failedTotal: c.whole(.failedTotal),
                   done: c.rows(.done), doneTotal: c.whole(.doneTotal), accept: c.rows(.accept),

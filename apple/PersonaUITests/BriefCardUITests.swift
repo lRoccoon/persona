@@ -3,8 +3,8 @@ import XCTest
 /// A routine's facts card, the `brief` feed item (#2320), against scripts/mock/mock_hub.py with MOCK_TASKS=1 MOCK_MANAGERS=0
 /// MOCK_TASKS_NO_ASKS=1 (PERSONA_MOCK_HUB): the mock's item is the main conversation's newest line. On an iPhone the done
 /// and failed rows fold into their totals until the heading is tapped; Accept and Handled turn into what happened, and a
-/// waiting card's Open goes to the chat it came from. With PERSONA_SHOTS set it writes the card there
-/// (PERSONA_SHOTS_APPEARANCE names the appearance).
+/// waiting card's row opens the chat it came from (the digest look, the card audit's S16, #25225). With PERSONA_SHOTS set
+/// it writes the card there (PERSONA_SHOTS_APPEARANCE names the appearance).
 final class BriefCardUITests: XCTestCase {
     private let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
 
@@ -81,19 +81,23 @@ final class BriefCardUITests: XCTestCase {
         XCTAssertEqual(accepted.label, "已验收")
         XCTAssertFalse(accept.exists)
 
-        // A question that can wait: Handled.
+        // A question that can wait and names its chat: Handled is the row's end control (×); what it came to takes the
+        // time column's place.
         let handled = app.buttons["brief.later.lt_mock_1"]
         XCTAssertTrue(handled.waitForExistence(timeout: 5))
+        XCTAssertEqual(handled.label, "标记为已处理：统一用 snake_case 还是 camelCase 命名新接口？")
         reveal(handled, in: app)
         handled.tap()
-        let marked = app.staticTexts["brief.outcome.lt_mock_1"]
-        XCTAssertTrue(marked.waitForExistence(timeout: 10))
-        XCTAssertEqual(marked.label, "已标记为处理过")
+        let laterRow = app.buttons["brief.later.row.lt_mock_1"]
+        XCTAssertTrue(handled.waitForNonExistence(timeout: 10), "Handled did not go once marked")
+        XCTAssertTrue(laterRow.label.contains("已标记为处理过"), laterRow.label)
+        // The one that names no chat keeps its Handled button.
+        XCTAssertTrue(app.buttons["brief.later.lt_mock_2"].exists)
         try shot(app, "answered")
 
-        // The card from no chat has no Open; the one that names its chat opens it.
-        XCTAssertFalse(app.buttons["打开：需要你批准"].exists)
-        let open = app.buttons["打开：Mock 用协议注入还是保留单例？"]
+        // The card from no chat does not open; the one that names its chat opens it, the whole row.
+        XCTAssertFalse(app.buttons["brief.waiting.ix_mock_2"].exists)
+        let open = app.buttons["brief.waiting.ix_mock_1"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         reveal(open, in: app)
         open.tap()

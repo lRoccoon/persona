@@ -386,6 +386,42 @@
         }
       }
     },
+    "%lld tasks in progress [Today Card]": {
+      "comment": "A Today card row: how many tasks are under way; it opens the In Progress tray",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld task in progress"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld tasks in progress"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld件のタスクが進行中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个任务进行中"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "A read-only device can't change this.": {
       "localizations": {
         "en": {
@@ -1094,6 +1130,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "由扩展「%@」"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Can Wait [Brief Card]": {
+      "comment": "A briefing's section for the questions Agents left for it",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can wait"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後でよいもの"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可稍后处理"
           }
         }
       },
@@ -2105,6 +2165,30 @@
         }
       }
     },
+    "Did not start [Digest]": {
+      "comment": "How a task that did not start ended, on a Today card or briefing row",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Did not start"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開始できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能启动"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Disk almost full · %@ free": {
       "extractionState": "manual",
       "localizations": {
@@ -2712,6 +2796,30 @@
         }
       }
     },
+    "Go Through [Today Card]": {
+      "comment": "The Today card's button that asks Persona to go through the chats that @ the user",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go through"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認する"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "梳理一下"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Go to the card [Card Reply]": {
       "localizations": {
         "en": {
@@ -2870,6 +2978,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "在飞书里"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "In Progress [Brief Card]": {
+      "comment": "A briefing's section for the tasks under way",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In progress"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進行中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中"
           }
         }
       },
@@ -3218,6 +3350,30 @@
           }
         }
       }
+    },
+    "Messages [Today Card]": {
+      "comment": "The Today card's section for the chats that @ the user",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Model-led setup applied. [Model-Led Bundle]": {
       "extractionState": "manual",
@@ -4419,6 +4575,30 @@
         }
       }
     },
+    "Reminder · %@ [Today Card]": {
+      "comment": "The line under a Today card row for a reminder due today; the argument is its time",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reminder · %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リマインダー · %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒 · %1$@"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Remove Computer": {
       "localizations": {
         "en": {
@@ -4645,6 +4825,78 @@
           }
         }
       }
+    },
+    "Run failed [Digest]": {
+      "comment": "How a scheduled run that failed ended, on a Today card or briefing row",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run failed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行に失敗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行失败"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Since Last Night [Today Card]": {
+      "comment": "The Today card's section for what finished or did not go through since last night",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Since last night"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "昨夜から"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "昨晚以来"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Skipped [Digest]": {
+      "comment": "How a scheduled run that was skipped ended, on a Today card or briefing row",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキップしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Switch mode only [Model-Led Bundle]": {
       "extractionState": "manual",
@@ -4966,6 +5218,30 @@
           }
         }
       }
+    },
+    "Today [Today Card]": {
+      "comment": "The Today card's section for today: the work under way, meetings and reminders",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Try Again [To-dos Split]": {
       "extractionState": "manual",
@@ -7942,6 +8218,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复按时间排序"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Waiting for your check [Today Card]": {
+      "comment": "The line under a Today card row for a task waiting for the user's review",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for your check"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認待ち"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你验收"
           }
         }
       },
@@ -20958,41 +21258,6 @@
         }
       }
     },
-    "%lld didn't go through": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld didn't go through"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld didn't go through"
-                }
-              }
-            }
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld件が未達"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld 件没成"
-          }
-        }
-      }
-    },
     "%lld done [Workflow Card]": {
       "extractionState": "manual",
       "localizations": {
@@ -25372,76 +25637,6 @@
           }
         }
       }
-    },
-    "%lld tasks done": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld task done"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld tasks done"
-                }
-              }
-            }
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld件のタスクが完了"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成 %1$lld 个任务"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "%lld tasks in progress": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld task in progress"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld tasks in progress"
-                }
-              }
-            }
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld件のタスクが作業中"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld 个任务工作中"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "%lld terms": {
       "extractionState": "manual",
@@ -50112,29 +50307,6 @@
         }
       },
       "extractionState": "manual"
-    },
-    "Can wait (%lld)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Can wait (%1$lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "後で答えてよいもの（%1$lld）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可以晚点答（%1$lld）"
-          }
-        }
-      }
     },
     "Can wait [To-dos List]": {
       "extractionState": "manual",
@@ -80193,29 +80365,6 @@
       },
       "extractionState": "manual"
     },
-    "Did not start · %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Did not start · %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開始できませんでした・%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没开起来 · %1$@"
-          }
-        }
-      }
-    },
     "Didn't Start": {
       "localizations": {
         "en": {
@@ -80258,29 +80407,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "上次检查时没有响应"
-          }
-        }
-      }
-    },
-    "Didn't go through: %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Didn't go through: %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未達：%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没成：%1$@"
           }
         }
       }
@@ -83392,29 +83518,6 @@
           }
         }
       }
-    },
-    "Done: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Done: %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完了：%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成：%1$@"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "Done: %@ [Meeting Topic]": {
       "extractionState": "manual",
@@ -103667,29 +103770,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "进行中"
-          }
-        }
-      }
-    },
-    "In progress (%lld)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In progress (%1$lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進行中（%1$lld）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "进行中（%1$lld）"
           }
         }
       }
@@ -126784,29 +126864,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "要你处理，重试没有用"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Needs you: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Needs you: %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要対応：%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要你：%1$@"
           }
         }
       },
@@ -172471,29 +172528,6 @@
         }
       }
     },
-    "Review [Today Card 1f01e5]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "確認"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "过一遍"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Review [Todo Models 747dd8]": {
       "localizations": {
         "en": {
@@ -174523,29 +174557,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "選択したハブの拡張が提供するアクションを実行します。"
-          }
-        }
-      }
-    },
-    "Run failed · %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Run failed · %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "実行に失敗・%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行失败 · %1$@"
           }
         }
       }
@@ -188537,29 +188548,6 @@
         }
       },
       "extractionState": "manual"
-    },
-    "Skipped · %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skipped · %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スキップ・%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "被跳过 · %1$@"
-          }
-        }
-      }
     },
     "Skips signed-in computers": {
       "extractionState": "manual",
@@ -223364,29 +223352,6 @@
       },
       "extractionState": "manual"
     },
-    "To verify (%lld)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "To verify (%1$lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "確認待ち（%1$lld）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "待验收（%1$lld）"
-          }
-        }
-      }
-    },
     "To-Do Details": {
       "localizations": {
         "en": {
@@ -236191,52 +236156,6 @@
       },
       "extractionState": "manual"
     },
-    "View [Task Views d87059]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "見る"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "看看"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "View [Today Card 88f472]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "見る"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "去看"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "View and create reminders": {
       "localizations": {
         "en": {
@@ -238171,52 +238090,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "等这台 iPhone 同意"
-          }
-        }
-      }
-    },
-    "Waiting for you (%lld)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for you (%1$lld)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "あなた待ち（%1$lld）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等你处理（%1$lld）"
-          }
-        }
-      }
-    },
-    "Waiting for you (?)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for you (?)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "あなた待ち（?）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等你处理（?）"
           }
         }
       }

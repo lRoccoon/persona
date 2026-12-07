@@ -385,30 +385,6 @@ struct TasksTests {
         #expect(failed[1].ref == "run_1" && failed[2].skipped == true && failed[2].why == nil && body.failedTotal == 5)
     }
 
-    /// The Today card's row for them: one by its title, how it ended and why; several by how many (past the hub's list)
-    /// and the first titles. Its button opens the newest: a task's sheet, or Scheduled Tasks where the app can.
-    @Test func todayFailedRow() throws {
-        let at = Date(timeIntervalSince1970: 1_793_700_000)
-        let time = at.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
-        let task = TodayBody.Failed(kind: "task", id: "t1", title: "对齐按钮", at: at, why: "rpc: connection closed")
-        let run = TodayBody.Failed(kind: "routine", id: "rt_weekly", ref: "run_1", title: "周报", at: at, why: " ")
-        let skipped = TodayBody.Failed(kind: "routine", id: "evening", ref: "run_2", title: "晚间回顾", at: at, skipped: true)
-        // Nothing failed, or a hub before #4124: no row, the card as it was.
-        #expect(TodayFailedRow(TodayBody(date: "2026-11-03"), routines: true) == nil)
-        #expect(TodayFailedRow(TodayBody(date: "2026-11-03", failed: [], failedTotal: 0), routines: true) == nil)
-
-        let one = try #require(TodayFailedRow(TodayBody(date: "2026-11-03", failed: [task], failedTotal: 1), routines: true))
-        #expect(one.title == "没成：对齐按钮" && one.detail == "没开起来 · \(time) — rpc: connection closed" && one.run == .open("t1"))
-        #expect(TodayFailedRow.line(run) == "运行失败 · \(time)") // a blank why says nothing
-        #expect(TodayFailedRow.line(skipped) == "被跳过 · \(time)")
-
-        let several = try #require(TodayFailedRow(TodayBody(date: "2026-11-03", failed: [run, skipped, task], failedTotal: 5), routines: true))
-        #expect(several.title == "5 件没成" && several.detail == "周报、晚间回顾、对齐按钮 · 还有 2 件" && several.run == .routines)
-        let listed = try #require(TodayFailedRow(TodayBody(date: "2026-11-03", failed: [run, task]), routines: false))
-        #expect(listed.title == "2 件没成" && listed.detail == "周报、对齐按钮")
-        #expect(listed.run == nil) // no way to Scheduled Tasks from the conversation (the Mac): no button
-    }
-
     @Test func messageCardDecodes() throws {
         let item = try decode(#"""
         {"id":"f","conversation":"c1","at":"2026-11-03T10:00:00Z","kind":"message","ref":"lark:f1:12",

@@ -30,6 +30,9 @@ final class TasksStore {
     /// The agent whose page the assistant page pushes full screen (the sheet's Full Screen): the page takes it and clears it.
     var fullAgent: SessionKey?
     var showBoard = false
+    /// A tray a card asked to open over a conversation's composer (the Today card's "N tasks in progress" opens In
+    /// Progress, the card audit's S16): that conversation's action bar opens it and clears this.
+    var trayRequest: TrayRequest?
     /// A task or an agent picked on the board, opened when the board has gone down.
     var openAfterBoard: String?
     var openAgentAfterBoard: SessionKey?
