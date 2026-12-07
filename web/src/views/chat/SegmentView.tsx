@@ -176,8 +176,8 @@ function SendGutterMark({ state, processing }: { state?: SendGutterState; proces
  *  act on) and without "Sending…" (the page says it is preparing). */
 /** `onDelete`: a message only on this device (a failed send): its menu ends in Delete, and it has no Rewind (it is not in
  *  the transcript to go back to). */
-export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterState, starting, onDelete }: {
-  msg: UserMessage; mid: string; sid: string; pending?: boolean; sendState?: "sending" | "sent" | "failed";
+export function UserBubble({ msg, mid, sid, lineId, pending, sendState, dimmed, gutterState, starting, onDelete }: {
+  msg: UserMessage; mid: string; sid: string; lineId?: string; pending?: boolean; sendState?: "sending" | "sent" | "failed";
   dimmed?: boolean; gutterState?: SendGutterState; starting?: boolean; onDelete?: () => void;
 }) {
   const own = isOwnMessage(msg);
@@ -264,6 +264,7 @@ export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterSt
             ? `${displayContexts.map((c) => contextXML({ ...c, kind: c.kind as ContextRef["kind"], title: c.title ?? "", url: c.url ?? "" })).join("\n")}\n\n${displayText}${displayTrailer}`
             : skillEditText(displayContexts, displayText)} isUser ts={msg.ts} side messageId={onDelete ? undefined : msg.id} userMessage={onDelete ? undefined : msg} onDelete={onDelete}
             starSource={!onDelete && !sendState ? { mid, sid, item: msg.id, fingerprint: msg.rawInput?.[0]?.source_fingerprint, userInputs: msg.rawInput } : undefined}
+            pinSource={!onDelete && !sendState && !pending && !starting && mid && sid && msg.id ? { mid, sid, id: msg.id, lineId, role: "user", ts: msg.ts } : undefined}
             images={msg.images} photos={msg.photos} disabled={Boolean(starting || pending)} className="max-w-full">
             {bubble}
           </MessageActions>
@@ -394,11 +395,12 @@ const ANSWER = "[&_.prose-j]:text-[length:var(--chat-body)]! [&_.prose-j]:leadin
  *  it); only a finished turn's last reply has the bar under it (`bar`, #5314).
  *  Memo'd: the chat context changes with every streamed item, so each SegmentView re-renders; a finished answer's
  *  props stay the same and it is skipped (#3024). */
-export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, stripCloseout, bar, cut, usage, usageMs, ttftMs }: {
+export const Answer = memo(function Answer({ item, streaming, mid, sid, lineId, fade, stripCloseout, bar, cut, usage, usageMs, ttftMs }: {
   item?: Item;
   streaming?: string;
   mid?: string;
   sid?: string;
+  lineId?: string;
   fade?: boolean;
   /** The card above the transcript shows its closeout (#3612): drawn without the raw block. */
   stripCloseout?: typeof stripCloseoutText;
@@ -420,6 +422,7 @@ export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, st
   return (
     <MessageActions text={text} ts={item?.ts} itemId={item?.id} bar={bar} usage={bar ? usage : undefined} usageMs={bar ? usageMs : undefined} ttftMs={bar ? ttftMs : undefined}
       starSource={!live && mid && sid && item?.id ? { mid, sid, item: item.id, seq: item.seq, fingerprint: item.source_fingerprint } : undefined}
+      pinSource={!live && mid && sid && item?.id ? { mid, sid, id: item.id, lineId, role: "assistant", ts: item.ts } : undefined}
       textLang={item?.text_lang}
       translationSource={item?.full_size ? {
         key: JSON.stringify([mid, sid, item.id, item.text, item.full_size, item.source_fingerprint, Boolean(stripCloseout)]),
@@ -445,13 +448,13 @@ export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, st
 /** Freshness reaches only the single visible persisted text, not every paragraph hidden in its execution summary: it
  *  reads its own id (fresh-words.ts), so a new reply renders these words, not every exchange. `done`: its turn is over,
  *  so the words have the bar under them (cindy: never while the turn runs). */
-const LatestAnswer = memo(function LatestAnswer({ item, streaming, mid, sid, noCloseout, done, cut, usage, usageMs, ttftMs }: { item?: Item; streaming?: string; mid: string; sid: string; noCloseout?: boolean; done?: boolean; cut?: boolean; usage?: string; usageMs?: number; ttftMs?: number }) {
+const LatestAnswer = memo(function LatestAnswer({ item, streaming, mid, sid, lineId, noCloseout, done, cut, usage, usageMs, ttftMs }: { item?: Item; streaming?: string; mid: string; sid: string; lineId?: string; noCloseout?: boolean; done?: boolean; cut?: boolean; usage?: string; usageMs?: number; ttftMs?: number }) {
   const persisted = streaming === undefined ? item?.id : undefined;
   const fresh = useFreshWords(mid, sid, persisted);
   const bar = Boolean(done && persisted);
   const stripCloseout = useCloseoutReader(Boolean(noCloseout));
   if (stripCloseout && item?.text?.trim() && !item.full_size && !stripCloseout(item.text)) return null;
-  return <div data-latest-text><Answer item={item} streaming={streaming} mid={mid} sid={sid} fade={persisted ? fresh : undefined} stripCloseout={stripCloseout} bar={bar || undefined} cut={cut} usage={bar ? usage : undefined} usageMs={bar ? usageMs : undefined} ttftMs={bar ? ttftMs : undefined} /></div>;
+  return <div data-latest-text><Answer item={item} streaming={streaming} mid={mid} sid={sid} lineId={lineId} fade={persisted ? fresh : undefined} stripCloseout={stripCloseout} bar={bar || undefined} cut={cut} usage={bar ? usage : undefined} usageMs={bar ? usageMs : undefined} ttftMs={bar ? ttftMs : undefined} /></div>;
 });
 
 /** Move a running reply between its two positions without restarting streaming or discarding loaded full text. */
@@ -475,6 +478,7 @@ export type RenderTraceInput = (user: UserMessage, mid: string, sid: string) => 
 
 export const SegmentView = memo(function SegmentView({
   seg,
+  lineId,
   live,
   mid,
   sid,
@@ -490,6 +494,7 @@ export const SegmentView = memo(function SegmentView({
   liveLabel,
 }: {
   seg: Segment;
+  lineId?: string;
   live: boolean;
   mid: string;
   sid: string;
@@ -544,6 +549,7 @@ export const SegmentView = memo(function SegmentView({
     return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, turnLive: live, plan, liveLabel: live ? liveLabel : undefined };
   }, [mid, sid, scope, expandFold, subagents, tasks, live, seg.id, workflowCalls, trace, lineStyle, plan, liveLabel]);
   const identity = segmentIdentity(seg);
+  const resolvedLineId = lineId ?? identity;
   const workOpen = useWorkGroupExpansion(live || seg.cut ? `${scope}${turnWorkId(identity)}` : undefined, live);
   const wasLive = useRef(live);
   if (live) wasLive.current = true;
@@ -664,7 +670,7 @@ export const SegmentView = memo(function SegmentView({
   }, [mounted, own, seg.user]);
   const latestAnswer = (latestItem || streaming !== undefined) && (
     <Suspense key="latest-text" fallback={null}>
-      <LatestAnswer item={streaming === undefined ? latestItem : undefined} streaming={streaming} mid={mid} sid={sid}
+      <LatestAnswer item={streaming === undefined ? latestItem : undefined} streaming={streaming} mid={mid} sid={sid} lineId={resolvedLineId}
         noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined}
         usage={usage} usageMs={usageMs} ttftMs={!live && !trace ? seg.ttftMs : undefined} />
     </Suspense>
@@ -686,11 +692,11 @@ export const SegmentView = memo(function SegmentView({
           ? <InjectedHint msg={seg.user} mid={mid} sid={sid} />
           : seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} />
           : seg.user.injected ? <InjectedHint msg={seg.user} mid={mid} sid={sid} />
-          : seg.user.botmux ? <Suspense fallback={null}><BotmuxPart msg={seg.user} mid={mid} sid={sid} bubble={(m) => <UserBubble msg={m} mid={mid} sid={sid} />} /></Suspense>
-          : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} />
+          : seg.user.botmux ? <Suspense fallback={null}><BotmuxPart msg={seg.user} mid={mid} sid={sid} bubble={(m) => <UserBubble msg={m} mid={mid} sid={sid} lineId={resolvedLineId} />} /></Suspense>
+          : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} />
           : seg.user.from ? <PeerMessage msg={seg.user} mid={mid} sid={sid} />
           : isLoopTick(seg.user) ? <LoopTick msg={seg.user} />
-          : <UserBubble msg={seg.user} mid={mid} sid={sid} />))}
+          : <UserBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} />))}
       {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
       {/* a Persona conversation's upstream refusal says why on this line, its notice drawing nothing (#23233) */}
       {seg.modelChange && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} refusal={seg.modelChange.refusal} />}

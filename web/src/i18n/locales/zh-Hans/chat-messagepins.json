@@ -1,0 +1,11 @@
+{
+  "pin": "固定消息",
+  "unpin": "取消固定",
+  "pinned_badge": "已固定消息",
+  "limit_reached": "每个对话最多固定 {max} 条消息，请先取消固定一条。",
+  "bar_region": "固定消息锚点",
+  "jump_here": "回到此处",
+  "jump_to_excerpt": "跳回固定消息：{excerpt}",
+  "return_position": "返回刚才位置",
+  "switch_pin": "切换固定消息（第 {current} / {total} 条）"
+}

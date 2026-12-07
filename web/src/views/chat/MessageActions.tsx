@@ -20,6 +20,7 @@ import { sendDraft, type QuotedTask } from "../../lib/drafts";
 import type { ForwardPick } from "../../lib/forward";
 import { addContext, newContext } from "../../lib/links";
 import type { StarOrigin } from "../../lib/starred-rows";
+import type { MessagePinSource } from "../../lib/message-pins";
 import type { UserMessage } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { copyText, cx, type MenuItem } from "../../ui/atoms";
@@ -38,7 +39,7 @@ import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 const replyBar = () => import("./ReplyBar");
 let placeSideBarNow: ((row: HTMLElement, bar: HTMLElement, setBelow: (below: boolean) => void) => void) | null = null;
 const StarAvailability = lazy(() => replyBar().then((m) => ({ default: m.StarAvailability })));
-const StarBadge = lazy(() => replyBar().then((m) => ({ default: m.StarBadge })));
+const MessageMarks = lazy(() => replyBar().then((m) => ({ default: m.MessageMarks })));
 const ReplyBar = lazy(() => replyBar().then((m) => ({ default: m.ReplyBar })));
 // What the exchange cost, at the end of a touch screen's row or the desktop reply bar.
 const TurnUsage = lazy(() => replyBar().then((m) => ({ default: m.TurnUsage })));
@@ -151,6 +152,7 @@ export function MessageActions({
   textLang,
   loadFull,
   starSource,
+  pinSource,
   disabled,
   children,
   className,
@@ -190,6 +192,8 @@ export function MessageActions({
   loadFull?: () => Promise<string>;
   /** The persisted source item, separate from the Forward / Rewind identifiers. */
   starSource?: StarOrigin;
+  /** Per-conversation reading anchor target, completely independent of global Star. */
+  pinSource?: MessagePinSource;
   /** Suppresses interaction, hover bars, stars, and picking while keeping the wrapper tree invariant. */
   disabled?: boolean;
   children: React.ReactNode;
@@ -233,7 +237,7 @@ export function MessageActions({
   const moreAnchor = menu?.more;
   const canFork = Boolean(itemId && chat?.fork && !itemId.startsWith("line") && itemId.includes("#"));
   const canRewindHere = Boolean(isUser && messageId && !chat?.viewingHistory && chat?.rewind && ((editText ?? text).trim() || (imageOnly && chat.rewind.editInPlace)));
-  const hasMore = Boolean((starAvailable === "write" && starSource) || canFork || onDelete || ((side || isUser) && !imageOnly && chat?.canCompose) ||
+  const hasMore = Boolean((starAvailable === "write" && starSource) || (pinSource && !imageOnly && text.trim()) || canFork || onDelete || ((side || isUser) && !imageOnly && chat?.canCompose) ||
     (side && !imageOnly && chat?.forward && pick) || canRewindHere);
   // Your bubble's hover bar sits to its left; in a narrow window a wide bubble leaves no room there and the bar fell
   // off the screen, its buttons still reached by Tab (audit item 73). Measured when the pointer comes or focus moves in
@@ -295,14 +299,14 @@ export function MessageActions({
   return (
     <div
       ref={rootRef}
-      className={cx("group/msg", (side || corner || PickRow || (interactive && starAvailable)) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
+      className={cx("group/msg", (side || corner || PickRow || (interactive && (starAvailable || Boolean(pinSource)))) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
       onPointerEnter={interactive && side ? (e) => e.pointerType !== "touch" && placeBar(e.currentTarget) : undefined}
       onFocus={interactive && side ? (e) => placeBar(e.currentTarget) : undefined}
     >
-      {interactive && !picking && starSource && (
+      {interactive && !picking && (starSource || pinSource) && (
         <Suspense fallback={null}>
-          <StarAvailability origin={starSource} chat={chat} report={setStarAvailable} />
-          {starAvailable && <StarBadge origin={starSource} />}
+          {starSource && <StarAvailability origin={starSource} chat={chat} report={setStarAvailable} />}
+          {(starAvailable || pinSource) && <MessageMarks star={starAvailable ? starSource : undefined} pin={pinSource} />}
         </Suspense>
       )}
       {PickRow && picker && pick && <PickRow pick={picker} message={pick} side={side} />}
@@ -359,7 +363,7 @@ export function MessageActions({
       {interactive && canTranslate && translation.notice && <p role="status" className="mt-1 text-xs text-ink-3">{translation.notice}</p>}
       {!interactive || picking ? null : bar ? (
         <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 [@media(hover:hover)]:block" />}>
-          <ReplyBar text={text} copy={shownText} ts={ts} pinned={pinned} itemId={itemId} more={actions} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} translation={translateButton ? translation : undefined} />
+          <ReplyBar text={text} copy={shownText} ts={ts} pinned={pinned} itemId={itemId} more={actions} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} translation={translateButton ? translation : undefined} />
         </Suspense>
       ) : (side || corner) && (
       <div
@@ -453,7 +457,7 @@ export function MessageActions({
       )}
       {interactive && menu && !picking && <MessageMenu
         anchor={menu.anchor} onClose={close} primary={actions} more={menu.more}
-        itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
+        itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
         beforeCompact={userMessage?.beforeCompact} retiredSegment={userMessage?.retiredSegment} imageOnly={imageOnly} inPlaceEdit={inPlaceEdit}
         onSelectText={() => setSelecting(true)}
       />}

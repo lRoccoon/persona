@@ -87,6 +87,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
       return (
         <SegmentView
           seg={line.seg}
+          lineId={line.id}
           trace={trace}
           renderTraceInput={renderTraceInput}
           live={line.live}

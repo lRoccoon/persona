@@ -1,0 +1,11 @@
+{
+  "pin": "Pin message",
+  "unpin": "Unpin",
+  "pinned_badge": "Pinned message",
+  "limit_reached": "Up to {max} pinned messages per chat. Unpin one first.",
+  "bar_region": "Pinned message anchor",
+  "jump_here": "Jump",
+  "jump_to_excerpt": "Jump to pinned message: {excerpt}",
+  "return_position": "Return",
+  "switch_pin": "Switch pinned message ({current} of {total})"
+}

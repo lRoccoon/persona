@@ -28,6 +28,7 @@ import { ReplyTranslationButton } from "./ReplyTranslationButton";
 import { useChatActions, type ChatActions } from "./chat-actions";
 import { starrable, useCanStar, useStarAccess, useStarMark, type StarOrigin, type StarSource } from "../../lib/starred-rows";
 import { addStar, removeStar } from "../../lib/starred";
+import { toggleMessagePin, updatePinnedMessageText, useIsMessagePinned, type MessagePinSource } from "../../lib/message-pins";
 import { starUserText } from "./star-user-text";
 import type { RewindRestore } from "../../lib/rewind";
 import { rewindBlockReasonText } from "../../lib/rewind-edit";
@@ -200,6 +201,58 @@ export function StarBadge({ origin }: { origin: StarOrigin }) {
   );
 }
 
+/** Corner badge cluster showing pinned anchor and/or global star side by side without overlapping. */
+export function MessageMarks({ star, pin }: { star?: StarOrigin; pin?: MessagePinSource }) {
+  const starMark = useStarMark(starSource(star, useChatActions()));
+  const pinned = useIsMessagePinned(pin?.mid, pin?.sid, pin?.id);
+  const showStar = Boolean(star && (starMark.id || starMark.pending));
+  if (!pinned && !showStar) return null;
+  return (
+    <span className="pointer-events-none absolute -top-2 right-0 z-10 inline-flex items-center gap-1">
+      {pinned && (
+        <span
+          className="inline-flex items-center rounded-full bg-surface p-0.5 text-accent-ink shadow-hairline"
+          role="status"
+          aria-label={t("chat-messagepins.pinned_badge")}
+          data-pin-mark="pinned"
+        >
+          <Icon name="pin" className="fill-current" size={12} />
+        </span>
+      )}
+      {showStar && (
+        <span
+          className="inline-flex items-center rounded-full bg-surface p-0.5 text-accent-ink"
+          role="status"
+          aria-label={t(starMark.pending ? "starred.saving" : "starred.marked")}
+          data-star-mark={starMark.pending ?? "saved"}
+        >
+          {starMark.pending ? <Spinner size={12} /> : <Icon name="star" className="fill-current" size={12} />}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function usePinControl(pin: MessagePinSource | undefined, text: string, loadFull: (() => Promise<string>) | undefined) {
+  const pinned = useIsMessagePinned(pin?.mid, pin?.sid, pin?.id);
+  if (!pin || !text.trim()) return null;
+  const label = t(pinned ? "chat-messagepins.unpin" : "chat-messagepins.pin");
+  const toggle = () => {
+    const result = toggleMessagePin(pin, text);
+    if (result.action === "limit") {
+      toast(t("chat-messagepins.limit_reached", { max: result.max }), "info");
+      return;
+    }
+    if (result.action === "pinned" && loadFull) {
+      void loadFull().then((fullText) => {
+        if (fullText) updatePinnedMessageText(pin.mid, pin.sid, pin.id, fullText);
+      }, () => {});
+    }
+  };
+  const action: Action = { key: "pin", label, icon: "pin", onSelect: toggle };
+  return { pinned, label, toggle, action };
+}
+
 function useStarAction(origin: StarOrigin | undefined, text: string, ts: string | undefined, isUser: boolean, load: (() => Promise<string>) | undefined): Action[] {
   const chat = useChatActions();
   const source = starSource(origin, chat);
@@ -224,7 +277,7 @@ function useStarAction(origin: StarOrigin | undefined, text: string, ts: string 
 }
 
 /** Menu-only actions and their live disabled reasons load with the existing reply controls, not the transcript. */
-export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, rewindText, messageId, isUser, onDelete, more, onSelectText, pick, star, loadStar, ts, beforeCompact, retiredSegment, imageOnly, inPlaceEdit }: {
+export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, rewindText, messageId, isUser, onDelete, more, onSelectText, pick, star, pin, loadStar, ts, beforeCompact, retiredSegment, imageOnly, inPlaceEdit }: {
   anchor: HTMLElement | { x: number; y: number };
   onClose: () => void;
   primary: Action[];
@@ -238,6 +291,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
   onSelectText: () => void;
   pick?: ForwardPick;
   star?: StarOrigin;
+  pin?: MessagePinSource;
   loadStar?: () => Promise<string>;
   ts?: string;
   beforeCompact?: boolean;
@@ -246,6 +300,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
   inPlaceEdit?: boolean;
 }) {
   const chat = useChatActions();
+  const pinControl = usePinControl(pin, text, loadStar);
   const rewind = isUser && !chat?.viewingHistory ? chat?.rewind : undefined;
   const liveBlock = useWhileOpen(rewind?.block, true, "");
   const rewindBlock = retiredSegment ? "retired_segment" : beforeCompact ? "before_compact" : liveBlock;
@@ -259,6 +314,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
     key: "select", label: t("chat-messageactions.select_text"), icon: "read", onSelect: onSelectText,
   });
   const extras = [
+    ...(pinControl ? [pinControl.action] : []),
     ...useStarAction(star, text, ts, Boolean(isUser), loadStar),
     ...moreActions(itemId, chat?.fork, chat?.assistant),
     ...(isUser ? [] : sendToParentActions(text, chat, loadStar)),
@@ -298,9 +354,10 @@ async function copyQuietly(text: string): Promise<boolean> {
  *  Select have their own controls); no ⋯ without any others. `pinned`: show the bar at rest on the latest finished reply.
  *  `usage`: what the exchange used (lib/turn-usage.ts
  *  usageKey), `usageMs` its work time, `persona` a Persona conversation's plain cost. */
-export function ReplyBar({ text, copy, ts, itemId, more: actions, pinned, usage, usageMs, ttftMs, persona, translation, star, loadStar }: { star?: StarOrigin; loadStar?: () => Promise<string>; text: string; copy?: () => string | Promise<string>; ts?: string; itemId?: string; more: Action[]; pinned?: boolean; usage?: string; usageMs?: number; ttftMs?: number; persona?: boolean; translation?: ReplyTranslation }) {
+export function ReplyBar({ text, copy, ts, itemId, more: actions, pinned, usage, usageMs, ttftMs, persona, translation, star, pin, loadStar }: { star?: StarOrigin; pin?: MessagePinSource; loadStar?: () => Promise<string>; text: string; copy?: () => string | Promise<string>; ts?: string; itemId?: string; more: Action[]; pinned?: boolean; usage?: string; usageMs?: number; ttftMs?: number; persona?: boolean; translation?: ReplyTranslation }) {
   const chat = useChatActions();
   const branch = moreActions(itemId, chat?.fork, chat?.assistant)[0];
+  const pinControl = usePinControl(pin, text, loadStar);
   const starActions = useStarAction(star, text, ts, false, loadStar);
   const more = [...actions.filter((a) => a.key !== "copy" && a.key !== "select"), ...sendToParentActions(text, chat, copy), ...starActions];
   const ref = useRef<HTMLDivElement>(null);
@@ -381,6 +438,19 @@ export function ReplyBar({ text, copy, ts, itemId, more: actions, pinned, usage,
         </button>
       )}
       {translation && <ReplyTranslationButton translation={translation} />}
+      {pinControl && (
+        <button
+          type="button"
+          data-pin-toggle
+          aria-pressed={pinControl.pinned}
+          aria-label={pinControl.label}
+          title={pinControl.label}
+          onClick={pinControl.toggle}
+          className={cx(BUTTON, pinControl.pinned ? "text-accent-ink hover:text-accent-ink" : "hover:text-ink")}
+        >
+          <Icon name="pin" size={14} className={pinControl.pinned ? "fill-current" : undefined} />
+        </button>
+      )}
       {more.length > 0 && (
         <button
           type="button"
