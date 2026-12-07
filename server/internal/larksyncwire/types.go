@@ -34,8 +34,11 @@ const (
 //
 // Retained coarse read-only scopes with no official fine-grained replacement for larksync's endpoints:
 //   - docx:document:readonly (GET /open-apis/docx/v1/documents/:id{,/blocks,/raw_content} accept only docx:document{,:readonly})
-//   - sheets:spreadsheet:readonly (GET /open-apis/sheets/v2/spreadsheets/:token/values/:range accepts only
-//     sheets:spreadsheet{,:readonly} or drive:drive{,:readonly}; sheets:spreadsheet:read covers only sheets/query)
+//
+// Sheets ask for sheets:spreadsheet:read: tenants that moved to fine-grained scopes no longer offer
+// sheets:spreadsheet:readonly in the app console, and the platform accepts sheets:spreadsheet:read for the sheets/v2
+// values read as well as sheets/v3 sheets/query, although the values page still lists only the older names
+// (testdata/sync_scope_requirements.json, "Sheet values").
 var ScopesDocs = []string{
 	"offline_access",
 	"search:message",
@@ -45,7 +48,7 @@ var ScopesDocs = []string{
 	"drive:drive.metadata:readonly",
 	"docx:document:readonly",
 	"docs:document.content:read",
-	"sheets:spreadsheet:readonly",
+	"sheets:spreadsheet:read",
 	"base:table:read",
 	"base:record:retrieve",
 	"wiki:node:read",
@@ -80,14 +83,14 @@ var ScopesFullExtra = []string{
 // (legacy coarse-grained or alternate read-only scopes) that satisfy the exact same larksync endpoint(s).
 // Every mapping matches the Feishu / Lark open platform API permission tables audited in
 // testdata/sync_scope_requirements.json and docs/extensions/bots.md; endpoints without an official fine-grained
-// alternative (such as docx/v1 and sheets/v2 values) are intentionally omitted.
+// alternative (such as docx/v1) are intentionally omitted.
 var scopeEquivalents = map[string][]string{
 	// GET /open-apis/drive/v1/files
 	"space:document:retrieve": {"drive:drive:readonly"},
 	// GET /open-apis/drive/v1/files/:file_token/download
 	"drive:file:download": {"drive:file:readonly", "drive:drive:readonly"},
 	// GET /open-apis/sheets/v3/spreadsheets/:token/sheets/query and GET /open-apis/sheets/v2/spreadsheets/:token/values/:range
-	"sheets:spreadsheet:readonly": {"drive:drive:readonly"},
+	"sheets:spreadsheet:read": {"sheets:spreadsheet:readonly", "drive:drive:readonly"},
 	// GET /open-apis/bitable/v1/apps/:app_token/tables
 	"base:table:read": {"bitable:app:readonly"},
 	// POST /open-apis/bitable/v1/apps/:app_token/tables/:table_id/records/search
@@ -219,6 +222,9 @@ func ContainsScopeToken(text, scope string) bool {
 // so broad fallback scopes listed alongside a specific scope (for example drive:drive:readonly listed on a
 // Sheets error) do not blame unrelated readers; only when no preferred scope appears in errText are legacy
 // equivalent scope names mapped to any preferred scopes they cover that are not directly present in granted.
+// The same holds among equivalents: one standing in for a single requirement of the tier (sheets:spreadsheet:readonly)
+// names the refused reader, so a broad one listed beside it (drive:drive:readonly, which also covers Drive listing and
+// downloads) blames its other readers only when the error names no such narrow equivalent.
 func MissingScopesFromError(tier, errText string, granted []string) []string {
 	if errText == "" {
 		return nil
@@ -233,20 +239,36 @@ func MissingScopesFromError(tier, errText string, granted []string) []string {
 	if len(direct) > 0 {
 		return direct
 	}
+	covers := map[string]int{} // equivalent -> how many requirements of the tier it stands in for
+	for _, s := range req {
+		for _, eq := range scopeEquivalents[s] {
+			covers[eq]++
+		}
+	}
 	have := scopeSet(granted)
-	var mapped []string
+	var narrow, broad []string
 	for _, s := range req {
 		if _, ok := have[s]; ok {
 			continue
 		}
+		named, single := false, false
 		for _, eq := range scopeEquivalents[s] {
 			if ContainsScopeToken(errText, eq) {
-				mapped = append(mapped, s)
-				break
+				named = true
+				single = single || covers[eq] == 1
 			}
 		}
+		switch {
+		case single:
+			narrow = append(narrow, s)
+		case named:
+			broad = append(broad, s)
+		}
 	}
-	return mapped
+	if len(narrow) > 0 {
+		return narrow
+	}
+	return broad
 }
 
 // ValidTier reports whether tier is one of the tiers.

@@ -249,8 +249,8 @@ apply after scopes are granted.
 | [Docx metadata](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/get) | `docx:document:readonly` | — | Both |
 | [Docx blocks](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list) | `docx:document:readonly` | — | Both |
 | [Docx raw content fallback](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content) | `docx:document:readonly` | — | Both |
-| [Sheet list](https://open.feishu.cn/document/server-docs/docs/sheets-v3/spreadsheet-sheet/query) | `sheets:spreadsheet:readonly` | `drive:drive:readonly` (`sheets:spreadsheet:read` covers list only, not values) | Both |
-| [Sheet values](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range) | `sheets:spreadsheet:readonly` | `drive:drive:readonly` | Both |
+| [Sheet list](https://open.feishu.cn/document/server-docs/docs/sheets-v3/spreadsheet-sheet/query) | `sheets:spreadsheet:read` | `sheets:spreadsheet:readonly`, `drive:drive:readonly` | Both |
+| [Sheet values](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range) | `sheets:spreadsheet:read` (accepted although the page does not list it) | `sheets:spreadsheet:readonly`, `drive:drive:readonly` | Both |
 | [Base tables](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/list) | `base:table:read` | `bitable:app:readonly` | Both |
 | [Base records](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search) | `base:record:retrieve` | `bitable:app:readonly` | Both |
 | [Wiki spaces](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list) | `wiki:space:retrieve` | `wiki:wiki:readonly` | Both |
@@ -276,7 +276,8 @@ Both tiers request `offline_access` for refresh authorization; `docs:document.co
 pack for compatibility.
 
 Enterprise tenants often disallow legacy coarse-grained read-only scopes (`drive:drive:readonly`, `bitable:app:readonly`,
-`wiki:wiki:readonly`, `minutes:minutes:readonly`, `im:chat:readonly`) in favor of fine-grained read-only scopes. New
+`wiki:wiki:readonly`, `minutes:minutes:readonly`, `im:chat:readonly`) in favor of fine-grained read-only scopes, and
+tenants on fine-grained scopes no longer offer `sheets:spreadsheet:readonly` at all, only `sheets:spreadsheet:read`. New
 registrations and scope additions (`ScopesFor`) therefore request the fine-grained scopes above, while
 `larksyncwire.MissingScopes` treats both the fine-grained scope and its officially documented legacy coarse equivalent as
 satisfied so existing bindings do not show false missing-permission warnings. When an existing binding re-authorizes,
@@ -285,15 +286,21 @@ have not enabled the newer fine-grained names, while requesting fine-grained sco
 
 Retained coarse scopes with no official fine-grained read-only alternative for the sync's endpoints:
 - `docx:document:readonly` (`docx/v1/documents/:id{,/blocks,/raw_content}` only list `docx:document` and `docx:document:readonly`).
-- `sheets:spreadsheet:readonly` (`sheets/v2/spreadsheets/:token/values/:range` only lists `sheets:spreadsheet{,:readonly}` and `drive:drive{,:readonly}`; `sheets:spreadsheet:read` covers only `sheets/v3/.../sheets/query`).
 - `im:message:readonly` (`im/v1/messages/:id` has no active finer read-only scope; `im:message.history:readonly` is marked historical/offline and does not cover `messages/:id`).
+
+Sheets request `sheets:spreadsheet:read`. The `sheets/v2/spreadsheets/:token/values/:range` page still lists only
+`sheets:spreadsheet{,:readonly}` and `drive:drive{,:readonly}`, but a user token holding `sheets:spreadsheet:read` and none
+of those reads values (checked on 2026-12-07), and a tenant that no longer offers `sheets:spreadsheet:readonly` could not
+approve the old request. A refusal that lists only the older names (`[drive:drive, drive:drive:readonly, sheets:spreadsheet,
+sheets:spreadsheet:readonly]`) still maps to `sheets:spreadsheet:read` alone: an equivalent standing in for one
+requirement wins over a broad one such as `drive:drive:readonly`, so Drive listing and downloads are not blamed.
 
 `drive:drive:readonly` does **not** cover the batch metadata endpoint, which needs
 `drive:drive.metadata:readonly` (or the broader write scope). `contact:user.base:readonly` grants the name field,
 but querying another user's contact record also needs `contact:contact.base:readonly`. `im:chat:read` covers both
 chat listing and `GET /open-apis/im/v1/chats/:chat_id`, while `im:chat.members:read` covers `GET /open-apis/im/v1/chats/:chat_id/members`.
 
-A scope missing for one kind of document only (a sheet without `sheets:spreadsheet:readonly`, a Base, a file
+A scope missing for one kind of document only (a sheet without `sheets:spreadsheet:read`, a Base, a file
 download, a linked document's metadata) is a gap, not a failed reader: the Drive / wiki / search walk passes that kind
 over for the rest of the run, queues the refused documents in `links_queue` as `scope_missing` (read again once the
 authorization changes), and every other document still syncs and counts. The run reports each gap as a

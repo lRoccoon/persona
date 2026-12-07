@@ -768,7 +768,7 @@ func TestDriveSheetScopeSkipsOnlySheets(t *testing.T) {
 	s := newTestSyncer(t, clk)
 	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierDocs)
 	b.AuthorizedAt = testNow.Add(-time.Hour)
-	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:read" })
 	idx := newMemIndex()
 	edited := secs(testNow.Add(-10 * time.Minute))
 	p.handle("/open-apis/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {

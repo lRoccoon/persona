@@ -255,7 +255,7 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	ctx := context.Background()
 	key, acc := w.adopt(t, larksyncwire.PrimaryBot, "ou_owner", "example-access", "example-refresh", 24*time.Hour)
 	// A legacy grant: drive:drive:readonly stands in for the sheets scope, yet the tenant refused the sheet.
-	granted := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	granted := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:read" })
 	granted = append(granted, "drive:drive:readonly")
 	if _, err := w.svc.change(ctx, func(st *syncState) error {
 		b := st.binding(key)
@@ -283,7 +283,7 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	if b.Health != larksyncwire.HealthOK || b.LastError != "" || b.Failures != 0 || b.LastDocs != 1 {
 		t.Fatalf("health %q error %q failures %d docs %d, want ok, none, 0, 1", b.Health, b.LastError, b.Failures, b.LastDocs)
 	}
-	if !slices.Equal(b.SkippedScopes, []string{"sheets:spreadsheet:readonly"}) {
+	if !slices.Equal(b.SkippedScopes, []string{"sheets:spreadsheet:read"}) {
 		t.Fatalf("skipped scopes = %v", b.SkippedScopes)
 	}
 	if w.store.cursorsOf(key)["drive"] != "100" {
@@ -294,7 +294,7 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	if bView["health"] != larksyncwire.HealthOK || bView["error"] != nil || bView["last_docs"] != float64(1) {
 		t.Fatalf("binding view = %v", bView)
 	}
-	if got, ok := stringSliceField(t, bView, "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:readonly"}) {
+	if got, ok := stringSliceField(t, bView, "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:read"}) {
 		t.Fatalf("binding missing_scopes = %v (present=%v)", got, ok)
 	}
 
@@ -306,7 +306,7 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	if code != 200 || out["mode"] != modeBrowser {
 		t.Fatalf("authorize: status=%d out=%v", code, out)
 	}
-	if len(w.ua.configured) != 1 || len(w.ua.authorized) != 1 || !slices.Contains(w.ua.authorized[0].Scopes, "sheets:spreadsheet:readonly") {
+	if len(w.ua.configured) != 1 || len(w.ua.authorized) != 1 || !slices.Contains(w.ua.authorized[0].Scopes, "sheets:spreadsheet:read") {
 		t.Fatalf("authorizing again configured %v and asked for %v, want the skipped sheets scope by name", w.ua.configured, w.ua.authorized)
 	}
 
@@ -326,6 +326,35 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	}
 	if b := w.binding(t, key); b.Health != larksyncwire.HealthOK || len(b.SkippedScopes) != 0 {
 		t.Fatalf("after a clean run: health %q skipped %v", b.Health, b.SkippedScopes)
+	}
+}
+
+// A binding granted the new sheets scope name (sheets:spreadsheet:read, with sheets:spreadsheet.meta:read) and not the
+// legacy sheets:spreadsheet:readonly, which tenants on fine-grained scopes no longer offer, misses nothing: neither the
+// binding nor its bot lists a missing scope, and a bot left degraded by an earlier authorization reads as ready.
+func TestLarkSyncNewSheetsScopeNameSatisfiesTheSheetsReaders(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_owner", "example-access", "example-refresh", 24*time.Hour)
+	granted := append(slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierFull), func(sc string) bool {
+		return strings.HasPrefix(sc, "sheets:")
+	}), "sheets:spreadsheet:read", "sheets:spreadsheet.meta:read")
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryTier, st.prefs.PrimaryApproval = larksyncwire.TierFull, larksyncwire.ApprovalDegraded
+		b := st.binding(key)
+		b.Tier, b.GrantedScopes, b.Health = larksyncwire.TierFull, granted, larksyncwire.HealthOK
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	bView := view["bindings"].([]any)[0].(map[string]any)
+	if _, has := bView["missing_scopes"]; has || bView["health"] != larksyncwire.HealthOK {
+		t.Fatalf("binding view = %v, want healthy without missing scopes", bView)
+	}
+	bot := view["bots"].([]any)[0].(map[string]any)
+	if _, has := bot["missing_scopes"]; has || bot["approval"] != larksyncwire.ApprovalReady {
+		t.Fatalf("bot view = %v, want ready without missing scopes", bot)
 	}
 }
 
@@ -491,7 +520,7 @@ func TestLarkSyncViewAndAuthLegacyCoarseAndFineGrainedScopes(t *testing.T) {
 		"drive:drive.metadata:readonly",
 		"docx:document:readonly",
 		"docs:document.content:read",
-		"sheets:spreadsheet:readonly",
+		"sheets:spreadsheet:read",
 		"base:table:read",
 		"base:record:retrieve",
 		"wiki:node:read",
@@ -535,7 +564,7 @@ func TestLarkSyncViewAndAuthLegacyCoarseAndFineGrainedScopes(t *testing.T) {
 		t.Fatalf("add scopes for partial fine-grained binding: %d", code)
 	}
 	opts := w.reg.lastBegin(t)
-	for _, banned := range []string{"drive:drive:readonly", "bitable:app:readonly", "wiki:wiki:readonly", "minutes:minutes:readonly"} {
+	for _, banned := range []string{"drive:drive:readonly", "bitable:app:readonly", "wiki:wiki:readonly", "minutes:minutes:readonly", "sheets:spreadsheet:readonly"} {
 		if slices.Contains(opts.UserScopes, banned) {
 			t.Fatalf("add-scopes requested replaceable legacy coarse scope %s: %v", banned, opts.UserScopes)
 		}
@@ -552,8 +581,8 @@ func TestLarkSyncViewAndAuthLegacyCoarseAndFineGrainedScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
-	if got, ok := stringSliceField(t, view["bindings"].([]any)[0].(map[string]any), "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:readonly"}) {
-		t.Fatalf("sheets 99991672 error missing_scopes = %v (present=%v), want [sheets:spreadsheet:readonly]", got, ok)
+	if got, ok := stringSliceField(t, view["bindings"].([]any)[0].(map[string]any), "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:read"}) {
+		t.Fatalf("sheets 99991672 error missing_scopes = %v (present=%v), want [sheets:spreadsheet:read]", got, ok)
 	}
 }
 

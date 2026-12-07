@@ -64,9 +64,11 @@
     "reader": "Sheet values",
     "url": "https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range",
     "any_of": [
+      "sheets:spreadsheet:read",
       "sheets:spreadsheet:readonly",
       "drive:drive:readonly"
     ],
+    "note": "The page lists only sheets:spreadsheet{,:readonly} and drive:drive{,:readonly}, but on 2026-12-07 a user token holding sheets:spreadsheet:read and none of those read values here. Tenants on fine-grained scopes no longer offer sheets:spreadsheet:readonly.",
     "full_only": false
   },
   {

@@ -123,7 +123,7 @@ func TestMissingScopesLegacyCoarseAndFineGrainedCompatibility(t *testing.T) {
 		"drive:drive.metadata:readonly",
 		"docx:document:readonly",
 		"docs:document.content:read",
-		"sheets:spreadsheet:readonly",
+		"sheets:spreadsheet:read",
 		"base:table:read",
 		"base:record:retrieve",
 		"wiki:node:read",
@@ -162,7 +162,7 @@ func TestMissingScopesLegacyCoarseAndFineGrainedCompatibility(t *testing.T) {
 
 	// 4. Unverified / insufficient scopes must NOT falsely satisfy endpoints they do not cover:
 	// - drive:drive.metadata:readonly alone does not cover GET /drive/v1/files (needs space:document:retrieve or drive:drive:readonly)
-	// - sheets:spreadsheet:read / sheets:spreadsheet.meta:read do not cover GET /sheets/v2/.../values/:range
+	// - sheets:spreadsheet.meta:read alone does not cover GET /sheets/v2/.../values/:range (needs sheets:spreadsheet:read)
 	// - base:record:read covers records/batch_get, not records/search (needs base:record:retrieve or bitable:app:readonly)
 	// - wiki:space:read covers GET /wiki/v2/spaces/:id, not GET /wiki/v2/spaces (needs wiki:space:retrieve or wiki:wiki:readonly)
 	// - im:chat:read alone does not cover GET /im/v1/chats/:id/members (needs im:chat.members:read or im:chat:readonly)
@@ -173,7 +173,6 @@ func TestMissingScopesLegacyCoarseAndFineGrainedCompatibility(t *testing.T) {
 		"drive:drive.metadata:readonly",
 		"docx:document:readonly",
 		"docs:document.content:read",
-		"sheets:spreadsheet:read",
 		"sheets:spreadsheet.meta:read",
 		"base:app:read",
 		"base:table:read",
@@ -194,7 +193,7 @@ func TestMissingScopesLegacyCoarseAndFineGrainedCompatibility(t *testing.T) {
 	}
 	wantInsufficient := []string{
 		"space:document:retrieve",
-		"sheets:spreadsheet:readonly",
+		"sheets:spreadsheet:read",
 		"base:record:retrieve",
 		"wiki:space:retrieve",
 		"im:chat.members:read",
@@ -250,11 +249,20 @@ func TestRequestScopesForPreservesLegacyCoarseAndUsesFineGrainedForMissing(t *te
 }
 
 func TestMissingScopesFromError(t *testing.T) {
-	// Real Feishu Sheets 99991672 error lists drive:drive:readonly alongside sheets:spreadsheet:readonly;
-	// preferred direct match wins so Drive listing/download are not falsely blamed.
+	// Real Feishu Sheets 99991672 error lists drive:drive:readonly alongside sheets:spreadsheet:readonly and not the
+	// requested sheets:spreadsheet:read: the narrow legacy name wins, so Drive listing/download are not falsely blamed.
 	sheetsErr := "lark sheet values: scope Access denied. One of the following scopes is required: [drive:drive, drive:drive:readonly, sheets:spreadsheet, sheets:spreadsheet:readonly]"
-	if got := MissingScopesFromError(TierDocs, sheetsErr, nil); !slices.Equal(got, []string{"sheets:spreadsheet:readonly"}) {
-		t.Fatalf("sheets error mapped to %v, want [sheets:spreadsheet:readonly]", got)
+	if got := MissingScopesFromError(TierDocs, sheetsErr, nil); !slices.Equal(got, []string{"sheets:spreadsheet:read"}) {
+		t.Fatalf("sheets error mapped to %v, want [sheets:spreadsheet:read]", got)
+	}
+	// An error naming the requested sheets scope matches it directly.
+	if got := MissingScopesFromError(TierDocs, "required one of: [sheets:spreadsheet:read, sheets:spreadsheet:readonly]", nil); !slices.Equal(got, []string{"sheets:spreadsheet:read"}) {
+		t.Fatalf("new-style sheets error mapped to %v, want [sheets:spreadsheet:read]", got)
+	}
+	// A broad legacy scope named alone still blames every ungranted reader it stands in for.
+	wantDrive := []string{"space:document:retrieve", "drive:file:download", "sheets:spreadsheet:read"}
+	if got := MissingScopesFromError(TierDocs, "missing drive:drive:readonly", nil); !slices.Equal(got, wantDrive) {
+		t.Fatalf("drive:drive:readonly error mapped to %v, want %v", got, wantDrive)
 	}
 	// Direct fine-grained scope in 99991672 error matches cleanly.
 	wikiErr := "Access denied. One of the following scopes is required: [wiki:node:read, wiki:wiki, wiki:wiki:readonly]"
@@ -273,9 +281,45 @@ func TestMissingScopesFromError(t *testing.T) {
 func TestScopeEquivalentsStayBackedByOfficialAuditFixture(t *testing.T) {
 	// Every scope in ScopesFor(TierFull) that has equivalents must stay aligned with the official API fixture.
 	// Guard against adding any unverified coarse scope to ScopesFor.
-	for _, banned := range []string{"drive:drive:readonly", "bitable:app:readonly", "wiki:wiki:readonly", "minutes:minutes:readonly", "im:chat:readonly"} {
+	for _, banned := range []string{"drive:drive:readonly", "bitable:app:readonly", "wiki:wiki:readonly", "minutes:minutes:readonly", "im:chat:readonly", "sheets:spreadsheet:readonly"} {
 		if slices.Contains(ScopesFor(TierFull), banned) {
 			t.Errorf("ScopesFor(TierFull) still requests replaceable legacy coarse scope %s", banned)
 		}
+	}
+}
+
+// Tenants on fine-grained scopes offer sheets:spreadsheet:read and no longer sheets:spreadsheet:readonly. A grant with
+// either name (or drive:drive:readonly) satisfies the sheets readers; a fresh authorization or registration asks for the
+// new name only, and authorizing an app again keeps a legacy name it already holds.
+func TestSheetsScopeAcceptsNewAndLegacyNames(t *testing.T) {
+	without := func(drop string, add ...string) []string {
+		return append(slices.DeleteFunc(ScopesFor(TierFull), func(s string) bool { return s == drop }), add...)
+	}
+	for name, granted := range map[string][]string{
+		"new name with metadata":  without("sheets:spreadsheet:read", "sheets:spreadsheet:read", "sheets:spreadsheet.meta:read"),
+		"legacy name":             without("sheets:spreadsheet:read", "sheets:spreadsheet:readonly"),
+		"legacy coarse drive":     without("sheets:spreadsheet:read", "drive:drive:readonly"),
+		"requested pack verbatim": ScopesFor(TierFull),
+	} {
+		if got := MissingScopes(TierFull, granted); got != nil {
+			t.Errorf("%s: missing %v, want none", name, got)
+		}
+	}
+	if got := MissingScopes(TierDocs, without("sheets:spreadsheet:read", "sheets:spreadsheet.meta:read")); !slices.Equal(got, []string{"sheets:spreadsheet:read"}) {
+		t.Errorf("metadata only: missing %v, want [sheets:spreadsheet:read]", got)
+	}
+
+	for _, tier := range []string{TierDocs, TierFull} {
+		fresh := RequestScopesFor(tier, nil)
+		if !slices.Contains(fresh, "sheets:spreadsheet:read") || slices.Contains(fresh, "sheets:spreadsheet:readonly") {
+			t.Errorf("%s fresh request %v, want sheets:spreadsheet:read and not the legacy name", tier, fresh)
+		}
+		if !slices.Contains(ScopesFor(tier), "sheets:spreadsheet:read") || slices.Contains(ScopesFor(tier), "sheets:spreadsheet:readonly") {
+			t.Errorf("%s registration scopes %v, want sheets:spreadsheet:read and not the legacy name", tier, ScopesFor(tier))
+		}
+	}
+	legacy := RequestScopesFor(TierDocs, without("sheets:spreadsheet:read", "sheets:spreadsheet:readonly"))
+	if !slices.Contains(legacy, "sheets:spreadsheet:readonly") || slices.Contains(legacy, "sheets:spreadsheet:read") {
+		t.Errorf("legacy reauth request %v, want the held sheets:spreadsheet:readonly kept", legacy)
 	}
 }
