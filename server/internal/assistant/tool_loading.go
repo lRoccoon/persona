@@ -12,9 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
-// ST1/ST4 MCP tool folding adapter (#23568): policy in server/internal/toolfold, proto-aware marks and the S2
-// baseline edge in server/internal/assistant/foldadapt, and setting builders in server/internal/assistant/settings.
-// Explicit assistant.tool_folding=false runs the migrated legacy marks byte-identically; ST4 defaults the switch on.
+// ST1/ST4 MCP tool folding adapter (#23568): policy in toolfold, proto/S2 edges in foldadapt, settings builders in settings; explicit tool_folding=false reproduces the legacy marks, ST4 defaults the switch on.
 
 func (s *Service) withToolLoading(ctx context.Context, self string, tools []proto.Tool, deferring bool) []proto.Tool {
 	out, _ := s.loadToolPlan(ctx, self, tools, deferring, false, toolfold.SceneMain)
@@ -58,7 +56,6 @@ func (s *Service) ToolFoldingOn(ctx context.Context) bool {
 func (s *Service) ToolFoldingSensitiveMode(ctx context.Context) string {
 	return toolfold.SensitiveModeOrDefault(s.settings(ctx).ToolFoldingSensitive)
 }
-
 func (s *Service) saveToolSetting(ctx context.Context, mutate func(*Settings) error) error {
 	if s.store() == nil {
 		return errors.New("no database on this hub")

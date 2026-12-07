@@ -30,8 +30,7 @@ type toolVisibilityBook struct {
 	current atomic.Pointer[assistantwire.ToolVisibilityPolicies]
 }
 
-// transitioning is a distinct pointer. Discovery during invalidation must not
-// put the old policy back in the node's newly cleared cache.
+// transitioning is a distinct pointer. Discovery during invalidation must not put the old policy back in the node's newly cleared cache.
 var transitioningToolVisibility = &assistantwire.ToolVisibilityPolicies{}
 
 func (s *Service) readToolVisibility(ctx context.Context) (*assistantwire.ToolVisibilityPolicies, error) {
@@ -132,8 +131,7 @@ var (
 	visibilityFailClosed = assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}
 )
 
-// Visibility is an additional restriction on the caller's existing tool authorization.
-// Session-less discovery is a registration catalog and confers no call authority.
+// Visibility is an additional restriction on the caller's existing tool authorization. Session-less discovery is a registration catalog and confers no call authority.
 func (s *Service) toolVisibilityDecision(ctx context.Context, machine, session string, discovery bool) (decision assistantwire.ToolVisibilityDecision) {
 	if session != "" && assistantwire.IsConnectingDiscovery(ctx) {
 		defer func() {
@@ -245,17 +243,14 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 	return assistantwire.ToolRoleOrdinary, true
 }
 
-// toolVisibilityRefusal is the shared list/call gate: owner visibility policy first, then the ST4 S2 scene
-// baseline (#23568, skipped when tool_folding is explicitly off); an allowlist grant overrides the scene default.
+// toolVisibilityRefusal is the shared list/call gate: owner visibility first, then the ST4 S2 scene baseline (#23568, skipped when tool_folding is explicitly off); an allowlist overrides the scene default.
 func (s *Service) toolVisibilityRefusal(ctx context.Context, machine, session, name string, assistant bool) error {
 	name = compat.MCPToolIdentity(name)
 	decision := s.toolVisibilityDecision(ctx, machine, session, false)
 	if !decision.Allows(name) {
 		return i18n.Err("assistant-tool_visibility.refused")
 	}
-	if key := foldadapt.S2RefusalKey(s.ToolFoldingOn(ctx),
-		s.toolFoldingScene(ctx, machine, session, assistant, s.isGuest(ctx, machine, session), nil),
-		s.ToolFoldingSensitiveMode(ctx), name, s.ext, decision.Allowlist); key != "" {
+	if key := foldadapt.S2RefusalKey(s.ToolFoldingOn(ctx), s.toolFoldingScene(ctx, machine, session, assistant, s.isGuest(ctx, machine, session), nil), s.ToolFoldingSensitiveMode(ctx), name, s.ext, decision.Allowlist); key != "" {
 		return i18n.Err(key)
 	}
 	return nil
@@ -306,8 +301,7 @@ func (s *Service) saveToolVisibility(ctx context.Context, policy *assistantwire.
 	return nil
 }
 
-// refreshToolVisibility serializes a hub hello with policy writes and rediscovery.
-// Keep the last good policy if a refresh fails, even when the hello itself is applied.
+// refreshToolVisibility serializes a hub hello with policy writes and rediscovery. Keep the last good policy if a refresh fails, even when the hello itself is applied.
 func (s *Service) refreshToolVisibility(ctx context.Context, current func() bool, apply func()) bool {
 	book := &s.toolVisibility
 	book.change.Lock()
