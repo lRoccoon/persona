@@ -98,7 +98,16 @@ func parseLarkCLI(args []string, risk larkRisk, remote bool) (c larkCall, deny s
 	return parseLarkCLIWithOpts(args, risk, larkDownloadOpts{remote: remote})
 }
 
+// parseLarkCLIArgs skips shell-expansion heuristics only for actual runtime argv.
+func parseLarkCLIArgs(args []string, risk larkRisk, remote, actual bool) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, larkDownloadOpts{remote: remote}, actual)
+}
+
 func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, opts, false)
+}
+
+func parseLarkCLIArgsWithOpts(args []string, risk larkRisk, opts larkDownloadOpts, actual bool) (c larkCall, deny string, ok bool) {
 	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
 	var words, flags []string
 	for _, f := range args {
@@ -130,7 +139,7 @@ func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (
 		}
 		words = append(words, a)
 	}
-	if strings.Contains(strings.Join(words, " "), "$") || larkCLIDynamicFlagsUnsafe(flags) {
+	if !actual && (strings.Contains(strings.Join(words, " "), "$") || larkCLIDynamicFlagsUnsafe(flags)) {
 		return c, "", false // a variable names the command, a sensitive flag, or a flag/positional slot: risk or actor is unknown
 	}
 	c.Path = "/" + strings.Join(words, "/")
@@ -916,7 +925,7 @@ func larkCLIEnv(bin string) []string {
 
 // writeLarkCLIWrapper puts `lark-cli` on the assistant's PATH (dir): the configured binary with the configured
 // profile. Without lark-cli in the config, or when it cannot be found, there is none.
-func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
+func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) bool {
 	path := filepath.Join(dir, "lark-cli")
 	bin := ""
 	if c != nil {
@@ -924,7 +933,7 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	if bin == "" || bin == path {
 		_ = os.Remove(path)
-		return
+		return false
 	}
 	args := ""
 	for _, a := range larkCLIProfile(c) {
@@ -932,5 +941,9 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	wrapper := "#!/bin/sh\n# lark-cli as manager.json lark.cli says (node/larkcligate.go), on the assistant's PATH.\nPATH=" +
 		shellQuote(filepath.Dir(bin)) + ":\"$PATH\" exec " + shellQuote(bin) + args + " \"$@\"\n"
-	_ = os.WriteFile(path, []byte(wrapper), 0o755)
+	if n.bin != "" {
+		wrapper = "#!/bin/sh\n# lark-cli runtime approval; not a credential sandbox.\nexec " +
+			shellQuote(n.bin) + " lark-cli-run -- \"$@\"\n"
+	}
+	return os.WriteFile(path, []byte(wrapper), 0o755) == nil && n.bin != ""
 }

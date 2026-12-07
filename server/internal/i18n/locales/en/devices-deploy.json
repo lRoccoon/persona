@@ -50,5 +50,8 @@
   "node_recovery_pending": "The previous update has not recovered safely: {err}",
   "node_unwritable": "The resident node’s executable directory is not writable.",
   "node_mac_app_bundle": "The resident node runs inside a macOS .app bundle and cannot be replaced in place as a single binary. Update or reinstall the full Persona Link.app bundle instead.",
-  "node_busy": "node_update_busy: An agent is still working or waiting for input. Try again later."
+  "node_busy": "node_update_busy: An agent is still working or waiting for input. Try again later.",
+  "auto_failed_title": "A computer didn’t update",
+  "auto_failed_body": "“{machine}” could not update from {from} to {target}. Open it to see why and try again.",
+  "auto_failed_body_to": "“{machine}” could not update to {target}. Open it to see why and try again."
 }

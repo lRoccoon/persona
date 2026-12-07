@@ -73,7 +73,8 @@ import Observation
 @Observable final class SpaceHomeModel {
     nonisolated enum Entry: Equatable { case new, open(SessionKey) }
     let slug: String
-    private(set) var fetched: [Session] = []
+    private var fetchedRows: [Session] = []
+    var fetched: [Session] { fetchedRows.filter { !deps.conversationIsDeleted($0.key) } }
     private(set) var loaded = false
     /// Why the list could not be read; shown only while there is nothing to show.
     private(set) var error: String?
@@ -101,7 +102,7 @@ import Observation
     func loadConversations() async {
         guard let api = deps.api() else { return }
         do {
-            fetched = try await api.spaceConversations(slug)
+            fetchedRows = try await api.spaceConversations(slug)
             error = nil
         } catch {
             self.error = error.shown ?? self.error
@@ -137,7 +138,7 @@ import Observation
         var by: [SessionKey: Session] = [:]
         for s in fetched { by[s.key] = s }
         for s in live where s.assistantSpace == slug { by[s.key] = s }
-        return by.values.filter { $0.archived != true }
+        return by.values.filter { $0.archived != true && $0.deleted != true }
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
     }
 
@@ -148,7 +149,7 @@ import Observation
 
     static func entry(slug: String, deps: AssistantDeps, live: [Session]) async -> Entry {
         let fetched = (try? await deps.api()?.spaceConversations(slug)) ?? []
-        return entry(fetched, live: live, slug: slug)
+        return entry(fetched.filter { !deps.conversationIsDeleted($0.key) }, live: live, slug: slug)
     }
 
     /// Archives the space (`PUT {revision, archived: true}`); the store shows it at once. Whether it went.

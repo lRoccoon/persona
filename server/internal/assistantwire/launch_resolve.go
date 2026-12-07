@@ -146,6 +146,14 @@ type ResolvedLaunchWire struct {
 	Notices        []LaunchNoticeWire `json:"notices,omitempty"`
 }
 
+// SwappedLauncher reports whether launch resolution replaced the requested or default launcher with another one.
+func (r ResolvedLaunchWire) SwappedLauncher() bool {
+	return slices.ContainsFunc(r.Notices, func(n LaunchNoticeWire) bool {
+		return n.Kind == LaunchNoticeLauncherSwapped || n.Kind == LaunchNoticeNote ||
+			n.Kind == LaunchNoticePairSwitchedReadonly || n.Kind == LaunchNoticePairSwitchedUnhealthy
+	})
+}
+
 // EffectiveModel returns the resolved canonical model when explicitly chosen or configured,
 // and empty when the launcher/channel runs its own default.
 func (r ResolvedLaunchWire) EffectiveModel() string {

@@ -1,0 +1,17 @@
+{
+  "checking": "Getting Personal To-dos ready…",
+  "starting": "Restarting the assistant. Personal To-dos will be ready in a moment…",
+  "hidden_title": "Personal To-dos is hidden in this browser",
+  "hidden_detail": "It's already running on this assistant, just switched off here. Show it again right away without restarting.",
+  "show_here": "Show in This Browser",
+  "off_title": "Personal To-dos isn't on yet",
+  "off_detail": "Turning it on restarts the assistant once, which takes about a minute.",
+  "turn_on": "Turn On Personal To-dos",
+  "restart_title": "One step left: restart the assistant",
+  "restart_detail": "Personal To-dos is on and works once the assistant restarts, in about a minute.",
+  "restart": "Restart Assistant",
+  "failed_title": "Personal To-dos couldn't start",
+  "start_timeout": "The assistant restarted, but Personal To-dos still isn't running. You can try again.",
+  "unsupported": "This assistant's version doesn't support Personal To-dos yet. Update the assistant, then try again.",
+  "retry": "Try Again"
+}

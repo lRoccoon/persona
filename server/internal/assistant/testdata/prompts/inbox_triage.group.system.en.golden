@@ -27,7 +27,7 @@ A human DM defaults to action: the person deliberately approached the user, even
 jokes or emoji are fyi. Bot/app DMs are not human DMs. Otherwise, when unsure, ask: if the user skips this, will someone wait or something they should do be delayed? If yes, choose action;
 otherwise choose fyi.
 
-summary: one sentence in English (at most 40 characters), saying what this is and what the user needs to do, for example “A colleague asks for the load-test target; confirm whether to test only the code sandbox”.
+summary: one sentence in English (at most 40 characters), saying only what arrived externally and what the user needs to do (never internal Agent or task progress), for example “A colleague asks for the load-test target; confirm whether to test only the code sandbox”.
 Avoid empty phrases like “someone sent a message”; no embellishment beyond punctuation, and no quotation marks.
 reason: at most 12 characters, explaining the tier.
 urgent: true only if tier is action and someone is waiting for the user's reply or the deadline is imminent (today, within hours); false otherwise.

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody } from "./handoff-card";
+import { conversationWrapUps, handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody } from "./handoff-card";
 import type { FeedItem } from "./feed";
 import type { InboxItem } from "./inbox";
+import type { Scope } from "./current-assistant";
 
 // A hand-off conversation's write-back card (#5932): the item, not the card, says whether it can still be sent.
 const card: HandoffCardBody = { version: 2, kind: "reply", text: "周五上午给你", recap: "示例客户要报价", title: "示例客户", source: "lark" };
@@ -48,7 +49,7 @@ describe("a hand-off card's state", () => {
   });
 });
 
-describe("Wrap up chips", () => {
+describe("Wrap up items", () => {
   it("are the open items handed to this conversation, newest hand-off first, two at most", () => {
     const handed = (id: string, at: string, sid = "m1", done = false) =>
       item({ id, title: id, handoffs: [{ machine_id: "server", session_id: sid, at }], done_at: done ? at : undefined });
@@ -79,5 +80,30 @@ describe("Wrap up chips", () => {
     expect(wrapUpWait(item({ suggestion: { version: 3, kind: "conclusion", text: "x" } }))).toBe("confirm");
     expect(wrapUpWait(item({ suggestion: { version: 3, kind: "agent", text: "x" } }))).toBe("confirm");
     expect(wrapUpWait(item({ suggestion: undefined }))).toBeUndefined();
+  });
+});
+
+describe("the Wrap up entry's list (#24989)", () => {
+  const handed = (id: string, at: string, patch: Partial<InboxItem> = {}) =>
+    item({ id, title: id, handoffs: [{ machine_id: "server", session_id: "m1", at }], ...patch });
+  // one assistant: scoped() keeps every item, so these cases are about the lists, not the scope
+  const every: Scope = { several: false, id: "home", manager: null, has: () => true };
+
+  it("adds a routed item only the history still holds, and counts an item in both lists once", () => {
+    const inList = handed("a", "2026-11-13T08:00:00Z");
+    const onlyHistory = handed("b", "2026-11-13T09:00:00Z");
+    const rows = conversationWrapUps([inList, { ...inList }], [{ ...inList }, onlyHistory], every, "m1");
+    expect(rows.map((x) => x.id)).toEqual(["b", "a"]);
+  });
+
+  it("leaves out a routed item that is already done, and anything handed to another conversation", () => {
+    const done = item({ id: "done", title: "done", handoffs: [{ machine_id: "server", session_id: "m1", at: "2026-11-13T10:00:00Z" }], done_at: "2026-11-13T10:00:00Z" });
+    const elsewhere = item({ id: "other", title: "other", handoffs: [{ machine_id: "server", session_id: "m2", at: "2026-11-13T10:00:00Z" }] });
+    expect(conversationWrapUps([], [done, elsewhere], every, "m1")).toEqual([]);
+  });
+
+  it("is what the capsule counts: the same list the tray draws", () => {
+    const rows = [handed("a", "2026-11-13T08:00:00Z"), handed("b", "2026-11-13T09:00:00Z")];
+    expect(conversationWrapUps(rows, [], every, "m1")).toEqual(wrapUpItems(rows, "m1"));
   });
 });

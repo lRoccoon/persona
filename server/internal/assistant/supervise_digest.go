@@ -76,9 +76,13 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	b.routingMu.RLock()
 	defer b.routingMu.RUnlock()
 	s.restoreSupervisePending(ctx)
-	batch := s.supervisionBatchInterval(ctx)
+	digestPolicy := s.supervisionDigestPolicy(ctx)
+	batch := digestPolicy.Batch
 	cooldown := s.superviseTimings().routineCooldown()
-	gating := batch > 0 || cooldown > 0 // a recipient's routine signals may be held (gateDigestBatches)
+	gating := digestPolicy.Enabled || batch > 0 || cooldown > 0 // a recipient's routine signals may be held (gateDigestBatches)
+	if digestPolicy.Enabled {
+		s.refreshPendingDigestPriority()
+	}
 	reviewFallback := codereview.BudgetLimits(s.reviewConfig(ctx)).MaxDuration
 	activeReviews := s.activeAutoReviewDeadlines(time.Now().UTC(), reviewFallback)
 	b.dedupMu.Lock()
@@ -116,15 +120,22 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		list = append(list, g)
 	}
 	now := time.Now()
-	if wait, ok := digestWaitWithBatch(now, b.last, list, s.superviseTimings(), batch); !ok || wait > time.Second {
-		if ok {
+	var waitForSchedule time.Duration
+	var scheduled bool
+	if digestPolicy.Enabled {
+		waitForSchedule, scheduled = digestWaitForPolicy(now, list, s.superviseTimings())
+	} else {
+		waitForSchedule, scheduled = digestWaitWithBatchEnabled(now, b.last, list, s.superviseTimings(), batch, digestPolicy.Enabled)
+	}
+	if !scheduled || waitForSchedule > time.Second {
+		if scheduled {
 			s.scheduleDigestLocked(now)
 		}
 		b.mu.Unlock()
 		return
 	}
 	list = slices.DeleteFunc(list, func(g superviseSignal) bool {
-		return signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now)
+		return signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled)
 	})
 	if len(list) == 0 {
 		s.scheduleDigestLocked(now)
@@ -211,7 +222,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 				continue
 			}
 		}
-		if waits[id] || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now) {
+		if waits[id] || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled) {
 			held[id] = g
 			continue
 		}
@@ -359,7 +370,11 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		}
 	}
 	if gating {
-		order = s.gateDigestBatches(order, groups, now, batch, cooldown)
+		if digestPolicy.Enabled {
+			order = s.gateDigestBatchesForPolicy(ctx, order, groups, now, digestPolicy, cooldown)
+		} else {
+			order = s.gateDigestBatchesLegacy(order, groups, now, batch, cooldown)
+		}
 		b.mu.Lock()
 		s.scheduleDigestLocked(now)
 		b.mu.Unlock()
@@ -383,10 +398,10 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 				routine = append(routine, g)
 				continue
 			}
-			sent = s.deliverDigest(digestCtx, here, to, []superviseSignal{g}, web, now, prev) || sent
+			sent = s.deliverDigest(digestCtx, here, to, []superviseSignal{g}, web, now, prev, digestPolicy) || sent
 		}
 		if len(routine) > 0 {
-			sent = s.deliverDigest(digestCtx, here, to, routine, web, now, prev) || sent
+			sent = s.deliverDigest(digestCtx, here, to, routine, web, now, prev, digestPolicy) || sent
 		}
 		if sent {
 			delivered = true
@@ -497,7 +512,12 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 // deliverDigest puts the signals list into conversation to (the main conversation, a leader or the background
 // supervisor) as one supervision message; now is when sendDigest marked it as the last message and prev the last
 // message before. True when it went in or was queued.
-func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time) bool {
+func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time,
+	policies ...supervisionDigestPolicy) bool {
+	digestPolicy := s.supervisionDigestPolicy(ctx)
+	if len(policies) > 0 {
+		digestPolicy = policies[0]
+	}
 	// Retrying or replacing a signal must not only observe the recipient's queue as a blocker. Advance existing
 	// input at an idle boundary even if this digest returns early for revalidation, without waiting on the sweep.
 	if s.queuedFor(to) > 0 {
@@ -648,6 +668,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.topicFollowupsTold(ctx, holds)
 		s.turnsTold(ctx, holds) // and how a turn ended: kept went, the rest of them was said the same within the window
 		s.finishFailedStartBatches(ctx, to, kept, settled, now)
+		s.noteDigestRoutineTodos(to, delivered, now, digestPolicy)
 	}()
 	if !s.supervisePendingDurably(kept) {
 		// A daily parked summary is derived from the durable parking ledger, so reconstruction can present its next day
@@ -926,6 +947,10 @@ func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
 		g.Recipient = cur.Recipient
 	}
 	g = preserveIdleHandoff(cur, g)
+	g.P0 = g.P0 || cur.P0
+	if g.digestUrgency == "" {
+		g.digestUrgency = cur.digestUrgency
+	}
 	if g.DriftCheck == "" && cur.DriftCheck != "" && g.Key == cur.Key {
 		g.DriftCheck = cur.DriftCheck
 		g.DriftCheckRound = cur.DriftCheckRound

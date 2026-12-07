@@ -778,9 +778,9 @@ func (c *Component) WithHealth(ctx context.Context, machine string, list []assis
 // a sign-in check found name signed out there (#24277): the first launcher of list (machine's, as the picker or the
 // start reads it) of name's kind of agent that is usable now. "": name is not signed out there, or nothing of its kind
 // is left; the default then stays as it is, and a start of it is refused with the alternatives. The same answer is
-// New Agent's default (the GET /machines/{mid}/launchers route) and that start's launcher (ResolveLaunch), so the form
-// shows what the start runs. Starts no person makes (tasks, the assistant's tools) do not take it: as before #24277,
-// the resolver runs them on a ready channel of the default's runtime.
+// New Agent's default (the GET /machines/{mid}/launchers route) and the launcher of any start that names none
+// (ResolveLaunch: New Agent, tasks, the assistant's agent_start), which says it ran this one instead and why: no
+// launcher is swapped unsaid.
 func (c *Component) SignedInStandIn(ctx context.Context, machine, name string, list []proto.Launcher) string {
 	now := time.Now()
 	if r, ok := c.LauncherHealth(ctx, machine, name); name == "" || !ok || !r.SignedOut(now) {

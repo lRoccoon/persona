@@ -1047,6 +1047,9 @@ func (s *Service) todo(ctx context.Context, id string) (Todo, bool, error) {
 
 // todoNow is a copy of todo id as it is now.
 func (s *Service) todoNow(id string) (Todo, bool) {
+	if s == nil {
+		return Todo{}, false
+	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	t, ok := s.todos.todos[id]

@@ -74,3 +74,33 @@ func TestSelfCheckAutopullOutcomeValid(t *testing.T) {
 		}
 	}
 }
+
+func TestResolvedLaunchWireSwappedLauncher(t *testing.T) {
+	for _, kind := range []LaunchNoticeKind{
+		LaunchNoticeLauncherSwapped,
+		LaunchNoticeNote,
+		LaunchNoticePairSwitchedReadonly,
+		LaunchNoticePairSwitchedUnhealthy,
+	} {
+		r := ResolvedLaunchWire{Notices: []LaunchNoticeWire{{Kind: kind}}}
+		if !r.SwappedLauncher() {
+			t.Errorf("SwappedLauncher(%q) = false, want true", kind)
+		}
+	}
+	for _, kind := range []LaunchNoticeKind{
+		LaunchNoticeModelUnverified,
+		LaunchNoticeDefaultModelReplaced,
+		LaunchNoticeDefaultEffortDropped,
+		LaunchNoticeDefaultSpeedDowngraded,
+		LaunchNoticeCapabilityClamped,
+		LaunchNoticeBridgedExperimental,
+	} {
+		r := ResolvedLaunchWire{Notices: []LaunchNoticeWire{{Kind: kind}}}
+		if r.SwappedLauncher() {
+			t.Errorf("SwappedLauncher(%q) = true, want false", kind)
+		}
+	}
+	if (ResolvedLaunchWire{}).SwappedLauncher() {
+		t.Error("SwappedLauncher(empty) = true, want false")
+	}
+}

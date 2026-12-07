@@ -46,6 +46,7 @@ module code-viewer
 module alarms
 module briefing
 module weekly-review
+module cache-monitor
 module personal-todos
 module task-workspace
 module second-opinion
@@ -339,6 +340,7 @@ go server/internal/kbcli core
 go server/internal/kbwire core
 go server/internal/knowledgeuihost core
 go server/internal/larkhost core
+go server/internal/larkmeetingwire core
 go server/internal/larksyncwire core
 go server/internal/lazyre core
 go server/internal/lcuconfirm core

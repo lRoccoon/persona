@@ -196,7 +196,7 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it("opens a row in place onto its subtasks, with Open task and the Agents", async () => {
+  it("opens a row in place onto its subtasks, with a single Open task entry and no duplicate Agent buttons", async () => {
     const openAgentSpy = vi.spyOn(handoff, "openAgent").mockImplementation(() => {});
     const openTaskSpy = vi.spyOn(handoff, "openTask").mockImplementation(() => {});
 
@@ -246,16 +246,12 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     ]);
     expect(steps.querySelector("[data-overview-step=step-2] [data-overview-step-status]")?.textContent).toBe("Adding the steps");
 
-    act(() => steps.querySelector<HTMLButtonElement>("[data-overview-open-agent='m1/s-work']")!.click());
-    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-work");
-    act(() => steps.querySelector<HTMLButtonElement>("[data-overview-open-agent='m1/s-done']")!.click());
-    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-done");
+    expect(steps.querySelector("[data-overview-open-agent]")).toBeNull();
+    expect(steps.querySelector("[data-row-open-agent]")).toBeNull();
     act(() => steps.querySelector<HTMLButtonElement>("[data-overview-step-task=step-2]")!.click());
     expect(openTaskSpy).toHaveBeenCalledWith("step-2");
     act(() => steps.querySelector<HTMLButtonElement>("[data-row-open-task=goal-1]")!.click());
     expect(openTaskSpy).toHaveBeenCalledWith("goal-1");
-    act(() => steps.querySelector<HTMLButtonElement>("[data-row-open-agent='m1/s-lead']")!.click());
-    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-lead");
 
     act(() => goal.click());
     expect(goal.getAttribute("aria-expanded")).toBe("false");
@@ -274,7 +270,6 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
   });
 
   it("opens a task without subtasks onto its Agent's checklist, and a checklist-less one onto the Agent's words", async () => {
-    const openAgentSpy = vi.spyOn(handoff, "openAgent").mockImplementation(() => {});
     const openTaskSpy = vi.spyOn(handoff, "openTask").mockImplementation(() => {});
 
     const parentGoal = makeTodo({
@@ -357,10 +352,9 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     expect(rendered[2].querySelector("[data-overview-plan-step-badge='skipped']")?.textContent).toBe(t("assistant-tasks.overview_plan_status_skipped"));
     expect(rendered[3].querySelector("[data-overview-plan-step-badge='failed']")?.textContent).toBe(t("assistant-tasks.overview_plan_status_failed"));
     expect(planSteps.querySelector("[data-row-original]")).toBeNull();
+    expect(planSteps.querySelector("[data-row-open-agent]")).toBeNull();
     act(() => planSteps.querySelector<HTMLButtonElement>("[data-row-open-task='solo-plan-items']")!.click());
     expect(openTaskSpy).toHaveBeenCalledWith("solo-plan-items");
-    act(() => planSteps.querySelector<HTMLButtonElement>("[data-row-open-agent='m1/s-solo-items']")!.click());
-    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-solo-items");
     act(() => solo.click());
     expect(solo.getAttribute("aria-expanded")).toBe("false");
 
@@ -420,8 +414,6 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       "overview_active_step",
       "overview_waiting_after",
       "overview_waiting_after_more",
-      "overview_open_agent",
-      "overview_open_agent_label",
       "overview_open_task_label",
       "overview_queued_group",
       "overview_plan_status_done",

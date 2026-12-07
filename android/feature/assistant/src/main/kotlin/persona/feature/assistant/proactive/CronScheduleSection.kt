@@ -24,16 +24,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
+import persona.core.contracts.api.CronPreview
 import persona.core.designsystem.JChip
 import persona.core.designsystem.JTextField
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.core.hub.HubFailure
 import persona.feature.assistant.R
+import java.time.ZoneId
 
 private val CronDayButton = Tokens.Space.Standard.xxl + Tokens.Space.Standard.s
 private val MonthDayRows = (1..31).chunked(7)
@@ -65,11 +70,53 @@ internal fun CronScheduleSection(
     say: ProactiveText,
     onCronChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    zone: ZoneId = ZoneId.systemDefault(),
+    hubTimezone: String? = null,
+    previewCron: (suspend (String) -> Result<CronPreview>)? = null,
+    onHubValidationError: ((String?) -> Unit)? = null,
 ) {
     val parsed = remember(cron) { parseCronSchedule(cron) }
+    val localError = remember(cron) { validateCronExpression(cron) }
     var customMode by rememberSaveable { mutableStateOf(parsed == null) }
+    var checking by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<CronPreview?>(null) }
+    var hubError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(parsed == null) {
         if (parsed == null) customMode = true
+    }
+    LaunchedEffect(cron, previewCron) {
+        val trimmed = cron.trim()
+        if (previewCron == null || trimmed.isEmpty() || localError != null) {
+            checking = false
+            preview = null
+            hubError = null
+            onHubValidationError?.invoke(null)
+            return@LaunchedEffect
+        }
+        checking = true
+        hubError = null
+        onHubValidationError?.invoke(null)
+        delay(CRON_PREVIEW_DEBOUNCE_MS)
+        val result = previewCron(trimmed)
+        checking = false
+        result.onSuccess { answer ->
+            preview = answer
+            hubError = null
+            onHubValidationError?.invoke(null)
+        }.onFailure { error ->
+            preview = null
+            val unsupported = error is UnsupportedOperationException ||
+                (error as? HubFailure)?.let { it.status == 404 || it.status == 405 } == true
+            if (unsupported) {
+                hubError = null
+                onHubValidationError?.invoke(null)
+            } else {
+                val message = failureReason(say, error).takeIf(String::isNotBlank)
+                hubError = message
+                val blocksSave = (error as? HubFailure)?.status == 400 || error is IllegalArgumentException
+                onHubValidationError?.invoke(if (blocksSave) message else null)
+            }
+        }
     }
 
     fun selectStructured(kind: CronScheduleKind) {
@@ -110,11 +157,23 @@ internal fun CronScheduleSection(
                 parsed = parsed,
                 enabled = enabled,
                 say = say,
+                hubError = hubError,
                 onCronChange = onCronChange,
             )
         }
+        CronHubPreviewBlock(
+            checking = checking,
+            preview = preview,
+            hubError = hubError,
+            showDescription = customMode || parsed == null,
+            fallbackZone = hubTimezone,
+            zone = zone,
+            say = say,
+        )
     }
 }
+
+private const val CRON_PREVIEW_DEBOUNCE_MS = 300L
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -288,6 +347,7 @@ private fun CronCustomEditor(
     parsed: CronSchedule?,
     enabled: Boolean,
     say: ProactiveText,
+    hubError: String?,
     onCronChange: (String) -> Unit,
 ) {
     val error = remember(cron) { validateCronExpression(cron) }
@@ -299,13 +359,13 @@ private fun CronCustomEditor(
         JTextField(
             value = cron,
             onValueChange = onCronChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("cron-expression-field"),
             label = stringResource(R.string.assistant_proactive_cron_label),
             placeholder = DefaultCronExpression,
             supportingText = stringResource(error?.let(::cronValidationMessage) ?: R.string.assistant_proactive_cron_syntax_hint),
             singleLine = true,
             enabled = enabled,
-            isError = error != null,
+            isError = error != null || hubError != null,
             autofill = false,
             monospace = true,
         )
@@ -320,11 +380,85 @@ private fun CronCustomEditor(
                     text = stringResource(example.label),
                     selected = selected,
                     onClick = if (enabled) ({ if (!selected) onCronChange(example.cron) }) else null,
+                    modifier = Modifier.testTag("cron-example-${example.cron}"),
                 )
             }
         }
         if (parsed != null) {
             CronSummaryBanner(say.cronScheduleSummary(parsed))
+        }
+    }
+}
+
+@Composable
+private fun CronHubPreviewBlock(
+    checking: Boolean,
+    preview: CronPreview?,
+    hubError: String?,
+    showDescription: Boolean,
+    fallbackZone: String?,
+    zone: ZoneId,
+    say: ProactiveText,
+) {
+    val palette = PersonaTheme.palette
+    if (checking) {
+        Text(
+            stringResource(R.string.assistant_proactive_cron_checking),
+            modifier = Modifier.testTag("cron-preview-checking"),
+            style = PersonaTheme.type.caption,
+            color = palette.ink3,
+        )
+        return
+    }
+    if (!hubError.isNullOrBlank()) {
+        Text(
+            hubError,
+            modifier = Modifier.testTag("cron-preview-error"),
+            style = PersonaTheme.type.caption,
+            color = palette.danger.text,
+        )
+        return
+    }
+    if (preview == null) return
+    val text = preview.text.trim().takeIf { showDescription && it.isNotEmpty() }
+    val runs = preview.nextRuns.filter(String::isNotBlank)
+    if (text == null && runs.isEmpty()) return
+    val zoneLabel = preview.timezone.trim().ifEmpty { fallbackZone?.trim().orEmpty().ifEmpty { zone.id } }
+    val displayZone = remember(zoneLabel, zone) {
+        try {
+            ZoneId.of(zoneLabel)
+        } catch (_: Exception) {
+            zone
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(PersonaTheme.shapes.controlShape)
+            .background(palette.surfaceStrong)
+            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        text?.let {
+            Text(
+                it,
+                modifier = Modifier.testTag("cron-preview-text"),
+                style = PersonaTheme.type.caption,
+                color = palette.ink,
+            )
+        }
+        if (runs.isNotEmpty()) {
+            Text(
+                stringResource(R.string.assistant_proactive_cron_next, zoneLabel),
+                style = PersonaTheme.type.micro,
+                color = palette.ink3,
+            )
+            Text(
+                runs.joinToString(" · ") { say.formatCronNextRun(it, displayZone) },
+                modifier = Modifier.testTag("cron-preview-next-runs"),
+                style = PersonaTheme.type.micro,
+                color = palette.ink2,
+            )
         }
     }
 }

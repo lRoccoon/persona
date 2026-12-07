@@ -27,3 +27,15 @@ func TestLarkSyncServiceFollowsTheBuildTags(t *testing.T) {
 		t.Fatalf("lark sync service provided: %v, want %v for this build's tags", got, want)
 	}
 }
+
+func TestLarkMeetingServiceFollowsTheBuildTags(t *testing.T) {
+	svc := botport.NewMeetingService(nil)
+	if svc == nil {
+		t.Fatal("NewMeetingService must never return nil")
+	}
+	isNop := svc == botport.NopMeetingService()
+	wantLark := slices.Contains(wantModules, "lark")
+	if isNop == wantLark {
+		t.Fatalf("meeting service isNop=%v, wantLark=%v for this build's tags", isNop, wantLark)
+	}
+}

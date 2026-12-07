@@ -1,12 +1,12 @@
 // What an In progress row opens onto (#24551, replacing #18327's Overview / Details switch): its subtasks or its Agent's
-// checklist as steps, the Agent's own words the folded row leaves out (the original), and the ways to the task and its
-// Agent. ProgressTaskRow (TaskRows.tsx) draws it under an opened row, in the trays' lazy chunk.
+// checklist as steps, the Agent's own words the folded row leaves out (the original), and the link to the task.
+// ProgressTaskRow (TaskRows.tsx) draws it under an opened row, in the trays' lazy chunk.
 import { t } from "../../i18n";
 import type { OverviewStep, RowSteps } from "../../lib/assistant-overview";
-import { openAgent, openTask } from "../../lib/handoff";
+import { openTask } from "../../lib/handoff";
 import { stateName } from "../../lib/state-labels";
 import type { PlanStep } from "../../lib/types";
-import { Button, cx } from "../../ui/atoms";
+import { Button, cx, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 
@@ -40,22 +40,7 @@ function StepRow({ step }: { step: OverviewStep }) {
         )}
       </button>
       {step.state === "queued" && (
-        <span data-overview-step-queued className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
-          {stateName("queued")}
-        </span>
-      )}
-      {step.agent && (
-        <Button
-          tone="quiet"
-          size="sm"
-          icon="agent"
-          className="touch-hit"
-          data-overview-open-agent={`${step.agent.machineId}/${step.agent.sessionId}`}
-          aria-label={t("assistant-tasks.overview_open_agent_label", { title: step.title })}
-          onClick={() => openAgent(step.agent!.machineId, step.agent!.sessionId)}
-        >
-          {t("assistant-tasks.overview_open_agent")}
-        </Button>
+        <Pill data-overview-step-queued="">{stateName("queued")}</Pill>
       )}
     </div>
   );
@@ -112,12 +97,7 @@ function PlanStepRow({ step, index }: { step: PlanStep; index: number }) {
         {step.text}
       </span>
       {(step.status === "skipped" || step.status === "failed") && (
-        <span
-          data-overview-plan-step-badge={step.status}
-          className={cx("shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium", step.status === "failed" ? "text-red" : "text-ink-3")}
-        >
-          {statusLabel}
-        </span>
+        <Pill data-overview-plan-step-badge={step.status} tone={step.status === "failed" ? "red" : undefined}>{statusLabel}</Pill>
       )}
     </div>
   );
@@ -125,7 +105,7 @@ function PlanStepRow({ step, index }: { step: PlanStep; index: number }) {
 
 /** The opened row's body, under its title's column: the steps, then the Agent's own words the folded row leaves out
  *  (Q4: until the hub sends a line in the owner's language, they are shown only here, marked as the original), then
- *  Open task and the row's Agent as quiet buttons. */
+ *  Open task as a quiet button. */
 export function RowStepsBody({ todoId, steps, original }: { todoId: string; steps: RowSteps; original?: string }) {
   const planItems = steps.steps.length ? undefined : steps.planItems;
   // the checklist's own line for the step under way already says these words
@@ -145,18 +125,6 @@ export function RowStepsBody({ todoId, steps, original }: { todoId: string; step
           {t("assistant-tasks.open_task")}
           <Icon name="chevronRight" size={12} />
         </Button>
-        {steps.agent && (
-          <Button
-            tone="quiet"
-            size="sm"
-            icon="agent"
-            className="touch-hit"
-            data-row-open-agent={`${steps.agent.machineId}/${steps.agent.sessionId}`}
-            onClick={() => openAgent(steps.agent!.machineId, steps.agent!.sessionId)}
-          >
-            {t("assistant-tasks.overview_open_agent")}
-          </Button>
-        )}
       </div>
     </div>
   );

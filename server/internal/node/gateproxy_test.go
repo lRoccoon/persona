@@ -503,12 +503,10 @@ fi
 
 // ledgerHub is the manager as the gate proxy meets it: it takes lark.sent and keeps what it was told.
 type ledgerHub struct {
-	mu     sync.Mutex
-	got    []proto.LarkSent
-	hold   chan struct{}                            // when set, a report waits for it to close before it is answered
-	fail   bool                                     // the manager answers with an error
-	answer func(proto.Interaction) proto.Resolution // when set, how the owner answers a card (none: no answer)
-	cards  []proto.Interaction
+	mu   sync.Mutex
+	got  []proto.LarkSent
+	hold chan struct{} // when set, a report waits for it to close before it is answered
+	fail bool          // the manager answers with an error
 }
 
 // lockedLog is a log the test reads while the node writes it.
@@ -542,20 +540,6 @@ func ledgerNode(t *testing.T, api string, user ...proto.LarkRule) (*Node, *ledge
 	n.peer = rpc.New("n", n2hW)
 	hub := rpc.New("h", h2nW)
 	hub.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		if method == "interaction.create" {
-			var p struct {
-				Interaction proto.Interaction `json:"interaction"`
-			}
-			_ = json.Unmarshal(params, &p)
-			h.mu.Lock()
-			h.cards = append(h.cards, p.Interaction)
-			answer := h.answer
-			h.mu.Unlock()
-			if answer == nil {
-				return nil, nil
-			}
-			return answer(p.Interaction), nil
-		}
 		if method != proto.MethodLarkSent {
 			return nil, nil
 		}

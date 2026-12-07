@@ -75,5 +75,7 @@
   "task_event_cancelled": "Linked task was cancelled — review follow-up",
   "task_event_failed_start": "Linked task failed to start — review follow-up",
   "task_event_blocked": "Linked task is blocked — review follow-up",
-  "task_event_needs_owner": "Linked task is waiting for your confirmation"
+  "task_event_needs_owner": "Linked task is waiting for your confirmation",
+  "done_superseded": "Superseded by a newer status",
+  "entity_event_terminal": "Watched item is now {state} — review follow-up"
 }

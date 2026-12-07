@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -55,28 +56,117 @@ func (s *Service) inboxTodoBacklinks(ctx context.Context, ids []string) ([]db.In
 	return links, nil
 }
 
-func (s *Service) inboxTodoSummaries(ctx context.Context, ids, backlinks map[string]bool) (map[string]assistantwire.TaskSummary, map[string]assistantwire.InboxLinkedPersonalTodo, error) {
+func (s *Service) inboxTodoSummaries(ctx context.Context, ids, backlinks map[string]bool) (inboxview.TaskBatch, error) {
 	cfg, _ := s.settingsLastGood(ctx)
 	rows, err := s.collectTodoReadRows(ctx, false, false, ids, zoneOf(cfg.Timezone))
 	if err != nil {
-		return nil, nil, err
+		return inboxview.TaskBatch{}, err
 	}
 	views := s.projectTodoReads(ctx, rows, s.todoViewNow(), nil, cfg, false, false)
 	if views.err != nil || views.taskListErr != nil {
-		return nil, nil, errors.Join(views.err, views.taskListErr)
+		return inboxview.TaskBatch{}, errors.Join(views.err, views.taskListErr)
 	}
 	tasks := make(map[string]assistantwire.TaskSummary)
 	personal := make(map[string]assistantwire.InboxLinkedPersonalTodo)
+	hints := make(map[string]inboxview.TaskOwnerHints)
+	var listedIDs []string
 	for i, row := range rows {
 		view := views.tasks[i]
 		if view.listed {
 			tasks[row.ID] = view.summary
+			listedIDs = append(listedIDs, row.ID)
+			sup := ""
+			if row.Supervision != nil {
+				sup = row.Supervision.Supervisor
+			}
+			agentMID, agentSID := activeTaskAgent(row.Agents)
+			hints[row.ID] = inboxview.NewTaskOwnerHints(row.DirectionID, sup, row.Origin, agentMID, agentSID)
 		}
 		if captured, ok := backlinks[row.ID]; ok && !isAskTodo(row.ID) && !row.isConcern() && personalTodoMember(row.Todo, view.listed, captured) {
 			personal[row.ID] = assistantwire.InboxLinkedPersonalTodo{ID: wireids.TodoID(row.ID), Title: row.Title, Done: row.DoneAt != nil}
 		}
 	}
-	return tasks, personal, nil
+	batch := inboxview.NewTaskBatch(tasks, personal)
+	if len(listedIDs) == 0 {
+		return batch, nil
+	}
+	var progress map[string]db.TaskWorkspaceProgressRow
+	if s.modules != nil && s.modules.Loaded("task-workspace") {
+		if st, ok := s.store().(inboxview.TaskWorkspaceProgressStore); ok {
+			if p, pErr := st.ListTaskWorkspaceProgress(ctx, listedIDs); pErr != nil {
+				s.logf("inbox: read task workspace progress: %v", pErr)
+			} else {
+				progress = p
+			}
+		}
+	}
+	return batch.WithProgress(progress, hints, s.inboxOwnerDirectory(ctx, cfg)), nil
+}
+
+func activeTaskAgent(agents []TodoAgent) (wireids.MachineID, wireids.SessionID) {
+	var best TodoAgent
+	has := false
+	for _, a := range agents {
+		if !a.active() || a.StartError != "" || a.MachineID == "" || a.SessionID == "" {
+			continue
+		}
+		if !has || a.Source == sourceLeader && best.Source != sourceLeader ||
+			(a.Source == sourceLeader) == (best.Source == sourceLeader) && (a.LinkedAt.After(best.LinkedAt) || a.LinkedAt.Equal(best.LinkedAt) && a.SessionID > best.SessionID) {
+			best, has = a, true
+		}
+	}
+	return wireids.MachineID(best.MachineID), wireids.SessionID(best.SessionID)
+}
+
+func (s *Service) inboxOwnerDirectory(ctx context.Context, cfg Settings) inboxview.OwnerDirectory {
+	_, leaderNames := s.currentLeaders(ctx, cfg)
+	mainMachine := wireids.MachineID(cfg.mainRouteMachine())
+	defaultMachine := wireids.MachineID(cmp.Or(cfg.MachineID, cfg.mainRouteMachine()))
+	archived, _ := s.archiveSnapshot(ctx)
+	deleted, _ := s.deletedConversationsSnapshot(ctx)
+	var inactive []string
+	for id := range archived {
+		inactive = append(inactive, id)
+	}
+	gone := map[string][]string{}
+	for _, row := range deleted {
+		if !row.Hidden {
+			gone[row.ID] = append(gone[row.ID], row.Machine)
+		}
+	}
+	isDeleted := func(id, host string) bool {
+		return slices.ContainsFunc(gone[id], func(m string) bool { return m == "" || host == "" || s.sameMachine(m, host) })
+	}
+	var refs []inboxview.DirectionRef
+	seen := map[string]bool{}
+	b := &s.directions
+	b.mu.Lock()
+	if s.directionsLocked(ctx) {
+		for id, d := range b.m {
+			if d == nil {
+				continue
+			}
+			seen[id] = true
+			host := cmp.Or(d.MachineID, string(defaultMachine))
+			ended := d.EndedAt != nil || archived[id] != nil || isDeleted(id, host)
+			refs = append(refs, inboxview.NewDirectionRef(id, cmp.Or(leaderNames[id], d.Name), wireids.MachineID(host), wireids.SessionID(id), d.Outside != nil, ended))
+		}
+	}
+	b.mu.Unlock()
+	for id, name := range leaderNames {
+		if !seen[id] {
+			ended := archived[id] != nil || isDeleted(id, string(defaultMachine))
+			refs = append(refs, inboxview.NewDirectionRef(id, name, defaultMachine, wireids.SessionID(id), false, ended))
+		}
+	}
+	dir := inboxview.NewOwnerDirectory(refs, mainTitle, mainMachine, wireids.SessionID(cfg.Main)).
+		WithDefaultMachine(defaultMachine).WithInactive(inactive...)
+	for id, machines := range gone {
+		for _, m := range machines {
+			dir = dir.WithInactivePair(wireids.MachineID(m), wireids.SessionID(id))
+		}
+	}
+	return dir
 }
 
 var inboxTaskURL = lazyre.New(`https?://[^\s<>"\x60]+`)

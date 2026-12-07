@@ -1779,7 +1779,7 @@ describe("Settings navigation and historical bookmarks", () => {
       expect(host.textContent).toContain("My iPhone Notifications");
 
       // Tab 2 (Rules & connected work) renders InboxForwardSetting, PolicySummaryRow, ConnectedWorkGroup, and Audit & records ("Records sent as you").
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
       await flush();
       expect(host.querySelector("[data-integrations-sources-view] [data-external-source-settings]")).not.toBeNull();
       expect(host.querySelector("[data-policy-summary-row]")).not.toBeNull();
@@ -1794,7 +1794,7 @@ describe("Settings navigation and historical bookmarks", () => {
       expect(host.querySelector('[data-settings-row="flow-sent-entry"]')).not.toBeNull();
 
       // Tab 3 (All subscription sources) embeds the declarative list without a second Segmented.
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
       await flush();
       expect(host.querySelector('[data-flow-panel="sources"] [data-mock-extension-ui][data-extension="-subscriptions"]')).not.toBeNull();
       expect(host.querySelectorAll('[data-flow-panel="sources"] .seg-thumb')).toHaveLength(0);
@@ -2193,7 +2193,7 @@ describe("assistant isolation across integration routes", () => {
     history.replaceState(null, "", v2 ? "/settings?tab=integrations&integration=-sources%40work" : "/settings?tab=sources&manager=work");
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
     await flush();
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
     await flush();
     expect(headersFor("/assistant", "GET").length).toBeGreaterThan(0);
     expect(new Set(headersFor("/assistant", "GET"))).toEqual(new Set(["work"]));
@@ -2201,7 +2201,7 @@ describe("assistant isolation across integration routes", () => {
     await act(async () => toggle.click());
     expect(headersFor("/assistant", "PUT")).toEqual(["work"]);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
     await flush();
     expect(headersFor("/subscriptions/-/ui", "POST")).toEqual(["work"]);
     expect(host.textContent).toContain("Sources for work");
@@ -2712,13 +2712,13 @@ describe("Track 1 PR 1 homepage redesign & navigation closure (#18332)", () => {
 
     // Direct entry to -sources:rules opens Tab 2 ("Rules & connected work") directly.
     expect(host.querySelector('[data-flow-panel="rules"]')).not.toBeNull();
-    expect(host.querySelector('[data-flow-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-flow-tabs] [data-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
 
     // Switching tabs updates the URL in-place with action="replace".
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
     await flush();
     expect(opened.at(-1)).toMatchObject({ action: "replace", route: { view: { kind: "data-flow", tab: "sources" } } });
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
     await flush();
     expect(currentRoute.view).toEqual({ kind: "data-flow", tab: "rules" });
 

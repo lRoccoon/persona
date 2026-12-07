@@ -4,6 +4,8 @@
 import { useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { Button, Dialog, cx, toast } from "../../ui/atoms";
+import { SearchField } from "../../ui/SearchField";
+import { onSegmentKey } from "../../ui/Segmented";
 import {
   AdminError,
   errorText,
@@ -11,7 +13,6 @@ import {
   revokeAdminArtifact,
   setAdminArtifactsPause,
 } from "../api";
-import { AdminIcon } from "../icons";
 import { centerName, dateTime } from "../logic";
 import { Card, Dot, EmptyState, ErrorBox, Field, Line, Loader, Notice, PageHeader, Tag, useLoad } from "../parts";
 import { useShared } from "../store";
@@ -259,8 +260,8 @@ export function PublishedPages() {
           <Card
             title={t("admin-pages-published.inventory_title")}
             right={
-              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={t("admin-pages-published.filter_label")}>
-                {(["all", "active", "expired", "revoked"] as const).map((st) => {
+              <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={t("admin-pages-published.filter_label")}>
+                {(["all", "active", "expired", "revoked"] as const).map((st, i, all) => {
                   const selected = statusFilter === st;
                   const label = st === "all"
                     ? t("admin-pages-published.filter_all")
@@ -273,9 +274,11 @@ export function PublishedPages() {
                     <button
                       key={st}
                       type="button"
-                      role="tab"
-                      aria-selected={selected}
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
                       onClick={() => setStatusFilter(st)}
+                      onKeyDown={(e) => onSegmentKey(e, i, all.length, (j) => setStatusFilter(all[j]!))}
                       className={cx(
                         "rounded-control px-2 py-1 text-xs font-medium transition-colors",
                         selected ? "bg-ink text-surface" : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
@@ -289,16 +292,7 @@ export function PublishedPages() {
             }
           >
             <div className="px-4 py-2.5">
-              <div className="relative">
-                <AdminIcon name="search" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-3" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t("admin-pages-published.search_placeholder")}
-                  className="h-8 w-full rounded-control bg-inset pr-3 pl-8 text-xs text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
-                />
-              </div>
+              <SearchField tone="inset" value={query} onChange={setQuery} placeholder={t("admin-pages-published.search_placeholder")} />
             </div>
 
             {!filtered.length ? (

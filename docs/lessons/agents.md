@@ -1279,7 +1279,13 @@ only stands for a folder that folder's space (`server/internal/node/folderspace.
 a folder needs nothing more, and should not invent another path-keyed id. Compare folders by their physical paths: the
 same folder reaches the list as written by a runtime and resolved by herdr or a desktop app, and a home directory on
 Linux is often a link to another volume. A joined space holds several `space_kind`s, and a client may name its host by
-any of its sessions' kinds, so a space action takes a kind that is no host's to mean the workspace's host.
+any of its sessions' kinds, so a space action takes a kind that is no host's to mean the workspace's host. A start's
+`host` gets no such reading: `agy` means the Antigravity companion (#13447), so a client must name a space's host itself.
+iOS took the first session's kind, and a new tab in a herdr workspace whose first Agent was an agy conversation on the
+companion went to the companion: Claude Code was refused there and agy did not open in herdr (#24961). A client names a
+space's kind by the first of its sessions' kinds that is an engine's, else the kind it was (`NodeMenu.kind(of:)`), and its
+host by that engine, else a pane's host (`NodeMenu.host(of:)`). Close Space… takes the kind from all the workspace's live
+Agents, those pinned apart too: the hub keeps open a workspace sent with any kind but `herdr`.
 
 ## The session list runs every second: per-row lookups add up (2026-11-09, #2538)
 

@@ -43,6 +43,7 @@ class AssistantSummaryRowsTest {
                 add(JsonCodec.parseToJsonElement("""{"machine_id":"mac","session_id":"c1","assistant":true,"launcher":"team",
                     "permission_mode":"plan","effort":"high","model":"sonnet","compaction":{"state":"done"},
                     "model_pick":{"launcher":"team","model":"sonnet"}}"""))
+                add(JsonCodec.parseToJsonElement("""{"machine_id":"mac","session_id":"gone","assistant":true,"deleted":true}"""))
             })
         }
         override suspend fun createConversation(main: Boolean) = create(null)
@@ -223,5 +224,32 @@ class AssistantSummaryRowsTest {
         assertNull(settled.queued)
         assertNull(settled.queuedRelayed)
         assertEquals(0, settled.ownQueued)
+    }
+
+    @Test fun deletedTombstonesAreDroppedOnDecodeLiveUpdatesAndCompleteRowEvents() = runTest {
+        val transport = Transport()
+        val sessions = Sessions()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 8)
+        val connection = object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) }
+        val repository = RealAssistantRepository(connection, sessions, backgroundScope, events = events)
+        runCurrent()
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+
+        sessions.sessions.value = listOf(JsonCodec.decodeFromString("""{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}"""))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
+
+        // Re-populate via refresh and verify a complete SessionRowEvent with deleted=true removes it immediately too.
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+        val deletedRow = JsonCodec.decodeFromString<Session>(
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}""",
+        )
+        events.tryEmit(SessionRowEvent(deletedRow))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
     }
 }

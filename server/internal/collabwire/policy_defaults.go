@@ -265,6 +265,8 @@ type SubmitTurnRequest struct {
 	ReplyTo      GroupMessageID
 	EvidenceRefs []string
 	ClientID     wireids.ClientMsgID
+	// Tokens is what the turn cost (its prompt and answer), counted against the group budget; 0 estimates it from Text.
+	Tokens int
 }
 
 // SubmitTurnResult reports the recorded message, updated run state, and whether a stale post-takeover reply was quarantined.

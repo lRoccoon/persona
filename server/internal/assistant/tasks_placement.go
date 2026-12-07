@@ -488,7 +488,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	t.Launcher, t.Model, t.Effort, t.Speed = cmp.Or(resolved.LegacyLauncher, resolved.Runtime), resolved.EffectiveModel(), resolved.Effort, resolved.Speed
 	if notice := models.FormatLaunchNotices(resolved, s.lang(ctx)); notice != "" {
 		t.noteWhy(notice)
-		if !t.startFilled.Preset {
+		if !t.startFilled.Preset && resolved.SwappedLauncher() {
 			t.startNamed.Launcher, t.startNamed.NoModel = true, resolved.EffectiveModel() == ""
 		}
 	}
@@ -589,7 +589,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	// The goal: a rule's, else the Codex default for a task with criteria (startGoalSource); the default is not sent
 	// where the node is known to refuse it, and its refusal elsewhere is only logged (below).
 	defaultGoal := s.applyStartGoal(t, defaults, withDefaults, fit.Agent, defaultGoalRefusedOn(m, params, fit), params)
-	if t.MachinePolicy == machineFixed {
+	if t.MachinePolicy == machineFixed || (t.Tier != "" && !t.startFilled.Preset) {
 		// Only an actual terminal start can recheck a repaired terminal shell.
 		// An explicit retry keeps that existing recovery path on the fixed target;
 		// login-shell checks and authentication gates are not bypassed.

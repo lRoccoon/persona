@@ -33,6 +33,7 @@ import { shortTime } from "../../lib/format";
 import { Button, copyText, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
+import { onSegmentKey } from "../../ui/Segmented";
 import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
 import { DraftWarningsBox, expiryChoiceLabel, networkHint, networkLabel, NetworkBadge, versionKindLabel } from "./artifact-labels";
 
@@ -268,8 +269,8 @@ export function PublishedPages({
                 <div className="min-w-48 flex-1">
                   <SearchField size="md" value={query} onChange={setQuery} placeholder={t("artifacts.search_placeholder")} />
                 </div>
-                <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={t("artifacts.filter_label")}>
-                  {(["all", "active", "expired", "revoked"] as const).map((st) => {
+                <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label={t("artifacts.filter_label")}>
+                  {(["all", "active", "expired", "revoked"] as const).map((st, i, all) => {
                     const active = statusFilter === st;
                     const label = st === "all"
                       ? t("artifacts.filter_all")
@@ -282,10 +283,12 @@ export function PublishedPages({
                       <button
                         key={st}
                         type="button"
-                        role="tab"
-                        aria-selected={active}
+                        role="radio"
+                        aria-checked={active}
+                        tabIndex={active ? 0 : -1}
                         data-filter-status={st}
                         onClick={() => setStatusFilter(st)}
+                        onKeyDown={(e) => onSegmentKey(e, i, all.length, (j) => setStatusFilter(all[j]!))}
                         className={cx(
                           "rounded-control px-2.5 py-1.5 text-xs font-medium transition-colors",
                           active ? "bg-ink text-surface" : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",

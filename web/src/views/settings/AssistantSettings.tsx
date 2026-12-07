@@ -151,12 +151,16 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile {
    *  "outcomes" (results and decisions, no routine check-ins) or "off"; unset from a hub before it. */
   auto_supervision_mode?: string;
   supervision_triage?: boolean;
+  /** Opt-in routine supervision digest (#24025); absent from a hub before it. */
+  supervision_digest_enabled?: boolean;
+  supervision_batch_minutes?: number;
+  supervision_todo_interval_minutes?: number;
+  supervision_dedup_window_minutes?: number;
   /** Three-tier PR/Issue delivery closeout gate (#12034): "off", "merged" (default), or "live"; unset from a hub before it. */
   delivery_gate?: string;
   /** Task orchestration policy: "guided" (default) or "model_led"; unset from a hub before it. */
   orchestration_policy?: string;
   autopull_idle_directions?: boolean;
-  supervision_batch_minutes?: number;
   /** Days a closed session stays listed before it archives itself (#3618, docs/assistant/todos.md "Closed sessions
    *  archive themselves"): 0 is never, at most 3650; unset from a hub before it. */
   archive_closed_days?: number;
@@ -508,6 +512,28 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setSupervisionTriageBusy(false); }
+  };
+
+  const [digestBusy, setDigestBusy] = useState(false);
+  const supportsDigest = typeof info?.supervision_digest_enabled === "boolean" &&
+    typeof info.supervision_batch_minutes === "number" &&
+    typeof info.supervision_todo_interval_minutes === "number" &&
+    typeof info.supervision_dedup_window_minutes === "number";
+  const saveDigest = async (patch: { supervision_digest_enabled?: boolean; supervision_batch_minutes?: number; supervision_todo_interval_minutes?: number; supervision_dedup_window_minutes?: number }) => {
+    if (!info) return;
+    const previous = info;
+    setInfo((i) => i ? { ...i, ...patch } : i);
+    setDigestBusy(true);
+    try {
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
+      if (r.manager !== manager || Object.entries(patch).some(([key, value]) => r[key as keyof AssistantState] !== value)) {
+        throw new Error(t("settings-assistantsettings.supervision_digest_unconfirmed"));
+      }
+      setInfo((i) => i ? { ...i, ...r } : i);
+    } catch (e) {
+      setInfo(previous);
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally { setDigestBusy(false); }
   };
 
   const [guardBusy, setGuardBusy] = useState(false);
@@ -898,11 +924,11 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
     (typeof info?.cache_keepalive_max === "number" && info.cache_keepalive_max !== CACHE_KEEPALIVE_DEFAULTS.cache_keepalive_max);
   const workGuideCustomized = info?.work_guide === false;
   const hasAdvancedAutomation = typeof info?.main_supervises_own_tasks === "boolean" || supervisionMode !== undefined ||
-    typeof info?.supervision_triage === "boolean" || typeof info?.delivery_gate === "string" ||
+    typeof info?.supervision_triage === "boolean" || typeof info?.supervision_digest_enabled === "boolean" || typeof info?.delivery_gate === "string" ||
     typeof info?.orchestration_policy === "string" || typeof info?.claude_interactive === "boolean" ||
     cacheKeepaliveCustomized || workGuideCustomized;
   const advancedAutomationCustomized = info?.main_supervises_own_tasks === true ||
-    (supervisionMode !== undefined && supervisionMode !== "all") || info?.supervision_triage === true ||
+    (supervisionMode !== undefined && supervisionMode !== "all") || info?.supervision_triage === true || info?.supervision_digest_enabled === true ||
     (typeof info?.delivery_gate === "string" && info.delivery_gate !== "merged") ||
     (typeof info?.orchestration_policy === "string" && info.orchestration_policy !== "guided") || info?.claude_interactive === true ||
     cacheKeepaliveCustomized || workGuideCustomized;
@@ -1194,6 +1220,30 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
                 <Row label={t("settings-assistantsettings.supervision_triage")} hint={t("settings-assistantsettings.supervision_triage_hint")} wrapHint anchor="supervision-triage">
                   <Switch on={info.supervision_triage} onChange={(on) => void setSupervisionTriage(on)} disabled={info.manager !== manager || supervisionTriageBusy} label={t("settings-assistantsettings.supervision_triage")} />
                 </Row>
+              )}
+              {supportsDigest && (
+                <Row label={t("settings-assistantsettings.supervision_digest")} hint={t("settings-assistantsettings.supervision_digest_hint")} wrapHint wrapLabel stackOnNarrow anchor="supervision-digest">
+                  <Switch on={info.supervision_digest_enabled === true} onChange={(on) => void saveDigest({ supervision_digest_enabled: on })}
+                    disabled={info.manager !== manager || digestBusy} label={t("settings-assistantsettings.supervision_digest")} />
+                </Row>
+              )}
+              {supportsDigest && info.supervision_digest_enabled && (
+                <>
+                  {([
+                    ["supervision_batch_minutes", "supervision_digest_batch"],
+                    ["supervision_todo_interval_minutes", "supervision_digest_todo_interval"],
+                    ["supervision_dedup_window_minutes", "supervision_digest_dedup_window"],
+                  ] as const).map(([field, labelKey]) => {
+                    const label = t(`settings-assistantsettings.${labelKey}`);
+                    return (
+                      <Row key={field} label={label} hint={t(`settings-assistantsettings.${labelKey}_hint`)} wrapHint wrapLabel stackOnNarrow anchor={field.replaceAll("_", "-")}>
+                        <IntegerSettingField value={info[field] ?? 0} min={0} max={1440} disabled={info.manager !== manager || digestBusy}
+                          label={label} largeTarget onCommit={(minutes) => void saveDigest({ [field]: minutes })} />
+                        <span className="whitespace-nowrap">{t("settings-assistantsettings.supervision_digest_minutes")}</span>
+                      </Row>
+                    );
+                  })}
+                </>
               )}
               {typeof info.delivery_gate === "string" && (
                 <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">

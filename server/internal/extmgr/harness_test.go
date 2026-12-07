@@ -20,6 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -51,7 +53,8 @@ func newTestManager(t *testing.T) *Manager {
 		over = true
 		logMu.Unlock()
 	})
-	h := New(Options{Dir: dir, Config: cfg, Hub: th, Logf: logf})
+	// Like startup with an untouched modules setting, the fixture keeps opt-ins off.
+	h := New(Options{Dir: dir, Config: cfg, Hub: th, Logf: logf, Modules: moduleswitch.Off(modapi.OptInModules()...)})
 	h.logger = log.New(io.Discard, "", 0)
 	h.version = "test"
 	th.h = h

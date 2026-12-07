@@ -252,6 +252,11 @@ struct TodoCalendarView: View {
     var newToDo = 0
     var scope = TodoScope.all
     var onCreated: ((TodoItem) -> Void)? = nil
+    /// A page whose to-dos are not the to-dos store's (Personal To-dos, #24892): saves a moved one itself
+    /// (`TodoCalendarWrite`), makes a new one with its own sheet in place of `TodoQuickAddSheet` (a finger held on an
+    /// empty slot, the page's "+", a day's card's "+"), and has a day's card open one on its own page: the card closes
+    /// and `open` opens it. Nil for the to-dos page's calendars, which keep the store, the sheet and the card's page.
+    var host: TodoCalendarHost? = nil
 
     private var visibleTodos: [TodoItem] { scope == .all ? todos : todos.filter(scope.matches) }
 
@@ -290,6 +295,8 @@ struct TodoCalendarView: View {
     @State private var cardTop: CGFloat?
     /// An Agent opened from a to-do's page in the card: opened once the card has gone.
     @State private var cardAgent: SessionKey?
+    /// A to-do tapped in the card of a page that opens it on its own page (`host`): opened once the card has gone.
+    @State private var cardTodo: String?
     /// The page's "+" with the card up: New To-Do over it.
     @State private var cardAdding: TodoCalendarSlot?
     #if DEBUG
@@ -340,7 +347,7 @@ struct TodoCalendarView: View {
         }
         #endif
         .sheet(item: $adding) { slot in
-            TodoQuickAddSheet(slot: slot, onCreated: onCreated)
+            if let host { host.newToDo(slot) } else { TodoQuickAddSheet(slot: slot, onCreated: onCreated) }
         }
         .sheet(isPresented: $cardShown, onDismiss: cardGone) {
             dayCard
@@ -368,7 +375,7 @@ struct TodoCalendarView: View {
             if showEvents { calendarChanges += 1 }
         }
         .sheet(item: $rescheduling) { todo in
-            TodoRescheduleSheet(todo: todo)
+            TodoRescheduleSheet(todo: todo, write: host?.write)
                 #if DEBUG
                 .onAppear {
                     debugRescheduleShown = true
@@ -414,7 +421,11 @@ struct TodoCalendarView: View {
         return todos + phoneEvents.filter { $0.start < range.end && ($0.end ?? $0.start) > range.start }
     }
 
-    private var shownRange: DateInterval {
+    private var shownRange: DateInterval { Self.shownRange(mode, anchor: anchor, calendar: calendar) }
+
+    /// What a calendar at `mode` around `anchor` draws, the pages either side included: what a page that reads its
+    /// to-dos by dates reads (Personal To-dos, #24892).
+    static func shownRange(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar = TodoCalendar.userCalendar) -> DateInterval {
         let unit: TodoCalendarMode = mode == .day ? .week : mode
         let pages = switch mode {
         case .year: TodoCalendarYear.around
@@ -510,7 +521,11 @@ struct TodoCalendarView: View {
     private var dayCard: some View {
         TodoCalendarDayCard(
             day: card.day, entries: TodoCalendar.on(card.day, entries, calendar: calendar), todos: todos, focus: card.focus,
-            tick: tickEntry, reschedules: moves != nil,
+            tick: tickEntry, reschedules: moves != nil, host: host,
+            openOutside: host == nil ? nil : { id in
+                cardTodo = id
+                cardShown = false
+            },
             showDay: {
                 let picked = card
                 cardShown = false
@@ -535,10 +550,15 @@ struct TodoCalendarView: View {
         cardShown = true
     }
 
-    /// The card has gone: at half height again next time, measured again; an Agent opened in it opens now.
+    /// The card has gone: at half height again next time, measured again; an Agent opened in it opens now, and a
+    /// to-do a page opens on its own page (`host`).
     private func cardGone() {
         cardDetent = .medium
         cardTop = nil
+        if let id = cardTodo {
+            cardTodo = nil
+            open(id)
+        }
         guard let key = cardAgent else { return }
         cardAgent = nil
         openTodoAgentChat(key, in: AppModel.shared, push: nil)
@@ -568,11 +588,16 @@ struct TodoCalendarView: View {
         return CalendarMoves(
             drop: { entry, drop in
                 guard case .todo(let id) = entry.source, TodoCalendar.moves(entry, to: drop, calendar: calendar) else { return }
-                TodoCalendarMove.save(id, to: TodoCalendar.due(drop, calendar: calendar))
+                let due = TodoCalendar.due(drop, calendar: calendar)
+                if let host, let todo = todos.first(where: { $0.id == id }) {
+                    TodoCalendarMove.save(todo, to: due, write: host.write)
+                } else {
+                    TodoCalendarMove.save(id, to: due)
+                }
             },
             reschedule: { entry in
                 guard case .todo(let id) = entry.source else { return }
-                rescheduling = TodoStore.shared.todo(id: id)
+                rescheduling = host == nil ? TodoStore.shared.todo(id: id) : todos.first { $0.id == id }
             },
             carrying: { carrying = $0 })
         #else
@@ -734,6 +759,15 @@ struct TodoCalendarView: View {
             .debugDragTrace()
         }
     }
+}
+
+/// A page's own ways with the calendar's to-dos (`TodoCalendarView.host`), for to-dos that are not the to-dos
+/// store's: Personal To-dos (#24892).
+struct TodoCalendarHost {
+    /// Saves a moved to-do's due date (`TodoCalendarWrite`).
+    var write: TodoCalendarWrite
+    /// The sheet that makes a new to-do due at a slot.
+    var newToDo: (TodoCalendarSlot) -> AnyView
 }
 
 /// A new to-do made on the calendar: due where it was tapped (a moment, or the day), a title to type; the rest is set

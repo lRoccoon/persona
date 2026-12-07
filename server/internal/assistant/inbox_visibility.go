@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -23,43 +23,19 @@ func inboxVisibilitySource(cfg *assistantwire.InboxVisibilityConfig, source stri
 // inboxVisibilityMatch evaluates only stored metadata. Explicit ids match groups and direct chats; the direct-chat
 // switch fails closed when a Lark item has no verifiable type. Non-Lark sources are untouched unless named explicitly.
 func inboxVisibilityMatch(it *InboxItem, cfg *assistantwire.InboxVisibilityConfig) bool {
-	if it == nil || !inboxVisibilitySource(cfg, it.Source) {
+	if it == nil {
 		return false
 	}
-	chatID, direct, known := "", false, false
-	ambiguous := false
+	var larkFeed string
+	var larkGroup bool
 	if it.Lark != nil {
-		chatID, direct, known = strings.TrimSpace(it.Lark.FeedID), !it.Lark.IsGroup, true
-	} else if it.Connector != nil {
-		for _, tag := range it.Connector.Tags {
-			if tag.Key != connector.TagChat {
-				continue
-			}
-			id := strings.TrimSpace(tag.Value)
-			if chatID == "" {
-				chatID = id
-			} else if id != chatID {
-				ambiguous = true
-			}
-			ambiguous = ambiguous || id == ""
-		}
-		switch it.Kind {
-		case "dm", "bot":
-			direct, known = true, true
-		case "group", "mention", connectorwire.OwnerPromiseKind:
-			known = true
-		}
+		larkFeed, larkGroup = it.Lark.FeedID, it.Lark.IsGroup
 	}
-	if (chatID == "" || ambiguous) && (cfg.DirectChats || len(cfg.Chats) > 0) {
-		// Empty, whitespace-only or conflicting chat tags cannot prove that the row is outside either boundary.
-		return true
+	var connTags []connector.Tag
+	if it.Connector != nil {
+		connTags = it.Connector.Tags
 	}
-	for _, excluded := range cfg.Chats {
-		if chatID != "" && strings.TrimSpace(excluded) == strings.TrimSpace(chatID) {
-			return true
-		}
-	}
-	return cfg.DirectChats && (!known || direct)
+	return inboxview.VisibilityMatch(cfg, it.Source, it.Kind, it.Lark != nil, larkFeed, larkGroup, it.Connector != nil, connTags)
 }
 
 func inboxVisibilityExcluded(it *InboxItem, cfg *assistantwire.InboxVisibilityConfig) bool {

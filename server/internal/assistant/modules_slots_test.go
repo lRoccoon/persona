@@ -303,8 +303,8 @@ func TestModuleSwitchSettingIsListedAndReadable(t *testing.T) {
 	m := testSlotModule{info: moduleTestInfo("switch-test")}
 	f := newFakeHub().withMachine()
 	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Modules: []modapi.Module{m}}))
-	r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"list"}`)})
-	if r.IsError || !strings.Contains(r.Content[0].Text, "- modules (") {
+	r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"list","category":"modules"}`)})
+	if r.IsError || !strings.Contains(r.Content[0].Text, "- modules [modules] (") {
 		t.Fatalf("modules switch is not listed: %q", r.Content[0].Text)
 	}
 	if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: []string{"switch-test"}}); err != nil {

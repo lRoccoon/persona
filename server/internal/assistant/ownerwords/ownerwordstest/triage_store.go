@@ -168,8 +168,9 @@ func (s *Store) OwnerUtteranceCorrections(_ context.Context, limit int) ([]db.Ow
 	return out[:min(len(out), limit)], nil
 }
 
-// OpenTriageTasks are Tasks, the most recently updated first.
-func (s *Store) OpenTriageTasks(_ context.Context, limit int) ([]db.TriageTask, error) {
+// TriageTasks are Tasks, the most recently updated first, whatever the span (the fake keeps no times of its tasks;
+// db.TriageTasks holds to the span).
+func (s *Store) TriageTasks(_ context.Context, _ db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := slices.Clone(s.Tasks)

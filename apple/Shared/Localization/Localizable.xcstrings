@@ -743,6 +743,29 @@
       },
       "extractionState": "manual"
     },
+    "Closed [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クローズ済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭"
+          }
+        }
+      }
+    },
     "Computer [Meeting Device]": {
       "localizations": {
         "en": {
@@ -761,6 +784,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "电脑"
+          }
+        }
+      }
+    },
+    "Conflicts [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflicts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "競合"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有冲突"
           }
         }
       }
@@ -1205,6 +1251,29 @@
       },
       "extractionState": "manual"
     },
+    "Couldn't return: %@ [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't return: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差し戻せませんでした：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打回：%@"
+          }
+        }
+      }
+    },
     "Couldn't save the chat order: %@": {
       "comment": "Toast when moving a chat in the Assistant's list failed; the argument is why (#23285)",
       "localizations": {
@@ -1228,6 +1297,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Criteria checklist · %lld/%lld met [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Criteria checklist · %1$lld/%2$lld met"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検収条件 · %1$lld/%2$lld 達成"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验收标准 · 已满足 %1$lld/%2$lld"
+          }
+        }
+      }
     },
     "Danger [Visual Answer Table]": {
       "localizations": {
@@ -1707,6 +1799,29 @@
         }
       }
     },
+    "Evidence changed. Check again before returning; your feedback is kept. [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Evidence changed. Check again before returning; your feedback is kept."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "証拠が更新されました。再確認してから差し戻してください。入力した内容は保持されています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证据已变化，请重新核对后再打回；已填写的意见已保留。"
+          }
+        }
+      }
+    },
     "Expired [History]": {
       "comment": "Inbox History: answered cards and decisions (#23025)",
       "localizations": {
@@ -1754,6 +1869,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Feedback for returning %@ [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback for returning %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」を差し戻す理由"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打回「%@」的说明"
+          }
+        }
+      }
     },
     "Files Persona has open": {
       "extractionState": "manual",
@@ -1849,6 +1987,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Getting Personal To-dos ready… [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Getting Personal To-dos ready…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo を準備しています…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备个人待办…"
+          }
+        }
+      }
     },
     "Held [History]": {
       "comment": "Inbox History rows (#23228)",
@@ -1969,6 +2130,29 @@
       },
       "extractionState": "manual"
     },
+    "In review [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レビュー中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "评审中"
+          }
+        }
+      }
+    },
     "Inbox or History [Inbox]": {
       "extractionState": "manual",
       "localizations": {
@@ -2059,6 +2243,29 @@
         }
       }
     },
+    "Live [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稼働中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上线"
+          }
+        }
+      }
+    },
     "Manual Mark as Read": {
       "localizations": {
         "en": {
@@ -2123,6 +2330,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "标记已读"
+          }
+        }
+      }
+    },
+    "Merged [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merged"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マージ済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已合入"
           }
         }
       }
@@ -2219,6 +2449,29 @@
       },
       "extractionState": "manual"
     },
+    "Not live [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not live"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未稼働"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未上线"
+          }
+        }
+      }
+    },
     "Nothing of This Kind [History]": {
       "comment": "Inbox History's kind menu (the History redesign's P4, #23025)",
       "localizations": {
@@ -2267,6 +2520,29 @@
       },
       "extractionState": "manual"
     },
+    "Nothing waiting for your verification [Action Bar]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing waiting for your verification"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたの確認待ちのタスクはありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无待你验收的任务"
+          }
+        }
+      }
+    },
     "Notifications [History]": {
       "comment": "Inbox History's kind menu (the History redesign's P4, #23025)",
       "localizations": {
@@ -2314,6 +2590,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "One step left: restart the assistant [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One step left: restart the assistant"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あと一歩：アシスタントを再起動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还差一步：重启助手"
+          }
+        }
+      }
     },
     "Open Conversation [History]": {
       "comment": "Inbox History: open where a line came from (#23025, the web's words)",
@@ -2381,6 +2680,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开会话或 Agent 时不再自动清除未读，需在聊天的“更多”菜单或行菜单里点“标记已读”。默认关闭。保存在 hub 上，所有设备保持一致。"
+          }
+        }
+      }
+    },
+    "Optional feedback for rework… [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional feedback for rework…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任意：やり直しの指摘を入力…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选：补充返工说明…"
           }
         }
       }
@@ -2454,6 +2776,52 @@
       },
       "extractionState": "manual"
     },
+    "Pass [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pass"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过"
+          }
+        }
+      }
+    },
+    "Pass: %@ [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pass: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过：%@"
+          }
+        }
+      }
+    },
     "Persona doesn't start new Agents here until this is resolved.": {
       "extractionState": "manual",
       "localizations": {
@@ -2496,6 +2864,98 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑上的 Persona 给每个终端、连接和日志各开着一个文件，有个上限。到了上限就开不了新的：新的 Agent 和终端都会失败。"
+          }
+        }
+      }
+    },
+    "Personal To-dos couldn't start [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal To-dos couldn't start"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo を開始できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人待办没能打开"
+          }
+        }
+      }
+    },
+    "Personal To-dos is on and works once the assistant restarts, in about a minute. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal To-dos is on and works once the assistant restarts, in about a minute."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo はオンです。アシスタントの再起動後（1分ほど）に使えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人待办已经打开，助手重启后就能用，大约一分钟。"
+          }
+        }
+      }
+    },
+    "Personal To-dos is ready, but this page hasn't caught up yet. Try again. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal To-dos is ready, but this page hasn't caught up yet. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo は準備できましたが、このページがまだ追いついていません。もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人待办已经好了，但这一页还没跟上，再试一次。"
+          }
+        }
+      }
+    },
+    "Personal To-dos isn't on yet [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal To-dos isn't on yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo はまだオンになっていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人待办还没打开"
           }
         }
       }
@@ -2545,6 +3005,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Please rework this task based on my feedback: %@ [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please rework this task based on my feedback: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次の指摘に従ってこのタスクをやり直してください：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打回这项任务，请按以下意见返工：%@"
+          }
+        }
+      }
     },
     "Previous Step": {
       "localizations": {
@@ -2867,6 +3350,213 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Restart Assistant [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart Assistant"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントを再起動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启助手"
+          }
+        }
+      }
+    },
+    "Restarting the assistant. Personal To-dos will be ready in a moment… [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restarting the assistant. Personal To-dos will be ready in a moment…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントを再起動しています。まもなく個人 ToDo が使えます…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重启助手，个人待办马上就好…"
+          }
+        }
+      }
+    },
+    "The assistant isn't available right now. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant isn't available right now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントに今は接続できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手现在连不上。"
+          }
+        }
+      }
+    },
+    "The assistant restarted, but Personal To-dos still isn't running. You can try again. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant restarted, but Personal To-dos still isn't running. You can try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントは再起動しましたが、個人 ToDo はまだ動いていません。もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手重启后，个人待办还是没起来。可以再试一次。"
+          }
+        }
+      }
+    },
+    "This assistant can't be restarted from here. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This assistant can't be restarted from here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアシスタントはここから再起動できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个助手没法从这里重启。"
+          }
+        }
+      }
+    },
+    "This assistant's version doesn't support Personal To-dos yet. Update the assistant, then try again. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This assistant's version doesn't support Personal To-dos yet. Update the assistant, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアシスタントのバージョンはまだ個人 ToDo に対応していません。アシスタントを更新してからお試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个助手的版本还不支持个人待办，更新助手后再试。"
+          }
+        }
+      }
+    },
+    "Try Again [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一度試す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再试一次"
+          }
+        }
+      }
+    },
+    "Turn On Personal To-dos [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn On Personal To-dos"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個人 ToDo をオンにする"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开个人待办"
+          }
+        }
+      }
+    },
+    "Turning it on restarts the assistant once, which takes about a minute. [To-dos Split]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turning it on restarts the assistant once, which takes about a minute."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにするとアシスタントが一度再起動します（1分ほど）。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开后助手会重启一次，大约一分钟。"
+          }
+        }
+      }
     },
     "agents.options": {
       "extractionState": "manual",
@@ -3248,6 +3938,121 @@
         }
       }
     },
+    "Return [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差戻し"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打回"
+          }
+        }
+      }
+    },
+    "Return recorded; Agent delivery failed. Open the main conversation to continue. [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return recorded; Agent delivery failed. Open the main conversation to continue."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差戻しは記録されましたが Agent に届きませんでした。メイン会話を開いて続けてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已记录打回，但未成功送达 Agent。请打开主对话继续处理。"
+          }
+        }
+      }
+    },
+    "Return: %@ [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差戻し：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打回：%@"
+          }
+        }
+      }
+    },
+    "Returned for rework [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returned for rework"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "やり直しのため差し戻しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已打回返工"
+          }
+        }
+      }
+    },
+    "Returned for rework — please review and update. [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returned for rework — please review and update."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "やり直しのため差し戻しました。確認して更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打回返工，请复核并更新。"
+          }
+        }
+      }
+    },
     "Saving Changed files setting…": {
       "comment": "Settings › Agent: shown while the Changed files switch is being saved on the hub",
       "extractionState": "manual",
@@ -3295,6 +4100,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Screenshot [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スクリーンショット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截图"
+          }
+        }
+      }
     },
     "Send a message for you [Permission Title]": {
       "comment": "A permission card's title in the owner's words, from the table the clients share (#23884, spec/fixtures/permission-title)",
@@ -3344,6 +4172,29 @@
       },
       "extractionState": "manual"
     },
+    "Send Return [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Return"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差戻しを送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认打回"
+          }
+        }
+      }
+    },
     "Sending answer…": {
       "comment": "Under a task decision's typed answer while it goes",
       "localizations": {
@@ -3367,6 +4218,29 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Sending return… [To Verify]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending return…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差し戻しています…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打回…"
+          }
+        }
+      }
     },
     "Sent for rework [History]": {
       "comment": "Inbox History: answered cards and decisions (#23025)",
@@ -3719,6 +4593,28 @@
         }
       },
       "extractionState": "manual"
+    },
+    "The hub didn't confirm the removal.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The hub didn't confirm the removal."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブから削除の確認が得られませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中心未确认移除操作。"
+          }
+        }
+      }
     },
     "The hub hasn't been updated yet, so it can't end this from here. End it on the device that's recording.": {
       "localizations": {
@@ -5150,6 +6046,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "要换回原来的模型，请在 Claude Code 里输入 /model 选择它。这可能同时改掉新会话的默认模型。"
+          }
+        }
+      }
+    },
+    "To Verify [Action Bar]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To Verify"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認待ち"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待验收"
           }
         }
       }
@@ -8490,6 +9409,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "音声接続が切れたため、メッセージを送信できませんでした。"
+          }
+        }
+      }
+    },
+    "This computer can't be removed right now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer can't be removed right now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在このコンピュータを削除できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在无法移除此电脑。"
           }
         }
       }
@@ -43534,6 +44475,111 @@
           "stringUnit": {
             "state": "translated",
             "value": "后台命令"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Background commands quiet for %lld days": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background command quiet for %1$lld day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background commands quiet for %1$lld days"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドコマンドが%1$lld日間動いていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台命令已 %1$lld 天无活动"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Background commands quiet for %lld hr": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background command quiet for %1$lld hr"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background commands quiet for %1$lld hr"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドコマンドが%1$lld時間動いていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台命令已 %1$lld 小时无活动"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Background commands quiet for %lld min": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background command quiet for %1$lld min"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Background commands quiet for %1$lld min"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドコマンドが%1$lld分間動いていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台命令已 %1$lld 分钟无活动"
           }
         }
       },
@@ -105718,6 +106764,29 @@
         }
       }
     },
+    "Its background commands have used no CPU and written no output for a while, so they may be stuck. It still counts as Working: a running tool is work, and whether to stop it is up to you.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Its background commands have used no CPU and written no output for a while, so they may be stuck. It still counts as Working: a running tool is work, and whether to stop it is up to you."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドコマンドがしばらく CPU を使わず出力もないため、止まっている可能性があります。実行中のツールは作業中として数えるので「作業中」のままです。止めるかどうかはあなた次第です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其后台命令已有一段时间未占用 CPU 且无新输出，可能已卡住。由于运行中的工具仍属于工作过程，当前状态仍计为「进行中」，是否停止由你决定。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Its assistant “%@” is offline. It comes back online once the assistant is back.": {
       "extractionState": "manual",
       "localizations": {
@@ -122977,6 +124046,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "我的模型列表"
+          }
+        }
+      }
+    },
+    "My terminals": {
+      "comment": "Name of the computer's space for personal shell terminals",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My terminals"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マイターミナル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的终端"
           }
         }
       }
@@ -213544,6 +214636,28 @@
       },
       "extractionState": "manual"
     },
+    "This conversation can't be deleted right now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This conversation can't be deleted right now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在この会話を削除できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在无法删除此对话。"
+          }
+        }
+      }
+    },
     "This conversation has its own model. Following the default makes its next messages use Model configuration › Background supervisor again.": {
       "localizations": {
         "en": {
@@ -268347,29 +269461,6 @@
         }
       }
     },
-    "All day [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All day"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "終日"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全天"
-          }
-        }
-      }
-    },
     "Another change is still saving. Wait a moment and try again. [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -268435,29 +269526,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "助手已离线"
-          }
-        }
-      }
-    },
-    "Calendar [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Calendar"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カレンダー"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "日程"
           }
         }
       }
@@ -268734,29 +269802,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载个人待办"
-          }
-        }
-      }
-    },
-    "Couldn't Load Schedule [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't Load Schedule"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スケジュールを読み込めませんでした"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法加载日程"
           }
         }
       }
@@ -269660,29 +270705,6 @@
         }
       }
     },
-    "List [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "List"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リスト"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "列表"
-          }
-        }
-      }
-    },
     "Load More [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -269771,29 +270793,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载个人待办…"
-          }
-        }
-      }
-    },
-    "Loading schedule… [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading schedule…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スケジュールを読み込み中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加载日程…"
           }
         }
       }
@@ -270281,29 +271280,6 @@
         }
       }
     },
-    "Next Week [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Next Week"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "翌週"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下一周"
-          }
-        }
-      }
-    },
     "No Active Tasks [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -270530,29 +271506,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无待处理项"
-          }
-        }
-      }
-    },
-    "Nothing Scheduled [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nothing Scheduled"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "予定はありません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本周暂无排期"
           }
         }
       }
@@ -270879,29 +271832,6 @@
         }
       }
     },
-    "Personal to-dos with due dates in this week appear here. [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personal to-dos with due dates in this week appear here."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今週中に期限がある個人 ToDo がここに表示されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本周设有截止日期的个人待办会显示在这里。"
-          }
-        }
-      }
-    },
     "Preference saves right away. New routes activate once the assistant advertises Tasks Kernel capabilities. [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -270921,29 +271851,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "偏好会立即保存；待助手广播 Tasks Kernel 能力后新视图将自动生效。"
-          }
-        }
-      }
-    },
-    "Previous Week [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previous Week"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前週"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上一周"
           }
         }
       }
@@ -271546,29 +272453,6 @@
         }
       }
     },
-    "Show Done [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Done"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完了を表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示已完成"
-          }
-        }
-      }
-    },
     "Someday [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -272167,29 +273051,6 @@
         }
       }
     },
-    "Today [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Today"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今日"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今天"
-          }
-        }
-      }
-    },
     "Turn this off anytime to return to the previous To-dos view. Your existing items and notes are kept. [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -272278,29 +273139,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请更新此助手后再修改该设置。"
-          }
-        }
-      }
-    },
-    "View [Tasks Kernel]": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "视图"
           }
         }
       }
@@ -282917,6 +283755,259 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要更新 hub 才能分享助手对话"
+          }
+        }
+      }
+    },
+    "Combine Routine Supervision Reminders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combine Routine Supervision Reminders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并例行督办提醒"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定例の監督通知をまとめる"
+          }
+        }
+      }
+    },
+    "Routine reminders [Agent Follow-Up]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routine reminders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例行提醒"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定例の通知"
+          }
+        }
+      }
+    },
+    "Off by default. Only routine progress waits for one combined message. Completed work, acceptance, settled Agent replies, parked-time reminders, decisions, failures and uncertain urgency still wake the supervisor at once. Times are whole minutes from 0 to 1440.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. Only routine progress waits for one combined message. Completed work, acceptance, settled Agent replies, parked-time reminders, decisions, failures and uncertain urgency still wake the supervisor at once. Times are whole minutes from 0 to 1440."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。只有例行进展会攒成一条消息；做完、待验收、Agent 回复齐全、挂起到期、需要拍板、失败以及判不出紧急程度的提醒，仍会立即叫醒督办者。时间均为 0 至 1440 的整数分钟。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定はオフです。定例の進捗だけを1件にまとめます。完了、受け入れ待ち、Agent 返信の完了、待機期限、決定、失敗、緊急度不明の通知はすぐに監督役を起こします。時間は0〜1440の整数分です。"
+          }
+        }
+      }
+    },
+    "Combined Message Window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combined Message Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并窗口"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まとめる時間"
+          }
+        }
+      }
+    },
+    "Minimum Gap for the Same Task": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum Gap for the Same Task"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一待办的最短唤醒间隔"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じTo-doの最小通知間隔"
+          }
+        }
+      }
+    },
+    "Similar Reminder Dedup Window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Similar Reminder Dedup Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相似提醒去重窗口"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "類似通知の重複排除期間"
+          }
+        }
+      }
+    },
+    "Routine Message Window in Minutes?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routine Message Window in Minutes?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并窗口是多少分钟？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まとめる時間は何分ですか？"
+          }
+        }
+      }
+    },
+    "Minimum Task Gap in Minutes?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum Task Gap in Minutes?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一待办的最短间隔是多少分钟？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じTo-doの最小間隔は何分ですか？"
+          }
+        }
+      }
+    },
+    "Reminder Dedup Window in Minutes?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reminder Dedup Window in Minutes?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒去重窗口是多少分钟？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知の重複排除期間は何分ですか？"
+          }
+        }
+      }
+    },
+    "Off / no extra wait [Agent Follow-Up minutes]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off / no extra wait"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭 / 不额外等待"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ / 追加待機なし"
+          }
+        }
+      }
+    },
+    "%lld min [Agent Follow-Up minutes]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld min"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 分钟"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 分"
           }
         }
       }

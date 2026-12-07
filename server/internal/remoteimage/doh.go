@@ -14,13 +14,14 @@ import (
 	"time"
 )
 
-// Behind a TUN proxy in fake-IP mode (Clash, mihomo, sing-box) the hub's resolver answers every outside name with an
-// address of the proxy's own (#9550): 198.18/15 (sing-box's default; mihomo's 198.18/16 is in it) or sing-box's
-// fc00::/18. Those are never a server's, so the check refuses them, and the real destination is the proxy's to decide.
-// When every answer is such an address, the real ones are asked of a DNS-over-HTTPS service instead (port 443, which
-// the proxy's DNS does not take over): they go through the same check and are dialled by number (through the proxy's
-// tunnel). A failed lookup refuses the picture; a fake address is never let through. The service learns the picture's
-// host name (docs/protocol/protocol.md "Remote images (#9473)").
+// Behind a TUN proxy in fake-IP mode (Clash, mihomo, sing-box, Surge) the hub's resolver answers every outside name
+// with an address of the proxy's own (#9550, #24877): 198.18/15 (RFC 2544 benchmarking block; sing-box's default and
+// mihomo's 198.18/16), fc00::/18 (sing-box / mihomo), or 2001:2::/48 (RFC 5180 IPv6 benchmarking block used by
+// dual-stack fake-IP proxies). Those are never a server's, so the check refuses them, and the real destination is the
+// proxy's to decide. When every answer is such an address, the real ones are asked of a DNS-over-HTTPS service instead
+// (port 443, which the proxy's DNS does not take over): they go through the same check and are dialled by number
+// (through the proxy's tunnel). A failed lookup refuses the picture; a fake address is never let through. The service
+// learns the picture's host name (docs/protocol/protocol.md "Remote images (#9473)").
 
 // DefaultDoH is the DNS-over-HTTPS JSON API asked when manager.json names none.
 const DefaultDoH = "https://dns.alidns.com/resolve"
@@ -31,7 +32,11 @@ const (
 	dohFor     = time.Minute // a host's real addresses are kept this long
 )
 
-var fakeNets = []netip.Prefix{netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18, 0, 0}), 15), netip.MustParsePrefix("fc00::/18")}
+var fakeNets = []netip.Prefix{
+	netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18, 0, 0}), 15),
+	netip.MustParsePrefix("fc00::/18"),
+	netip.MustParsePrefix("2001:2::/48"),
+}
 
 // fakeOnly says whether every one of ips is a fake-IP proxy's.
 func fakeOnly(ips []net.IPAddr) bool {

@@ -160,3 +160,69 @@ func TestOwnerWordsProgress(t *testing.T) {
 		t.Fatalf("the response outlived its line: %d %v", n, err)
 	}
 }
+
+func TestListTaskWorkspaceProgressBatch(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+
+	// Empty and blank-only input return nil without error.
+	if rows, err := d.ListTaskWorkspaceProgress(ctx, nil); err != nil || rows != nil {
+		t.Fatalf("empty input: rows=%+v err=%v", rows, err)
+	}
+	if rows, err := d.ListTaskWorkspaceProgress(ctx, []string{"", ""}); err != nil || rows != nil {
+		t.Fatalf("blank input: rows=%+v err=%v", rows, err)
+	}
+
+	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	for _, todo := range []TodoRow{
+		{ID: "todo_prog", Title: "Fix rollout", ItemType: ItemTypeTask, CreatedAt: base, UpdatedAt: base},
+		{ID: "todo_lane_only", Title: "Draft RFC", ItemType: ItemTypeTask, CreatedAt: base, UpdatedAt: base},
+		{ID: "todo_no_ws", Title: "Pure core task", ItemType: ItemTypeTask, CreatedAt: base, UpdatedAt: base},
+	} {
+		if err := d.CreateTodo(ctx, todo); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Row with lane session AND rolling progress.
+	if _, err := d.pool.Exec(ctx, `INSERT INTO task_workspace_tasks (task_id, opened_by_words_at, lane_machine_id, lane_session_id)
+		VALUES ('todo_prog', $1, 'mac-1', 'sess-1'), ('todo_lane_only', $1, 'mac-2', 'sess-2')`, base); err != nil {
+		t.Fatal(err)
+	}
+	progAt := base.Add(30 * time.Minute)
+	if err := d.WriteProgress(ctx, ProgressWrite{
+		TaskID: "todo_prog",
+		Progress: &TaskProgressRow{
+			Summary: "Patch verified on staging",
+			State:   ProgressWaitingOnYou,
+			On:      "Approve canary cutover",
+			RunID:   "run-1",
+			At:      progAt,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch lookup with duplicates, empty string, and missing/no-workspace IDs.
+	got, err := d.ListTaskWorkspaceProgress(ctx, []string{"todo_prog", "todo_prog", "", "todo_lane_only", "todo_no_ws", "todo_missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("batch rows = %d (%+v), want 2", len(got), got)
+	}
+	prog := got["todo_prog"]
+	if prog.TaskID != "todo_prog" || prog.ProgressState != ProgressWaitingOnYou ||
+		prog.ProgressSummary != "Patch verified on staging" || prog.ProgressOn != "Approve canary cutover" ||
+		!prog.ProgressAt.Equal(progAt) || prog.LaneMachineID != "mac-1" || prog.LaneSessionID != "sess-1" {
+		t.Fatalf("todo_prog mismatch: %+v", prog)
+	}
+	lane := got["todo_lane_only"]
+	if lane.TaskID != "todo_lane_only" || lane.ProgressState != "" || lane.ProgressSummary != "" ||
+		!lane.ProgressAt.IsZero() || lane.LaneMachineID != "mac-2" || lane.LaneSessionID != "sess-2" {
+		t.Fatalf("todo_lane_only mismatch: %+v", lane)
+	}
+	if _, ok := got["todo_no_ws"]; ok {
+		t.Fatalf("unexpected row for pure core task: %+v", got["todo_no_ws"])
+	}
+}

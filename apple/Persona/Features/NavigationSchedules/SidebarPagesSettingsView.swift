@@ -17,6 +17,7 @@ struct SidebarPagesSettingsView: View {
             hasMessages: MessagesPreference.shared.shows,
             hasStarred: StarredStore.shared.count != nil,
             hasTodos: TodoStore.shared.isSupported,
+            todosSplit: TodosSplit.isOn(features: AppModel.shared.hubFeatures),
             hasHealth: Modules.registry.shellPage(id: SidebarRoute.healthPage) != nil,
             extensionPages: ExtensionSlots.shared.available ? ExtensionSlots.shared.pages : []
         )

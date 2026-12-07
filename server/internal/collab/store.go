@@ -82,6 +82,7 @@ type persistedSnapshot struct {
 	TodoLinks          []collabwire.CollabTodoLink                                                `json:"todo_links"`
 	RevokedPermits     map[collabwire.GroupRunID]*collabwire.TurnPermit                           `json:"revoked_permits,omitempty"`
 	RevokedPermitOrder []collabwire.GroupRunID                                                    `json:"revoked_permit_order,omitempty"`
+	Budgets            map[collabwire.GroupID]collabwire.BudgetUsage                              `json:"budgets,omitempty"`
 }
 
 // MemoryStore is a concurrency-safe Store implementation with deep-copied records and optional atomic JSON file
@@ -373,6 +374,9 @@ func ensureSnapshotMaps(snap *persistedSnapshot) {
 	if snap.KeyResults == nil {
 		snap.KeyResults = map[collabwire.KeyResultID]collabwire.KeyResult{}
 	}
+	if snap.Budgets == nil {
+		snap.Budgets = map[collabwire.GroupID]collabwire.BudgetUsage{}
+	}
 	if snap.RevokedPermits == nil {
 		snap.RevokedPermits = map[collabwire.GroupRunID]*collabwire.TurnPermit{}
 	}
@@ -496,6 +500,22 @@ func (s *MemoryStore) LoadRevokedPermits(_ context.Context) (map[collabwire.Grou
 		slices.Sort(order)
 	}
 	return entries, order, nil
+}
+
+// GetBudgetUsage is a group's budget usage (budget.go).
+func (s *MemoryStore) GetBudgetUsage(_ context.Context, groupID collabwire.GroupID) (collabwire.BudgetUsage, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.state.Budgets[groupID]
+	return u, ok, nil
+}
+
+// PutBudgetUsage saves a group's budget usage.
+func (s *MemoryStore) PutBudgetUsage(_ context.Context, u collabwire.BudgetUsage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Budgets[u.GroupID] = u
+	return s.flushLocked()
 }
 
 func cloneViaJSON[T any](v T) T {

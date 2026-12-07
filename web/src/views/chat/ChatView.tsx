@@ -217,7 +217,6 @@ const InboxBack = lazy(() => import("./InboxBack").then((m) => ({ default: m.Inb
 // the plan's pill and its flyout load once a plan wants it shown, off the first screen
 const PlanPill = lazy(() => import("./PlanCard").then((m) => ({ default: m.PlanPill })));
 // "Wrap up: <item>" over the main conversation's composer (#5932): with the hand-off card's chunk, not the first screen's
-const LazyWrapUpChips = lazy(() => import("../assistant/HandoffCard").then((m) => ({ default: m.WrapUpChips })));
 const TaskDecision = lazy(() => import("../assistant/TaskDecision"));
 // a chat that is nowhere (a stale or mistyped link): rare, so its notice and words are a chunk of their own
 const LazyNotFoundNotice = lazy(() => import("./NotFoundNotice").then((m) => ({ default: m.NotFoundNotice })));
@@ -4202,8 +4201,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               decisionScroll={decisionScroll} jump={jumpByDecision ? inlineJump : undefined}
               replying={foregroundWorking || (streaming && !backgroundEnded)} />
             {!takeover && <RouteChip conversation={sid} />}
-            {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932) */}
-            {!takeover && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
+            {/* items handed to this conversation that are still open ("Wrap up", #5932) are an entry in the capsule
+                row above, not a second row of chips of their own (#24989) */}
           </>
         )}
         {!showDecision && pendingCards}

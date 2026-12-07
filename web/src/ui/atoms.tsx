@@ -279,17 +279,35 @@ export function Spinner({ size = 12 }: { size?: number }) {
   );
 }
 
-/** `animated`: crossfade tone changes (#2757). `wrap`: keep long explanatory chips inside a narrow row. */
-export function Pill({ children, tone, animated, wrap, size }: { children: React.ReactNode; tone?: "accent" | "green" | "red" | "orange"; animated?: boolean; wrap?: boolean; size?: "sm" }) {
+/** `outline`: a pill lighter than the filled ones, for a label that names something else (a row's source conversation,
+ *  a direction) rather than a state of its own; it carries no colour of its own, so what it says gives it one (#24888). */
+export type PillTone = "accent" | "green" | "red" | "orange" | "outline";
+
+/** The pill's size, shape and tone, without its display. Exported for the pills that are controls (a row's source
+ *  label, a fold's count), which draw it on their own element instead of nesting a span inside a button; everything
+ *  else uses `Pill`, so there is one pill in the product and not one per view. */
+export function pillClass({ tone, size, wrap }: { tone?: PillTone; size?: "sm"; wrap?: boolean } = {}): string {
+  return cx(
+    "items-center rounded-full text-[11px] font-medium",
+    size === "sm" ? "px-1" : "px-1.5",
+    wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5" : "h-5 shrink-0 whitespace-nowrap",
+    tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : tone === "outline" ? "border border-line" : "bg-inset text-ink-2 shadow-hairline",
+  );
+}
+
+/** `animated`: crossfade tone changes (#2757). `wrap`: keep long explanatory chips inside a narrow row.
+ *  `className`: only the room the row gives it (how much width it may take, whether it is cut). */
+export function Pill({ children, tone, animated, wrap, size, className, title, ...rest }: { children: React.ReactNode; tone?: PillTone; animated?: boolean; wrap?: boolean; size?: "sm"; className?: string; title?: string } & { [key: `data-${string}`]: string | undefined }) {
   return (
     <span
+      {...rest}
+      title={title}
       style={animated ? { transitionTimingFunction: EASE } : undefined}
       className={cx(
         animated && "transition-[background-color,color,box-shadow] duration-300",
-        "inline-flex items-center rounded-full text-[11px] font-medium",
-        size === "sm" ? "px-1" : "px-1.5",
-        wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5" : "h-5 shrink-0 whitespace-nowrap",
-        tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : "bg-inset text-ink-2 shadow-hairline",
+        "inline-flex",
+        pillClass({ tone, size, wrap }),
+        className,
       )}
     >
       {children}

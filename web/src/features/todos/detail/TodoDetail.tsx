@@ -167,7 +167,9 @@ export function TodoDetail({
   mergeTrainBadge?: MergeTrainTodoBadge;
   supersededTarget?: SupersededTarget;
 }) {
-  const detailLayout = useSyncExternalStore(subscribeTodoDetailLayout, todoDetailLayout);
+  // the opt-in is this device's own (localStorage), so a render without one — a server render, a test's static
+  // markup — sees the layout as it is for everyone who has not turned it on
+  const detailLayout = useSyncExternalStore(subscribeTodoDetailLayout, todoDetailLayout, () => false);
   const fieldKey = JSON.stringify([owner, todo.manager, todo.id]);
   const saveField = async (field: "title" | "notes", value: string) => {
     const saved = await updateTodo(todo.id, { [field]: value }, todo.manager);

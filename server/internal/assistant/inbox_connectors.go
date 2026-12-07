@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -185,10 +187,16 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 				}
 			}
 			if open != nil && b.settleThing(open, t, now) {
+				if len(open.ExternalPath) == 0 {
+					b.setConnectorExternalPath(open, t)
+				}
 				index.note(open)
 				if !containsItem(changed, open) {
 					changed = append(changed, open)
 				}
+			}
+			if !scoped {
+				changed = b.applyConnectorTerminalEntityLocked(id, open, done, t, now, changed)
 			}
 			continue
 		}
@@ -292,7 +300,87 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 			changed = append(changed, it)
 		}
 	}
+	if !scoped {
+		changed = b.reconcileExternalEntityStateItemsLocked(changed, nil, now, true, b.roundEntityRecon())
+	}
 	return b.correlateReleases(changed, now)
+}
+
+func (b *inboxBook) applyConnectorTerminalEntityLocked(id string, open, done *InboxItem, t connector.InboxThing, now time.Time, changed []*InboxItem) []*InboxItem {
+	rc := b.roundEntityRecon()
+	if !rc.ok {
+		return changed
+	}
+	src := open
+	if src == nil {
+		src = done
+	}
+	var ti *InboxItem
+	var path []assistantwire.ExternalRef
+	if src != nil && len(src.ExternalPath) > 0 {
+		path = src.ExternalPath
+	} else {
+		ti = inboxVisibilityThingItem(id, t)
+		b.setConnectorExternalPath(ti, t)
+		path = ti.ExternalPath
+	}
+	ref, state, ok := inboxview.ExtractTerminalEntityState(path, t.ThreadState, t.Tags)
+	if !ok {
+		return changed
+	}
+	markID := entityMarkID(ref)
+	if open == nil && done != nil {
+		if done.Connector != nil && strings.EqualFold(done.Connector.ThreadState, string(state)) ||
+			done.Connector == nil && taskEventKey(done, string(markID)) == string(state) {
+			return changed
+		}
+	}
+	if src != nil {
+		if rc.itemExcludedLocked(b, src) || mutedBy(b.mutes, src) != nil {
+			return changed
+		}
+	} else {
+		if ti == nil {
+			ti = inboxVisibilityThingItem(id, t)
+		}
+		if rc.providerAllowed == nil || !rc.providerAllowed(id) || inboxVisibilityExcluded(ti, rc.visCfg) || mutedBy(b.mutes, ti) != nil {
+			return changed
+		}
+	}
+	var excludeIDs map[string]bool
+	if src != nil {
+		excludeIDs = map[string]bool{src.ID: true}
+		if len(src.ExternalPath) == 0 {
+			b.roundWrite(src)
+			src.ExternalPath = path
+			if !containsItem(changed, src) {
+				changed = append(changed, src)
+			}
+		}
+		if src.Connector == nil && taskEventKey(src, string(markID)) != string(state) {
+			b.roundWrite(src)
+			setTaskEventKey(src, markID, string(state))
+			if !containsItem(changed, src) {
+				changed = append(changed, src)
+			}
+		} else if src.Connector != nil && !strings.EqualFold(src.Connector.ThreadState, string(state)) {
+			b.roundWrite(src)
+			src.Connector.ThreadState = string(state)
+			if !containsItem(changed, src) {
+				changed = append(changed, src)
+			}
+		}
+		if b.captureTerminalExternalInbox(src, ref, state, t.Last) && !containsItem(changed, src) {
+			changed = append(changed, src)
+		}
+	}
+	extra, _ := b.reconcileExternalEntityStateLocked(excludeIDs, ref, state, now, true, rc, nil)
+	for _, x := range extra {
+		if !containsItem(changed, x) {
+			changed = append(changed, x)
+		}
+	}
+	return changed
 }
 
 func connectorInboxItemID(source, thread, last string) string {
@@ -393,14 +481,7 @@ func setRuleTier(it *InboxItem, t connector.InboxThing) {
 	}
 }
 
-func containsItem(list []*InboxItem, it *InboxItem) bool {
-	for _, x := range list {
-		if x == it {
-			return true
-		}
-	}
-	return false
-}
+func containsItem(list []*InboxItem, it *InboxItem) bool { return slices.Contains(list, it) }
 
 // replyConnectorItem sends the user's reply to a connector's item, to its thread through the connector (the hub's);
 // the same text on an item already replied to went out already.
@@ -484,39 +565,12 @@ func (b *inboxBook) correlateReleases(changed []*InboxItem, now time.Time) []*In
 		}
 		// A previously established aggregate or a completed row wins over new observations. Ties are deterministic.
 		slices.SortFunc(items, func(a, c *InboxItem) int {
-			if (len(a.MergedFrom) > 0) != (len(c.MergedFrom) > 0) {
-				if len(a.MergedFrom) > 0 {
-					return -1
-				}
-				return 1
-			}
-			if (a.DoneAt != nil) != (c.DoneAt != nil) {
-				if a.DoneAt != nil {
-					return -1
-				}
-				return 1
-			}
+			var aNew, cNew bool
 			if b.batch != nil {
 				aWrite, cWrite := b.batch.writes[a.ID], b.batch.writes[c.ID]
-				aNew := aWrite != nil && aWrite.prev == nil
-				cNew := cWrite != nil && cWrite.prev == nil
-				if aNew != cNew {
-					if !aNew {
-						return -1
-					}
-					return 1
-				}
+				aNew, cNew = aWrite != nil && aWrite.prev == nil, cWrite != nil && cWrite.prev == nil
 			}
-			if n := a.StartedAt.Compare(c.StartedAt); n != 0 {
-				return n
-			}
-			if a.ID < c.ID {
-				return -1
-			}
-			if a.ID > c.ID {
-				return 1
-			}
-			return 0
+			return inboxview.CompareReleaseSurvivor(len(a.MergedFrom) > 0, len(c.MergedFrom) > 0, a.DoneAt != nil, c.DoneAt != nil, aNew, cNew, a.StartedAt, c.StartedAt, a.ID, c.ID)
 		})
 		sv := items[0]
 		read := sv.Read

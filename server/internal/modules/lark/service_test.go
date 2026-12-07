@@ -718,6 +718,8 @@ type wbData struct {
 	counts        assistantwire.WorkbenchCounts
 	agents        []assistantwire.WorkbenchAgent
 	inbox         []assistantwire.WorkbenchItem
+	inboxLang     i18n.Lang
+	inboxLimits   []int
 	board         []assistantwire.WorkbenchBoardRow
 	today         json.RawMessage
 	target        string
@@ -748,7 +750,15 @@ func (s *Service) WorkbenchAgents(context.Context, time.Time) (assistantwire.Wor
 	return d.counts, d.agents
 }
 
-func (s *Service) WorkbenchInbox() []assistantwire.WorkbenchItem { return slices.Clone(s.wb().inbox) }
+func (s *Service) WorkbenchInbox(_ context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem {
+	d := s.wb()
+	s.tmu.Lock()
+	d.inboxLang = l
+	d.inboxLimits = append(d.inboxLimits, projectLimit)
+	out := slices.Clone(d.inbox)
+	s.tmu.Unlock()
+	return out
+}
 
 func (s *Service) WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool) {
 	for _, it := range s.wb().inbox {

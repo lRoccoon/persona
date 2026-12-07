@@ -199,6 +199,8 @@ private fun AssistantSettingsDetails(
             orchestrationPolicy = { scope.launch { controller.chooseOrchestrationPolicy(it) } },
             openModelLedBundle = { scope.launch { controller.openModelLedBundle() } },
             autoSupervisionMode = { scope.launch { controller.setAutoSupervisionMode(it) } },
+            digestEnabled = { scope.launch { controller.setSupervisionDigestEnabled(it) } },
+            digestMinutes = { field, minutes -> scope.launch { controller.setSupervisionDigestMinutes(field, minutes) } },
             standingMemory = { scope.launch { controller.setStandingMemoryBytes(it) } },
             closeEndedTerminals = { scope.launch { controller.setCloseEndedTerminals(it) } },
             ownerApproval = { scope.launch { controller.setOwnerReplyApproval(it) } },
@@ -330,6 +332,8 @@ private fun SettingsHome(
     orchestrationPolicy: (OrchestrationPolicy) -> Unit = {},
     openModelLedBundle: () -> Unit = {},
     autoSupervisionMode: (AutoSupervisionMode) -> Unit = {},
+    digestEnabled: (Boolean) -> Unit = {},
+    digestMinutes: (SupervisionDigestMinutesField, Int) -> Unit = { _, _ -> },
     standingMemory: (StandingMemoryBytes) -> Unit = {},
     closeEndedTerminals: (Boolean) -> Unit = {},
     ownerApproval: (Boolean) -> Unit = {},
@@ -550,6 +554,30 @@ private fun SettingsHome(
                 if (supervisionMode != null) {
                     superviseRows += {
                         AssistantSupervisionModeRow(supervisionMode, config.supervisionModeChoices, ownerReady, autoSupervisionMode)
+                    }
+                }
+                if (config.supervisionDigestEnabled != null) {
+                    superviseRows += {
+                        JSwitchRow(
+                            stringResource(R.string.assistant_settings_supervision_digest),
+                            config.supervisionDigestEnabled == true,
+                            digestEnabled,
+                            leadingIcon = PersonaIcons.notifications,
+                            subtitle = stringResource(R.string.assistant_settings_supervision_digest_hint),
+                            subtitleLines = 4,
+                            enabled = ownerReady,
+                            modifier = Modifier.testTag("assistant-supervision-digest"),
+                        )
+                    }
+                    if (config.supervisionDigestEnabled == true) {
+                        for (field in SupervisionDigestMinutesField.entries) {
+                            val value = field.value(config)
+                            if (value != null) {
+                                superviseRows += {
+                                    AssistantDigestMinutesRow(field, value, ownerReady) { minutes -> digestMinutes(field, minutes) }
+                                }
+                            }
+                        }
                     }
                 }
                 if (config.mainSupervisesOwnTasks != null && supervisorModel != null) {

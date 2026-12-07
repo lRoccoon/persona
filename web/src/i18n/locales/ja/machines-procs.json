@@ -4,6 +4,7 @@
   "no_online_machines": "検査できるオンラインのマシンがありません。",
   "tab_ports": "待ち受けポート",
   "tab_processes": "プロセス",
+  "tabs_label": "ポートとプロセス",
   "refresh": "更新",
   "refreshing": "更新中…",
   "updated_at": "{time} に更新",

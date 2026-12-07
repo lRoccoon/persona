@@ -2,7 +2,6 @@ package nodegraph
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/domainkit/clock"
@@ -32,16 +31,17 @@ type (
 	CommitReceipt   = nodegraphwire.CommitReceipt
 )
 
-// Sentinel errors returned by Kernel operations.
+// Sentinel errors returned by Kernel operations: the contract's (nodegraphwire/errors.go), so the stores behind a
+// Kernel return the same values without linking this package.
 var (
-	ErrConflict        = errors.New("nodegraph: optimistic concurrency conflict")
-	ErrFenced          = errors.New("nodegraph: epoch fenced")
-	ErrExpired         = errors.New("nodegraph: lease or grant expired")
-	ErrNotFound        = errors.New("nodegraph: entity not found")
-	ErrDuplicateSignal = errors.New("nodegraph: duplicate signal idempotency key")
-	ErrInvalidClaim    = errors.New("nodegraph: invalid or stale signal claim")
-	ErrUnsupported     = errors.New("nodegraph: operation unsupported")
-	ErrInvalid         = errors.New("nodegraph: malformed node, connection or signal")
+	ErrConflict        = nodegraphwire.ErrConflict
+	ErrFenced          = nodegraphwire.ErrFenced
+	ErrExpired         = nodegraphwire.ErrExpired
+	ErrNotFound        = nodegraphwire.ErrNotFound
+	ErrDuplicateSignal = nodegraphwire.ErrDuplicateSignal
+	ErrInvalidClaim    = nodegraphwire.ErrInvalidClaim
+	ErrUnsupported     = nodegraphwire.ErrUnsupported
+	ErrInvalid         = nodegraphwire.ErrInvalid
 )
 
 // Committer executes atomic Node/Connection/Signal transitions with optimistic version and Epoch checks.

@@ -13,12 +13,20 @@ import (
 
 // fakeIP is what a fake-IP proxy's resolver answers for every outside name (built from bytes: the privacy scan reads
 // literal private-looking numbers in sources).
-var fakeIP = netip.AddrFrom4([4]byte{198, 18, 0, 7}).String()
+var (
+	fakeIP            = netip.AddrFrom4([4]byte{198, 18, 0, 7}).String()
+	fakeBenchmarkIPv6 = netip.MustParseAddr("2001:2::74").String()
+)
 
 // dohRig is a rig whose resolver answers only fake addresses, and a DoH service that answers `answer(name, type)`.
 func dohRig(t *testing.T, answer func(name string, kind int) (int, any)) (*rig, *atomic.Int32) {
 	t.Helper()
-	r := newRig(t, map[string]string{"img.test": fakeIP, "cdn.test": fakeIP}, serve(pngBytes(t, 4, 4, false), "image/png"))
+	return dohRigWithHosts(t, map[string]string{"img.test": fakeIP, "cdn.test": fakeIP}, answer)
+}
+
+func dohRigWithHosts(t *testing.T, hosts map[string]string, answer func(name string, kind int) (int, any)) (*rig, *atomic.Int32) {
+	t.Helper()
+	r := newRig(t, hosts, serve(pngBytes(t, 4, 4, false), "image/png"))
 	var asked atomic.Int32
 	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		asked.Add(1)
@@ -68,11 +76,30 @@ func TestFakeIPAnswersAreReplacedByDoH(t *testing.T) {
 	}
 }
 
+func TestDualStackBenchmarkFakeIPReplacedByDoH(t *testing.T) {
+	r, asked := dohRigWithHosts(t, map[string]string{"img.test": fakeIP + "," + fakeBenchmarkIPv6}, func(_ string, kind int) (int, any) {
+		if kind == 1 {
+			return 200, dohAnswer(1, publicIP)
+		}
+		return 200, map[string]any{"Status": 0}
+	})
+	if _, err := r.f.Get(t.Context(), "phone", "http://img.test/a.png", 256); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.dialed) != 1 || r.dialed[0] != publicIP+":80" {
+		t.Fatalf("dialled %v, want the DoH answer %s:80", r.dialed, publicIP)
+	}
+	if n := asked.Load(); n != 2 {
+		t.Fatalf("DoH asked %d times, want 2 (A and AAAA)", n)
+	}
+}
+
 func TestDoHAnswersAreCheckedAndFailuresRefuse(t *testing.T) {
 	private := netip.AddrFrom4([4]byte{10, 0, 0, 9}).String()
 	for name, answer := range map[string]func(string, int) (int, any){
-		"a private address": func(_ string, kind int) (int, any) { return 200, dohAnswer(kind, private) },
-		"a fake one again":  func(_ string, kind int) (int, any) { return 200, dohAnswer(kind, fakeIP) },
+		"a private address":          func(_ string, kind int) (int, any) { return 200, dohAnswer(kind, private) },
+		"a fake one again":           func(_ string, kind int) (int, any) { return 200, dohAnswer(kind, fakeIP) },
+		"a benchmark IPv6 fake addr": func(_ string, kind int) (int, any) { return 200, dohAnswer(kind, fakeBenchmarkIPv6) },
 		"loopback over AAAA": func(_ string, kind int) (int, any) {
 			return 200, dohAnswer(kind, map[int]string{1: publicIP, 28: "::1"}[kind])
 		},
@@ -112,7 +139,10 @@ func TestFakeOnly(t *testing.T) {
 	}{
 		{[]net.IPAddr{ip(fakeIP)}, true},
 		{[]net.IPAddr{ip(fakeIP), ip(sixFake)}, true},
-		{[]net.IPAddr{ip(fakeIP), ip(publicIP)}, false}, // mixed: the check refuses the fake one
+		{[]net.IPAddr{ip(fakeBenchmarkIPv6)}, true},
+		{[]net.IPAddr{ip(fakeIP), ip(fakeBenchmarkIPv6)}, true},
+		{[]net.IPAddr{ip(fakeBenchmarkIPv6), ip(publicIP)}, false}, // mixed: the check refuses the fake one
+		{[]net.IPAddr{ip(fakeIP), ip(publicIP)}, false},            // mixed: the check refuses the fake one
 		{[]net.IPAddr{ip(publicIP)}, false},
 		{nil, false},
 	} {
@@ -131,9 +161,10 @@ func TestFakeOnly(t *testing.T) {
 func TestLiteralFakeIPDoesNotConsultDoH(t *testing.T) {
 	sixFake := netip.MustParseAddr("fc00::1").String()
 	cases := map[string]string{
-		"ipv4 fake range":        "http://" + fakeIP + "/a.png",
-		"ipv6 fake range":        "http://[" + sixFake + "]/a.png",
-		"ipv4-mapped fake range": "http://[::ffff:" + fakeIP + "]/a.png",
+		"ipv4 fake range":           "http://" + fakeIP + "/a.png",
+		"ipv6 fake range":           "http://[" + sixFake + "]/a.png",
+		"ipv6 benchmark fake range": "http://[" + fakeBenchmarkIPv6 + "]/a.png",
+		"ipv4-mapped fake range":    "http://[::ffff:" + fakeIP + "]/a.png",
 	}
 	for name, rawURL := range cases {
 		t.Run(name, func(t *testing.T) {

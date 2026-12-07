@@ -1151,6 +1151,10 @@ An Agent report can wait behind its turn while an earlier reply already gave the
 When comparing the report with the park review, use the newest report's occurrence time. Folding reports preserves the
 oldest gathering time for scheduling, which can predate new evidence in the same entry.
 
+A worker's done report with a manual follow-up needs supervisor review (#24947). An unobserved external target's
+recheck time can trigger a timer, yet it supplies no evidence that the follow-up happened. Keep the target and reason
+in the report and reject automatic parking when recovery finds such a done report.
+
 An offline worker can still have an interaction registered under a former machine ID. A background task close must
 match that interaction by the configured canonical machine ID and the exact session ID, even without a live node row.
 

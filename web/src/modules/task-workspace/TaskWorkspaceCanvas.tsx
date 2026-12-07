@@ -2,15 +2,15 @@
 // Shown whenever no specific task is selected (default, "All workspace", or any direction scope).
 // Houses the 5 governance tabs (Overview | Decisions | Conflicts | Merge train | Organize) in a
 // breathable top tab bar and automatically scopes every tab to the selected direction.
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { getCachedTaskDetail, type TaskSummary } from "../../features/tasks";
 import { t } from "../../i18n";
 import { parseTodoBoardSectionKey, type TodoBoardProjection } from "../../lib/todo-board-wire";
 import { Button, cx, IconButton, PageLoading } from "../../ui/atoms";
-import { CountBadge } from "../../ui/CountBadge";
 import { Empty } from "../../ui/Empty";
 import { ErrorNotice } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
+import { TabPanel, Tabs } from "../../ui/Tabs";
 import { Segmented, Tag } from "../../views/assistant/parts";
 import { When } from "../../ui/When";
 import { TasksRailToggle } from "../../views/tasks/TasksRailToggle";
@@ -177,6 +177,8 @@ export function TaskWorkspaceCanvas({
     });
   }, []);
   const showDirectionKanban = !isDirectionScoped && activeTab === "overview" && overviewMode === "board";
+  // the tab bar names the panel it shows and the panel its tab (ui/Tabs.tsx)
+  const tabBase = useId();
   const showRailToggle = Boolean(!onBack && onToggleRail);
   const scopeTitle = isDirectionScoped
     ? directionLabel || directionFilter
@@ -304,81 +306,23 @@ export function TaskWorkspaceCanvas({
         </div>
 
         <div className="tw-canvas-nav-row">
-          <nav
-            className="tw-canvas-tabs"
-            role="tablist"
-            aria-label={t("task-workspace.cockpit_nav_label")}
+          <Tabs
+            idBase={tabBase}
+            label={t("task-workspace.cockpit_nav_label")}
             data-testid="tw-cockpit-bar"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "overview"}
-              data-testid="tw-tab-overview"
-              onClick={() => onSelectTab("overview")}
-              className="tw-canvas-tab"
-            >
-              <Icon name="grid" size={13} className="shrink-0" />
-              <span>{t("task-workspace.tab_overview")}</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "decisions"}
-              data-testid="tw-tab-decisions"
-              onClick={() => onSelectTab("decisions")}
-              className="tw-canvas-tab"
-            >
-              <Icon name="checklist" size={13} className="shrink-0" />
-              <span>{t("task-workspace.tab_decisions")}</span>
-              <CountBadge count={pendingDecisionCount} tone="needs" data-testid="tw-tab-decisions-count" />
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "conflicts"}
-              data-testid="tw-tab-conflicts"
-              onClick={() => onSelectTab("conflicts")}
-              className="tw-canvas-tab"
-            >
-              <Icon name="warning" size={13} className="shrink-0" />
-              <span>{t("task-workspace.tab_conflicts")}</span>
-              <CountBadge count={scopedConflicts.length} tone="neutral" data-testid="tw-tab-conflicts-count" />
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "mergetrain"}
-              data-testid="tw-tab-mergetrain"
-              onClick={() => onSelectTab("mergetrain")}
-              className="tw-canvas-tab"
-            >
-              <Icon name="merge" size={13} className="shrink-0" />
-              <span>{t("task-workspace.tab_mergetrain")}</span>
-              <CountBadge count={mergeTrainCount ?? 0} tone="neutral" data-testid="tw-tab-mergetrain-count" />
-            </button>
-
-            {canWrite && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "maintenance"}
-                data-testid="tw-tab-maintenance"
-                onClick={() => onSelectTab("maintenance")}
-                className="tw-canvas-tab"
-              >
-                <Icon name="sliders" size={13} className="shrink-0" />
-                <span>{t("task-workspace.tab_maintenance")}</span>
-              </button>
-            )}
-          </nav>
-
-          {/* Restrained Overview view switcher + kanban controls: ONLY under Global Workspace Overview */}
-          {!isDirectionScoped && activeTab === "overview" && (
-            <div className="flex shrink-0 items-center gap-2">
+            value={activeTab}
+            onChange={onSelectTab}
+            items={[
+              { id: "overview", label: t("task-workspace.tab_overview"), icon: "grid", testId: "tw-tab-overview" },
+              { id: "decisions", label: t("task-workspace.tab_decisions"), icon: "checklist", count: pendingDecisionCount, countTone: "needs", testId: "tw-tab-decisions" },
+              { id: "conflicts", label: t("task-workspace.tab_conflicts"), icon: "warning", count: scopedConflicts.length, testId: "tw-tab-conflicts" },
+              { id: "mergetrain", label: t("task-workspace.tab_mergetrain"), icon: "merge", count: mergeTrainCount ?? 0, testId: "tw-tab-mergetrain" },
+              ...(canWrite ? [{ id: "maintenance" as const, label: t("task-workspace.tab_maintenance"), icon: "sliders" as const, testId: "tw-tab-maintenance" }] : []),
+            ]}
+            end={
+              // the Overview's view switch and the board's controls: only under the whole workspace's Overview
+              !isDirectionScoped && activeTab === "overview" ? (
+                <>
               {showDirectionKanban && (
                 <Button
                   tone="quiet"
@@ -424,13 +368,15 @@ export function TaskWorkspaceCanvas({
                   { v: "board", label: t("task-workspace.overview_mode_board"), testId: "tw-overview-mode-board" },
                 ]}
               />
-            </div>
-          )}
+                </>
+              ) : undefined
+            }
+          />
         </div>
       </header>
 
       <div className="tw-canvas-scroll" data-wide={showDirectionKanban ? "true" : "false"}>
-        <div className={cx("tw-canvas-inner", showDirectionKanban && "tw-canvas-inner-board")}>
+        <TabPanel idBase={tabBase} id={activeTab} className={cx("tw-canvas-inner", showDirectionKanban && "tw-canvas-inner-board")}>
           {activeTab === "decisions" ? (
             <WorkspaceDecisionsPanel
               manager={manager}
@@ -724,7 +670,7 @@ export function TaskWorkspaceCanvas({
               )}
             </div>
           )}
-        </div>
+        </TabPanel>
       </div>
     </section>
   );

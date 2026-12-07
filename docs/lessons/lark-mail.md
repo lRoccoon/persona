@@ -330,3 +330,17 @@ Deferring native create/append until after the first card still holds the progre
 `BotFeatures` and `assistantwire.FeishuFeatures` are converted by struct conversion: add a switch to both, at the same position, or the flags silently land on the wrong fields. Settings saved before the switch have no key and read as the zero value, so a new switch that must default on needs the same defaulting the older ones use; one that defaults off does not.
 
 An agent message's route (the worker, or the older synchronous cursor) must not change mid-turn. The two cursors do not share a position, so handing a message the worker already opened to the other path appends the same events twice. Switching the feature off, or a hub restart that rebuilds the run, keeps the run on the path that opened the message.
+
+## A PATH shim is not a credential boundary (#22473)
+
+Classify actual argv at execution time to avoid asking about opaque scripts that merely read data. Keep the session
+and mandatory space/remote context in a node lease, not a shared wrapper's file or caller-supplied session ID.
+Test with an actual interpreter subprocess resolving the generated wrapper: directly testing a classifier cannot
+prove that a send is stopped before the real CLI starts. Also keep explicit absolute-path and replaced-PATH controls:
+a user-identity PATH shim is bypassable and cannot justify a claim of credential isolation. File/stdin snapshots,
+API-level mediation and a credential-holding broker are separate work, not properties of an argv approval.
+
+A prepared process environment does not prove that Claude Bash resolves the shim. Interactive startup files can
+replace PATH, and Claude restores a separate shell snapshot before each command. Restore PATH after startup and
+persist the prefix through SessionStart `CLAUDE_ENV_FILE`; test both with real bash/zsh subprocesses and a competing
+raw CLI. Never persist the approval capability or dump shell snapshots while diagnosing this.

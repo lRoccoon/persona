@@ -12,12 +12,12 @@ import (
 	"io"
 	"os"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 type artifactFileInput struct {
@@ -118,7 +118,7 @@ func cleanArtifactRelPath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-var rootRelativeAssetRE = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["'](/[A-Za-z0-9_.-][^"']*)["']`)
+var rootRelativeAssetRE = lazyre.New(`(?i)\b(?:src|href)\s*=\s*["'](/[A-Za-z0-9_.-][^"']*)["']`)
 
 func detectAbsoluteAssetWarnings(files []artifactFileInput) []assistantwire.ArtifactWarning {
 	var warnings []assistantwire.ArtifactWarning

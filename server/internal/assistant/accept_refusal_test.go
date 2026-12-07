@@ -48,6 +48,29 @@ func TestAcceptRouteSaysTheTerminalDialogBlocksIt(t *testing.T) {
 	}
 }
 
+// A host that is still starting refused before writing. The same decision can be
+// submitted again after startup, without asking the owner to reconcile a 502.
+func TestAcceptRouteKeepsDecisionWhenPromptIsNotDelivered(t *testing.T) {
+	s, f, todo, _, _ := conclusionService(t, false)
+	waitsForReview(t, s, f, todo.ID, "Choose a verification target.")
+	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Which target?", "recommend": "Use staging."})
+	asked, _ := json.Marshal(askOf(s, todo.ID).AskedAt)
+	answer := `{"asked_at":` + string(asked) + `}`
+	f.mu.Lock()
+	f.failSend = &rpc.Error{Code: "not_delivered", Data: json.RawMessage(`{"delivered":"none","reason":"terminal_refused"}`)}
+	f.mu.Unlock()
+	status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", answer)
+	if status != http.StatusLocked || body["code"] != "not_delivered" || body["delivered"] != "none" {
+		t.Fatalf("startup refusal = %d %v", status, body)
+	}
+	f.mu.Lock()
+	f.failSend = nil
+	f.mu.Unlock()
+	if status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", "en", answer); status != http.StatusOK || body["ok"] != true {
+		t.Fatalf("retry after startup = %d %v", status, body)
+	}
+}
+
 // The owner's OK on a decision whose Agent's node answers "Authentication required" (no code) is made anyway (#17431):
 // it used to be 502 accept_not_taken, which the web app showed as "the service could not complete this request (HTTP
 // 502)" on every one of seven presses, and nothing was kept. Now the decision is recorded, the round ends, the

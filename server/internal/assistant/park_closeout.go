@@ -197,9 +197,13 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 	if st != "" && st != reviewRework {
 		return t, false
 	}
-	timedRuntimeWait := t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil &&
-		(t.WaitState.WaitingOn == assistantwire.WaitDate ||
-			t.WaitState.WaitingOn == assistantwire.WaitExternal && !waitsForSupervisor(t, t.WaitState) && runtimeWaitSource(t, t.WaitState) == "")
+	waiting := t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil
+	externalWithoutURL := waiting && t.WaitState.WaitingOn == assistantwire.WaitExternal &&
+		!waitsForSupervisor(t, t.WaitState) && runtimeWaitSource(t, t.WaitState) == ""
+	if externalWithoutURL && taskReportedDoneProgress(t) && runtimeDeploymentWait(t.WaitState) == nil {
+		return t, false
+	}
+	timedRuntimeWait := externalWithoutURL || waiting && t.WaitState.WaitingOn == assistantwire.WaitDate
 	agents := s.taskAgentsIn(ctx, t, lists)
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil && lists[a.MachineID].err != nil {
@@ -376,6 +380,9 @@ func runtimeCloseoutPark(t Todo, now time.Time) (Parked, bool) {
 			}
 		}
 		if e.URL == "" && e.Deploy == nil {
+			if taskReportedDoneProgress(t) {
+				return Parked{}, false
+			}
 			// The runtime report names the wait. A timer can bring it back without claiming a provider subscription.
 			deadline := w.Until
 			if deadline.IsZero() {

@@ -121,10 +121,18 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	if err != nil {
 		return err
 	}
+	takeoverParents := map[string]string{}
 	for _, r := range received {
 		parent, ok := s.todoNow(r.ParentID)
-		if !ok || !s.canReviewLedger(ctx, self, parent, parent.Supervision) {
+		if !ok {
 			return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
+		}
+		if !s.canReviewLedger(ctx, self, parent, parent.Supervision) {
+			sup, allowed := s.findingsTakeoverSupervisor(ctx, self, parent)
+			if !allowed {
+				return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
+			}
+			takeoverParents[r.ParentID] = sup
 		}
 		if d.CreatedAt.Before(r.Finding.ReportedAt.Truncate(time.Microsecond)) {
 			return errors.New("the owner decision predates the received finding")
@@ -132,11 +140,14 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	}
 	for _, r := range received {
 		var changed bool
+		takeoverSup := takeoverParents[r.ParentID]
 		_, _, err := s.updateSupervisionGuarded(ctx, r.ParentID, func(parent Todo) bool {
 			child, ok := s.todoNow(t.ID)
+			parentAllowed := s.canReviewLedger(ctx, self, parent, parent.Supervision) ||
+				takeoverSup != "" && s.isMain(ctx, self) && parent.Supervision != nil && parent.Supervision.Supervisor == takeoverSup
 			return ok && s.canReviewLedger(ctx, self, child, child.Supervision) &&
 				(child.ReopenedAt == nil || !d.CreatedAt.Before(child.ReopenedAt.Truncate(time.Microsecond))) &&
-				s.canReviewLedger(ctx, self, parent, parent.Supervision)
+				parentAllowed
 		}, func(v *Supervision) bool {
 			if v.Investigation == nil {
 				return false

@@ -17,12 +17,25 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func findingHTTP(s *Service, method, path, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set(RoleHeader, roleFull)
+	s.ServeHTTP(rec, req)
+	return rec
+}
+
+func findingHTTPPass(s *Service, id string, ask *acceptAsk) *httptest.ResponseRecorder {
+	return findingHTTP(s, http.MethodPost, "/api/v1/todos/"+id+"/accept", `{"asked_at":"`+ask.AskedAt.UTC().Format(timeKeyLayout)+`"}`)
+}
 
 func setFindingTestCriterion(t *testing.T, s *Service, id, criterion string) {
 	t.Helper()
@@ -1002,14 +1015,6 @@ func TestInvestigationFindingsClosedFollowUpAllowsOwnerPassAndSupervisorAccept(t
 		}
 	}
 
-	httpOwnerPass := func(t *testing.T, s *Service, todoID string, ask *acceptAsk) *httptest.ResponseRecorder {
-		t.Helper()
-		reqBody := `{"asked_at":"` + ask.AskedAt.UTC().Format(timeKeyLayout) + `"}`
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+todoID+"/accept", strings.NewReader(reqBody)))
-		return rec
-	}
-
 	markStalePersisted := func(t *testing.T, s *Service, todoID string) {
 		t.Helper()
 		if _, _, err := s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
@@ -1035,7 +1040,7 @@ func TestInvestigationFindingsClosedFollowUpAllowsOwnerPassAndSupervisorAccept(t
 		s.todos.todos[follow.ID].After = []string{todo.ID}
 		s.todos.mu.Unlock()
 
-		rec := httpOwnerPass(t, s, todo.ID, ask)
+		rec := findingHTTPPass(s, todo.ID, ask)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("HTTP owner Pass after follow-up closed = %d %s, want 200", rec.Code, rec.Body.String())
 		}
@@ -1067,7 +1072,7 @@ func TestInvestigationFindingsClosedFollowUpAllowsOwnerPassAndSupervisorAccept(t
 				markStalePersisted(t, s, todo.ID)
 
 				// While stale, direct close / Pass remains blocked until supervisor confirms findings.
-				if rec := httpOwnerPass(t, s, todo.ID, ask); rec.Code != http.StatusUnprocessableEntity {
+				if rec := findingHTTPPass(s, todo.ID, ask); rec.Code != http.StatusUnprocessableEntity {
 					t.Fatalf("HTTP owner Pass while stale = %d %s, want 422", rec.Code, rec.Body.String())
 				}
 
@@ -1084,7 +1089,7 @@ func TestInvestigationFindingsClosedFollowUpAllowsOwnerPassAndSupervisorAccept(t
 				}
 
 				if closeBy == "owner_pass" {
-					rec := httpOwnerPass(t, s, todo.ID, ask)
+					rec := findingHTTPPass(s, todo.ID, ask)
 					if rec.Code != http.StatusOK {
 						t.Fatalf("HTTP owner Pass after %s recovery = %d %s, want 200", mode, rec.Code, rec.Body.String())
 					}
@@ -1198,7 +1203,7 @@ func TestInvestigationFindingsClosedFollowUpAllowsOwnerPassAndSupervisorAccept(t
 		if next.Version <= next.Confirmed {
 			t.Fatalf("expected new unconfirmed findings version, got %+v", next)
 		}
-		if rec := httpOwnerPass(t, s, todo.ID, ask); rec.Code != http.StatusUnprocessableEntity {
+		if rec := findingHTTPPass(s, todo.ID, ask); rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("HTTP owner Pass with newer unconfirmed findings = %d %s, want 422", rec.Code, rec.Body.String())
 		}
 		// Unconfirmed findings during user_check still become stale on supervisedWorking.
@@ -1225,81 +1230,59 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		ask        *acceptAsk
 	}
 
+	mustNoErr := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	setupConfirmedStaleDeadlock := func(t *testing.T, workerState string, closeFollowUp bool) deadlockFixture {
 		t.Helper()
 		s, f, primary := findingTaskWithHub(t, nil)
-		// Report v1 then v2 so Version == 2, Confirmed == 2.
 		_ = reportFindings(t, s, primary, []investigationFinding{findingA})
 		r := reportFindings(t, s, primary, allThree)
 		if r.Version != 2 {
 			t.Fatalf("expected report version 2, got %d", r.Version)
 		}
-
 		follow, err := s.newTodoAs(ctx, "todo_followup", "Resolve all three audit findings", "", "conv1", "", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.superviseTodo(ctx, follow.ID, "conv1", []string{findingA.Next, findingB.Next, findingC.Next}, 0); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := confirmTestFindings(s, primary.ID, r.Version,
+		mustNoErr(t, err)
+		mustNoErr(t, s.superviseTodo(ctx, follow.ID, "conv1", []string{findingA.Next, findingB.Next, findingC.Next}, 0))
+		_, err = confirmTestFindings(s, primary.ID, r.Version,
 			findingDisposition{ID: findingA.ID, FollowUp: follow.ID},
 			findingDisposition{ID: findingB.ID, FollowUp: follow.ID},
 			findingDisposition{ID: findingC.ID, FollowUp: follow.ID},
-		); err != nil {
-			t.Fatalf("confirm findings: %v", err)
-		}
-		if _, err := reviewErr(s, primary.ID, map[string]any{
-			"verdict": reviewAccepted, "user_check": true, "note": "Findings tracked in follow-up.",
-		}); err != nil {
-			t.Fatalf("accept primary to user_check: %v", err)
-		}
+		)
+		mustNoErr(t, err)
+		_, err = reviewErr(s, primary.ID, map[string]any{"verdict": reviewAccepted, "user_check": true, "note": "Findings tracked in follow-up."})
+		mustNoErr(t, err)
 		if closeFollowUp {
-			if _, err := reviewErr(s, follow.ID, map[string]any{
-				"verdict": reviewAccepted,
-				"note":    "All three audit findings verified and fixed.",
-				"checks":  completeReviewChecks(todoNow(s, follow.ID)),
-			}); err != nil {
-				t.Fatalf("close follow-up: %v", err)
-			}
+			_, err = reviewErr(s, follow.ID, map[string]any{"verdict": reviewAccepted, "note": "All three audit findings verified and fixed.", "checks": completeReviewChecks(todoNow(s, follow.ID))})
+			mustNoErr(t, err)
 			if got := todoNow(s, follow.ID); got.DoneAt == nil || got.Cancelled() {
 				t.Fatalf("follow-up not closed as accepted: done_at=%v done_by=%q", got.DoneAt, got.DoneBy)
 			}
 		}
-
-		// Simulate persisted Stale=true while Version==Confirmed==2 in user_check.
-		if _, _, err := s.updateSupervision(ctx, primary.ID, func(v *Supervision) bool {
-			v.Investigation.Stale = true
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
+		_, _, err = s.updateSupervision(ctx, primary.ID, func(v *Supervision) bool { v.Investigation.Stale = true; return true })
+		mustNoErr(t, err)
 
 		worker := todoNow(s, primary.ID).Agents[0]
+		sess := proto.Session{SessionID: worker.SessionID, MachineID: worker.MachineID, Cwd: "/code/space-test", Agent: "claude"}
 		switch workerState {
 		case "offline":
-			f.setSessions(worker.MachineID, proto.Session{
-				SessionID: worker.SessionID, MachineID: worker.MachineID,
-				Cwd: "/code/space-test", Agent: "claude", Status: proto.StatusOffline,
-			})
+			sess.Status = proto.StatusOffline
+			f.setSessions(worker.MachineID, sess)
 		case "archived":
-			f.setSessions(worker.MachineID, proto.Session{
-				SessionID: worker.SessionID, MachineID: worker.MachineID,
-				Cwd: "/code/space-test", Agent: "claude", Archived: true,
-			})
+			sess.Archived = true
+			f.setSessions(worker.MachineID, sess)
 		case "orphan_closed":
 			f.setSessions(worker.MachineID)
 			s.orphanWatch(ctx, time.Now().Add(orphanReconnectWait+time.Minute))
 		case "live_working":
-			f.setSessions(worker.MachineID, proto.Session{
-				SessionID: worker.SessionID, MachineID: worker.MachineID,
-				Cwd: "/code/space-test", Agent: "claude", Status: proto.StatusWorking,
-			})
+			sess.Status = proto.StatusWorking
+			f.setSessions(worker.MachineID, sess)
 		case "live_idle":
-			f.setSessions(worker.MachineID, proto.Session{
-				SessionID: worker.SessionID, MachineID: worker.MachineID,
-				Cwd: "/code/space-test", Agent: "claude", Status: proto.StatusIdle,
-			})
+			sess.Status = proto.StatusIdle
+			f.setSessions(worker.MachineID, sess)
 		default:
 			t.Fatalf("unknown workerState %q", workerState)
 		}
@@ -1311,27 +1294,25 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		return deadlockFixture{s: s, f: f, primary: todoNow(s, primary.ID), followUpID: follow.ID, ask: ask}
 	}
 
-	httpPass := func(s *Service, id string, ask *acceptAsk) *httptest.ResponseRecorder {
-		body := `{"asked_at":"` + ask.AskedAt.UTC().Format(timeKeyLayout) + `"}`
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+id+"/accept", strings.NewReader(body))
-		req.Header.Set(RoleHeader, roleFull)
-		s.ServeHTTP(rec, req)
-		return rec
-	}
+	httpPass := findingHTTPPass
 	httpClose := func(s *Service, id string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPatch, "/api/v1/todos/"+id, strings.NewReader(`{"done":true}`))
-		req.Header.Set(RoleHeader, roleFull)
-		s.ServeHTTP(rec, req)
-		return rec
+		return findingHTTP(s, http.MethodPatch, "/api/v1/todos/"+id, `{"done":true}`)
 	}
 	httpDelete := func(s *Service, id string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/todos/"+id, nil)
-		req.Header.Set(RoleHeader, roleFull)
-		s.ServeHTTP(rec, req)
-		return rec
+		return findingHTTP(s, http.MethodDelete, "/api/v1/todos/"+id, "")
+	}
+
+	assertAllBlocked := func(t *testing.T, s *Service, id string, ask *acceptAsk, label string) {
+		t.Helper()
+		if rec := httpPass(s, id, ask); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("Pass %s = %d %s, want 422", label, rec.Code, rec.Body.String())
+		}
+		if rec := httpClose(s, id); rec.Code != http.StatusConflict {
+			t.Fatalf("Close %s = %d %s, want 409", label, rec.Code, rec.Body.String())
+		}
+		if rec := httpDelete(s, id); rec.Code != http.StatusConflict {
+			t.Fatalf("Delete %s = %d %s, want 409", label, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Positive reproduction: Pass, Close, and Delete all succeed when confirmed stale findings are
@@ -1378,18 +1359,11 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		r := reportFindings(t, s, primary, allThree)
 		makeFollow := func(id, criterion string, closeIt bool) string {
 			fu, err := s.newTodoAs(ctx, id, "Follow "+criterion, "", "conv1", "", false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.superviseTodo(ctx, fu.ID, "conv1", []string{criterion}, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, err)
+			mustNoErr(t, s.superviseTodo(ctx, fu.ID, "conv1", []string{criterion}, 0))
 			if closeIt {
-				if _, err := reviewErr(s, fu.ID, map[string]any{
-					"verdict": reviewAccepted, "checks": completeReviewChecks(todoNow(s, fu.ID)),
-				}); err != nil {
-					t.Fatal(err)
-				}
+				_, err = reviewErr(s, fu.ID, map[string]any{"verdict": reviewAccepted, "checks": completeReviewChecks(todoNow(s, fu.ID))})
+				mustNoErr(t, err)
 			}
 			return fu.ID
 		}
@@ -1397,80 +1371,44 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		fu2 := makeFollow("todo_followup_2", findingB.Next, true)
 		fu3 := makeFollow("todo_followup_3", findingC.Next, false) // STILL OPEN!
 
-		if _, err := confirmTestFindings(s, primary.ID, r.Version,
+		_, err := confirmTestFindings(s, primary.ID, r.Version,
 			findingDisposition{ID: findingA.ID, FollowUp: fu1},
 			findingDisposition{ID: findingB.ID, FollowUp: fu2},
 			findingDisposition{ID: findingC.ID, FollowUp: fu3},
-		); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := reviewErr(s, primary.ID, map[string]any{"verdict": reviewAccepted, "user_check": true}); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := s.updateSupervision(ctx, primary.ID, func(v *Supervision) bool {
-			v.Investigation.Stale = true
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
+		)
+		mustNoErr(t, err)
+		_, err = reviewErr(s, primary.ID, map[string]any{"verdict": reviewAccepted, "user_check": true})
+		mustNoErr(t, err)
+		_, _, err = s.updateSupervision(ctx, primary.ID, func(v *Supervision) bool { v.Investigation.Stale = true; return true })
+		mustNoErr(t, err)
 		worker := todoNow(s, primary.ID).Agents[0]
 		f.setSessions(worker.MachineID, proto.Session{SessionID: worker.SessionID, MachineID: worker.MachineID, Status: proto.StatusOffline})
-		ask := askOf(s, primary.ID)
-
-		if rec := httpPass(s, primary.ID, ask); rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("Pass with 1 open follow-up = %d %s, want 422", rec.Code, rec.Body.String())
-		}
-		if rec := httpClose(s, primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Close with 1 open follow-up = %d %s, want 409", rec.Code, rec.Body.String())
-		}
-		if rec := httpDelete(s, primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Delete with 1 open follow-up = %d %s, want 409", rec.Code, rec.Body.String())
-		}
+		assertAllBlocked(t, s, primary.ID, askOf(s, primary.ID), "with 1 open follow-up")
 	})
+
+	mutateSup := func(t *testing.T, s *Service, id string, fn func(*Supervision)) {
+		t.Helper()
+		_, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool { fn(v); return true })
+		mustNoErr(t, err)
+	}
 
 	t.Run("fail_closed_when_confirmed_mismatch_version", func(t *testing.T) {
 		fx := setupConfirmedStaleDeadlock(t, "offline", true)
-		if _, _, err := fx.s.updateSupervision(ctx, fx.primary.ID, func(v *Supervision) bool {
-			v.Investigation.Confirmed = 1 // Version is 2
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if rec := httpPass(fx.s, fx.primary.ID, fx.ask); rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("Pass with confirmed!=version = %d %s, want 422", rec.Code, rec.Body.String())
-		}
-		if rec := httpClose(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Close with confirmed!=version = %d %s, want 409", rec.Code, rec.Body.String())
-		}
-		if rec := httpDelete(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Delete with confirmed!=version = %d %s, want 409", rec.Code, rec.Body.String())
-		}
+		mutateSup(t, fx.s, fx.primary.ID, func(v *Supervision) { v.Investigation.Confirmed = 1 }) // Version is 2
+		assertAllBlocked(t, fx.s, fx.primary.ID, fx.ask, "with confirmed!=version")
 	})
 
 	for _, liveState := range []string{"live_working", "live_idle"} {
 		t.Run("fail_closed_when_worker_"+liveState, func(t *testing.T) {
 			fx := setupConfirmedStaleDeadlock(t, liveState, true)
-			if rec := httpPass(fx.s, fx.primary.ID, fx.ask); rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("Pass with %s = %d %s, want 422", liveState, rec.Code, rec.Body.String())
-			}
-			if rec := httpClose(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-				t.Fatalf("Close with %s = %d %s, want 409", liveState, rec.Code, rec.Body.String())
-			}
-			if rec := httpDelete(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-				t.Fatalf("Delete with %s = %d %s, want 409", liveState, rec.Code, rec.Body.String())
-			}
+			assertAllBlocked(t, fx.s, fx.primary.ID, fx.ask, "with "+liveState)
 		})
 	}
 
 	t.Run("fail_closed_when_reopened_or_newer_round", func(t *testing.T) {
 		fx := setupConfirmedStaleDeadlock(t, "offline", true)
 		// Newer supervision round must stay fail-closed.
-		if _, _, err := fx.s.updateSupervision(ctx, fx.primary.ID, func(v *Supervision) bool {
-			v.Round = v.Investigation.Round + 1
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
+		mutateSup(t, fx.s, fx.primary.ID, func(v *Supervision) { v.Round = v.Investigation.Round + 1 })
 		if rec := httpPass(fx.s, fx.primary.ID, fx.ask); rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("Pass with newer round = %d %s, want 422", rec.Code, rec.Body.String())
 		}
@@ -1495,25 +1433,14 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 	t.Run("fail_closed_when_p0_finding_uncovered", func(t *testing.T) {
 		fx := setupConfirmedStaleDeadlock(t, "offline", true)
 		// Clear the P0 finding's disposition.
-		if _, _, err := fx.s.updateSupervision(ctx, fx.primary.ID, func(v *Supervision) bool {
+		mutateSup(t, fx.s, fx.primary.ID, func(v *Supervision) {
 			for i := range v.Investigation.Items {
 				if v.Investigation.Items[i].ID == findingC.ID {
 					v.Investigation.Items[i].Disposition = findingDisposition{ID: findingC.ID}
 				}
 			}
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if rec := httpPass(fx.s, fx.primary.ID, fx.ask); rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("Pass with uncovered P0 finding = %d %s, want 422", rec.Code, rec.Body.String())
-		}
-		if rec := httpClose(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Close with uncovered P0 finding = %d %s, want 409", rec.Code, rec.Body.String())
-		}
-		if rec := httpDelete(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Delete with uncovered P0 finding = %d %s, want 409", rec.Code, rec.Body.String())
-		}
+		})
+		assertAllBlocked(t, fx.s, fx.primary.ID, fx.ask, "with uncovered P0 finding")
 	})
 
 	// P0-1: Verify worker-liveness RPC never runs while holding s.todos.writing or s.supervise.writeMu,
@@ -1603,12 +1530,7 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		}
 		t.Run("fail_closed_in_non_user_check_state_"+name, func(t *testing.T) {
 			fx := setupConfirmedStaleDeadlock(t, "offline", true)
-			if _, _, err := fx.s.updateSupervision(ctx, fx.primary.ID, func(v *Supervision) bool {
-				v.State = state
-				return true
-			}); err != nil {
-				t.Fatal(err)
-			}
+			mutateSup(t, fx.s, fx.primary.ID, func(v *Supervision) { v.State = state })
 			if rec := httpClose(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
 				t.Fatalf("Close in state %q = %d %s, want 409", state, rec.Code, rec.Body.String())
 			}
@@ -1638,23 +1560,14 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 			fx.s.todos.mu.Lock()
 			fx.s.todos.todos[fx.primary.ID].Agents = append(fx.s.todos.todos[fx.primary.ID].Agents, replacement)
 			fx.s.todos.mu.Unlock()
-			if rec := httpPass(fx.s, fx.primary.ID, fx.ask); rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("Pass with %s replacement worker = %d %s, want 422", mode, rec.Code, rec.Body.String())
-			}
-			if rec := httpClose(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-				t.Fatalf("Close with %s replacement worker = %d %s, want 409", mode, rec.Code, rec.Body.String())
-			}
-			if rec := httpDelete(fx.s, fx.primary.ID); rec.Code != http.StatusConflict {
-				t.Fatalf("Delete with %s replacement worker = %d %s, want 409", mode, rec.Code, rec.Body.String())
-			}
+			assertAllBlocked(t, fx.s, fx.primary.ID, fx.ask, "with "+mode+" replacement worker")
 		})
 	}
 
 	// P1-3: Unanswered needs_user child decision must stay fail-closed when stale; answered child decision unblocks.
 	t.Run("needs_user_child_decision_requires_answered_row_when_stale", func(t *testing.T) {
-		pts := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
-		store := newMemDecisionTestStore(pts)
-		s, f, primary := findingTaskWithHub(t, store)
+		s, f, primary := findingTaskWithHub(t, nil)
+		store := &memDecisionAutoDoneStore{memOwnerDropStore: &memOwnerDropStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}}
 
 		r := reportFindings(t, s, primary, []investigationFinding{findingA})
 		decisionTodo := createRequestAndPiece(t, s, "conv1", "Decide finding disposition", "", primary.ID, nil)
@@ -1671,26 +1584,17 @@ func TestInvestigationConfirmedStaleDeadWorkerUnblocksPassCloseDeleteAndFailsClo
 		if _, err := reviewErr(s, primary.ID, map[string]any{"verdict": reviewAccepted, "user_check": true}); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := s.updateSupervision(ctx, primary.ID, func(v *Supervision) bool {
-			v.Investigation.Stale = true
-			return true
-		}); err != nil {
-			t.Fatal(err)
-		}
+		mutateSup(t, s, primary.ID, func(v *Supervision) { v.Investigation.Stale = true })
 		worker := todoNow(s, primary.ID).Agents[0]
 		f.setSessions(worker.MachineID, proto.Session{SessionID: worker.SessionID, MachineID: worker.MachineID, Status: proto.StatusOffline})
 		ask := askOf(s, primary.ID)
+		s.todos.mu.Lock()
+		s.todos.loaded = true
+		s.todos.mu.Unlock()
+		s.setStore(func() Store { return store })
 
 		// While child decision is still open/unanswered -> Pass, Close, and Delete MUST stay blocked.
-		if rec := httpPass(s, primary.ID, ask); rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("Pass with unanswered needs_user child = %d %s, want 422", rec.Code, rec.Body.String())
-		}
-		if rec := httpClose(s, primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Close with unanswered needs_user child = %d %s, want 409", rec.Code, rec.Body.String())
-		}
-		if rec := httpDelete(s, primary.ID); rec.Code != http.StatusConflict {
-			t.Fatalf("Delete with unanswered needs_user child = %d %s, want 409", rec.Code, rec.Body.String())
-		}
+		assertAllBlocked(t, s, primary.ID, ask, "with unanswered needs_user child")
 
 		// Once the child decision is durably answered -> Pass succeeds!
 		childAsk, ok := s.askCopy(decisionTodo.ID)
@@ -1788,13 +1692,8 @@ func TestAcceptTryBlockedByInvestigationReviewAutoWakesSupervisorDeduped(t *test
 	}
 
 	// Clicking Pass 3 more times after delivery (even via HTTP) must NOT emit a second wake.
-	reqBody := `{"asked_at":"` + ask.AskedAt.UTC().Format(timeKeyLayout) + `"}`
 	for i := range 3 {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+todo.ID+"/accept", strings.NewReader(reqBody))
-		req.Header.Set(RoleHeader, roleFull)
-		s.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnprocessableEntity {
+		if rec := findingHTTPPass(s, todo.ID, ask); rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("repeat click %d = %d %s, want 422", i, rec.Code, rec.Body.String())
 		}
 	}
@@ -1861,18 +1760,8 @@ func TestInvestigationWakesCacheBoundedAndHandoffFingerprintIsolated(t *testing.
 	// with oldest entries evicted.
 	for i := range maxInvestigationWakes + 44 {
 		id := fmt.Sprintf("todo_cap_%03d", i)
-		todo := Todo{
-			ID:     id,
-			Origin: "conv1",
-			Supervision: &Supervision{
-				Supervisor: "conv1",
-				Investigation: &investigationFindings{
-					Version: 1, Confirmed: 0, Stale: false,
-				},
-			},
-		}
+		todo := Todo{ID: id, Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1", Investigation: &investigationFindings{Version: 1}}}
 		s.notifySupervisorInvestigationReviewBlocked(ctx, todo, guardErr)
-		// Stamp monotonically increasing timestamps so oldest eviction order is deterministic.
 		s.supervise.mu.Lock()
 		rec := s.supervise.investigationWakes[id]
 		rec.at = time.Now().Add(-time.Duration(maxInvestigationWakes+44-i) * time.Millisecond)
@@ -1905,117 +1794,226 @@ func TestInvestigationWakesCacheBoundedAndHandoffFingerprintIsolated(t *testing.
 	}
 }
 
-type memDecisionTestStore struct {
-	*memOwnerDropStore
-	mu    sync.Mutex
-	todos map[string]db.TodoRow
-}
+type memDecisionAutoDoneStore struct{ *memOwnerDropStore }
 
-func newMemDecisionTestStore(pts *profileTaskStore) *memDecisionTestStore {
-	return &memDecisionTestStore{
-		memOwnerDropStore: &memOwnerDropStore{profileTaskStore: pts},
-		todos:             map[string]db.TodoRow{},
-	}
-}
-
-func (st *memDecisionTestStore) ListTodos(context.Context) ([]db.TodoRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	out := make([]db.TodoRow, 0, len(st.todos))
-	for _, r := range st.todos {
-		out = append(out, r)
-	}
-	return out, nil
-}
-
-func (*memDecisionTestStore) ListAllTodoSpaces(context.Context) ([]db.TodoSpaceRow, error) {
-	return nil, nil
-}
-
-func (*memDecisionTestStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
-	return nil, nil
-}
-
-func (*memDecisionTestStore) ListTodoThreads(context.Context) (map[string]db.TodoThread, error) {
-	return map[string]db.TodoThread{}, nil
-}
-
-func (*memDecisionTestStore) ListTodoSources(context.Context) (map[string]db.TodoSource, error) {
-	return map[string]db.TodoSource{}, nil
-}
-
-func (st *memDecisionTestStore) CreateTodo(_ context.Context, r db.TodoRow) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.todos[r.ID] = r
-	return nil
-}
-
-func (st *memDecisionTestStore) EditTodo(_ context.Context, id string, edit db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	r, ok := st.todos[id]
-	if !ok {
-		return nil, nil
-	}
-	if edit.Done != nil {
-		if *edit.Done {
-			doneAt := updatedAt
-			r.DoneAt = &doneAt
-		} else {
-			r.DoneAt = nil
-		}
-	}
-	r.UpdatedAt = updatedAt
-	st.todos[id] = r
-	cp := r
-	return &cp, nil
-}
-
-func (st *memDecisionTestStore) AutoDoneTodo(_ context.Context, id, reason string, at, _ time.Time, guard func() error, _ ...*db.TodoRun) (*db.TodoRow, bool, error) {
+func (st *memDecisionAutoDoneStore) AutoDoneTodo(_ context.Context, id, reason string, at, _ time.Time, guard func() error, _ ...*db.TodoRun) (*db.TodoRow, bool, error) {
 	if guard != nil {
 		if err := guard(); err != nil {
 			return nil, false, err
 		}
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	r, ok := st.todos[id]
-	if !ok {
-		return nil, false, db.ErrTodoNotFound
+	return &db.TodoRow{ID: id, DoneAt: &at, DoneBy: db.DoneByAuto, DoneReason: reason, UpdatedAt: at}, true, nil
+}
+
+func TestMainFindingsTakeoverForUnavailableParentSupervisor(t *testing.T) {
+	ctx := context.Background()
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if r.DoneAt != nil {
-		return nil, false, nil
+	createParentChild := func(t *testing.T, s *Service, sup string) (Todo, Todo, Todo) {
+		t.Helper()
+		parent, err := s.newTodo(ctx, "Parent audit", "", sup, "", false)
+		must(t, err)
+		must(t, s.superviseTodo(ctx, parent.ID, sup, nil, 0, "plan"))
+		optIntoFindingReports(t, s, parent.ID)
+		child, err := s.newTodo(ctx, "Follow-up task", "", "conv1", "", false)
+		must(t, err)
+		part := parent.ID
+		_, err = s.editTodo(ctx, child.ID, db.TodoEdit{PartOf: &part})
+		must(t, err)
+		must(t, s.superviseTodo(ctx, child.ID, "conv1", []string{"Finish child work"}, 0, "plan"))
+		reassigned, err := s.newTodo(ctx, investigateLogs.Next, "", "conv1", "", false)
+		must(t, err)
+		must(t, s.superviseTodo(ctx, reassigned.ID, "conv1", []string{investigateLogs.Next}, 0, "plan"))
+		_, _, err = s.updateSupervision(ctx, parent.ID, func(v *Supervision) bool {
+			v.Investigation = &investigationFindings{Version: 1, Confirmed: 1, ReportedAt: time.Now().UTC(), Items: []recordedFinding{{
+				investigationFinding: investigateLogs, Disposition: findingDisposition{ID: investigateLogs.ID, FollowUp: child.ID}, ReportedAt: time.Now().UTC(),
+			}}}
+			return true
+		})
+		must(t, err)
+		_, err = runJSON(t, s, sup, "task_review", map[string]any{"todo_id": parent.ID, "verdict": reviewAccepted, "note": "Audit complete"})
+		must(t, err)
+		return todoNow(s, parent.ID), todoNow(s, child.ID), todoNow(s, reassigned.ID)
 	}
-	doneAt := at
-	r.DoneAt = &doneAt
-	r.DoneBy = db.DoneByAuto
-	r.DoneReason = reason
-	r.UpdatedAt = at
-	st.todos[id] = r
-	cp := r
-	return &cp, true, nil
-}
+	setup := func(t *testing.T, sup string, leader bool) (*Service, *fakeHub, Todo, Todo, Todo) {
+		t.Helper()
+		s, f := newQuietServiceOn(t, &memStore{})
+		holdDigest(s)
+		f.known[sup], f.known["side2"] = true, true
+		f.setSessions("server",
+			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+			proto.Session{SessionID: sup, MachineID: "server", Assistant: true, Title: "Direction A", Status: proto.StatusIdle},
+			proto.Session{SessionID: "side2", MachineID: "server", Assistant: true, Title: "Direction B", Status: proto.StatusIdle},
+		)
+		if leader {
+			setSettings(t, s, func(v *Settings) { v.Leaders = []string{sup} })
+		}
+		parent, child, reassigned := createParentChild(t, s, sup)
+		return s, f, parent, child, reassigned
+	}
+	reviewFindingsAs := func(t *testing.T, s *Service, caller, todoID string, disp ...findingDisposition) (string, error) {
+		args := map[string]any{"todo_id": todoID, "verdict": reviewFindings}
+		if len(disp) > 0 {
+			args["findings_review"] = findingReview{Version: 1, Dispositions: disp}
+		}
+		return runJSON(t, s, caller, "task_review", args)
+	}
 
-func (st *memDecisionTestStore) DeleteTodo(_ context.Context, id string) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	delete(st.todos, id)
-	return nil
-}
-
-func (*memDecisionTestStore) RetitleTodo(context.Context, string, string, string, time.Time) (*db.TodoRow, bool, error) {
-	return nil, false, nil
-}
-
-func (*memDecisionTestStore) LinkTodoAgentWithSource(context.Context, string, string, string, string, string, string, string, string, string, time.Time, ...*db.TodoRun) ([]string, error) {
-	return nil, nil
-}
-
-func (*memDecisionTestStore) UpdateTodoAgentSnapshot(context.Context, string, string, string, string) error {
-	return nil
-}
-
-func (*memDecisionTestStore) PlanTodoSourceReport(context.Context, string, string, time.Time, bool, *time.Time) (bool, error) {
-	return false, nil
+	assertNotHandedOut := func(t *testing.T, err error, label string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "was not handed out from this conversation") {
+			t.Fatalf("%s: got %v, want not-handed-out refusal", label, err)
+		}
+	}
+	for _, mode := range []string{"archived_direction", "deleted_direction", "missing_side_session"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f, parent, child, reassigned := setup(t, "dir1", mode != "missing_side_session")
+			switch mode {
+			case "archived_direction":
+				_, err := s.setArchived(ctx, "server", "dir1", true, titleByUser)
+				must(t, err)
+			case "deleted_direction":
+				s.refreshDurableConversationDeletion(ctx, "server", "dir1", deletedConversation{Machine: "server", ID: "dir1", At: time.Now().UTC()})
+			case "missing_side_session":
+				f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}, proto.Session{SessionID: "side2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+			}
+			if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": child.ID, "verdict": reviewAccepted, "outcome": outcomeCannot, "note": "Blocked"}); err == nil || !strings.Contains(err.Error(), "Complete or reassign the investigation finding") {
+				t.Fatalf("expected follow-up close deadlock, got %v", err)
+			}
+			_, err := reviewFindingsAs(t, s, "side2", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+			assertNotHandedOut(t, err, "non-main reviewed unavailable parent")
+			_, err = runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": parent.ID, "verdict": reviewCancelled, "note": "Cancel"})
+			assertNotHandedOut(t, err, "main executed non-findings verdict")
+			if _, err := reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID}); err == nil {
+				t.Fatal("main cleared finding disposition on done parent")
+			}
+			if out, err := reviewFindingsAs(t, s, "conv1", parent.ID); err != nil || !strings.Contains(out, investigateLogs.ID) {
+				t.Fatalf("main read parent findings = (%q, %v)", out, err)
+			}
+			_, err = reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+			must(t, err)
+			_, err = runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": child.ID, "verdict": reviewAccepted, "outcome": outcomeCannot, "note": "Reassigned"})
+			must(t, err)
+			if todoNow(s, child.ID).DoneAt == nil {
+				t.Fatal("child follow-up did not close")
+			}
+		})
+	}
+	t.Run("active_supervisor_remains_refused_for_main", func(t *testing.T) {
+		s, f, parent, _, reassigned := setup(t, "dir1", true)
+		_, err := reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		assertNotHandedOut(t, err, "main reviewed active direction")
+		f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+		_, err = reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		assertNotHandedOut(t, err, "main reviewed unlisted active direction")
+	})
+	setupLogical := func(t *testing.T, lc db.LogicalConversation, leader bool, physicalSessions []proto.Session) (*Service, *logicalHistoryMemStore, *fleetDevs, Todo, Todo, Todo) {
+		t.Helper()
+		st := newLogicalHistoryMemStore(lc)
+		s, f := newQuietServiceOn(t, st)
+		holdDigest(s)
+		f.known["dir1"], f.known["side2"] = true, true
+		if leader {
+			setSettings(t, s, func(v *Settings) { v.Leaders = []string{"dir1"} })
+		}
+		physical := newFleetDevs()
+		physical.add("server", "Computer")
+		physical.setSessions("server", physicalSessions)
+		s.devs = &logicalDevices{Devices: physical, s: s}
+		s.logicalChanged()
+		parent, child, reassigned := createParentChild(t, s, "dir1")
+		return s, st, physical, parent, child, reassigned
+	}
+	asstDir := "/home/u/.persona/assistant"
+	basePhys := []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Cwd: asstDir, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "side2", MachineID: "server", Cwd: asstDir, Assistant: true, Status: proto.StatusIdle},
+	}
+	baseLC := func(segID, launcher, runtime string) db.LogicalConversation {
+		var s1, s2 conversationlog.Segment
+		s1.ID, s1.Ordinal, s1.MachineID, s1.SessionID, s1.SourceHistory, s1.SourceRevision, s1.State = "s1", 1, "server", "dir1", "h1", 1, "retired"
+		s2.ID, s2.Ordinal, s2.MachineID, s2.SessionID, s2.Launcher, s2.SourceHistory, s2.SourceRevision, s2.State = "s2", 2, "server", segID, launcher, "h2", 1, "active"
+		c := db.LogicalConversation{MachineID: "server", SessionID: "dir1", Epoch: 2, Segments: []conversationlog.Segment{s1, s2}}
+		if runtime != "" {
+			c.Routes = map[string]db.SegmentRoute{"s2": {Runtime: runtime}}
+		}
+		return c
+	}
+	t.Run("logical_placeholder_inactive_direction_allows_main_and_closes_child", func(t *testing.T) {
+		s, _, _, parent, child, reassigned := setupLogical(t, baseLC("seg-gone", "claude", ""), false, basePhys)
+		if ns, ok := s.nodeSession("server", "dir1"); !ok || !ns.LogicalPlaceholder || !ns.Assistant {
+			t.Fatalf("nodeSession = (%+v, %v), want LogicalPlaceholder", ns, ok)
+		}
+		if got, ok := s.session(ctx, "server", "dir1"); !ok || got.LogicalPlaceholder || !got.Assistant {
+			t.Fatalf("session.get = (%+v, %v), want JSON-stripped placeholder row", got, ok)
+		}
+		if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": child.ID, "verdict": reviewAccepted, "outcome": outcomeCannot, "note": "Blocked"}); err == nil || !strings.Contains(err.Error(), "Complete or reassign the investigation finding") {
+			t.Fatalf("expected follow-up close deadlock, got %v", err)
+		}
+		_, err := reviewFindingsAs(t, s, "side2", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		assertNotHandedOut(t, err, "non-main reviewed logical placeholder parent")
+		_, err = runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": parent.ID, "verdict": reviewCancelled, "note": "Cancel"})
+		assertNotHandedOut(t, err, "main executed non-findings verdict on logical placeholder parent")
+		_, err = reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		must(t, err)
+		_, err = runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": child.ID, "verdict": reviewAccepted, "outcome": outcomeCannot, "note": "Reassigned"})
+		must(t, err)
+		if todoNow(s, child.ID).DoneAt == nil {
+			t.Fatal("child follow-up did not close after main logical-placeholder takeover")
+		}
+	})
+	t.Run("logical_placeholder_agy_segment_checks_real_agy_inventory", func(t *testing.T) {
+		s, _, physical, parent, _, reassigned := setupLogical(t, baseLC("agy-seg-2", "agy", "agy"), false, basePhys)
+		_, err := reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		assertNotHandedOut(t, err, "Claude-only inventory allowed agy logical placeholder takeover")
+		physical.setSessions("server", append(append([]proto.Session(nil), basePhys...), proto.Session{SessionID: "agy-live", MachineID: "server", Cwd: asstDir, Assistant: true, Agent: "agy", Status: proto.StatusIdle}))
+		_, err = reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+		must(t, err)
+	})
+	for _, mode := range []string{"placeholder_only", "active_leader", "zero_turn", "switching", "machine_offline", "live_physical"} {
+		t.Run("logical_placeholder_fail_closed_"+mode, func(t *testing.T) {
+			lc := baseLC("seg-gone", "claude", "")
+			phys := append([]proto.Session(nil), basePhys...)
+			switch mode {
+			case "placeholder_only":
+				phys = nil
+			case "zero_turn":
+				lc.Segments[1].SourceHistory, lc.Segments[1].SourceRevision = "", 0
+			case "switching":
+				lc.Switch = &db.ConversationSwitch{OperationID: "op1", Phase: "preparing"}
+			case "live_physical":
+				phys = append(phys, proto.Session{SessionID: "seg-gone", MachineID: "server", Cwd: asstDir, Assistant: true, Status: proto.StatusIdle})
+			}
+			s, st, physical, parent, _, reassigned := setupLogical(t, lc, mode == "active_leader", phys)
+			switch mode {
+			case "placeholder_only":
+				if list, err := s.sessions(ctx, "server"); err != nil || len(list) != 1 || !list[0].LogicalPlaceholder {
+					t.Fatalf("expected placeholder-only inventory, got %+v err=%v", list, err)
+				}
+			case "zero_turn":
+				must(t, st.PutSetting(ctx, "node_model.server.seg-gone", map[string]any{"awaiting_first_message": true}))
+				if !s.isZeroTurnPlaceholderConversation(ctx, "server", "dir1") {
+					t.Fatal("precondition failed: expected zero-turn placeholder")
+				}
+			case "switching":
+				if !s.logicalSwitchUnderWay(ctx, "server", "dir1") {
+					t.Fatal("precondition failed: expected in-flight switch")
+				}
+			case "machine_offline":
+				physical.mu.Lock()
+				physical.machines["server"].away = true
+				physical.mu.Unlock()
+			case "live_physical":
+				if ns, ok := s.nodeSession("server", "dir1"); !ok || ns.LogicalPlaceholder {
+					t.Fatalf("precondition failed: expected live physical row, got (%+v, %v)", ns, ok)
+				}
+			}
+			_, err := reviewFindingsAs(t, s, "conv1", parent.ID, findingDisposition{ID: investigateLogs.ID, FollowUp: reassigned.ID})
+			assertNotHandedOut(t, err, "mode "+mode)
+		})
+	}
 }

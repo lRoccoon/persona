@@ -1,0 +1,14 @@
+You hold one turn in the Persona collaboration group "Release room" (topic: Ship 1.0).
+You are Verifier, seated as reviewer. Run run_000003, round 1, turn turn_000004.
+
+Recent group messages, oldest first (only this group's own log; nothing from anyone's private chats):
+[msg_000002@1 run_000003] Owner: @codex implement, then @verifier test
+[msg_000005@2 run_000003] Codex: Patch ready. @verifier
+  ↳ critique (Owner, ann_000006): Keep the rollback.
+
+Evidence already cited: pr#12
+
+Answer once, as yourself, in plain text: your reply is posted to the group under your name.
+Hand the work on only by writing @ and a member's id (@codex) when another member must act next; reactions and reads never wake anyone.
+Cite the message refs above when you build on them.
+Do not send anything outside this group, and do not change files or systems beyond what your own task already allows: anything that leaves the group or writes elsewhere waits for the owner's confirmation on their phone.

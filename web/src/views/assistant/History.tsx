@@ -610,6 +610,24 @@ function ConvRow({ s, main, now, said, fit, order, onRename, onArchive, onEditTa
               )}
             </span>
             {builtIn && <span data-testid="built-in" className={pill("bg-field", "text-ink-2")}>{t("assistant-history.built_in")}</span>}
+            {/* the two marks the sidebar row carries and this page did not (#25035): pinned (the sidebar says it by the
+                group a chat sits in, which a flat page has no room for) and the to-do a chat works on */}
+            {leader && (
+              <span data-testid="row-pinned" title={t("sidebar.pinned")} className="shrink-0 text-accent">
+                <Icon name="pin" size={11} stroke={2.3} />
+                <span className="sr-only">{t("sidebar.pinned")}</span>
+              </span>
+            )}
+            {s.todo && (
+              <span
+                data-testid="row-todo"
+                title={t("sidebar.todo_tag", { title: s.todo.title })}
+                aria-label={t("sidebar.todo_tag", { title: s.todo.title })}
+                className="flex shrink-0 items-center justify-center rounded-chip bg-hover px-1 py-0.5 text-ink-3"
+              >
+                <Icon name="todo" size={10} stroke={2} />
+              </span>
+            )}
             {execMachine && (
               <span
                 data-execution-machine={s.execution_machine_id}

@@ -274,11 +274,11 @@ Decided with the owner (2026-11-24, #14535): New Agent still does not offer such
   with the owner 2026-12-06): nothing at the form fixes a sign-in, so it leaves `launchers` for `unavailable` like the
   others, and New Agent's `default` becomes the first usable launcher of the same kind of agent on that computer
   (`SignedInStandIn`, plain `claude` → a signed-in Claude Code wrapper). The person sees it in the form and can change it;
-  a New Agent start that keeps the default runs it, with a note. A start no person makes (a task, the assistant's
-  `agent_start`) that names no launcher is left as it was since #19468: the resolver runs it on a ready channel of the
-  same runtime, without saying so (whether it should say so is still open). A start that names the signed-out launcher
-  is refused with the alternatives (`channel_not_logged_in`). With nothing of its kind left the default stays and a
-  New Agent start is refused.
+  a New Agent start that keeps the default runs it. So does any other start that names no launcher (a task, the
+  assistant's `agent_start`); before #24433 the resolver already moved those to another channel of the same runtime
+  without a word. Every such start now says it in its answer and the task's note ("claude isn't signed in on <computer>,
+  so this runs on <launcher> …"). A start that names the signed-out launcher is refused with the alternatives
+  (`channel_not_logged_in`). With nothing of its kind left the default stays and the start is refused.
 - Because the list no longer carries the other failing entries, a client's gray-out with the reason, its **Try Anyway** and the help panel now appear for `not_in_terminal`, for that default, or with an older hub that still sends `health` on a blocked launcher (`LauncherBlockedHelp`, `NewAgent.tsx`). The list itself (iOS / Mac `AppModel.launchersForStart`, the web per dialog) is read fresh each time it opens, so a change behind any cache shows at once.
 - The same route feeds **Run Agent here** and the web's hand-off of a to-do to a new agent, so they follow the same rule; the `not_in_terminal` exception is what keeps a launcher those paths must be able to start.
 - A model configuration that names a hidden launcher is otherwise left alone: an explicit configuration is never silently changed.

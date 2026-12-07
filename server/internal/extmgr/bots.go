@@ -144,6 +144,9 @@ type BotFeatures struct {
 	// pushes still deliver notify_user, reminders, failed/blocked/needs-reply agent cards, and scheduled mirrors,
 	// without flooding the chat with routine completion cards.
 	AgentDone bool `json:"agent_done"`
+	// Meetings: allow the bot to accept meeting invitations from the paired owner and forward them to the meeting
+	// service. Off by default, and for settings saved before it: invites are ignored and nothing joins.
+	Meetings bool `json:"meetings"`
 }
 
 var defaultBotFeatures = BotFeatures{Main: true, Cards: true, Reports: true, TopicCot: true}
@@ -201,6 +204,9 @@ type botHub struct {
 	pairTold      map[string]time.Time // sender -> when the pairing path last answered (short redelivery window)
 	names         map[string]string    // open id -> name
 	seen          []string             // the messages taken lately (Feishu delivers some again), memory only
+	seenEvents    []string             // schema-2.0 event ids taken lately (meetings), memory only
+	// meetingOffLogged records whether an ignored meeting invite has already been logged while features.meetings is off.
+	meetingOffLogged bool
 	// msgChat is the chat of the messages the bot may use, seen or sent lately (message id -> chat id): what a reply's
 	// parent is checked against (checkReplyParent), memory only.
 	msgChat idRing
@@ -233,6 +239,9 @@ type botHub struct {
 	// sync is the user sync service provided by the lark module (larksync_host.go).
 	syncMu sync.Mutex
 	sync   botport.SyncService
+	// meeting is the meeting session service provided by the lark module (larkmeeting_host.go).
+	meetingMu sync.Mutex
+	meeting   botport.MeetingService
 }
 
 func (b *botHub) clock() time.Time {
@@ -802,6 +811,8 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 	// group-access: who besides the owner may @ the bot in a group (bots_group_access.go).
 	api.HandleFunc("GET /api/v1/bots/feishu/group-access", h.getGroupAccess)
 	api.HandleFunc("PUT /api/v1/bots/feishu/group-access", h.putGroupAccess)
+	// meetings/configure: owner-triggered application PATCH + publish to enable meeting permissions on a paired bot.
+	api.HandleFunc("POST /api/v1/bots/feishu/meetings/configure", h.postBotMeetingConfigure)
 	h.larkSyncRoutes(api) // the user sync: /api/v1/bots/feishu/sync…
 }
 
@@ -986,6 +997,9 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 	if features != nil {
 		if merged != cur.Features {
 			records = append(records, botRecord{auditBotFeatures, map[string]any{"features": merged}})
+		}
+		if merged.Meetings != cur.Features.Meetings {
+			b.meetingOffLogged = false
 		}
 		cur.Features = merged
 	}

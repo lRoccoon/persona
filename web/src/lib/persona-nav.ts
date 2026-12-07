@@ -2,6 +2,7 @@
 // keeps the open row. Pure, so the order and the selection are tested without a DOM.
 import { parse, type Route } from "./router";
 import { moduleExtensionAt, moduleNavKey } from "../core/module-host";
+import { isPersonalTodosAddress, PERSONAL_TODOS_PAGE } from "./personal-todos-address";
 
 /** The route whose row the sidebar lights (#12055). An Agent's page opened from inside another page (a to-do, a
  *  knowledge project, a meeting, a Persona conversation's card) is a drill-down: the sidebar keeps the row of the page it
@@ -43,6 +44,9 @@ export function sidebarActiveKey(route: Route, main?: string, from?: string): st
       return r.mid && r.id ? `term:${r.mid}/${r.id}` : "shell";
     case "extension":
       return extensionNavKey(r.extension, r.ui);
+    // Personal To-dos' address while its module is not up (lib/todos-split.ts): its row, as its page lights it
+    case "not-found":
+      return isPersonalTodosAddress(r) ? PERSONAL_TODOS_PAGE : r.name;
     default:
       return r.name;
   }

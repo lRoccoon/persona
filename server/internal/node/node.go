@@ -1956,7 +1956,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			transcript.LocalMachine.Store(c.MachineID)
 		}
 		if c.Keep != nil {
-			n.setKept(*c.Keep)
+			if n.setKept(*c.Keep) && c.MachineID == "" {
+				n.notifySessionsSoon()
+			}
 		}
 		if c.Botmux != nil {
 			n.useBotmux(*c.Botmux, false)

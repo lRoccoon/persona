@@ -281,8 +281,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	// side conversation), a task leader's parent conversation, or the legacy background with durable evidence.
 	isMain := s.isMain(ctx, self)
 	background := s.backgroundSupervises(ctx, self, t)
+	takeoverSup := ""
 	if !s.canReviewLedger(ctx, self, t, t.Supervision) {
-		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+		var ok bool
+		if a.Verdict != reviewFindings {
+			return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+		}
+		if takeoverSup, ok = s.findingsTakeoverSupervisor(ctx, self, t); !ok {
+			return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+		}
 	}
 	if a.OwnerCancelDecisionID != "" {
 		if a.Verdict != reviewCancelled || a.Note == "" {
@@ -305,7 +312,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		stale := false
 		result, err := s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, self, func(cur Todo) bool {
 			stale = !criteriaCurrent(cur)
-			return !stale && s.canReviewLedger(ctx, self, cur, cur.Supervision)
+			if stale {
+				return false
+			}
+			return s.canReviewLedger(ctx, self, cur, cur.Supervision) ||
+				takeoverSup != "" && s.isMain(ctx, self) && cur.Supervision != nil && cur.Supervision.Supervisor == takeoverSup
 		})
 		if stale {
 			return "", criteriaChanged

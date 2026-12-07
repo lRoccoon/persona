@@ -509,11 +509,12 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 					e.must("PUT", "/api/v1/todos/"+other.ID+"/agents/"+oldAgent.MachineID+"/"+oldAgent.SessionID, "")
 				}
 				task.Readonly, task.Permission = false, "bypassPermissions"
+				task.Continues, task.ContinuesWhy = todo.ID, "The inspection is done; fix what it found."
 				result, err := s.toolTaskPlan(ctx, "reuse-chat", readonlyTaskArgs(t, task))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.startPlan(ctx, planIDRe.FindString(result), nil, false); err != nil {
+				if _, err := s.startPlan(ownerStart(ctx), planIDRe.FindString(result), nil, false); err != nil {
 					t.Fatal(err)
 				}
 				var agent TodoAgent

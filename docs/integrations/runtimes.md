@@ -788,9 +788,15 @@ The companion lists every conversation in the assistant's directory, whatever it
 them as it bounds the assistant's own transcripts (`server/internal/node/agyassistants_bound.go`): an assistant
 conversation that is quiet (not working or blocked, not starting, no unseen result, pending interaction, background
 work, queued or undelivered message) and that the manager does not keep (`node.configure keep_sessions`, which takes
-`agy-<uuid>` ids) is listed only within the last 7 days and only among the 100 newest such conversations. A scheduled
-task that starts a fresh conversation each run left hundreds of them on one computer's list. A conversation left out
-stays readable through `session.info`, as any unlisted session.
+`agy-<uuid>` ids, with logical conversations resolved to their active physical segments by
+`server/internal/assistant/logicalrow/keep.go`) is listed only within the last 7 days and only among the 100 newest
+such conversations. A scheduled task that starts a fresh conversation each run left hundreds of them on one computer's
+list. A conversation left out stays readable through `session.info`, as any unlisted session. The node also forwards
+its bounded `keep_sessions` list to connected local runtimes in the `runtime.hello` reply (`keep_sessions`, advertised
+via feature `keep_sessions`) and via live `runtime.keep` notifications (`{"sessions": [...]}`). `runtime-sdk`'s
+`rt.recent()` always retains candidates matching that set past both the age and 80-row limits without consuming the
+recent quota, while staying fail-closed for deleted, missing, or closed physical sessions (never fabricating rows absent
+from disk).
 
 The web Agent session overview requests `session.info` while open for a terminal pane or a local Antigravity runtime session.
 For a runtime row without a transcript, the node adds the saved `stop_cause` to this answer, alongside the

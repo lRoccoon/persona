@@ -166,12 +166,13 @@ type hubExtension struct {
 	// proxyTransport is proxy's: closeIdle closes its idle connections.
 	proxyTransport *http.Transport
 
-	pending bool         // made before the plugins start (newExtensions): startExtensions runs it
-	proc    *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
-	conns   []*proc.Conn // its connectors
-	links   []*proc.Link // theirs, to proc
-	status  string       // when proc is nil
-	err     string
+	pending   bool // made before the plugins start (newExtensions): startExtensions runs it
+	builtinUI func(context.Context, extension.UIParams) *extension.View
+	proc      *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
+	conns     []*proc.Conn // its connectors
+	links     []*proc.Link // theirs, to proc
+	status    string       // when proc is nil
+	err       string
 
 	// gateCommands are the commands of its assistant gates (the gate files' command), read when it starts, for an enabled
 	// extension without a problem whether or not it runs a program (the ones assistantGates reads): which writes the
@@ -640,6 +641,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 			reg.AllowBuiltinHandoff(imessageExtensionID)
 		}
 	}
+	h.addCacheMonitor(reg)
 	h.addVoiceExtension(ctx, reg, store) // `personad voice`, taking hub.json's entry of it over (voice_extension.go)
 	h.addVolcExtension(ctx, reg, store)  // `personad volc`, off until the owner turns it on (volc_extension.go)
 	// The rows of a module an installed extension may supply wait unread while nothing may serve them: a built-in's
@@ -1030,6 +1032,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		l := ps.h.contextLang(ctx)
 		hp.status, hp.err = extensionNeedsSetup, i18n.T(l, "hub-extensions.missing", i18n.Args{"fields": strings.Join(missing, i18n.T(l, "hub-extensions.list_separator"))})
 	case p.Manifest.Runtime == nil:
+		hp.builtinUI = ps.cacheMonitorUI(p)
 		hp.status = host.StateRunning // nothing to run: its declarations are in effect
 	default:
 		spec, err := ps.spec(ctx, p, hp)
@@ -1481,6 +1484,8 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			return ps.extensionBrowserCall(ctx, id, method, params)
 		case assistantwire.MethodAssistantEvent: // assistant.events (extension_assistant_event.go)
 			return ps.extensionAssistantEvent(ctx, id, params)
+		case "device.relay.devices", "device.relay.call", "device.relay.cancel": // device.relay:<channel> (extension_device_relay.go)
+			return ps.extensionDeviceRelayCall(ctx, id, method, params)
 		case "model.complete": // assistantwire.MethodModelComplete (extension_model_calls.go)
 			return ps.extensionModelCall(ctx, id, params)
 		case assistantwire.MethodTranscriptionStart, assistantwire.MethodTranscriptionAudio, assistantwire.MethodTranscriptionFinish,

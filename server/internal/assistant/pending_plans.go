@@ -173,6 +173,7 @@ func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 		cp.Tasks[i] = task
 	}
 	s.todos.mu.RUnlock()
+	s.populatePlanPrerequisites(ctx, &cp, &copied)
 	if space, known := s.conversationSpace(ctx, p.Conversation); known {
 		cp.Space = space
 	}

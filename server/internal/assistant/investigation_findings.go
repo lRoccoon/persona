@@ -82,36 +82,18 @@ func cleanInvestigationFindings(in []investigationFinding) ([]investigationFindi
 	out := make([]investigationFinding, 0, len(in))
 	seen := make(map[string]bool, len(in))
 	for _, f := range in {
-		f.ID = strings.TrimSpace(f.ID)
-		f.Summary = clip(oneLine(f.Summary), 200)
-		f.Next = oneLine(f.Next)
-		f.Source = clip(oneLine(f.Source), 600)
-		if !validInvestigationFindingID(f.ID) {
-			return nil, errors.New("a finding id must be 1–48 ASCII letters, digits, hyphens or underscores")
+		var err error
+		if f.ID, f.Summary, f.Next, f.Source, err = taskapp.CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen); err != nil {
+			return nil, err
 		}
-		if seen[f.ID] || f.Summary == "" || f.Next == "" || clip(f.Next, 200) != f.Next || f.Source == "" {
-			return nil, fmt.Errorf("finding %q needs a unique id, summary, next action up to 200 characters, and source", f.ID)
-		}
-		seen[f.ID] = true
 		out = append(out, f)
 	}
 	return out, nil
 }
 
-func validInvestigationFindingID(id string) bool {
-	return id != "" && len(id) <= 48 && !strings.ContainsFunc(id, func(c rune) bool {
-		return !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-' || c == '_')
-	})
-}
+func validInvestigationFindingID(id string) bool { return taskapp.ValidInvestigationFindingID(id) }
 
-func findingDropID(question string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(question), findingDropQuestionPrefix)
-	if !ok || !strings.HasSuffix(rest, "?") {
-		return "", false
-	}
-	id := strings.TrimSuffix(rest, "?")
-	return id, validInvestigationFindingID(id)
-}
+func findingDropID(question string) (string, bool) { return taskapp.FindingDropID(question) }
 
 func (d findingDisposition) followUpIDs() []string {
 	if len(d.FollowUps) > 0 {
@@ -213,42 +195,15 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 			return fmt.Errorf("unknown or repeated investigation finding %q", d.ID)
 		}
 		seen[d.ID] = true
-		d.FollowUp, d.WaitTarget = strings.TrimSpace(d.FollowUp), clip(oneLine(d.WaitTarget), 200)
-		followUps := make([]string, 0, len(d.FollowUps))
-		seenFollowUps := map[string]bool{}
-		for _, id := range d.FollowUps {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				continue
-			}
-			if seenFollowUps[id] {
-				return fmt.Errorf("finding %q repeats follow_up_todo_ids entry %q", d.ID, id)
-			}
-			seenFollowUps[id] = true
-			followUps = append(followUps, id)
+		var explicit bool
+		var err error
+		d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser, explicit, err = taskapp.CleanFindingDisposition(
+			d.ID, d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser,
+		)
+		if err != nil {
+			return err
 		}
-		d.FollowUps = followUps
-		d.Done, d.Drop = clip(oneLine(d.Done), 600), strings.TrimSpace(d.Drop)
-		d.NeedsUser = strings.TrimSpace(d.NeedsUser)
-		if d.FollowUp != "" && len(d.FollowUps) > 0 {
-			return fmt.Errorf("finding %q must use follow_up_todo_id or follow_up_todo_ids, not both", d.ID)
-		}
-		count := 0
-		values := []string{d.WaitTarget, d.Done, d.Drop, d.NeedsUser}
-		if len(d.FollowUps) > 0 {
-			values = append(values, "follow_up_todo_ids")
-		} else if d.FollowUp != "" {
-			values = append(values, d.FollowUp)
-		}
-		for _, value := range values {
-			if value != "" {
-				count++
-			}
-		}
-		if count > 1 {
-			return fmt.Errorf("give only one disposition for finding %q", d.ID)
-		}
-		if count == 1 {
+		if explicit {
 			explicitDisposed[d.ID] = true
 		}
 		r.Items[i].Disposition = d
@@ -336,21 +291,7 @@ func (s *Service) todoAgentPositivelyStopped(ctx context.Context, a TodoAgent) b
 }
 
 func orphanCoversAgent(o TodoOrphan, a TodoAgent) bool {
-	body, ok := strings.CutPrefix(o.key, "orphaned:")
-	if !ok {
-		return false
-	}
-	idsPart, _, ok := strings.Cut(body, "@")
-	if !ok || idsPart == "" {
-		return false
-	}
-	want := a.MachineID + "/" + a.SessionID
-	for id := range strings.SplitSeq(idsPart, ",") {
-		if id == want {
-			return true
-		}
-	}
-	return false
+	return taskapp.OrphanCoversAgent(o.key, a.MachineID, a.SessionID)
 }
 
 func (s *Service) todoAgentLiveListed(ctx context.Context, a TodoAgent) bool {
@@ -495,39 +436,14 @@ func findingHandoffBound(parent, target Todo, next string) bool {
 		findingTextBinding(target.Title, next) || findingTextBinding(target.Notes, next)
 }
 
-// findingTextBinding accepts an explicit finding reference, not an arbitrary substring. A title must repeat the
-// next action; a note may put it after the explicit Completes: or Finding: marker.
-func findingTextBinding(text, next string) bool {
-	if sameCriterion(strings.TrimSpace(text), next) {
-		return true
-	}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		lower := strings.ToLower(line)
-		for _, prefix := range []string{"completes:", "finding:"} {
-			if strings.HasPrefix(lower, prefix) && sameCriterion(strings.TrimSpace(line[len(prefix):]), next) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func findingTextBinding(text, next string) bool { return taskapp.FindingTextBinding(text, next) }
 
 func findingDoneWhenHas(doneWhen []string, next string) bool {
-	return slices.ContainsFunc(doneWhen, func(criterion string) bool { return sameCriterion(criterion, next) })
+	return taskapp.FindingDoneWhenHas(doneWhen, next)
 }
 
 func findingCriteriaSupervisorMet(v *Supervision) bool {
-	if v == nil || len(v.Criteria) == 0 {
-		return false
-	}
-	for _, criterion := range v.Criteria {
-		if criterion.State != criterionMet || strings.TrimSpace(criterion.Evidence) == "" ||
-			!strings.HasPrefix(criterion.By, "supervisor:") {
-			return false
-		}
-	}
-	return true
+	return v != nil && taskapp.FindingCriteriaSupervisorMet(v.Criteria)
 }
 
 func (s *Service) findingFollowUpCovered(parent Todo, target Todo, next string) bool {
@@ -634,13 +550,7 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 }
 
 func findingActionMet(v *Supervision, next string) bool {
-	if v == nil {
-		return false
-	}
-	return slices.ContainsFunc(v.Criteria, func(c db.TodoCriterion) bool {
-		return sameCriterion(c.Criterion, next) && c.State == criterionMet && strings.TrimSpace(c.Evidence) != "" &&
-			strings.HasPrefix(c.By, "supervisor:")
-	})
+	return v != nil && taskapp.FindingActionMet(v.Criteria, next)
 }
 
 func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) bool {
@@ -821,6 +731,78 @@ func (s *Service) investigationSupervisorName(ctx context.Context, v *Supervisio
 	return i18n.Verbatim(name)
 }
 
+// findingsTakeoverSupervisor probes (strictly outside write locks) whether main conversation self
+// may step in to review or dispose of findings on t because t's recorded supervisor is archived,
+// deleted, or confirmed unavailable. It returns the ledger supervisor ID to re-verify under lock.
+func (s *Service) findingsTakeoverSupervisor(ctx context.Context, self string, t Todo) (string, bool) {
+	if !s.isMain(ctx, self) || t.Origin == "" || t.Supervision == nil || t.Supervision.Supervisor == "" {
+		return "", false
+	}
+	origSup, sup := t.Supervision.Supervisor, t.Supervision.Supervisor
+	if s.isLeaderRef(sup) {
+		sup, _ = s.supervisorAboveTask(ctx, t)
+	}
+	cfg := s.settings(ctx)
+	if !taskapp.FindingsTakeoverEligible(true, true, sup, cfg.Main, s.isBackground(ctx, sup), s.isLeaderRef(sup)) {
+		return "", false
+	}
+	archived, archErr := s.archiveSnapshot(ctx)
+	d, hasDir, dirLoaded := s.directionSnapshot(ctx, sup)
+	if decided, allowed := taskapp.FindingsTakeoverStoreUnavailable(archErr != nil, archErr == nil && archived[sup] != nil, dirLoaded && hasDir && d.Outside != nil, false, false, false); decided {
+		return origSup, allowed
+	}
+	machine := s.directionMachine(ctx, cfg, sup)
+	if machine == "" {
+		return "", false
+	}
+	_, deleted, delErr := s.deletedConversation(ctx, machine, sup)
+	inbox, inboxKnown := s.inboxOrigin(ctx, machine, sup)
+	aside, asideKnown := s.asideOrigin(ctx, machine, sup)
+	if decided, allowed := taskapp.FindingsTakeoverStoreUnavailable(false, false, false, delErr == nil && deleted, inboxKnown && inbox, asideKnown && aside); decided {
+		return origSup, allowed
+	}
+	invMachine, invID, invRuntime := machine, sup, ""
+	if st, ok := s.store().(logicalConversationStore); ok {
+		lc, lcErr := s.physicalLogicalConversation(ctx, st, machine, sup)
+		decided, allowed, checkZeroTurn, m, id, rt := taskapp.ResolveLogicalTakeoverTarget(lc, lcErr, machine, sup)
+		if decided {
+			return origSup, allowed
+		}
+		if checkZeroTurn {
+			if seg, hasActive := lc.Active(); hasActive && s.isZeroTurnPreparedSegment(ctx, lc, seg) {
+				return origSup, false
+			}
+		}
+		invMachine, invID, invRuntime = m, id, rt
+	}
+	if c, ok := s.session(ctx, machine, sup); ok {
+		if listedSideStatus(c) != "" {
+			return origSup, true
+		}
+		ns, nsOK := s.nodeSession(machine, sup)
+		if !c.LogicalPlaceholder && (!nsOK || !ns.LogicalPlaceholder) {
+			return origSup, false
+		}
+	}
+	if arch, ok, err := s.archivedRow(ctx, machine, sup); err == nil && ok && arch.Archived {
+		return origSup, true
+	}
+	var online, readOK, listed, rowLive, ready bool
+	if physical := s.physicalDevices(); physical != nil {
+		sum, found := physical.Summary(invMachine)
+		online = found && sum.Online && sum.Reachable
+	} else if dev, ok := s.device(ctx, invMachine); ok {
+		online = dev.Online && dev.Reachable
+	}
+	if online {
+		if list, err := s.sessions(ctx, invMachine); err == nil {
+			readOK = true
+			listed, rowLive, ready = taskapp.FindingsTakeoverInventoryCheck(sup, invID, invRuntime, list)
+		}
+	}
+	return origSup, taskapp.FindingsTakeoverSessionUnavailable(false, false, false, online, readOK, listed, rowLive, s.isLeader(ctx, sup), ready)
+}
+
 const reviewFindings = "findings"
 
 func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *findingReview, checks []ReviewCheck, reviewer string, allowed func(Todo) bool) (string, error) {
@@ -966,9 +948,7 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 }
 
 func reviewChecksHaveEvidence(checks []ReviewCheck) bool {
-	return slices.ContainsFunc(checks, func(c ReviewCheck) bool {
-		return c.Met && strings.TrimSpace(c.Evidence) != ""
-	})
+	return taskapp.ReviewChecksHaveEvidence(checks)
 }
 
 func (s *Service) investigationParentDeleteError(t Todo) error {

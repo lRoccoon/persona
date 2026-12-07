@@ -27,7 +27,21 @@ const (
 	// The reaper sweeps once a minute. Allow an extra sweep while the last turn is still recent.
 	agyWarmCompactGrace  = time.Minute
 	agyWarmCompactMaxAge = 3 * time.Minute
+
+	// Proactive idle sweeps skip dormant sessions older than this so lowering thresholds or
+	// restarting the node does not wake multi-day-old finished sessions, burn tokens, and refresh
+	// their updated_at timestamps into the top of the runtime's bounded recent session list.
+	// When IdleMinutes is near MaxAgyIdleAutoCompactMinutes (1440m = 24h), retain a bounded
+	// grace window past IdleMinutes so periodic sweeps still have time to run.
+	agyIdleCompactMaxAge      = 24 * time.Hour
+	agyIdleCompactMaxAgeGrace = time.Hour
 )
+
+// agyIdleMaxAge returns the upper idle-age bound for proactive idle sweeps.
+func agyIdleMaxAge(idleMinutes int) time.Duration {
+	minIdle := time.Duration(idleMinutes) * time.Minute
+	return max(agyIdleCompactMaxAge, minIdle+agyIdleCompactMaxAgeGrace)
+}
 
 // agyIdleRetryDelay is the wait after failures failed attempts in a row.
 func agyIdleRetryDelay(failures int) time.Duration {
@@ -370,7 +384,10 @@ func (n *Node) agyIdleLimits(p assistantwire.AgyIdleCompaction, id string, assis
 	mainOrLead := slices.Contains(p.MainCompactSessions, id)
 	assistant = assistant || mainOrLead || n.agyIdleAssistant(id)
 	limits := agyIdleThresholds{AgyIdleThresholds: p.For(assistant), assistant: assistant}
-	if mainOrLead && p.MainCompactWindow > 0 {
+	// Every Assistant conversation compacts between turns at the window, not only main and leads: one the owner keeps
+	// talking in otherwise never reaches the idle backstop and grows to the runtime's own mid-turn limit (#24940).
+	// Task Agents keep their idle thresholds.
+	if assistant && p.MainCompactWindow > 0 {
 		limits.warmTokens = p.MainCompactWindow
 	}
 	return limits
@@ -723,6 +740,13 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 	if !policy.Enabled || (!warm && tokens < policy.ContextTokens) {
 		return agyIdleMatch{}
 	}
+	maxAge := agyIdleMaxAge(policy.IdleMinutes)
+	// Skip dormant sessions (or rows with unknown last activity) before running disk I/O in
+	// agySessionSafeIdle on every periodic sweep. Pre-input compaction (proactive == false)
+	// still runs when the session is explicitly woken by a new message.
+	if proactive && !warm && (row.UpdatedAt.IsZero() || age > maxAge) {
+		return agyIdleMatch{}
+	}
 	if h == nil || h.peer == nil || runtimeConnClosed(h) || h.agent() != agyAgent {
 		return agyIdleMatch{}
 	}
@@ -738,8 +762,13 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 		return agyIdleMatch{}
 	}
 	match := agyIdleMatch{idleFor: now.Sub(idleSince)}
+	minIdle := time.Duration(policy.IdleMinutes) * time.Minute
+	idleEligible := tokens >= policy.ContextTokens && match.idleFor >= minIdle
+	if idleEligible && proactive && (row.UpdatedAt.IsZero() || age < 0 || age > maxAge || match.idleFor > maxAge) {
+		idleEligible = false
+	}
 	switch {
-	case tokens >= policy.ContextTokens && match.idleFor >= time.Duration(policy.IdleMinutes)*time.Minute:
+	case idleEligible:
 		match.threshold = policy.ContextTokens
 	case warm && now.Sub(warmSince) >= agyWarmCompactGrace:
 		match = agyIdleMatch{idleFor: now.Sub(warmSince), threshold: policy.warmTokens, warm: true}

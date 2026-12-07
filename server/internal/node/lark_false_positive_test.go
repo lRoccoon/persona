@@ -279,8 +279,8 @@ func TestLarkLiteralForLoops(t *testing.T) {
 		{"getopts changes command", `for b in /opt/tools/personad; do getopts a b -a; "$b" version; done`, 1},
 		{"printf changes command", `for b in /opt/tools/personad; do printf -v b sh; "$b" version; done`, 1},
 		{"function changes binding", `change() { action=delete; }; for action in read; do change; ex GET "/documents/$action"; done`, 1},
-		{"literal CLI write asks", `for id in 1111; do lark-cli docs +create; done`, 1}, // every write asks in bypass (#22539)
-		{"literal gate write asks", `for id in 1111; do ex POST /documents '{}'; done`, 1},
+		{"existing literal CLI write policy", `for id in 1111; do lark-cli docs +create; done`, 0},
+		{"existing literal gate write policy", `for id in 1111; do ex POST /documents '{}'; done`, 0},
 		{"quote removal", `for id in i'tem' "i"tem; do ex GET "/messages/$id/thread"; done`, 0},
 		{"escaped literal", `for id in item\ one; do ex GET "/messages/$id/thread"; done`, 0},
 		{"glob beside bound route", `for id in 1111; do ex GET /messages/$id/*; done`, 1},

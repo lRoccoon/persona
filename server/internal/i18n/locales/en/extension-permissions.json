@@ -114,6 +114,7 @@
   "scope_conversations_quiet_write": "Leave quiet bookkeeping notes in your Persona chats without waking them (never starts or reads chats, never private spaces)",
   "scope_lark_messages_read": "Receive newly synced Lark message metadata events (binding, chat ID, message ID, sender open ID, time and type; no message bodies)",
   "scope_call": "Call the API of extension “{id}”",
+  "scope_device_relay": "Communicate with paired devices over channel “{channel}”",
   "slot_nav_page": "Entry in the main navigation",
   "slot_overview_card": "Card on the overview",
   "slot_capsule_card": "Card in Android’s cross-app floating capsule (outside the app)",

@@ -40,7 +40,7 @@ otherwise choose fyi.
 The batch's beginning usually says whether this is a group or direct chat.
 
 title: what this matter is, in English, at most 20 characters, such as “Thursday's release review rescheduled”.
-summary: one sentence in English (at most 40 characters), explaining the current state and what the user needs to do. No empty phrases like “someone sent a message”.
+summary: one sentence in English (at most 40 characters), saying only what arrived externally and what the user needs to do (never internal Agent or task progress). No empty phrases like “someone sent a message”.
 reason: at most 12 characters, explaining the tier.
 urgent: true only for tier=action with someone waiting for the user's reply or an imminent deadline (today, within hours); false otherwise.
 settled: include only when an open event is over after this batch and no longer needs the user. Use "replied" if the user themselves replied or handled it in the conversation; "over" if the other party says OK / resolved / no longer needed,

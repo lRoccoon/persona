@@ -38,8 +38,9 @@ func ReleaseTokensValid(t int) bool  { return t >= MinReleaseTokens && t <= MaxR
 // while unset on the wire (an older manager): the node then keeps the same 30 minutes and 300,000 tokens the assistant
 // defaults to, never the task Agents' tighter ones, and an older node ignores them.
 //
-// MainCompactSessions names the current main and direction lead sessions on the receiving node. They can also compact
-// between turns at MainCompactWindow (assistant.main_compact_window). Zero or an omitted window disables this trigger.
+// MainCompactSessions names the current main and direction lead sessions on the receiving node. They, like every other
+// Assistant conversation on it (#24940), can also compact between turns at MainCompactWindow
+// (assistant.main_compact_window). Zero or an omitted window disables this trigger.
 type AgyIdleCompaction struct {
 	Enabled                bool     `json:"enabled"`
 	IdleMinutes            int      `json:"idle_minutes"`

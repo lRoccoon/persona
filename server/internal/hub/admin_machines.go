@@ -231,64 +231,12 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "name": name})
 	})
 	mux.HandleFunc("DELETE /api/v1/admin/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		// Not while it switches (its manager runs the switch, and undoes it on failure), and no switch begins until
-		// this is done (link_switch.go).
-		release, err := h.holdLinkSwitch(r.Context(), id)
+		restart, err := h.removeMachine(r.Context(), r.PathValue("id"), "admin", "admin", h.requestLang(r))
 		if err != nil {
 			writeAddMachineErr(w, err)
 			return
 		}
-		defer release()
-		// One waiting to be confirmed goes as rejecting it does: its pending row and place too (machine_trust.go).
-		if h.machinePending(id) {
-			switch err := h.rejectMachine(r.Context(), id, "admin", "remove"); {
-			case err == nil:
-				writeJSON(w, map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))})
-				return
-			case errors.Is(err, errKeeperAway):
-				writeErrCode(w, http.StatusServiceUnavailable, "assistant_offline", err)
-				return
-			case !errors.Is(err, errNotPending): // confirmed meanwhile: removed below as one
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-		}
-		// Its Persona Link goes now, before the entry: until a restart a hub.json entry is still there to connect to,
-		// and a credential left under the id would let a computer added with it again back in. One that cannot be
-		// revoked leaves the entry, to delete again.
-		revoked, err := h.revokeComputer(r.Context(), id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		removed := func(where string) {
-			detail, _ := json.Marshal(map[string]any{"credentials_revoked": revoked})
-			h.machineAudit(r.Context(), id, "remove", "admin", detail)
-			h.logf("admin: machine %q removed%s", id, where)
-			writeJSON(w, map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))})
-		}
-		// One its manager keeps: it lets it go now (machines_kept.go).
-		if kept, err := h.removeKeptMachine(r.Context(), id); kept {
-			if err != nil {
-				status, code := keeperErr(err)
-				writeErrCode(w, status, code, err)
-				return
-			}
-			removed("")
-			return
-		}
-		found, err := removeMachineEntry(h.cfg.dir, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if !found {
-			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("hub.json has no such machine"))
-			return
-		}
-		h.clearKept(r.Context(), id) // an old record of a manager that kept it (machines_kept.go)
-		removed(" from hub.json")
+		writeJSON(w, map[string]any{"ok": true, "restart": restart})
 	})
 	// Pair a service machine's connector again (it was paired with another hub, or reinstalled).
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/connector", func(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,7 @@ import { resetTasksKernelStateForTest } from "../../lib/labs-tasks-kernel";
 import { MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster, type ManagerList } from "../../lib/managers";
 import { getState, reset as resetStore, subscribe } from "../../lib/store";
+import { isPersonalTodosExplicitlyDisabled, resetPersonalTodosExplicitlyDisabledForTest } from "../../lib/todos-split";
 import type { AssistantModulesView } from "./assistant-modules";
 import { TasksKernelModules } from "./TasksKernelModules";
 
@@ -60,6 +61,7 @@ afterEach(() => {
   resetManagerChoice();
   resetModulesForTest();
   forgetModuleSwitches();
+  resetPersonalTodosExplicitlyDisabledForTest();
   localStorage.clear();
 });
 
@@ -154,7 +156,8 @@ describe("TasksKernelModules (P4-9c)", () => {
     expect(restartBar.textContent).toContain(t("settings-meta.restart"));
     expect(restartBar.textContent).toContain(t("settings-labs.manager_restart_needed_hint"));
 
-    // Turning personal-todos back off sends strict {"module", "state": "disabled"}.
+    // Turning personal-todos back off sends strict {"module", "state": "disabled"} and marks only this manager explicitly disabled
+    // without touching the browser-global moduleSwitchedOff switch.
     await click(ptSwitch);
     expect(requests.at(-1)).toEqual({
       method: "PUT",
@@ -163,6 +166,51 @@ describe("TasksKernelModules (P4-9c)", () => {
       body: { module: "personal-todos", state: "disabled" },
     });
     expect(ptSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(moduleSwitchedOff("personal-todos")).toBe(false);
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
+    expect(isPersonalTodosExplicitlyDisabled("work")).toBe(false);
+  });
+
+  it("syncs per-manager explicit disabled state for personal-todos on GET and clears it on re-enable without cross-manager leakage", async () => {
+    let view: AssistantModulesView = {
+      enabled: [],
+      disabled: ["personal-todos"],
+      opt_in: ["personal-todos", "task-workspace"],
+      loaded: [],
+      restart_required: false,
+    };
+    const roster = makeRoster([
+      { id: "assistant", name: "Personal", online: true },
+      { id: "work", name: "Work", online: true },
+    ]);
+    setRoster(roster);
+    setKernelStore("assistant", true);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(roster);
+      if (url.endsWith("/api/v1/assistant/modules")) {
+        if (init?.method === "PUT") {
+          const { module: mod, state } = JSON.parse(String(init.body)) as { module: string; state: string };
+          view = state === "enabled"
+            ? { ...view, enabled: [mod], disabled: [], restart_required: true }
+            : { ...view, enabled: [], disabled: [mod], restart_required: false };
+        }
+        return Response.json(view);
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    act(() => root.render(<TasksKernelModules manager="assistant" />));
+    await settle();
+
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
+    expect(isPersonalTodosExplicitlyDisabled("work")).toBe(false);
+
+    const ptSwitch = host.querySelector<HTMLButtonElement>('[data-tasks-kernel-module="personal-todos"] [role="switch"]')!;
+    await click(ptSwitch);
+    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
+    expect(isPersonalTodosExplicitlyDisabled("work")).toBe(false);
   });
 
   it("disables row during in-flight PUT and rolls back with error alert when PUT fails", async () => {

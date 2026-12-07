@@ -1275,48 +1275,6 @@
   min-width: 0;
 }
 
-.tw-relations-tablist {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  box-shadow: var(--shadow-hairline);
-  flex-shrink: 0;
-}
-
-.tw-relations-tab-thumb {
-  border-radius: var(--radius-chip);
-}
-
-.tw-relations-tab-btn {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-chip);
-  font-size: var(--text-submeta);
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  color: var(--ink-2);
-  transition: color 140ms ease;
-}
-
-.tw-relations-tab-btn:hover,
-.tw-relations-tab-btn[data-selected="true"] {
-  color: var(--ink);
-}
-
-.tw-relations-tab-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
 .tw-orch-panel {
   display: flex;
   flex-direction: column;
@@ -1515,53 +1473,6 @@
   .tw-canvas-nav-row {
     padding-inline: 28px;
   }
-}
-
-.tw-canvas-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.tw-canvas-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: var(--radius-control);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--text-label);
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.tw-canvas-tab:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.tw-canvas-tab[aria-selected="true"] {
-  background: var(--surface);
-  border-color: var(--line-strong);
-  color: var(--ink);
-  box-shadow: var(--shadow-btn);
-}
-
-.dark .tw-canvas-tab[aria-selected="true"] {
-  background: var(--hover-2);
-}
-
-.tw-canvas-tab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .tw-canvas-scroll {
@@ -2437,7 +2348,6 @@ button.tw-metric-card:focus-visible {
   .tw-history-toggle,
   .tw-history-dir-trigger,
   .tw-history-row,
-  .tw-canvas-tab,
   .tw-metric-card,
   .tw-direction-card,
   .tw-overview-row,
@@ -2453,8 +2363,7 @@ button.tw-metric-card:focus-visible {
   .tw-kanban-move-btn,
   .tw-kanban-subtask-row,
   .tw-kanban-add-trigger,
-  .tw-subtask-quick-trigger,
-  .tw-relations-tab-btn {
+  .tw-subtask-quick-trigger {
     transition: none;
   }
 

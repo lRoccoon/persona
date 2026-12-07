@@ -382,8 +382,8 @@ describe("IntegrationsFlow secondary tabs, graph filters, explicit assistant sco
     // 1. Default tab is Flow overview, with underline tablist and zero inner Segmented
     await wait(() => expect(host.querySelector('[data-flow-panel="overview"]')).not.toBeNull());
     expect(host.querySelectorAll('[role="tab"]')).toHaveLength(3);
-    expect(host.querySelector('[data-flow-tab="overview"]')?.getAttribute("aria-selected")).toBe("true");
-    expect(host.querySelector('[data-flow-active-count]')?.textContent).toBe("6");
+    expect(host.querySelector('[data-flow-tabs] [data-tab="overview"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-tab="rules"] [data-count-badge]')?.textContent).toBe("6");
     // No stacked Segmented inside IntegrationsFlow
     expect(host.querySelector('.seg-thumb')).toBeNull();
     // Legend & quick filter chips rendered in wide view
@@ -410,12 +410,12 @@ describe("IntegrationsFlow secondary tabs, graph filters, explicit assistant sco
     expect(state.askCalls).toEqual([{ text: "Fix Team Wiki Updates", assistantId: "work-assistant" }]);
 
     // 2. Keyboard arrow right switches to Tab 2 ("Rules & connected work")
-    const overviewTab = host.querySelector<HTMLButtonElement>('[data-flow-tab="overview"]')!;
+    const overviewTab = host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="overview"]')!;
     await act(async () => {
       overviewTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
     await wait(() => expect(host.querySelector('[data-flow-panel="rules"]')).not.toBeNull());
-    expect(host.querySelector('[data-flow-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-flow-tabs] [data-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
 
     // Global PR/Issue forwarding switch works
     const forwardSelector = `[role="switch"][aria-label="${t("settings-assistantsettings.inbox_todo_forward")}"]`;
@@ -479,7 +479,7 @@ describe("IntegrationsFlow secondary tabs, graph filters, explicit assistant sco
     expect(onOpenSent).toHaveBeenCalledTimes(1);
 
     // 3. Switching to Tab 3 ("All subscription sources") embeds declarative list with zero inner Segmented
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
     await wait(() => expect(host.querySelector('[data-flow-panel="sources"] [data-mock-sources-list]')).not.toBeNull());
     expect(host.querySelector('[data-flow-panel="sources"] [role="radiogroup"]')).toBeNull();
     expect(host.querySelector('[data-flow-panel="sources"] [data-external-source-settings]')).toBeNull();
@@ -585,12 +585,12 @@ describe("IntegrationsFlow secondary tabs, graph filters, explicit assistant sco
     );
     await wait(() => {
       expect(host.querySelector('[data-flow-panel="rules"]')).not.toBeNull();
-      expect(host.querySelector('[data-flow-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
+      expect(host.querySelector('[data-flow-tabs] [data-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
       expect(host.querySelector('[data-settings-group="channel-defaults"]')).toBeNull();
     });
 
     // Clicking Overview notifies parent onTabChange("overview"); when rendered on overview with 0 paused sources, idle filter chip is hidden.
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="overview"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="overview"]')!.click());
     expect(onTabChange).toHaveBeenCalledWith("overview");
 
     await render(
@@ -835,7 +835,7 @@ describe("server-paginated connected work summary and old-hub fallback", () => {
     // Initial request asks for first page (limit=5, offset=0); active badge & header count reflect true page.total (12).
     await wait(() => {
       expect(host.querySelectorAll('[data-flow-section="connected-work"] ul li')).toHaveLength(5);
-      expect(host.querySelector("[data-flow-active-count]")?.textContent).toBe("12");
+      expect(host.querySelector('[data-tab="rules"] [data-count-badge]')?.textContent).toBe("12");
       expect(host.querySelector("[data-connected-work-count]")?.textContent).toContain("12");
     });
     expect(pageRequests).toEqual([{ manager: "work-assistant", limit: "5", offset: "0", doneOnly: null }]);

@@ -5138,7 +5138,7 @@ nonisolated struct SlotRow: View, Equatable {
                 TaskRow(TaskItem(id: session.key.sessionID, title: rowTitle,
                                  subtitle: rowPreview, footnote: meta,
                                  status: .pending(step: 0)),
-                        shape: taskShape(), isOpen: session.leadWorkflow != nil || sideUnread != nil,
+                        shape: taskShape(), isOpen: session.leadWorkflow != nil || sideUnread != nil || session.workingRowStalledSince != nil,
                         accessory: surface == .none || Self.endsInTime ? .none : .disclosure, titleLines: 2, subtitleLines: 1) {
                     // The badge's column is 24 pt: only the badge goes there (#3004); the source tag is under the time (#3043).
                     if dot { AgentStateBadge(state: session.state, waiting: session.waitsInBackground, justFinished: session.showsJustFinished(muted: muted)).padding(.leading, indented ? Theme.Space.l : 0) }
@@ -5168,6 +5168,7 @@ nonisolated struct SlotRow: View, Equatable {
                     if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
                     if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                     RunningChildrenCaption(session: session)
+                    backgroundStallHint
                 }
                 // The badge's column holds the state alone (#3004): the agent's mark leads the title (#6390), with
                 // ultracode's mark after it while that is on (#1307; the library's row has no slot after the title).
@@ -5211,6 +5212,7 @@ nonisolated struct SlotRow: View, Equatable {
                             // A workflow running in the background (#2935): its name, phase and progress.
                             if !session.runningWorkflows.isEmpty { WorkflowLine(runs: session.runningWorkflows) }
                             RunningChildrenCaption(session: session)
+                            backgroundStallHint
                             HStack(spacing: Theme.Space.xs) {
                                 if highlightPinned {
                                     ThemedIcon(Theme.Icon.pinned)
@@ -5249,6 +5251,12 @@ nonisolated struct SlotRow: View, Equatable {
             }
         }
         .opacity(muted ? 0.8 : 1) // quieter than live agents, never fainter than the idle spaces below
+    }
+
+    @MainActor @ViewBuilder var backgroundStallHint: some View {
+        if let since = session.workingRowStalledSince {
+            BackgroundStallLine(since: since, warning: false)
+        }
     }
 
     /// Claude Code's ultracode is on (#1307): its mark beside the title; not on an offline row.
@@ -5468,11 +5476,13 @@ nonisolated struct CompactSlotRow: View, Equatable {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("CompactSlotRow")
         #endif
+        let stalledSince = session.workingRowStalledSince
         Group {
-            if let sideUnread {
+            if sideUnread != nil || stalledSince != nil {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     mainLine
-                    SideUnreadLine(parent: session.key, summary: sideUnread)
+                    if let sideUnread { SideUnreadLine(parent: session.key, summary: sideUnread) }
+                    if let stalledSince { BackgroundStallLine(since: stalledSince, warning: false) }
                 }
             } else {
                 mainLine

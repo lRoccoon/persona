@@ -247,10 +247,10 @@ private struct SiblingList: View {
         }
     }
 
-    /// Where a new tab goes: the space this chat is in (its machine, directory and herdr workspace).
+    /// Where a new tab goes: the space this chat is in (its machine, directory and workspace), on the space's host.
     private var preset: SpacePreset? {
-        guard let s = space, let ws = s.spaceID else { return nil }
-        return SpacePreset(machineID: s.machineRef.path, cwd: s.cwd, workspaceID: ws, spaceName: s.spaceName ?? "", host: s.hostKind ?? s.spaceKind)
+        guard let s = space else { return nil }
+        return SpacePreset.newTab(at: s, in: [s] + siblings)
     }
 
     var body: some View {
@@ -453,8 +453,8 @@ struct SpaceView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            if let first, let ws = first.spaceID {
-                NewChatView(preset: SpacePreset(machineID: first.machineRef.path, cwd: first.cwd, workspaceID: ws, spaceName: first.spaceName ?? "", host: first.hostKind ?? first.spaceKind)) { s in
+            if let first, first.spaceID != nil {
+                NewChatView(preset: SpacePreset.newTab(at: first, in: sessions)) { s in
                     showNew = false
                     started = s.key
                 }

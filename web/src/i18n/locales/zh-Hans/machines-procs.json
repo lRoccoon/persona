@@ -4,6 +4,7 @@
   "no_online_machines": "当前没有在线机器可供检查。",
   "tab_ports": "监听端口",
   "tab_processes": "进程列表",
+  "tabs_label": "端口与进程",
   "refresh": "刷新",
   "refreshing": "刷新中…",
   "updated_at": "更新于 {time}",

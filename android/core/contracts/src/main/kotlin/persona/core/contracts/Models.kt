@@ -699,6 +699,8 @@ data class Session(
     @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
     /** An assistant conversation put away (POST /api/v1/assistant/conversations/{id}/archive): kept, not listed. */
     @SerialName("archived") val archived: Boolean = false,
+    /** Permanent manager tombstone (`DELETE /api/v1/assistant/conversations/{id}`): hidden from lists and read-only tombstones. */
+    @SerialName("deleted") val deleted: Boolean = false,
     /** Guest assistant room (never rewindable; degrades edit to Edit as new, #18238). */
     @SerialName("guest") val guest: Boolean = false,
     /** User-defined labels; null on an older hub and where the hub omits an empty set. */

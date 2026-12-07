@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/nwverse/persona/server/internal/nodegraph"
 	wire "github.com/nwverse/persona/server/internal/nodegraphwire"
 )
 
@@ -60,7 +59,7 @@ func (s *NodeGraphStore) CommitGraph(ctx context.Context, req wire.CommitRequest
 				return err
 			}
 			if !ok {
-				return fmt.Errorf("%w: edge %s", nodegraph.ErrNotFound, id)
+				return fmt.Errorf("%w: edge %s", wire.ErrNotFound, id)
 			}
 			receipt.Edges = recordGraphVersion(receipt.Edges, edgePositions, saved.ID, graphEdgeVersion(saved))
 		}
@@ -84,9 +83,9 @@ func (s *NodeGraphStore) CommitGraph(ctx context.Context, req wire.CommitRequest
 		if errors.As(err, &pgErr) {
 			switch {
 			case pgErr.Code == "23505" && pgErr.ConstraintName == "nodegraph_signals_pkey":
-				err = fmt.Errorf("%w: %w", nodegraph.ErrDuplicateSignal, err)
+				err = fmt.Errorf("%w: %w", wire.ErrDuplicateSignal, err)
 			case pgErr.Code == "40001" || pgErr.Code == "40P01" || pgErr.Code == "23505":
-				err = fmt.Errorf("%w: %w", nodegraph.ErrConflict, err)
+				err = fmt.Errorf("%w: %w", wire.ErrConflict, err)
 			}
 		}
 		return wire.CommitReceipt{}, err
@@ -133,7 +132,7 @@ func checkGraphVersions(ctx context.Context, tx pgx.Tx, req wire.CommitRequest) 
 			return fmt.Errorf("edge %s: %w", check.ID, err)
 		}
 		if check.ExpectedEpoch != nil && epoch != *check.ExpectedEpoch {
-			return fmt.Errorf("%w: edge %s epoch %d", nodegraph.ErrFenced, check.ID, epoch)
+			return fmt.Errorf("%w: edge %s epoch %d", wire.ErrFenced, check.ID, epoch)
 		}
 	}
 	return nil
@@ -144,13 +143,13 @@ func checkGraphRevision(err error, revision int64, expected *int64, mustExist bo
 		if !mustExist && expected == nil {
 			return nil
 		}
-		return nodegraph.ErrConflict
+		return wire.ErrConflict
 	}
 	if err != nil {
 		return err
 	}
 	if (!mustExist && expected == nil) || (expected != nil && revision != *expected) {
-		return nodegraph.ErrConflict
+		return wire.ErrConflict
 	}
 	return nil
 }

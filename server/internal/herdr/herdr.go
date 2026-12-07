@@ -479,6 +479,7 @@ type Agent struct {
 	AgentSession  *AgentSession `json:"agent_session"`
 	Name          string        `json:"name"`
 	AgentStatus   string        `json:"agent_status"`
+	LaunchPending bool          `json:"launch_pending,omitempty"`
 	Cwd           string        `json:"cwd"`
 	ForegroundCwd string        `json:"foreground_cwd"`
 	PaneID        string        `json:"pane_id"`

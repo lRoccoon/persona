@@ -1452,6 +1452,8 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var assistant: Bool
     /// An assistant conversation moved out of the sidebar (listed under Archived; nothing is deleted).
     var archived: Bool? = nil
+    /// A permanent assistant conversation tombstone. Older hubs omit it.
+    var deleted: Bool? = nil
     /// Guest conversation flag (`guest`, #18238); guest sessions do not support rewind or in-place editing.
     var guest: Bool? = nil
     /// Runtime/model switch currently in flight (`switching`, #18238); transiently blocks rewind/edit.
@@ -1547,6 +1549,8 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// `background_working`, #2935): set only with `state` working. False from older hubs. A task counts it as waiting
     /// (`waitsToBeWoken`, #3274).
     var backgroundWorking: Bool = false
+    /// When the session's background commands stopped using CPU or writing output. The hub omits it when they recover.
+    var backgroundStalledSince: Date? = nil
     /// What it is doing when its latest step is a tool call no words came after (「在跑测试」「在读 tasks.go」), and since
     /// when; nil once it writes again. The hub's `activity` / `activity_at` (docs/protocol/protocol.md); older hubs send neither.
     var activity: String? = nil
@@ -1644,6 +1648,16 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var waitsInBackground: Bool {
         agentView.waitsInBackground && (children?.working ?? 0) == 0 && (children?.needsYou ?? 0) == 0
     }
+
+    /// A finished turn can still have stalled commands even when the hub has settled the session as Idle or Unread.
+    var backgroundCommandStallSince: Date? { backgroundWaiting ? nil : backgroundStalledSince }
+
+    /// As in the Web list, the hint annotates Working without changing the row's state or counts.
+    var workingRowStalledSince: Date? {
+        guard let since = backgroundCommandStallSince, backgroundWorking, agentView.phase == .working else { return nil }
+        return since
+    }
+
     /// How many subagents the row says are running: its own reported count and its working folded children, once.
     var shownRunningChildren: Int { ChildSessions.shownRunning(self) }
     /// Unified parent-row rollup for subagents: Needs you > Running > quiet.
@@ -1916,8 +1930,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case contextTokens = "context_tokens", contextWindow = "context_window", promptCache = "prompt_cache"
         case ultracode, ultracodeNote = "ultracode_note", ultracodePending = "ultracode_pending", ultracodeLostAt = "ultracode_lost_at"
         case repoRoot = "repo_root", worktree, branch
+        case backgroundStalledSince = "background_stalled_since"
         case machineID = "machine_id", sessionID = "session_id", paneID = "pane_id", tabID = "tab_id",
-             workspaceID = "workspace_id", agentName = "agent_name", startedByPersona = "started_by_persona", assistant, archived, guest, switching, pendingInput = "pending_input", state, view,
+             workspaceID = "workspace_id", agentName = "agent_name", startedByPersona = "started_by_persona", assistant, archived, deleted, guest, switching, pendingInput = "pending_input", state, view,
              assistantSpace = "space",
              spaceKind = "space_kind", host, alsoOpenIn = "also_open_in", spaceID = "space_id", spaceName = "space_name", spaceIndex = "space_index", parentSpaceID = "parent_space_id",
              slotID = "slot_id", slotName = "slot_name", slotIndex = "slot_index", paneIndex = "pane_index", seenAt = "seen_at", stateSince = "state_since", queued, background, loop, goal, subagents, workflows, ports,
@@ -2005,6 +2020,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
             ?? legacy.decodeIfPresent(Bool.self, forKey: HubNaming.Field(LegacyNames.startedByField)) ?? false
         assistant = try c.decodeIfPresent(Bool.self, forKey: .assistant) ?? false
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived)
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted)
         guest = try? c.decodeIfPresent(Bool.self, forKey: .guest)
         switching = try? c.decodeIfPresent(Bool.self, forKey: .switching)
         pendingInput = try? c.decodeIfPresent(Bool.self, forKey: .pendingInput)
@@ -2051,6 +2067,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         awaitsReply = (try? c.decodeIfPresent(Bool.self, forKey: .awaitsReply)).flatMap { $0 } ?? false
         backgroundWaiting = (try? c.decodeIfPresent(Bool.self, forKey: .backgroundWaiting)).flatMap { $0 } ?? false
         backgroundWorking = (try? c.decodeIfPresent(Bool.self, forKey: .backgroundWorking)).flatMap { $0 } ?? false
+        backgroundStalledSince = (try? c.decodeIfPresent(Date.self, forKey: .backgroundStalledSince)).flatMap { $0.isMeaningful ? $0 : nil }
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         activityAt = try c.decodeIfPresent(Date.self, forKey: .activityAt)
         pendingInteractions = try c.decodeIfPresent(Int.self, forKey: .pendingInteractions) ?? 0
@@ -2477,7 +2494,7 @@ nonisolated struct LoopInfo: Codable, Hashable, Sendable {
 /// A Bash command or subagent running in the background (`run_in_background`), until it reports back.
 nonisolated struct BackgroundTask: Codable, Identifiable, Hashable, Sendable {
     var id: String
-    var kind: String // "shell" | "agent"
+    var kind: String // "shell" | "monitor" | "agent" | "workflow"
     var description: String?
     var command: String?
     var outputFile: String?
@@ -2490,6 +2507,9 @@ nonisolated struct BackgroundTask: Codable, Identifiable, Hashable, Sendable {
     var isAgent: Bool { kind == "agent" }
     /// A multi-agent workflow (`kind: workflow`; its progress is in the session's `workflows`).
     var isWorkflow: Bool { kind == "workflow" }
+    /// The hub reports one stall for the session's background commands. Delegated agents and workflows keep their clocks.
+    func isStalled(since: Date?) -> Bool { since != nil && (kind == "shell" || kind == "monitor") }
+
     /// What to call it in one line: the description Claude gave, else the command.
     var title: String {
         if let d = description, !d.isEmpty { return d }

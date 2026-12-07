@@ -333,6 +333,27 @@ describe("first-screen budget", () => {
     expect(placeholderLocalNames(before)).toBe(placeholderLocalNames(after));
   });
 
+  it("names a large chunk's locals in one pass, as the file-by-file splice did", async () => {
+    const { placeholderLocalNames, LOCAL_NAME_PLACEHOLDER } = await import("./startup-preload");
+    // The splice it replaced (#24981): each name swapped in place, from the last to the first.
+    const spliced = (code: string) => {
+      const names = [...code.matchAll(/\b(?:alpha|beta|gamma)\d+\b/g)];
+      let out = code;
+      for (const m of names.reverse()) out = out.slice(0, m.index) + LOCAL_NAME_PLACEHOLDER + out.slice(m.index + m[0].length);
+      return out;
+    };
+    const fn = (i: number) => `function alpha${i}(beta${i}){const gamma${i}=beta${i}+"k${i}";return {v:gamma${i}}.v}alpha${i}(${i});`;
+    const small = Array.from({ length: 3 }, (_, i) => fn(i)).join("");
+    expect(placeholderLocalNames(small)).toBe(spliced(small));
+    // About 1.4 MB and 100,000 names: the splice copied the file once per name (minutes); one pass takes well under
+    // the test's time limit.
+    const large = Array.from({ length: 20_000 }, (_, i) => fn(i)).join("");
+    const names = [...large.matchAll(/\b(?:alpha|beta|gamma)\d+\b/g)].map((m) => m[0]);
+    const out = placeholderLocalNames(large);
+    expect(out.length).toBe(large.length - names.join("").length + names.length * LOCAL_NAME_PLACEHOLDER.length);
+    expect(out).not.toMatch(/\b(?:alpha|beta|gamma)\d+\b/);
+  });
+
   it("leaves strings, property names, method names, labels and globals alone", async () => {
     const { placeholderLocalNames } = await import("./startup-preload");
     const code = 'const value={longKey:"firstName",method(){return this.longKey}};outer:for(const item of [value]){if(item)break outer;console.log(Math.max(item.longKey,1)}';

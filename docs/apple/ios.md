@@ -1168,6 +1168,13 @@ Merged as before, and the folded Duo keeps the side rail it was given (#4231).
   the web come last under **Put Away**, so none is lost on the phone. Search sits over the bar and Settings at the top
   right. It keeps a stack of its own: a page opened from the cards comes back with Back, and choosing More again while
   one is open goes back to the cards.
+- **The drawer** in this layout (the owner picked it on 2026-12-06 from two drafts): the bar's own places over the
+  chats, in the bar's order and from the bar's own list (`ShellTabBar.Item.places`), so the two never drift; the place
+  in front is shaded. No Main Chat row — Assistant is the way back to that conversation — and no pages, which are
+  More's cards; the drawer is the assistant's chats. **All** sits at the trailing end of their heading
+  (`sidebar-all-chats`, the same full list as the row it replaces) instead of in a row under them. The bar is not
+  drawn while the drawer is out, since the drawer is the navigation then, but the page keeps the bar's room
+  throughout, so nothing moves under the drawer as it slides (`ShellView.barRoom`).
 - **The first screen says where the navigation went** (`TabBarNotice`): one notice over the composer with **Switch
   Back**, for the phones that never picked a layout, since the places moved under them (`PRINCIPLES.md`, principle 3).
   Its ✕, and switching back, put it away on that device for good; a phone whose owner picked a layout keeps it and is
@@ -2566,8 +2573,10 @@ built in stages behind the hub's `todo_view`; this section grows with it.
   merged into another: `TodosV1.forget`) loses its own, since the app's stored pick, written only when the owner picks
   a hub, can still name that group at the next launch. The gate turns on at the first hello that lists `todo_view`, also in the
   middle of a run: holding that change while To-dos is on screen, so a visible page never swaps, is the page's job
-  (`TodosPlacePage`, below); the gate stays a plain value. It is off in every Release build until the switch-on
-  (`TodosV1.released`), and on the iPhone and iPad only (`TodosV1.platform`): visionOS keeps today's To-dos. The data
+  (`TodosPlacePage`, below); the gate stays a plain value. It stays off in Release builds (`TodosV1.released = false`):
+  iOS intentionally skips graduating the transitional `todos_v2` / `todo_view` surface and moves directly to
+  `tasks-kernel` (Core Tasks `/tasks` + Personal To-dos `/todos`, #19908). On DEBUG/non-Release builds it remains
+  iPhone and iPad only (`TodosV1.platform`): visionOS keeps today's To-dos. The data
   and model files under `apple/Persona/Features/Todos/` compile on every platform, since `TodoStore` (shared with
   visionOS) names them; the V1 views are iOS only (`List/`). The socket reads the hub's `todo_send_state` marker
   ("Send receipts", below).

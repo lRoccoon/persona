@@ -1241,7 +1241,7 @@ export class ClientModel {
   @Trace itemsRetrying: boolean = false;
   @Trace itemsAutoRetryPending: boolean = false;
   @Trace tailBranches: TailBranchSummary[] = [];
-  viewerRole: ViewerRole = 'full';
+  @Trace viewerRole: ViewerRole = 'full';
   private revisionHistory: string = '';
   private publishedBranchSource?: readonly TailBranchSummary[];
   @Trace chatHistoryLoading: boolean = false;

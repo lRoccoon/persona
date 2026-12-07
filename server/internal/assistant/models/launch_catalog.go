@@ -543,11 +543,10 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 		}
 		swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{Kind: assistantwire.LaunchSwapNoteDesktop, Machine: targetName, From: defDesktop, Model: strings.TrimSpace(draftIn.Model), Lang: string(lang)})
 	}
-	if defL := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); personStart(ctx) && selLauncher == "" && draftIn.Runtime == "" && draftIn.Channel == "" &&
+	if defL := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); selLauncher == "" && draftIn.Runtime == "" && draftIn.Channel == "" &&
 		defL != "" && hasTargetDev && !hostRuntime && len(swapNotes) == 0 {
-		// New Agent kept the default, which a sign-in check found signed out here: the start runs what the form showed
-		// instead (SignedInStandIn, #24277), and says so. A start no person makes is left as before: the resolver runs
-		// it on a ready channel of the same runtime, unsaid.
+		// A start that names no launcher, whose default a sign-in check found signed out here, runs what New Agent's
+		// form showed instead (SignedInStandIn, #24277), and says so: a person's, a task's or the assistant's alike.
 		here := list
 		if r, ok := c.LauncherHealth(ctx, targetMachine, defL); ok && r.SignedOut(time.Now()) && here == nil {
 			here, _ = c.LaunchersHere(ctx, targetMachine) // not read for a plain claude default: only once it is signed out

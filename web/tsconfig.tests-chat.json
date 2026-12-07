@@ -1,0 +1,17 @@
+{
+  // The tests in src/views/chat, src/views/assistant and src/views/session,
+  // checked against the source's declarations (tsconfig.src.json) rather than its code. The handwritten declaration
+  // files are listed too: they declare globals and modules, and a project reads only what it lists.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "tsBuildInfoFile": "node_modules/.cache/tsc/tests-chat.tsbuildinfo" },
+  "include": [
+    "src/views/chat/**/*.test.ts",
+    "src/views/chat/**/*.test.tsx",
+    "src/views/assistant/**/*.test.ts",
+    "src/views/assistant/**/*.test.tsx",
+    "src/views/session/**/*.test.ts",
+    "src/views/session/**/*.test.tsx",
+    "src/**/*.d.ts"
+  ],
+  "references": [{ "path": "./tsconfig.src.json" }]
+}

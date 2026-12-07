@@ -340,4 +340,11 @@
     <string name="assistant_sidebar_more_collapse">Hide more pages</string>
     <string name="assistant_recent_about">About Recent</string>
     <string name="assistant_recent_help">Chats you used most recently, except the main chat, pinned and archived chats, and chats for scheduled tasks and background work.</string>
+    <!-- Permanent conversation deletion -->
+    <string name="assistant_delete_menu">Delete…</string>
+    <string name="assistant_delete_title">Delete “%1$s”?</string>
+    <string name="assistant_delete_body">This permanently removes this chat and its messages from Persona. You cannot undo this. Linked tasks, agents, saved knowledge and transcript files on the computer are kept.</string>
+    <string name="assistant_delete_confirm">Delete chat</string>
+    <string name="assistant_deleted">Deleted</string>
+    <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
 </resources>

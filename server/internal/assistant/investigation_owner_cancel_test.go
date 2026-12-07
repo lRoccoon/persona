@@ -125,6 +125,23 @@ func TestInvestigationOwnerCancellationRejectsUnverifiedDecisions(t *testing.T) 
 			}
 		})
 	}
+	t.Run("archived_parent_supervisor_allowed_for_main", func(t *testing.T) {
+		s, parent, receiver := receivedFindingReadFixture(t, true)
+		store := &memOwnerDropStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+		s.setStore(func() Store { return store })
+		setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+		s.todos.mu.Lock()
+		s.todos.todos[parent.ID].Supervision.Supervisor = "archived-dir"
+		s.todos.mu.Unlock()
+		if _, err := s.setArchived(context.Background(), "server", "archived-dir", true, titleByUser); err != nil {
+			t.Fatal(err)
+		}
+		d := db.TodoDecisionRow{ID: "dec_owner", TodoID: receiver.ID, Question: "Continue?", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: "question-card", SourceMachine: "box", SourceSession: "agent", CreatedAt: time.Now().UTC()}
+		store.decisions = []db.TodoDecisionRow{d}
+		if err := s.recordFollowUpAbandonment(context.Background(), "conv1", receiver, d.ID); err != nil {
+			t.Fatalf("main failed owner abandonment for archived parent: %v", err)
+		}
+	})
 }
 
 func TestTaskDecidedRelayCannotAuthorizeOwnerAbandonment(t *testing.T) {

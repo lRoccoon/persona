@@ -139,7 +139,7 @@ func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (car
 	l, web := s.botLang(ctx), s.h.WebBase(ctx)
 	loc := s.h.Location(ctx)
 	now := s.t.board.clock()
-	c, busy := s.workbenchCount(ctx, now)
+	c, busy := s.workbenchCount(ctx, l, now)
 	rows := s.h.WorkbenchBoard(ctx, l, web, now)
 	title := wbT(l, "home_title")
 	target := s.h.TargetLabel(ctx, s.botTargetFor("", ""))
@@ -302,7 +302,7 @@ func (s core) todayCard(ctx context.Context) (*botcard.Card, string) {
 	if raw := s.h.TodayBody(ctx); len(raw) > 0 {
 		_ = json.Unmarshal(raw, &body)
 	}
-	c, _ := s.workbenchCount(ctx, now)
+	c, _ := s.workbenchCount(ctx, l, now)
 	var b strings.Builder
 	section := func(head string, lines []string) {
 		if len(lines) == 0 {
@@ -321,10 +321,7 @@ func (s core) todayCard(ctx context.Context) (*botcard.Card, string) {
 	for _, t := range body.Waiting {
 		wait = append(wait, botcard.EscapeMarkdown(clip(t.Title, 60)))
 	}
-	for i, it := range s.workbenchInbox() {
-		if i == wbHomeRows || !wbNeedsYou(it) {
-			break
-		}
+	for _, it := range c.inboxTop {
 		wait = append(wait, wbT(l, "pair", i18n.Args{"a": botcard.EscapeMarkdown(clip(wbWho(it), 16)), "b": botcard.EscapeMarkdown(clip(wbGist(it), 50))}))
 	}
 	section(wbT(l, "today_waiting"), wait)
@@ -378,7 +375,7 @@ func (s core) todayCard(ctx context.Context) (*botcard.Card, string) {
 // inboxCard lists the open Inbox with a row of actions per item.
 func (s core) inboxCard(ctx context.Context) (*botcard.Card, string) {
 	l := s.botLang(ctx)
-	open := s.workbenchInbox()
+	open := s.workbenchInbox(ctx, l, wbInboxMost)
 	need := 0
 	for _, it := range open {
 		if wbNeedsYou(it) {
@@ -417,6 +414,9 @@ func (s core) inboxCard(ctx context.Context) (*botcard.Card, string) {
 			line += "\n" + botcard.EscapeMarkdown(clip(g, 120))
 		}
 		line += "\n<font color='grey'>" + botcard.EscapeMarkdown(wbSource(l, it)) + " · " + wbClock(s.h.Location(ctx), it.UpdatedAt, s.t.board.clock()) + "</font>"
+		if ts := oneLine(it.TaskStatusLine); ts != "" {
+			line += "\n<font color='grey'>" + botcard.EscapeMarkdown(clip(ts, 90)) + "</font>"
+		}
 		if i > 0 {
 			card.HR()
 		}
@@ -639,10 +639,10 @@ type wbCounts struct {
 }
 
 // workbenchCount is what the home card sums up now, and the agents at work (what needs the owner first).
-func (s core) workbenchCount(ctx context.Context, now time.Time) (wbCounts, []assistantwire.WorkbenchAgent) {
+func (s core) workbenchCount(ctx context.Context, l i18n.Lang, now time.Time) (wbCounts, []assistantwire.WorkbenchAgent) {
 	hc, busy := s.h.WorkbenchAgents(ctx, now)
 	c := wbCounts{WorkbenchCounts: hc}
-	for _, it := range s.workbenchInbox() {
+	for _, it := range s.workbenchInbox(ctx, l, 0) {
 		if wbNeedsYou(it) {
 			c.inboxNeed++
 			if len(c.inboxTop) < wbHomeRows {
@@ -656,7 +656,9 @@ func (s core) workbenchCount(ctx context.Context, now time.Time) (wbCounts, []as
 }
 
 // workbenchInbox is the open Inbox without its noise, what needs the owner first, newest first within.
-func (s core) workbenchInbox() []assistantwire.WorkbenchItem { return s.h.WorkbenchInbox() }
+func (s core) workbenchInbox(ctx context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem {
+	return s.h.WorkbenchInbox(ctx, l, projectLimit)
+}
 
 // wbNeedsYou: the item is one the owner is to act on ("Needs you"), or urgent.
 func wbNeedsYou(it assistantwire.WorkbenchItem) bool { return it.Tier == tierAction || it.Urgent }

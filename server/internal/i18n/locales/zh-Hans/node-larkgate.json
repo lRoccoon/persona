@@ -17,5 +17,7 @@
   "gateway_deny_credential": "为保护你的账号凭据和密钥，已阻止这次操作。",
   "gateway_deny_rule": "按当前权限规则，不允许执行这项操作。",
   "gateway_deny_compound_write": "这项写操作与其他命令混在一起，已被阻止；请将其拆成单独一条命令后再发起确认。",
-  "gateway_approval_needed": "这项操作需要你的批准后才能执行。"
+  "gateway_approval_needed": "这项操作需要你的批准后才能执行。",
+  "runtime_denied": "此飞书操作已被拒绝。",
+  "shell_env_unavailable": "无法设置飞书操作审批检查，会话已停止。"
 }

@@ -44,19 +44,12 @@ const PLAN_STEP_STATUSES = new Set<PlanStepStatus>(["pending", "in_progress", "d
 /** Patterns that look like raw internal IDs we should never surface in concise user-facing summaries. */
 const RAW_ID_PATTERN = /\b(?:ses_[a-zA-Z0-9_-]{4,}|agy-[a-zA-Z0-9_-]{4,}|todo_[a-zA-Z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
 
-export interface OverviewAgentLink {
-  machineId: string;
-  sessionId: string;
-  live: boolean;
-}
-
 export interface OverviewStep {
   todoId: string;
   title: string;
   state: "done" | "working" | "queued" | "waiting" | "open";
   statusText?: string;
   waitingOnTitles: string[];
-  agent?: OverviewAgentLink;
 }
 
 /** What the In progress tray hands the helpers below: its rows (running and shelved) and the store's lists. */
@@ -100,33 +93,6 @@ export function sanitizeOneLine(raw: string | undefined): string | undefined {
 
 function isTodoDone(todo: Todo): boolean {
   return Boolean(todo.done_at) || todo.view?.section === "done";
-}
-
-function findBestAgentLink(todo: Todo, lookup: SessionLookup): OverviewAgentLink | undefined {
-  const valid = (todo.agents ?? []).filter((a) => !a.dismissed_at && !a.start_error && a.machine_id && a.session_id);
-  if (!valid.length) return undefined;
-
-  const urgent = mostUrgentAgent({ ...todo, agents: valid }, lookup);
-  if (urgent?.agent) {
-    const live = Boolean(lookup(urgent.agent.machine_id, urgent.agent.session_id));
-    return { machineId: urgent.agent.machine_id, sessionId: urgent.agent.session_id, live };
-  }
-
-  // Prefer active non-released agents first, then fall back to most recently linked historical agent.
-  const sorted = [...valid].sort((a, b) => {
-    const aReleased = a.released_at ? 1 : 0;
-    const bReleased = b.released_at ? 1 : 0;
-    if (aReleased !== bReleased) return aReleased - bReleased;
-    const aTime = Date.parse(a.linked_at) || 0;
-    const bTime = Date.parse(b.linked_at) || 0;
-    return bTime - aTime;
-  });
-  const chosen = sorted[0];
-  return {
-    machineId: chosen.machine_id,
-    sessionId: chosen.session_id,
-    live: Boolean(lookup(chosen.machine_id, chosen.session_id)),
-  };
 }
 
 function extractPlanItems(plan: PlanInfo | undefined): PlanStep[] {
@@ -444,13 +410,12 @@ export function partitionRunningDetails({ running, shelved, todos, sessions, pla
   return { working, queued, notStarted };
 }
 
-/** What an In progress row opens onto (#24551): its subtasks as steps, else its live Agent's checklist, and the Agent
- *  to open. A row with none of these and nothing of the Agent's own words to show does not open. */
+/** What an In progress row opens onto (#24551): its subtasks as steps, else its live Agent's checklist.
+ *  A row with none of these and nothing of the Agent's own words to show does not open. */
 export interface RowSteps {
   steps: OverviewStep[];
   /** The live checklist of the row's own Agent, when the task has no `part_of` subtasks. */
   planItems?: PlanStep[];
-  agent?: OverviewAgentLink;
 }
 
 interface StepContext {
@@ -478,7 +443,6 @@ function subtaskStep(child: Todo, { byId, runningByTodoId, lookup, plans, shelve
     state,
     statusText: deriveStepStatusText(child, state, waitingOnTitles, childRunning, lookup),
     waitingOnTitles,
-    agent: findBestAgentLink(child, lookup),
   };
 }
 
@@ -530,7 +494,7 @@ export function buildRowSteps({ running, shelved, todos, sessions, plans, now }:
         return timeDiff || a.todoId.localeCompare(b.todoId);
       });
     const planItems = children.length ? [] : extractPlanItems(liveLeadSession(todo, lookup)?.plan);
-    out.set(todo.id, { steps, ...(planItems.length ? { planItems } : {}), agent: findBestAgentLink(todo, lookup) });
+    out.set(todo.id, { steps, ...(planItems.length ? { planItems } : {}) });
   }
   return out;
 }

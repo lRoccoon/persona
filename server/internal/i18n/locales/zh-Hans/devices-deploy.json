@@ -48,5 +48,8 @@
   "node_recovery_pending": "上次更新尚未安全恢复：{err}",
   "node_unwritable": "常驻 node 的执行文件目录不可写",
   "node_mac_app_bundle": "常驻 node 位于 macOS .app 应用包内，不能原地替换单个二进制文件：请更新或重新安装完整的 Persona Link.app",
-  "node_busy": "node_update_busy: Agent 仍在工作或等待操作，请稍后重试"
+  "node_busy": "node_update_busy: Agent 仍在工作或等待操作，请稍后重试",
+  "auto_failed_title": "有台电脑没能自动更新",
+  "auto_failed_body": "「{machine}」没能从 {from} 更新到 {target}，点开看原因，可以重试",
+  "auto_failed_body_to": "「{machine}」没能更新到 {target}，点开看原因，可以重试"
 }

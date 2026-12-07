@@ -478,4 +478,26 @@ class InboxAssistantTransportTest {
             assertEquals("ALL", mentions[2].jsonObject["ref"]?.jsonPrimitive?.content)
         }
     }
+
+    @Test fun createConversationOfEmitsServiceTierOnlyWhenNonBlank() = runBlocking {
+        MockWebServer().use { server ->
+            val transport = HttpInboxAssistantTransport("scope", server.url("/").toString(), "test-token", OkHttpClient())
+            val pick = persona.core.contracts.ModelPick("codex", "gpt-5.4", "high")
+
+            server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"box","session_id":"c-fast"}}"""))
+            transport.createConversationOf("mgr-1", false, pick, "priority")
+            val fastReq = server.takeRequest()
+            assertEquals("/api/v1/assistant/conversations?manager=mgr-1", fastReq.path)
+            val fastBody = JsonCodec.parseToJsonElement(fastReq.body.readUtf8()).jsonObject
+            assertEquals("codex", fastBody["launcher"]?.jsonPrimitive?.content)
+            assertEquals("gpt-5.4", fastBody["model"]?.jsonPrimitive?.content)
+            assertEquals("high", fastBody["effort"]?.jsonPrimitive?.content)
+            assertEquals("priority", fastBody["service_tier"]?.jsonPrimitive?.content)
+
+            server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"box","session_id":"c-std"}}"""))
+            transport.createConversationOf(null, true, pick, "  ")
+            val stdBody = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertFalse("service_tier" in stdBody)
+        }
+    }
 }

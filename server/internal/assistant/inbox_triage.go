@@ -99,7 +99,9 @@ func (s *Service) triageInbox(ctx context.Context) {
 				defer func() { <-sem }()
 				if w := s.triage(ctx, it); w != nil {
 					// Undone, the item is untriaged again: the next pass asks the model again.
-					s.saveWrites(ctx, []*inboxWrite{w}, "its triage")
+					if failed := s.saveWrites(ctx, []*inboxWrite{w}, "its triage"); !failed[it.ID] {
+						s.reconcileItemExternalEntityState(ctx, it)
+					}
 				}
 			}(it)
 		}

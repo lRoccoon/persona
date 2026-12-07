@@ -10,6 +10,13 @@ import { READ_TIMEOUT_MS } from "../../../lib/api";
 import { HtmlPreview } from "./HtmlPreview";
 import { INLINE_LIMITS } from "../../../lib/html-inline";
 
+// The Publish button's availability probe (GET /artifacts/config) goes through the same global fetch these tests stub,
+// so it would take the single Response a test hands out before the sibling read does. Publishing is off here.
+vi.mock("../../../lib/artifacts-availability", async (original) => ({
+  ...(await original<typeof import("../../../lib/artifacts-availability")>()),
+  useArtifactsEnabled: () => false,
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PAGE = '<html><head><link rel="stylesheet" href="style.css"></head><body>hi</body></html>';

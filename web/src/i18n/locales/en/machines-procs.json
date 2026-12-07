@@ -4,6 +4,7 @@
   "no_online_machines": "No online machines available to inspect.",
   "tab_ports": "Listening Ports",
   "tab_processes": "Processes",
+  "tabs_label": "Ports and processes",
   "refresh": "Refresh",
   "refreshing": "Refreshing…",
   "updated_at": "Updated {time}",

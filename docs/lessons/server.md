@@ -693,6 +693,12 @@ own say to each other (`relayproto` with the push relay, `shareproof` with the s
 `depguard.HubOwn`, which also keeps it out of the manager; `Shared` is for what both programs link. After adding an
 import to a shared package or a new package the hub links, run `go test ./cmd/persona-hub` (a few seconds).
 
+The same thing happened twice on 2026-12-07. `internal/db`'s `NodeGraphStore` imported the graph kernel
+(`internal/nodegraph`, application) for its checks and sentinel errors, and `extwire` gained two collaboration results
+built on `collabwire`. The checks and errors moved into the stdlib-only contract `nodegraphwire`, which the kernel
+re-exports, and the store's port assertion moved to a test. The results moved into `collabwire`. A response type built
+on a manager-only contract belongs in that contract or in `extmgr`, never in a shared wire package.
+
 ## Receipt integration fixtures need independent identities (#4433)
 
 A registered manager bus connection is not the same as its normal device-state

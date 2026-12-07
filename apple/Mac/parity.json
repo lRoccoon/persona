@@ -77,6 +77,10 @@
       "status": "web",
       "note": "Assistant profile."
     },
+    "published": {
+      "status": "web",
+      "note": "Published pages: no Mac screen; listing, previewing and confirming drafts open on the web."
+    },
     "request": {
       "status": "web",
       "note": "Request detail."

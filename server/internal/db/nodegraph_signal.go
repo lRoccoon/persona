@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/nwverse/persona/server/internal/nodegraph"
 	wire "github.com/nwverse/persona/server/internal/nodegraphwire"
 )
 
@@ -61,7 +60,7 @@ func optionalGraphNodeID(id wire.NodeID) *string {
 }
 
 func enqueueGraphSignal(ctx context.Context, tx pgx.Tx, s wire.Signal, now time.Time) (wire.SignalID, error) {
-	if err := nodegraph.CheckSignal(s); err != nil {
+	if err := wire.CheckSignal(s); err != nil {
 		return "", err
 	}
 	if s.ID == "" {
@@ -150,7 +149,7 @@ func ackGraphSignal(ctx context.Context, tx pgx.Tx, claim wire.Claim, now time.T
 	err := tx.QueryRow(ctx, `SELECT lease_edge_id, epoch FROM nodegraph_signals WHERE `+liveGraphClaim+` FOR UPDATE`,
 		claim.SignalID, claim.Generation, now).Scan(&leaseEdge, &expected)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nodegraph.ErrInvalidClaim
+		return wire.ErrInvalidClaim
 	}
 	if err != nil {
 		return err
@@ -162,16 +161,16 @@ func ackGraphSignal(ctx context.Context, tx pgx.Tx, claim wire.Claim, now time.T
 		var expiry *time.Time
 		err := tx.QueryRow(ctx, `SELECT epoch, expires_at FROM connections WHERE id = $1 FOR SHARE`, *leaseEdge).Scan(&epoch, &expiry)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nodegraph.ErrFenced
+			return wire.ErrFenced
 		}
 		if err != nil {
 			return err
 		}
 		if epoch != expected {
-			return nodegraph.ErrFenced
+			return wire.ErrFenced
 		}
 		if expiry != nil && !expiry.After(now) {
-			return nodegraph.ErrExpired
+			return wire.ErrExpired
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE nodegraph_signals SET state = 'delivered', lease_owner = '', lease_until = NULL,
@@ -189,7 +188,7 @@ func (s *NodeGraphStore) RetrySignalAfter(ctx context.Context, claim wire.Claim,
 		deliver_at = $4, last_error = $5, updated_at = $3, lease_owner = '', lease_until = NULL
 		WHERE `+liveGraphClaim, claim.SignalID, claim.Generation, now, now.Add(delay), reason)
 	if err == nil && tag.RowsAffected() == 0 {
-		return nodegraph.ErrInvalidClaim
+		return wire.ErrInvalidClaim
 	}
 	return err
 }
@@ -204,7 +203,7 @@ func (s *NodeGraphStore) DiscardSignal(ctx context.Context, claim wire.Claim, st
 	tag, err := s.pool.Exec(ctx, `UPDATE nodegraph_signals SET state = $4, last_error = $5,
 		updated_at = $3, lease_owner = '', lease_until = NULL WHERE `+liveGraphClaim, claim.SignalID, claim.Generation, now, state, reason)
 	if err == nil && tag.RowsAffected() == 0 {
-		return nodegraph.ErrInvalidClaim
+		return wire.ErrInvalidClaim
 	}
 	return err
 }

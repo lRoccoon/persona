@@ -1,7 +1,7 @@
 // Settings v2 Shell (#23352, #24125):
 // - Default-OFF full-screen focus mode (optional data-settings-focused on [data-app-shell] via lib/settings/focus-mode.ts)
 // - 4 balanced groups x 18 concise categories, 100% visible without scroll at 1280x800
-// - Left 228px sidebar: contextual Back to Persona (in focus mode) + Cmd+K / / cross-page search + 4x18 nav
+// - Left 228px sidebar: top Settings heading (with inline Back to Persona in focus mode) + Cmd+K / / cross-page search + 4x18 nav
 // - No redundant desktop top bar; clean 20px in-content page header + lazy "Modified only", view-mode, and focus-mode chips
 // - Unified <Group title> SSOT right-rail TOC across all pages (>= 2 groups & >= 780px scroller width)
 // - Optional default-OFF continuous scroll mode wired to lib/settings/scroll-mode.ts
@@ -662,7 +662,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   );
 }
 
-// ── Left Desktop Sidebar (228px: Back to Persona + Cmd+K Search + 4x18 Nav) ──
+// ── Left Desktop Sidebar (228px: Settings heading + inline Back to Persona + Cmd+K Search + 4x18 Nav) ──
 
 function V2Sidebar({
   activeId,
@@ -707,17 +707,22 @@ function V2Sidebar({
   return (
     <aside data-settings-v2-sidebar="" className="sv2-sidebar">
       <div className="sv2-sidebar-top">
-        {focusMode && (
-          <button
-            type="button"
-            data-settings-back-home=""
-            onClick={() => navigate({ name: "persona" })}
-            className="sv2-back-btn"
-          >
-            <Icon name="chevronLeft" size={13} stroke={2.2} />
-            <span>{t("settings-v2.back_to_persona")}</span>
-          </button>
-        )}
+        <div className="sv2-sidebar-head">
+          <h2 data-settings-sidebar-title="" className="sv2-sidebar-title">
+            {t("settings.title")}
+          </h2>
+          {focusMode && (
+            <button
+              type="button"
+              data-settings-back-home=""
+              onClick={() => navigate({ name: "persona" })}
+              className="sv2-back-btn"
+            >
+              <Icon name="chevronLeft" size={12} stroke={2.2} className="shrink-0" />
+              <span>{t("settings-v2.back_to_persona")}</span>
+            </button>
+          )}
+        </div>
 
         <label className="sv2-search-box">
           <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />

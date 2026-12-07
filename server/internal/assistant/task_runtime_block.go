@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -31,14 +30,6 @@ func sameRuntimeBlock(a, b *taskRuntimeBlock) bool {
 
 func (b taskRuntimeBlock) sameWait(other taskRuntimeBlock) bool {
 	return b.Agent == other.Agent && b.Target == other.Target && b.Recheck == other.Recheck
-}
-
-func fillReportedWaitTime(w *assistantwire.TaskWaitState) {
-	if w != nil && w.Until.IsZero() && (w.WaitingOn == assistantwire.WaitDate || w.Target.Kind == assistantwire.WaitTargetTime) {
-		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(w.Target.Ref)); err == nil {
-			w.Until = at.UTC()
-		}
-	}
 }
 
 func newTaskRuntimeBlock(t Todo, a SessionRef, w *assistantwire.TaskWaitState, pr, reason string, now time.Time) (*taskRuntimeBlock, bool) {

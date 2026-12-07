@@ -1003,8 +1003,8 @@ describe("TaskWorkspaceDetailContext", () => {
     expect(rightCanvas.querySelector('[data-testid="tw-cockpit-bar"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="detail-slot"]')).toBeNull();
     // Global counts show 2 pending decisions and 2 write conflicts — AND light up restrained badges beside "All workspace"
-    expect(host.querySelector('[data-testid="tw-tab-decisions-count"]')?.textContent).toBe("2");
-    expect(host.querySelector('[data-testid="tw-tab-conflicts-count"]')?.textContent).toBe("2");
+    expect(host.querySelector('[data-testid="tw-tab-decisions"] [data-count-badge]')?.textContent).toBe("2");
+    expect(host.querySelector('[data-testid="tw-tab-conflicts"] [data-count-badge]')?.textContent).toBe("2");
     expect(host.querySelector('[data-testid="tw-all-decisions-badge"]')?.textContent).toContain("2");
     expect(host.querySelector('[data-testid="tw-all-conflicts-badge"]')?.textContent).toContain("2");
 
@@ -1013,8 +1013,8 @@ describe("TaskWorkspaceDetailContext", () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="tw-scope-dir-dir_release"]')!.click());
     await flush();
     expect(host.querySelector('[data-testid="tw-canvas-title"]')?.textContent).toBe("Release");
-    expect(host.querySelector('[data-testid="tw-tab-decisions-count"]')?.textContent).toBe("1");
-    expect(host.querySelector('[data-testid="tw-tab-conflicts-count"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tw-tab-decisions"] [data-count-badge]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tw-tab-conflicts"] [data-count-badge]')?.textContent).toBe("1");
     expect(host.querySelectorAll('[data-testid="tw-direction-section"]').length).toBe(2);
 
     // Direction chevron toggles folding independently without losing right canvas scope

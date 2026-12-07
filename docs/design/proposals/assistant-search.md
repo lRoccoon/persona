@@ -132,6 +132,11 @@ without injected prompts or tools) is a few tens of MB at most: a scan of 10 to 
 - **Offline and gone**: an offline computer's chats wait for its next `sessions.changed`. A transcript the node says is
   gone, or a deleted chat, drops its rows. `personad assistant search-reindex` (`personad manager search-reindex` for a
   manager made in the app) empties it, and the manager reads its chats again from the start (#6340).
+- **Which chats**: the chats "All chats" lists and, in the same spaces, every older one the computers' assistant
+  history has (`sessions.history` with `assistant: true`, read at most every 10 minutes:
+  `conversationhistory.Cache`, #24999). A computer's live list keeps only the last seven days of quiet
+  conversations, so without the history a reindex read only those, and an older chat left the index a day after it
+  went quiet.
 - **Several assistants**: each manager indexes its own chats in its own database.
 
 ## 6. Speed

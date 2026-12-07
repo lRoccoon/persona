@@ -25,6 +25,10 @@ type superviseFingerprint struct {
 	// Todo bounds inactivity, daily summaries, and durable source fingerprints by the task's lifetime.
 	// Other non-permanent kinds retain the short semantic-deduplication window.
 	Todo string `json:"todo,omitempty"`
+	// Routine marks a Notice reserved while the configurable digest was on. Its Todo no longer makes the fingerprint
+	// permanent: the configured elapsed window decides when the same unchanged reminder may be told again. Older rows
+	// omit it and keep their task-lifetime behavior, preserving the default-off upgrade path.
+	Routine bool `json:"routine,omitempty"`
 }
 
 func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, string) {
@@ -182,8 +186,16 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 	}
 	previous := maps.Clone(history)
 	next := maps.Clone(history)
+	policy := s.supervisionDigestPolicy(ctx)
+	window := superviseDedupWindow
+	if policy.Enabled {
+		window = policy.DedupWindow
+	}
 	for key, seen := range next {
-		if !seen.Permanent && seen.Todo == "" && now.Sub(seen.At) >= superviseDedupWindow {
+		if seen.Permanent || seen.Todo != "" && (!seen.Routine || !policy.Enabled) {
+			continue
+		}
+		if policy.Enabled && window == 0 || window > 0 && now.Sub(seen.At) >= window {
 			delete(next, key)
 		}
 	}
@@ -230,7 +242,7 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 			altKey, _ := digestFingerprint(entry, alt)
 			seen, ok = next[altKey]
 		}
-		if ok && seen.Hash == hash && (seen.Permanent || seen.Todo != "" || now.Sub(seen.At) < superviseDedupWindow) {
+		if ok && seen.Hash == hash && (seen.Permanent || seen.Todo != "" && (!seen.Routine || !policy.Enabled) || (!policy.Enabled || window > 0) && now.Sub(seen.At) < window) {
 			if seen.Permanent && seen.Key == "" {
 				continue // a delivered PR head is told once for good; a reserved Key still owes a delivery
 			}
@@ -252,7 +264,8 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 			resumingIDs = append(resumingIDs, id)
 		}
 		fingerprint := superviseFingerprint{Hash: hash, At: now.UTC(), Key: signals[i].Key, Permanent: signals[i].Kind == sigAdmissionWait || signals[i].Kind == sigParkContactDue || signals[i].Kind == sigParkPRReviewDue || signals[i].Kind == sigPRConflict ||
-			signals[i].Kind == sigDraftPR || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo}
+			signals[i].Kind == sigDraftPR || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo,
+			Routine: policy.Enabled && !signals[i].digestAtOnce()}
 		if signals[i].Kind == sigParkContactDue || signals[i].Kind == sigParkPRReviewDue || signals[i].Kind == sigAllStopped || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo || signals[i].Kind == sigRecovered || keptUntilChange(signals[i]) {
 			fingerprint.Todo = signals[i].Todo
 		}

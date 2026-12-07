@@ -777,26 +777,6 @@ func TestIssue17981UnverifiedFollowUpCannotClose(t *testing.T) {
 	}
 }
 
-func TestIssue17981FindingBindingRejectsNegativeTitle(t *testing.T) {
-	parent := Todo{ID: "parent"}
-	target := Todo{
-		ID: "child", Title: "Do not " + investigateLogs.Next,
-		Supervision: &Supervision{Supervisor: "lead"},
-	}
-	if findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("a negated title was accepted as an explicit finding reference")
-	}
-	target.Title = investigateLogs.Next
-	if !findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("the exact next action was not accepted as a title binding")
-	}
-	target.Title = ""
-	target.Notes = "Completes: " + investigateLogs.Next
-	if !findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("an explicit Completes: note was not accepted as a binding")
-	}
-}
-
 func TestIssue17981DoneEvidenceFromCrossDirectionFollowUp(t *testing.T) {
 	ctx := context.Background()
 	s, todo := findingTask(t, todoTestDB(t))

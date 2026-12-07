@@ -1,9 +1,10 @@
 /// <reference types="vitest/config" />
 import { fileURLToPath } from "node:url";
-import { defineConfig, normalizePath, transformWithEsbuild, type Logger, type Plugin } from "vite";
+import { defineConfig, minify, normalizePath, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { brotliCopies, earlyCatalogBytes, EARLY_CATALOG_BUDGET, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus } from "./src/startup-preload";
+import { codeSplitting } from "./src/chunk-groups";
 import { textScale } from "./src/lib/text-scale";
 import { classicWorkerProblem } from "./src/sw-entry-check";
 import { clientKeys, earlyEntries, i18nCatalogs, i18nTestCatalogs, moduleIds, namespaceModule, startupEntries } from "./i18n-catalogs";
@@ -89,16 +90,20 @@ const showcaseImages: Plugin = {
 //
 // After start the page also fetches, once the browser is idle, the chunks of each lazyPage(…, { idle: true }) and
 // what they import beyond those files (src/lib/lazy-page.ts): the build fails if they send more than IDLE_TIER_BUDGET.
-function startupPreload(): Plugin {
+function startupPreload(idle: Set<string>): Plugin {
   let enforceBudgets = true;
   let building = false;
   const appHTML = normalizePath(fileURLToPath(new URL("./index.html", import.meta.url)));
-  const compact = async (script: string) => (await transformWithEsbuild(script, "startup-inline.js", { minify: true, target: "es2022" })).code.trim();
+  // The inline scripts are classic scripts, so their top-level names stay as written (Oxc mangles only within them).
+  const compact = async (script: string) => {
+    const out = await minify("startup-inline.js", script, { compress: { target: "es2022" } });
+    if (out.errors.length) throw new Error(`startup-preload: minifying an inline script: ${out.errors.map((e) => e.message).join("; ")}`);
+    return out.code.trim();
+  };
   let startup: string[] | undefined; // the first screen's files, set by transformIndexHtml for the client page
   let screens: [string, string[]][] = []; // each language's first screen of the App (not the live screen)
   let earlyFiles: string[] = []; // the main conversation's early entry chunks and their static dependencies, set by transformIndexHtml
   let earlyCatalogs: [string, string][] = [];
-  const idle = new Set<string>(); // the modules lazyPage loads at idle, found by transform
   let idleFiles: string[] = []; // their files beyond the first screen's, set by transformIndexHtml
   let logger: Logger | undefined;
   return {
@@ -288,15 +293,17 @@ const katexFonts: Plugin = {
 };
 
 const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
-/** The files of the "modules-standalone" chunk (manualChunks below); none in the core-only lane, which builds no module. */
+/** The files of the "modules-standalone" chunk (codeSplitting below); none in the core-only lane, which builds no module. */
 const STANDALONE_CHUNK: ReadonlySet<string> = new Set(CORE_ONLY ? [] : [
   src("modules/standalone.ts"), src("core/module-switch.ts"), src("core/module-flags.ts"),
   ...[...new Set(standalonePages().map((p) => p.module))].map((id) => src(`modules/${id}/module.ts`)),
 ]);
+/** The pages lazyPage loads at idle: startup-preload finds them while it transforms, before Rolldown cuts the chunks. */
+const IDLE_PAGES = new Set<string>();
 
 export default defineConfig({
   // Under Vitest the catalogs reach the tests' module runner as files it reads (web/i18n-catalogs.ts, the file form).
-  plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
+  plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
     compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url)))],
   // Text size (src/lib/text-scale.ts): font sizes become calc(size * var(--text-scale, 1)), after Tailwind wrote them.
   css: { postcss: { plugins: [textScale()] } },
@@ -336,7 +343,7 @@ export default defineConfig({
     target: "es2022",
     sourcemap: false,
     chunkSizeWarningLimit: 900,
-    rollupOptions: {
+    rolldownOptions: {
       // The service worker (src/sw.ts) is its own entry at a fixed /sw.js: its scope is the folder it's served from.
       input: { main: "index.html", admin: "admin/index.html", sw: "src/sw.ts", fonts: "src/ui/font-startup.ts" },
       output: {
@@ -346,11 +353,17 @@ export default defineConfig({
           if (tier) return `assets/${tier}-[hash].js`;
           return adminOnly(chunk.moduleIds) ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js";
         },
-        // What main.tsx reads before App of the modules with a page of their own (src/modules/standalone.ts, the
-        // descriptors it lists, this browser's switch, the flag names) goes in one chunk: App shares all of it, and
-        // main.tsx's top-level await keeps shared code out of main's own chunk, so it would be four chunks under 1 KB,
-        // which the first screen counts uncompressed (src/startup-preload.ts firstScreenBytes).
-        manualChunks: (id) => (STANDALONE_CHUNK.has(id) ? "modules-standalone" : undefined),
+        // src/chunk-groups.ts: what App loads at start in one chunk, one per page loaded at idle, and what main.tsx
+        // reads before App of the modules with a page of their own (src/modules/standalone.ts, the descriptors it
+        // lists, this browser's switch, the flag names) in one: App shares all of it, and main.tsx's top-level await
+        // keeps shared code out of main's own chunk, so it would be four chunks under 1 KB, which the first screen
+        // counts uncompressed (src/startup-preload.ts firstScreenBytes).
+        codeSplitting: codeSplitting({
+          entries: [src("main.tsx"), src("admin/main.tsx"), src("sw.ts"), src("ui/font-startup.ts")],
+          app: [src("ui/extension-theme-provider.tsx"), src("App.tsx")],
+          idle: IDLE_PAGES,
+          standalone: STANDALONE_CHUNK,
+        }),
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },
     },
