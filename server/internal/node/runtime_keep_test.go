@@ -23,7 +23,9 @@ func dialKeepRuntime(t *testing.T, path string, hello map[string]any) (*rpc.Peer
 	var mu sync.Mutex
 	var keeps [][]string
 	p := rpc.New("r", conn)
-	p.OnRequest = func(_ context.Context, _ string, _ json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil }
+	p.OnRequest = func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	}
 	p.OnEvent = func(event string, params json.RawMessage) {
 		if event == "runtime.keep" {
 			var body struct {
