@@ -2,6 +2,7 @@ package inboxreconcile
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -11,9 +12,24 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-const bulkMax = 1000
+// bulkBodyMax bounds a bulk filing request by its size, not by how many items it names (#31188): a section can hold
+// thousands, and the work a request causes is bounded by the items the manager holds anyway (a filter's request already
+// files all it picks). 8 MiB is about 70,000 listed ids with their versions.
+const bulkBodyMax = 8 << 20
 
 var errBulkTooMany = i18n.ErrEnglish("inbox-errors.bulk_limit")
+
+// decodeBulkBody reads a bulk request body of at most bulkBodyMax bytes into in. A body over it is answered 413
+// bulk_limit; any other failure is left to the caller (false, err).
+func decodeBulkBody(w http.ResponseWriter, r *http.Request, in any) (tooLarge bool, err error) {
+	err = json.NewDecoder(http.MaxBytesReader(w, r.Body, bulkBodyMax)).Decode(in)
+	var over *http.MaxBytesError
+	if errors.As(err, &over) {
+		apierr.Write(w, http.StatusRequestEntityTooLarge, errBulkTooMany)
+		return true, err
+	}
+	return false, err
+}
 
 // BulkTarget names one item and optional optimistic version in a bulk inbox filing request.
 type BulkTarget struct {
@@ -77,12 +93,10 @@ func DecodeBulkDone(w http.ResponseWriter, r *http.Request) (done bool, targets 
 			Version string `json:"version,omitempty"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Done == nil {
-		apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.bulk_done_required"))
+	if tooLarge, err := decodeBulkBody(w, r, &in); tooLarge {
 		return false, nil, false
-	}
-	if len(in.Items) > bulkMax {
-		apierr.Write(w, http.StatusRequestEntityTooLarge, errBulkTooMany)
+	} else if err != nil || in.Done == nil {
+		apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.bulk_done_required"))
 		return false, nil, false
 	}
 	out := make([]BulkTarget, len(in.Items))
@@ -110,7 +124,9 @@ func DecodeBulkRequest(w http.ResponseWriter, r *http.Request) (action string, t
 		} `json:"filter"`
 		AsOf time.Time `json:"as_of"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+	if tooLarge, err := decodeBulkBody(w, r, &in); tooLarge {
+		return "", nil, nil, time.Time{}, false
+	} else if err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return "", nil, nil, time.Time{}, false
 	}
@@ -129,9 +145,6 @@ func DecodeBulkRequest(w http.ResponseWriter, r *http.Request) (action string, t
 		return "", nil, nil, time.Time{}, false
 	case in.Filter != nil && (in.Action == "reopen" || in.AsOf.IsZero() || !ValidBulkTier(in.Filter.Tier)):
 		apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.bulk_filter"))
-		return "", nil, nil, time.Time{}, false
-	case len(in.Items) > bulkMax:
-		apierr.Write(w, http.StatusRequestEntityTooLarge, errBulkTooMany)
 		return "", nil, nil, time.Time{}, false
 	}
 	out := make([]BulkTarget, len(in.Items))

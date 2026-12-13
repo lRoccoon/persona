@@ -277,10 +277,10 @@ func (s *Service) restoreInbox(ctx context.Context, ids []string) {
 	missing := func() []string {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		var out []string
+		out, seen := []string(nil), make(map[string]bool, len(ids)) // an Undo can name thousands (#31188)
 		for _, id := range ids {
-			if !b.has(id) && !slices.Contains(out, id) {
-				out = append(out, id)
+			if !b.has(id) && !seen[id] {
+				seen[id], out = true, append(out, id)
 			}
 		}
 		return out

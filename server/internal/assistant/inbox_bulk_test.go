@@ -102,13 +102,6 @@ func TestInboxBulkDoneBadRequests(t *testing.T) {
 	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/done", `{"items":[{"id":"a"}]}`); code != 400 {
 		t.Fatalf("no done: %d", code)
 	}
-	var many []inboxBulkTarget
-	for i := 0; i <= inboxBulkMax; i++ {
-		many = append(many, inboxBulkTarget{ID: fmt.Sprint(i)})
-	}
-	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/done", bulkBody(true, many...)); code != 413 {
-		t.Fatalf("too many: %d", code)
-	}
 	if code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/done", `{"done":true,"items":[]}`); code != 200 || len(out["changed"].([]any)) != 0 {
 		t.Fatalf("nothing to do: %d %v", code, out)
 	}
@@ -293,14 +286,6 @@ func TestInboxBulkBadRequests(t *testing.T) {
 		if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/bulk", body); code != 400 {
 			t.Errorf("%s: %d, want 400", body, code)
 		}
-	}
-	ids := make([]string, inboxBulkMax+1)
-	for i := range ids {
-		ids[i] = fmt.Sprint(i)
-	}
-	raw, _ := json.Marshal(map[string]any{"action": "done", "ids": ids})
-	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/bulk", string(raw)); code != 413 {
-		t.Fatalf("too many: %d", code)
 	}
 }
 

@@ -22,7 +22,7 @@ import (
 // a section, and their Undo (docs/assistant/inbox.md"Clean up all"). Done stays in Persona, as for one item: Feishu, the mail
 // servers and the connectors are not told.
 
-// inboxBulkMax caps one request (the list holds a few hundred items at most).
+// inboxBulkMax caps Add to to-dos (an item makes a to-do); filing is bounded by its body's size (inboxreconcile, #31188).
 const inboxBulkMax = 1000
 
 // Why an item of a bulk request was left as it was.
