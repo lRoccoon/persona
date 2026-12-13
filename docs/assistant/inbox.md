@@ -1142,6 +1142,11 @@ The user's "Mark all read." Inbox read means done, recorded only in Persona, **n
 - **One request**: `POST /api/v1/inbox/done` (`docs/protocol/protocol.md`), with each listed item's `version`. Hub checks versions and marks within one lock. Items with new messages merged after listing remain unhandled,
   with toast "N items have new messages and remain in the Inbox," then App refetch. Already-done items do not change `done_at` (idempotent); one database write and one Inbox push for the batch.
   `version` is a short hash of `Last` (latest message position / uid / notification), unchanged by triage, reading elsewhere, or marking done.
+- **Thousands at once (#31188)**: the hub takes any number of items in one request; only a body over 8 MiB (about 70,000 ids) is refused (413 `bulk_limit`).
+  Hubs before #31188 refuse more than 1,000, so every client sends a manager's items in batches of at most 1,000, one after another (web `BULK_BATCH`,
+  Apple `InboxBulk.batchSize`, Android `INBOX_BULK_BATCH_SIZE`, HarmonyOS `INBOX_BULK_BATCH`). A failed batch keeps its own items and the toast says how many
+  weren't changed, as when one manager fails; Undo goes through the same batches. The installed apps from before #31188 send a section in one request, so they
+  need a hub from #31188 on for more than 1,000.
 - **Undo**: update locally first (badges and sidebar counts immediately), then show a toast ("Cleaned up N items" for Clean up all) with Undo after hub responds. Within 5 seconds, Undo reopens `changed` items through the same endpoint.
   Undo rather than prior confirmation matches existing Mark All Seen / swipe-to-done behavior and is smoother. Failure restores everything and shows an error.
 - FYI · Mark All Seen, Collapsed · Clear All, and Mac multi-select E use this endpoint too (previously per-item requests), with Undo.
@@ -1405,7 +1410,7 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
   every item the group or section shows under the current filters, folder and search, the number on its title. With any of
   them on, each choice says under it what it covers in Clean up all's words ("Lark · @Me", "Search “report”"). The request is
   the section button's own (Apple `POST /api/v1/inbox/done`; the web `/bulk` with `action: done`, falling back to `/done`):
-  ids and versions, one request per manager. Items that took new messages after the list was read stay open, and the toast
+  ids and versions, one request per manager (per 1,000 items for more, "Mark All as Done"). Items that took new messages after the list was read stay open, and the toast
   says how many.
 - **Undo**: the rows leave at once and the toast's Undo reopens what moved; a failure puts them back ("Mark All as Done").
 - **Look**: the section's own words and a small chevron (iOS `Theme.Icon.pullDown`, the web's `chevron`) at the right of the
