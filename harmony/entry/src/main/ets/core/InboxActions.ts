@@ -1,7 +1,7 @@
 /**
  * Pure domain logic for Inbox Wave 27D parity:
  * - Triage banner & unread sources notice (`InboxTriageStatus` from `GET /api/v1/inbox`)
- * - Multi-select Bulk Done/Dismiss/Reopen (`POST /api/v1/inbox/bulk` & `/done`)
+ * - Multi-select Bulk Done/Dismiss/Reopen (`POST /api/v1/inbox/bulk` & `/done`), in batches of `INBOX_BULK_BATCH`
  * - Merge (`POST /api/v1/inbox/merge` + `/merge/undo`)
  * - Add to To-Dos (`POST /api/v1/inbox/todo` singular + `/todo/undo` with `InboxDue`)
  * - Thread tree & Same-Matter parent/child linking (`PUT /api/v1/inbox/{id}/parent`, `GET /api/v1/inbox/tree/{kind}/{id}`)
@@ -445,6 +445,57 @@ export function buildInboxBulkBody(
   }
   if (asOf) body['as_of'] = asOf;
   return body;
+}
+
+/** The most named items one bulk request carries: a hub from before #31188 refuses more ("too many items in one request",
+ * 413), so a selection, a tier's items or an Undo's ids go in requests of at most this many (as the web, iOS and Android do). */
+export const INBOX_BULK_BATCH = 1000;
+
+export interface InboxBulkBatch {
+  readonly targets?: InboxItemTarget[];
+  readonly ids?: string[];
+}
+
+/** A bulk action's requests, sent one after another: a filter's is one (the hub picks its items, any number of them);
+ * named items (targets, then ids) are cut into batches of at most `size`. */
+export function inboxBulkBatches(targets?: readonly InboxItemTarget[], ids?: readonly string[], filtered: boolean = false,
+  size: number = INBOX_BULK_BATCH): InboxBulkBatch[] {
+  const named: InboxItemTarget[] = targets ? targets.slice() : [];
+  const bare: string[] = ids ? ids.slice() : [];
+  if (filtered) return [{ targets: named, ids: bare }];
+  const out: InboxBulkBatch[] = [];
+  for (let i = 0; i < named.length; i += size) out.push({ targets: named.slice(i, i + size) });
+  for (let i = 0; i < bare.length; i += size) out.push({ ids: bare.slice(i, i + size) });
+  if (!out.length) out.push({ targets: named, ids: bare }); // nothing named: the hub answers (400), as before
+  return out;
+}
+
+/** The ids a batch names, for the items a failed batch keeps. */
+export function inboxBulkBatchIds(batch: InboxBulkBatch): string[] {
+  return (batch.targets || []).map((t: InboxItemTarget): string => t.id).concat(batch.ids || []);
+}
+
+/** One bulk action's replies put together; `lost` are the ids of its batches that failed, kept as they were (`failed`). */
+export function mergeInboxBulkReplies(replies: readonly InboxBulkReply[], lost: readonly string[] = []): InboxBulkReply {
+  let changed: Record<string, Object>[] = [];
+  let unchanged: string[] = [];
+  let skipped: InboxSkipEntry[] = [];
+  let failed: string[] = [];
+  let ids: string[] = [];
+  let undoIds: string[] = [];
+  let action = '';
+  let undoAction = '';
+  for (const r of replies) {
+    changed = changed.concat(r.changed);
+    unchanged = unchanged.concat(r.unchanged);
+    skipped = skipped.concat(r.skipped);
+    failed = failed.concat(r.failed);
+    ids = ids.concat(r.ids);
+    undoIds = undoIds.concat(r.undoIds);
+    action = action || r.action;
+    undoAction = undoAction || r.undoAction;
+  }
+  return { action, changed, unchanged, skipped, failed: failed.concat(lost), ids, undoAction, undoIds };
 }
 
 export function buildInboxDoneBatchBody(done: boolean, items: readonly InboxItemTarget[]): Record<string, Object> {

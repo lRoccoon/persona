@@ -20,6 +20,18 @@ nonisolated enum InboxBulk {
 
     static func needsConfirm(_ count: Int) -> Bool { count >= confirmFrom }
 
+    /// The most items one request carries: a hub from before #31188 refuses more ("too many items in one request", 413),
+    /// so a manager's share goes out in requests of at most this many, one after another (the web's and Android's too).
+    static let batchSize = 1000
+
+    /// `groups` (each manager's share, `InboxStore.managers`) cut into requests of at most `size` items, in order, each
+    /// keeping its manager: `byManager` sends them one by one, and a batch that fails keeps only its own items.
+    static func batches(_ groups: [(key: String?, items: [InboxItem])], size: Int = batchSize) -> [(key: String?, items: [InboxItem])] {
+        groups.flatMap { g in
+            stride(from: 0, to: g.items.count, by: size).map { (key: g.key, items: Array(g.items[$0..<min($0 + size, g.items.count)])) }
+        }
+    }
+
     /// What Undo sends after a clean-up: the hub's `undo` (only what that request changed) to the manager that answered
     /// it, or — on a hub from before `/bulk`, or after several managers' — the Done request bringing back what moved.
     enum Undo: Sendable, Equatable {
@@ -58,9 +70,9 @@ nonisolated enum InboxBulk {
         }
     }
 
-    /// `each` for every manager's share of `targets` (`InboxStore.managers`), the answers together and stamped with the
-    /// manager asked. A manager that fails keeps its items and the others' answers still count; only when every one
-    /// fails does this throw (the first failure).
+    /// `each` for every manager's share of `targets` (`InboxStore.managers`, cut into `batches`), one after another, the
+    /// answers together and stamped with the manager asked. A request that fails keeps its items and the others' answers
+    /// still count; only when every one fails does this throw (the first failure).
     static func byManager(_ groups: [(key: String?, items: [InboxItem])],
                           _ each: (String?, [InboxItem]) async throws -> InboxBulkResult) async throws -> Sent {
         var sent = Sent(result: .none)

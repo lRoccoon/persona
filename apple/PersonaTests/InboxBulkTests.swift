@@ -165,6 +165,33 @@ final class InboxBulkTests: XCTestCase {
         XCTAssertEqual(InboxBulk.rollback(shown, before: before), [a, b], "the failure puts the list back as it was")
     }
 
+    /// Thousands at once (#31188): a hub from before it refuses more than 1000 in one request, so each manager's share goes
+    /// in batches of `batchSize`, one after another; a failed batch keeps only its own items, and Undo goes in batches too.
+    func testThousandsGoInBatches() async throws {
+        let many = try (0..<2500).map { try item("i\($0)") }
+        var other = try item("o")
+        other.manager = "m-2"
+        let groups = InboxBulk.batches(InboxStore.managers(many + [other]))
+        XCTAssertEqual(InboxBulk.batchSize, 1000)
+        XCTAssertEqual(groups.map { $0.items.count }, [1000, 1000, 500, 1])
+        XCTAssertEqual(groups.map { $0.key }, [nil, nil, nil, "m-2"], "each batch keeps its manager")
+        XCTAssertEqual(groups.flatMap { $0.items }.map(\.key), (many + [other]).map(\.key), "every item once, in order")
+
+        var sizes: [Int] = []
+        let sent = try await InboxBulk.byManager(groups) { _, mine in
+            sizes.append(mine.count)
+            if mine.count > 1000 { throw APIError(status: 413, message: "too many items in one request") }
+            if mine.first?.id == "i1000" { throw APIError(status: 503, message: "offline") }
+            return InboxBulkResult(changed: mine, unchanged: [], skipped: [])
+        }
+        XCTAssertEqual(sizes, [1000, 1000, 500, 1], "one request after another, none over 1000")
+        XCTAssertEqual(sent.result.changed.count, 1501)
+        XCTAssertEqual(sent.lost.map(\.id), many[1000..<2000].map(\.id), "the failed batch keeps its own items")
+        XCTAssertEqual(sent.failure, "offline")
+        XCTAssertEqual(InboxBulk.batches(InboxStore.managers(sent.result.changed)).map { $0.items.count }, [1000, 500, 1],
+                       "Undo brings back what moved, in batches too")
+    }
+
     func testConfirmsFromTen() {
         XCTAssertFalse(InboxBulk.needsConfirm(9))
         XCTAssertTrue(InboxBulk.needsConfirm(10))

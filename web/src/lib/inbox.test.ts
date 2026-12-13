@@ -1211,6 +1211,39 @@ describe("列表状态", () => {
     expect(new Headers(fetcher.mock.calls[0][1].headers).get("X-Persona-Manager")).toBeNull();
   });
 
+  it("thousands at once (#31188): batches of 1000, one after another; a failed one keeps its items; Undo brings back the rest", async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => item(`lark:many:${i}`, { tier: "fyi", version: `v${i}` }));
+    fetcher.mockReset().mockResolvedValueOnce(ok({ items: many }));
+    await reloadInbox();
+    let inFlight = 0;
+    // An older hub's answer: 413 over 1000; the second batch fails as if the hub were away.
+    fetcher.mockImplementation(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { action: string; items: { id: string }[] };
+      if (body.items.length > 1000) return fail(413, "too many items in one request");
+      if (inFlight++) throw new Error("batches overlapped");
+      await Promise.resolve();
+      inFlight--;
+      if (body.action === "done" && body.items[0].id === "lark:many:1000") return fail(503, "assistant offline");
+      const filed = (id: string) => ({ ...many.find((x) => x.id === id)!, ...(body.action === "done" ? { done_at: at(0), done_by: "user" } : {}) });
+      return ok({ changed: body.items.map((x) => filed(x.id)), unchanged: [], skipped: [] });
+    });
+    await setAllDone(getInbox().items, true);
+    const sizes = () => fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body).items.length);
+    expect(sizes()).toEqual([1000, 1000, 500]);
+    expect(getInbox().items.filter((x) => x.done_at).length).toBe(1500);
+    expect(getInbox().items.slice(1000, 2000).every((x) => !x.done_at)).toBe(true);
+    const [message, tone, action] = vi.mocked(toast).mock.lastCall!;
+    expect([message, tone]).toEqual([expect.stringMatching(/^已将 1500 项标为已处理；另有 1000 项未能修改：.*HTTP 503: assistant offline/), "error"]);
+
+    fetcher.mockClear();
+    vi.mocked(toast).mockClear();
+    action!.run();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(fetcher.mock.calls.map(([, init]) => [JSON.parse(init.body).action, JSON.parse(init.body).items.length])).toEqual([["reopen", 1000], ["reopen", 500]]);
+    expect(vi.mocked(toast).mock.lastCall).toEqual(["已移回 1500 项", "ok", undefined]);
+    expect(getInbox().items.every((x) => !x.done_at)).toBe(true);
+  });
+
   it("an answer about one item keeps its manager's stamp", async () => {
     fetcher.mockReset().mockResolvedValueOnce(ok({ items: [{ ...doc, manager: "m-1" }] }));
     await reloadInbox();

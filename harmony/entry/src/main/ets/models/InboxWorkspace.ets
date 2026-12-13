@@ -64,6 +64,8 @@ import {
   buildReplyDocChangesPayload,
   buildUpdateInboxPolicyBody,
   canMergeCount,
+  inboxBulkBatchIds,
+  inboxBulkBatches,
   inboxBulkPath,
   inboxDoneBatchPath,
   inboxDraftPath,
@@ -79,6 +81,7 @@ import {
   inboxTreePath,
   isAgentSessionKeyAvailable,
   isParentCycleError,
+  mergeInboxBulkReplies,
   parseAgentDocChanges,
   parseInboxBulkReply,
   parseInboxMergeReply,
@@ -3315,13 +3318,32 @@ export class InboxWorkspace {
     this.actionBusy = true; this.error = '';
     try {
       const effectiveAsOf = asOf || (filter ? (this.listAsOf || new Date().toISOString()) : undefined);
-      const body = buildInboxBulkBody(action, targets, ids, filter, effectiveAsOf);
-      const raw = await owner.repo.call(inboxBulkPath(owner.managerId), 'POST', body, util.generateRandomUUID(), () => this.ownsScope(owner));
-      if (!this.ownsScope(owner)) return null;
-      const reply = parseInboxBulkReply(raw);
+      // Named items go in batches, one after another (a hub from before #31188 refuses more than INBOX_BULK_BATCH in
+      // one request); a batch that fails keeps its items and the others' still count.
+      const replies: InboxBulkReply[] = [];
+      let lost: string[] = [];
+      let firstError: Error | null = null;
+      for (const batch of inboxBulkBatches(targets, ids, filter !== undefined)) {
+        try {
+          const body = buildInboxBulkBody(action, batch.targets, batch.ids, filter, effectiveAsOf);
+          const raw = await owner.repo.call(inboxBulkPath(owner.managerId), 'POST', body, util.generateRandomUUID(), () => this.ownsScope(owner));
+          if (!this.ownsScope(owner)) return null;
+          replies.push(parseInboxBulkReply(raw));
+        } catch (error) {
+          if (!this.ownsScope(owner)) return null;
+          if (!firstError) firstError = error as Error;
+          lost = lost.concat(inboxBulkBatchIds(batch));
+        }
+      }
+      if (!replies.length) {
+        this.error = this.errorCode(firstError || new Error('offline'));
+        return null;
+      }
+      const reply = mergeInboxBulkReplies(replies, lost);
       this.applyUpdatedInboxRecords(reply.changed);
       this.lastBulkUndoIds = reply.undoIds.length ? reply.undoIds : reply.ids;
-      if (reply.ids.length || reply.changed.length) void this.refresh();
+      if (reply.ids.length || reply.changed.length || lost.length) void this.refresh();
+      if (firstError) this.error = this.errorCode(firstError); // after refresh() clears it
       return reply;
     } catch (error) {
       if (this.ownsScope(owner)) this.error = this.errorCode(error as Error);

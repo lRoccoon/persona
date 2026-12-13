@@ -1668,3 +1668,43 @@ test('InboxWorkspace Pass 1 regressions: P0 deep-link routing, P1 errors/404 ide
   assert.equal(resolvedCrossGroup?.kind, 'conversation');
   assert.equal(resolvedCrossGroup?.title, 'Hub1 Leader');
 });
+
+test('bulk actions over a thousand named items go in batches one after another; a failed batch keeps its items (#31188)', async () => {
+  const many = Array.from({ length: 2500 }, (_, i) => ({ id: 'bulk-' + i, version: 'v' + i }));
+  const sent = [];
+  let inFlight = 0;
+  const f = makeHarness({ handle: async (call) => {
+    if (pathOnly(call.path) !== '/api/v1/inbox/bulk') return undefined;
+    const named = (call.body.items || call.body.ids || []).map((x) => typeof x === 'string' ? x : x.id);
+    sent.push([call.body.action, call.body.filter ? 'filter' : named.length]);
+    if (named.length > 1000) throw new HttpFailure(413, 'too_large'); // a hub from before #31188
+    if (inFlight++) throw new Error('batches overlapped');
+    await Promise.resolve();
+    inFlight--;
+    if (call.body.action === 'done' && named[0] === 'bulk-1000') throw new HttpFailure(503, 'assistant_offline');
+    const chosen = call.body.filter ? many.map((x) => x.id) : named;
+    return { action: call.body.action, changed: chosen.map((id) => item(id)), ids: chosen, unchanged: [], skipped: [],
+      ...(call.body.action === 'reopen' ? {} : { undo: { action: 'reopen', ids: chosen } }) };
+  } });
+  const workspace = createInboxWorkspace(); await workspace.open(f.client);
+
+  const reply = await workspace.bulkAction('done', many);
+  assert.deepEqual(sent, [['done', 1000], ['done', 1000], ['done', 500]]);
+  assert.equal(reply.ids.length, 1500);
+  assert.deepEqual(reply.failed, many.slice(1000, 2000).map((x) => x.id), 'the failed batch keeps its items');
+  assert.deepEqual(reply.undoIds, many.slice(0, 1000).concat(many.slice(2000)).map((x) => x.id));
+  assert.ok(workspace.error, 'and says so');
+
+  sent.length = 0;
+  const back = await workspace.bulkAction('reopen', undefined, reply.undoIds);
+  assert.deepEqual(sent, [['reopen', 1000], ['reopen', 500]], 'Undo goes in batches too');
+  assert.equal(back.ids.length, 1500);
+  assert.equal(workspace.error, '');
+
+  // A filter is one request (the hub picks any number); the undo it hands back goes in batches.
+  sent.length = 0;
+  const all = await workspace.bulkAction('done', undefined, undefined, { tier: 'fyi' }, '2026-12-13T00:00:00Z');
+  assert.equal(all.undoIds.length, 2500);
+  await workspace.bulkAction('reopen', undefined, all.undoIds);
+  assert.deepEqual(sent, [['done', 'filter'], ['reopen', 1000], ['reopen', 1000], ['reopen', 500]]);
+});

@@ -520,14 +520,15 @@ final class InboxStore {
     }
 
     /// Mark All Seen / Clear All (a section), Mac's multi-select, and every Undo: one request for them all on the Done request
-    /// (docs/assistant/inbox.md「Clean up all」), one per manager when they are several managers'. Shown at once; the hub files each
-    /// as the list showed it, so one that took new messages since stays open (it goes back here too), and a failure puts
-    /// back what that request held. Filing ends with a toast and its Undo, which brings back what was filed.
+    /// (docs/assistant/inbox.md「Clean up all」), one per manager when they are several managers', and for thousands one per
+    /// `InboxBulk.batchSize` (#31188). Shown at once; the hub files each as the list showed it, so one that took new messages
+    /// since stays open (it goes back here too), and a failure puts back what that request held. Filing ends with a toast
+    /// and its Undo, which brings back what was filed.
     func setDone(_ list: [InboxItem], _ done: Bool, undoable: Bool = true) {
         guard let api = AppModel.shared.api else { return }
         let roster = AppModel.shared.managerRoster
         run(list, done: done, action: .done) { targets in
-            var sent = try await InboxBulk.byManager(Self.managers(targets)) { manager, mine in
+            var sent = try await InboxBulk.byManager(InboxBulk.batches(Self.managers(targets))) { manager, mine in
                 try await self.fileDone(mine, done, api: api.manager(roster.map { $0.naming(manager) } ?? manager))
             }
             if undoable, !sent.result.changed.isEmpty { sent.undo = .legacy(sent.result.changed) }
@@ -543,7 +544,7 @@ final class InboxStore {
         let roster = AppModel.shared.managerRoster
         let action = InboxBulk.Action.dismiss
         run(list, done: true, action: action) { targets in
-            let groups = Self.managers(targets)
+            let groups = InboxBulk.batches(Self.managers(targets))
             if groups.count == 1, let g = groups.first {
                 let api = api.manager(roster.map { $0.naming(g.key) } ?? g.key)
                 let (result, undo) = try await InboxBulk.perform(action, targets, manager: g.key,
@@ -551,8 +552,8 @@ final class InboxStore {
                                                                  legacy: { try await self.fileDone($0, true, api: api) })
                 return InboxBulk.Sent(result: result, undo: undo)
             }
-            // Several managers' items: each its own request. Each manager keeps its own `undo`, so Undo brings back what
-            // moved with the Done request.
+            // Several managers' items, or more than one batch (#31188): each its own request. Each keeps its own `undo`,
+            // so Undo brings back what moved with the Done request (in batches too).
             var sent = try await InboxBulk.byManager(groups) { manager, mine in
                 let api = api.manager(roster.map { $0.naming(manager) } ?? manager)
                 return try await InboxBulk.perform(action, mine, bulk: { try await api.bulkInbox($0.rawValue, $1) },

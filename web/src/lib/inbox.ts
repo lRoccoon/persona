@@ -1461,27 +1461,44 @@ export function bulkMessage(action: BulkAction | boolean, r: BulkResult): string
 /** What the managers answered, put together, and the items of those that did not answer (with why). */
 type BulkOutcome = { result: BulkResult; failed: { items: InboxItem[]; error: unknown }[] };
 
+/** The most items one bulk request carries: a hub from before #31188 refuses more (413 "too many items in one
+ * request"), so a manager's share goes out in requests of at most this many, as Android's does. */
+export const BULK_BATCH = 1000;
+
 /** One bulk request. A hub from before /api/v1/inbox/bulk (404 / 405) gets it the old way (POST /api/v1/inbox/done):
  * it has no Dismiss, so Clean up all there files the items as done (done_by=user), which still clears them out of the list. */
 async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<BulkOutcome> {
   // Each manager files its own items (the merged list stamps them; the hub sends /inbox/bulk to the manager the request
-  // names, docs/protocol/protocol.md "Per-manager routing"): one request per manager, the answers put together, each one's items
-  // and skips stamped with its manager (it answers unstamped) so the same id of two managers stays apart. One manager
-  // failing (offline) leaves the others' done.
+  // names, docs/protocol/protocol.md "Per-manager routing"): its requests one after another, at most BULK_BATCH items in
+  // each, the answers put together, each one's items and skips stamped with its manager (it answers unstamped) so the same
+  // id of two managers stays apart. A request failing (a manager offline) leaves the others' done and keeps its own items.
   const byManager = new Map<string, InboxItem[]>();
   for (const it of targets) {
     const m = otherManager(it.manager) ?? "";
-    byManager.set(m, [...(byManager.get(m) ?? []), it]);
+    const list = byManager.get(m);
+    if (list) list.push(it);
+    else byManager.set(m, [it]);
   }
-  const groups = [...byManager];
-  const settled = await Promise.allSettled(groups.map(([m, list]) => bulkOne(action, list, m || undefined)));
+  type Sent = { items: InboxItem[] } & ({ ok: true; answer: BulkResult } | { ok: false; error: unknown });
+  const sent = (await Promise.all([...byManager].map(async ([m, list]) => {
+    const out: Sent[] = [];
+    for (let i = 0; i < list.length; i += BULK_BATCH) {
+      const items = list.slice(i, i + BULK_BATCH);
+      try {
+        out.push({ items, ok: true, answer: await bulkOne(action, items, m || undefined) });
+      } catch (error) {
+        out.push({ items, ok: false, error });
+      }
+    }
+    return out;
+  }))).flat();
   const answers: BulkResult[] = [];
   const failed: BulkOutcome["failed"] = [];
-  settled.forEach((s, i) => {
-    if (s.status === "rejected") return void failed.push({ items: groups[i][1], error: s.reason });
+  sent.forEach((s) => {
+    if (!s.ok) return void failed.push({ items: s.items, error: s.error });
     // whose each answered item is: the manager asked (its own items carry their stamp; the default's may have none)
-    const own = new Map(groups[i][1].map((it) => [it.id, it.manager]));
-    const r = s.value;
+    const own = new Map(s.items.map((it) => [it.id, it.manager]));
+    const r = s.answer;
     answers.push({
       changed: (r.changed ?? []).map((it) => (it.manager || !own.get(it.id) ? it : { ...it, manager: own.get(it.id) })),
       unchanged: r.unchanged ?? [],
@@ -1510,9 +1527,10 @@ async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string
 }
 
 /** Clean up all (the view's open items), Mark all as seen / Clear all (a section), and their Undo: one request for
- * them all, each with the version it was listed at, so the hub leaves one that took new messages since open (it goes
- * back here too, and the list is pulled again). Shown at once; a failure puts them all back. Filing ends with "Undo" on
- * the toast. `action` true / false is done / reopen. */
+ * them all (per manager, at most BULK_BATCH items in each), each with the version it was listed at, so the hub leaves
+ * one that took new messages since open (it goes back here too, and the list is pulled again). Shown at once; a
+ * failure puts them all back, and a failed batch its own items. Filing ends with "Undo" on the toast. `action` true /
+ * false is done / reopen. */
 export async function setAllDone(items: InboxItem[], action: BulkAction | boolean, undoable = true): Promise<void> {
   const a: BulkAction = action === true ? "done" : action === false ? "reopen" : action;
   const done = a !== "reopen";
