@@ -79,3 +79,17 @@ func WriteMovedCopy(dir string, moved []json.RawMessage) error {
 	name := filepath.Join(dir, "hub.json.machines-kept-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
 	return os.WriteFile(name, append(b, '\n'), 0o600)
 }
+
+// With is m with k set to v, or taken out when v is "": a copy, m is left as it is.
+func With(m map[string]string, k, v string) map[string]string {
+	next := make(map[string]string, len(m)+1)
+	for mk, mv := range m {
+		next[mk] = mv
+	}
+	if v == "" {
+		delete(next, k)
+	} else {
+		next[k] = v
+	}
+	return next
+}

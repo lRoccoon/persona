@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -32,6 +32,10 @@ import (
 
 // machinesKeptKey is the hub's own: machine → the manager that keeps it, for the machines no longer in hub.json.
 const machinesKeptKey = "hub.machines_kept"
+
+// machinesLeftKey is the hub's own: machine → the manager whose own list may still have it, though the hub took it away
+// (removed from hub.json, or rejected) before that manager could let it go (leaveBehind). Never recorded back (#33353).
+const machinesLeftKey = "hub.machines_left"
 
 // tailcatKept stands in for a kept machine's tailcat address, which only its manager has (the hub never dials it):
 // the hub shows that the machine has one.
@@ -86,23 +90,40 @@ func (h *Hub) keepsAnyKnown(ctx context.Context, id string) (keeps, known bool) 
 }
 
 // clearKept forgets an old record of who keeps machine mid, its hub.json entry removed (a stale record would bring
-// it back from the manager the record names). Takes d.moving.
+// it back from the manager the record names), and has that manager, or the one hub.json gave it to, let it go
+// (leaveBehind). Takes d.moving.
 func (h *Hub) clearKept(ctx context.Context, mid string) {
-	was := h.keptBy(mid)
-	if was == "" {
-		return
-	}
 	d := &h.devices
 	d.moving.Lock()
 	defer d.moving.Unlock()
+	was := h.keptBy(mid)
+	if was == "" {
+		h.leaveBehind(ctx, h.entryOwner(mid), mid)
+		return
+	}
 	if err := h.setKept(ctx, mid, ""); err != nil {
 		h.logf("machines: [%s] removed from hub.json, but its old record: %v", mid, err)
 		return
 	}
 	h.dropReservation(ctx, mid)
-	// The manager it named lets it go too, when it is there.
-	if _, err := keeperCall(ctx, h, was, devicewire.MachinesRemoveMethod, devicewire.MachineRef{MachineID: mid}); err != nil {
-		h.logf("machines: [%s] removed from hub.json; %s, which kept it before, could not let it go now: %v", mid, was, err)
+	h.leaveBehind(ctx, was, mid)
+}
+
+// leaveBehind has manager o let machine mid go, which the hub just took away (removed from hub.json, or rejected): o's
+// own list may have it (an old record's, or put there from hub.json: settleOwnList), and o is handed no list. Until o
+// has let it go the hub keeps that it took mid away from o (machinesLeftKey, across a restart), and settleOwnList takes
+// it out of o's list rather than records it back (#33353). d.moving is held.
+func (h *Hub) leaveBehind(ctx context.Context, o, mid string) {
+	if h.busConnOf(o) != nil && !h.ownsList(o) {
+		return // connected, and it keeps no list of its own: hub.json is its list
+	}
+	_, err := keeperCall(ctx, h, o, devicewire.MachinesRemoveMethod, devicewire.MachineRef{MachineID: mid})
+	if err == nil {
+		return
+	}
+	h.logf("machines: [%s] taken away from %s, which could not let it go now (it is taken out at its report): %v", mid, o, err)
+	if err := h.putRecord(ctx, machinesLeftKey, &h.devices.left, mid, o); err != nil {
+		h.logf("machines: [%s] taken away from %s: noting that: %v", mid, o, err)
 	}
 }
 
@@ -140,10 +161,14 @@ func (h *Hub) warnKeeperOld(id string) {
 // has is gone with it. An error leaves it unread: the next change reads it first. A successful read after startDevices
 // also restores the saved entries and the machine list, whichever operation completed the read.
 func (h *Hub) loadMachinesKept(ctx context.Context) error {
-	var m map[string]string
+	var m, left map[string]string
 	if s := h.managerStore(); s != nil {
 		if _, err := s.Setting(ctx, machinesKeptKey, &m); err != nil {
 			h.logf("machines: which manager keeps which machine: %v", err)
+			return err
+		}
+		if _, err := s.Setting(ctx, machinesLeftKey, &left); err != nil {
+			h.logf("machines: which machines the hub took away from their manager: %v", err)
 			return err
 		}
 	}
@@ -159,7 +184,7 @@ func (h *Hub) loadMachinesKept(ctx context.Context) error {
 	}
 	d := &h.devices
 	d.mu.Lock()
-	d.kept = kept
+	d.kept, d.left = kept, left
 	reconcile := d.fleetReady
 	d.mu.Unlock()
 	if reconcile {
@@ -190,38 +215,52 @@ func (h *Hub) keptBy(mid string) string {
 // setKept records that manager o keeps machine mid ("": none does any more), written before anything relies on it.
 // d.moving is held.
 func (h *Hub) setKept(ctx context.Context, mid, o string) error {
+	if err := h.keptLoaded(ctx); err != nil {
+		return err
+	}
+	before := h.machineOwner(mid)
+	if err := h.putRecord(ctx, machinesKeptKey, &h.devices.kept, mid, o); err != nil {
+		return err
+	}
+	if before != h.machineOwner(mid) {
+		h.fleetClientsRefresh()
+	}
+	return nil
+}
+
+// keptLoaded reads what machinesKeptKey and machinesLeftKey hold, unless it has: errOwnersUnknown when it cannot.
+func (h *Hub) keptLoaded(ctx context.Context) error {
 	d := &h.devices
 	d.mu.Lock()
 	read := d.keptRead
 	d.mu.Unlock()
-	if !read {
-		if err := h.loadMachinesKept(ctx); err != nil {
-			return fmt.Errorf("%w: %v", errOwnersUnknown, err)
-		}
+	if read {
+		return nil
 	}
-	before := h.machineOwner(mid)
+	if err := h.loadMachinesKept(ctx); err != nil {
+		return fmt.Errorf("%w: %v", errOwnersUnknown, err)
+	}
+	return nil
+}
+
+// putRecord sets mid to o ("": takes it out) in the record *m (d.kept, d.left), written under key before anything
+// relies on it. d.moving is held.
+func (h *Hub) putRecord(ctx context.Context, key string, m *map[string]string, mid, o string) error {
+	if err := h.keptLoaded(ctx); err != nil {
+		return err
+	}
+	d := &h.devices
 	d.mu.Lock()
-	next := make(map[string]string, len(d.kept)+1)
-	for k, v := range d.kept {
-		next[k] = v
-	}
-	if o == "" {
-		delete(next, mid)
-	} else {
-		next[mid] = o
-	}
+	next := keptentry.With(*m, mid, o)
 	d.mu.Unlock()
 	if s := h.managerStore(); s != nil {
-		if err := s.PutSetting(ctx, machinesKeptKey, next); err != nil {
+		if err := s.PutSetting(ctx, key, next); err != nil {
 			return err
 		}
 	}
 	d.mu.Lock()
-	d.kept = next
+	*m = next
 	d.mu.Unlock()
-	if before != h.machineOwner(mid) {
-		h.fleetClientsRefresh()
-	}
 	return nil
 }
 
@@ -422,7 +461,7 @@ func (h *Hub) machineGone(mid string) {
 //   - a machine o's report names that is no longer o's (moved away while o could not let it go) is taken out of o's
 //     list again;
 //   - a machine o's report names that the hub has no record of at all is recorded as kept by o, when o is the carrier
-//     (keepOwnListed), unless the hub took it away from o (removedByHub): that one is taken out of o's list;
+//     (keepOwnListed), unless the hub took it away from o (leaveBehind): that one is taken out of o's list;
 //   - a machine the hub has as kept by o that o's report lacks is said in the log (o lost its manager.json).
 //
 // One at a time with the moves (d.moving); one waiting per manager.
@@ -498,9 +537,19 @@ func (h *Hub) settleOwnList(o string) {
 		d.mu.Unlock()
 		h.logf("machines: [%s] staged in hub.json for %s, which lacked it as hub.json has it: put there", mc.ID, o)
 	}
+	d.mu.Lock()
+	left := maps.Clone(d.left)
+	d.mu.Unlock()
+	for mid, lo := range left {
+		if lo == o && (!named[mid] || h.knownEntry(mid) != nil) { // o let it go, or it was added again
+			if err := h.putRecord(ctx, machinesLeftKey, &d.left, mid, ""); err != nil {
+				h.logf("machines: [%s] let go by %s, but the note that the hub took it away: %v", mid, o, err)
+			}
+		}
+	}
 	for mid := range named {
 		known := h.knownEntry(mid) != nil // hub.json's, or a machine a manager is recorded to keep
-		if !known && !h.removedByHub(o, mid) {
+		if !known && left[mid] != o {
 			h.keepOwnListed(ctx, o, mid)
 			continue
 		}
@@ -511,9 +560,11 @@ func (h *Hub) settleOwnList(o string) {
 			h.logf("machines: [%s] is not %s's now, but it still has it: taking it out: %v", mid, o, err)
 			continue
 		}
-		d.mu.Lock()
-		delete(d.putTried, mid) // out of o's list: put afresh if it is staged again
-		d.mu.Unlock()
+		if !known { // the hub took it away (leaveBehind): o let it go now
+			if err := h.putRecord(ctx, machinesLeftKey, &d.left, mid, ""); err != nil {
+				h.logf("machines: [%s] let go by %s, but the note that the hub took it away: %v", mid, o, err)
+			}
+		}
 		if h.keptBy(mid) == o { // an old record (hub.json has it with another owner)
 			if err := h.setKept(ctx, mid, ""); err != nil {
 				h.logf("machines: [%s] its old record of %s: %v", mid, o, err)
@@ -546,16 +597,6 @@ func (h *Hub) settleOwnList(o string) {
 	if err := h.moveOutOfHubJSON(ctx, o, out); err != nil {
 		h.logf("machines: %s keeps %v now, but moving them out of hub.json failed: %v", o, out, err)
 	}
-}
-
-// removedByHub: the hub took machine mid away though o's list still has it: rejected while waiting to be confirmed
-// (setLeaving), or removed from hub.json after it was put to o (putTried). Recording it would undo that (#33353).
-func (h *Hub) removedByHub(o, mid string) bool {
-	d := &h.devices
-	d.mu.Lock()
-	put := strings.HasPrefix(d.putTried[mid], o+"\x00")
-	d.mu.Unlock()
-	return put || h.machineLeaving(mid)
 }
 
 // keepOwnListed records manager o as the keeper of machine mid, which only o's own list has (written into manager.json

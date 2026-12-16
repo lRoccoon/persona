@@ -56,10 +56,10 @@ type devicesState struct {
 	reportedSave     sync.Mutex
 	// kept: the machines their manager keeps in its own list, out of hub.json (machines_kept.go), machine → manager;
 	// keptRead: that is what machinesKeptKey holds. putTried: the hub.json machines put to their manager's own list
-	// (settleOwnList), each once per manager.
-	kept     map[string]string
-	keptRead bool
-	putTried map[string]string
+	// (settleOwnList), each once per manager. left: machinesLeftKey, the machines the hub took away from a manager.
+	kept, left map[string]string
+	keptRead   bool
+	putTried   map[string]string
 	// ownListHeld: each manager's last report said it holds its own list in its manager.json (States.OwnList);
 	// lastNamed: the entries its last report named (accepted or not); settleDue: a settleOwnList waits for it;
 	// saidLost: the kept machines its list lacked, said once; warnedOld: the keepers whose build lost machines.own,

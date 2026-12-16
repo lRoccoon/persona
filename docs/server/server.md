@@ -788,7 +788,7 @@ Without Docker, use system Postgres (Ubuntu postgresql, version 16 tested, local
 | `node_sessions` | Persona-started sessions per machine: pane, launcher, directory. Node uses hub `state.load` / `state.put`, Mac no direct DB. `state.load` reads last 60 days via `node_sessions_started` index (machine_id, started_at), not entire machine history |
 | `mail_accounts` | Nonsensitive JSONB + AES-GCM ciphertext; the manager's `secret.key` excluded from DB |
 | interactions | Questions / plans / permissions / terminal interactions and outcomes resolved / dismissed / expired / cancelled. Hub restart cancels leftover pending through partial `interactions_pending` index, no history scan. Completed rows currently retained indefinitely; retention #2615 |
-| `hub_settings` | The hub's own settings: persistent `hub_id`, the user's locale, look, mutes and pins, the managers' default and machine owners, mesh records, update settings, the event log and machines handed to the next process |
+| `hub_settings` | The hub's own settings: persistent `hub_id`, the user's locale, look, mutes and pins, the managers' default and machine owners (and the machines it took away from a manager that has not let them go yet), mesh records, update settings, the event log and machines handed to the next process |
 | settings | A manager's settings (the assistant, inbox rules, models and launchers, extensions, the computers' engines and warm start) |
 | `pair_tokens` | Temporary token hashes, expiration / redemption records, surviving restart |
 | `manager_outbox` | A manager's pushes and the apps' live updates made while the hub was away, in order, until the hub took them (bounded; [hub-restart.md](../operations/hub-restart.md) ("The manager while the hub is away")) |

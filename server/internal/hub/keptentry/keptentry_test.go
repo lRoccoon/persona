@@ -89,3 +89,16 @@ func TestWriteMovedCopyKeepsTheEntriesBesideHubJSON(t *testing.T) {
 		t.Fatalf("the copy's mode: %v %v", st, err)
 	}
 }
+
+func TestWithIsACopy(t *testing.T) {
+	m := map[string]string{"box": "a", "desk": "b"}
+	if got := With(m, "lap", "c"); len(got) != 3 || got["lap"] != "c" || len(m) != 2 {
+		t.Fatalf("set: %v, from %v", got, m)
+	}
+	if got := With(m, "box", ""); len(got) != 1 || got["desk"] != "b" || m["box"] != "a" {
+		t.Fatalf("taken out: %v, from %v", got, m)
+	}
+	if got := With(nil, "box", "a"); got["box"] != "a" {
+		t.Fatalf("from none: %v", got)
+	}
+}

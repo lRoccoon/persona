@@ -686,16 +686,21 @@ func TestAMachineOnlyInTheCarriersOwnListIsKept(t *testing.T) {
 
 // Only what the carrier has now is recorded. An id no record names is the carrier's already (ownership.go), so another
 // manager's report of one changes nothing; and the carrier is asked: a report older than a removal records nothing.
-// One the hub took away (rejected, or removed from hub.json after it was put there) is taken out of its list instead.
+// One the hub took away while the carrier was away (clearKept: removed from hub.json, or rejected) is taken out of its
+// list instead, a hub restart in between included; with the carrier there it lets one go at once (#33353).
 func TestOnlyWhatTheCarrierHasNowIsKept(t *testing.T) {
 	h, srv := keptHub(t, `{"machines":[]}`)
+	h.clearKept(context.Background(), "deleted")
+	h.clearKept(context.Background(), "never") // the carrier never had it
+	h.devices.mu.Lock()
+	h.devices.left, h.devices.keptRead = nil, false // a restart: only what was written stays
+	h.devices.mu.Unlock()
+	requireNoError(t, h.keptLoaded(context.Background()))
 	a := connectKeeper(t, h, srv, "m-0a0a0a", json.RawMessage(`{"id":"odd","kind":"ssh","ssh_host":"odd.example"}`))
 	c := connectKeeper(t, h, srv, devicesOwner, json.RawMessage(`{"id":"here","kind":"ssh","ssh_host":"here.example"}`),
-		json.RawMessage(`{"id":"rejected","kind":"ssh"}`), json.RawMessage(`{"id":"deleted","kind":"ssh"}`))
-	h.setLeaving("rejected", true)
+		json.RawMessage(`{"id":"deleted","kind":"ssh"}`))
 	h.devices.mu.Lock()
-	h.devices.lastNamed = map[string]map[string]bool{a.id: {"odd": true}, c.id: {"here": true, "gone": true, "rejected": true, "deleted": true}}
-	h.devices.putTried = map[string]string{"deleted": c.id + "\x00{}"}
+	h.devices.lastNamed = map[string]map[string]bool{a.id: {"odd": true}, c.id: {"here": true, "gone": true, "deleted": true}}
 	h.devices.mu.Unlock()
 	h.settleOwnList(a.id)
 	h.settleOwnList(c.id)
@@ -708,9 +713,10 @@ func TestOnlyWhatTheCarrierHasNowIsKept(t *testing.T) {
 	if mc := h.knownEntry("here"); h.keptBy("here") != devicesOwner || mc == nil || mc.SSHHost != "here.example" {
 		t.Fatalf("the machine the carrier has: kept by %q, known as %+v", h.keptBy("here"), mc)
 	}
-	for _, mid := range []string{"rejected", "deleted"} {
-		if h.keptBy(mid) != "" || c.has(mid) != nil || h.devices.putTried[mid] != "" {
-			t.Fatalf("%s, which the hub took away: kept by %q, still in the carrier's list: %v", mid, h.keptBy(mid), c.has(mid) != nil)
-		}
+	if h.keptBy("deleted") != "" || c.has("deleted") != nil || h.devices.left["deleted"] != "" || h.devices.left["never"] != "" {
+		t.Fatalf("taken away: kept by %q, in the carrier's list: %v, noted for %q", h.keptBy("deleted"), c.has("deleted") != nil, h.devices.left["deleted"])
+	}
+	if h.clearKept(context.Background(), "here"); c.has("here") != nil || h.devices.left["here"] != "" {
+		t.Fatalf("taken away with the carrier there: in its list: %v, noted for %q", c.has("here") != nil, h.devices.left["here"])
 	}
 }
