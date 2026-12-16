@@ -86,7 +86,7 @@ func (p removePort) MemberPaths(id string) (string, []pathInfo) {
 func (p removePort) Call(ctx context.Context, hubID, method string, params, out any) error {
 	return p.meshCall(ctx, hubID, method, params, out)
 }
-func (p removePort) Unreachable(err error) bool  { return errors.Is(err, errHubUnreachable) }
+func (p removePort) Unreachable() error          { return errHubUnreachable }
 func (p removePort) HubName(hubID string) string { return cmp.Or(p.hubNameOf(hubID), shortID(hubID)) }
 func (p removePort) Lists(hubID, machineID string) bool {
 	rec := p.recordOf(hubID)

@@ -69,9 +69,9 @@ type Port interface {
 	// MemberPaths are machine id's paths and this hub's id, when this hub is the primary and id is a machine of its
 	// own (not an id another entry absorbed, which is only that entry); nil otherwise.
 	MemberPaths(id string) (self string, paths []devicewire.PathInfo)
-	// Call calls method on hub hubID over the mesh; Unreachable: its error says there is no way to that hub now.
+	// Call calls method on hub hubID over the mesh. Unreachable is the hub's error for no way to a hub now.
 	Call(ctx context.Context, hubID, method string, params, out any) error
-	Unreachable(err error) bool
+	Unreachable() error
 	// HubName is what hub hubID is called. Lists: its newest record lists computer machineID.
 	HubName(hubID string) string
 	Lists(hubID, machineID string) bool
@@ -206,13 +206,16 @@ func fromMembers(ctx context.Context, h Port, id, actor string) (names, restart 
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		err := h.Call(cctx, r.hubID, Method, call{MachineID: r.machineID, Actor: actor}, &ans)
 		cancel()
-		status, code, why, gone := read(name, ans, err, h.Unreachable(err))
+		status, code, why, gone := read(name, ans, err, unreachable(err, h.Unreachable()))
 		if why != nil {
 			h.Logf("machines: [%s] is %q's too (its %q), which did not remove it: %v", id, name, r.machineID, why)
 			return names, restart, h.Refuse(status, code, why)
 		}
-		if gone { // not there any more: its record follows
+		switch {
+		case gone && waitLetGo(ctx, h, r): // not there any more, as its record says too
 			continue
+		case gone: // an earlier try took it out of its hub.json (that answer was lost): it runs it until it restarts
+			ans.RestartRequired = true
 		}
 		names = append(names, name)
 		h.Logf("machines: [%s] removed from %q (its %q)", id, name, r.machineID)
@@ -257,8 +260,9 @@ func read(member string, ans answer, err error, unreachable bool) (status int, c
 }
 
 // waitLetGo waits, briefly, until the member's record no longer lists the computer it just removed, so the primary's
-// manager does not list it once more as that member's in between. Without the record the list is right a moment later.
-func waitLetGo(ctx context.Context, h Port, r registration) {
+// manager does not list it once more as that member's in between; false when it still does. Without the record the
+// list is right a moment later.
+func waitLetGo(ctx context.Context, h Port, r registration) bool {
 	deadline := time.NewTimer(letGoWait)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -266,12 +270,19 @@ func waitLetGo(ctx context.Context, h Port, r registration) {
 	for h.Lists(r.hubID, r.machineID) {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-deadline.C:
-			return
+			return false
 		case <-tick.C:
 		}
 	}
+	return true
+}
+
+// unreachable: err is the hub's error for no way to a hub now, its own or a hub's on the way, which a relay carries as
+// its text only.
+func unreachable(err, sentinel error) bool {
+	return err != nil && (errors.Is(err, sentinel) || err.Error() == sentinel.Error())
 }
 
 // Serve answers machine.remove on a member: only its primary may ask, and the computer goes as the member's own

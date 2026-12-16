@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -112,7 +113,7 @@ func (p *port) Call(_ context.Context, hubID, method string, params, out any) er
 	b, _ = json.Marshal(p.answers[hubID])
 	return json.Unmarshal(b, out)
 }
-func (p *port) Unreachable(err error) bool  { return errors.Is(err, errUnreachable) }
+func (p *port) Unreachable() error          { return errUnreachable }
 func (p *port) HubName(hubID string) string { return names(hubID) }
 func (p *port) Lists(hubID, _ string) bool {
 	if p.lists[hubID] > 0 {
@@ -293,9 +294,8 @@ func TestRemoveWaitsForTheMembersRecord(t *testing.T) {
 	letGoWait = 50 * time.Millisecond
 	p.lists[home] = 1 << 30
 	start := time.Now()
-	waitLetGo(context.Background(), p, registration{hubID: home, machineID: "lap"})
-	if time.Since(start) > 2*time.Second {
-		t.Fatalf("waited %v", time.Since(start))
+	if waitLetGo(context.Background(), p, registration{hubID: home, machineID: "lap"}) || time.Since(start) > 2*time.Second {
+		t.Fatalf("still listed, but let go after %v", time.Since(start))
 	}
 }
 
@@ -330,5 +330,38 @@ func TestServe(t *testing.T) {
 	if _, err := Serve(ctx, p, self, params(`{"machine_id":"lap"}`)); err != nil || p.audit["via"] != "center" ||
 		!slices.Contains(p.did, "audit center") {
 		t.Fatalf("Serve: %v, audit %v, did %q", err, p.audit, p.did)
+	}
+}
+
+// A member that already removed it from its hub.json (an earlier try whose answer was lost) answers not_found, but runs
+// it until it restarts: its record still lists it. That member counts as having removed it, and is named in
+// member_restart; the computer is not taken out of what the primary shows.
+func TestRemoveRetriedAfterAMemberDroppedItFromHubJSON(t *testing.T) {
+	defer func(was time.Duration) { letGoWait = was }(letGoWait)
+	letGoWait = 50 * time.Millisecond
+	p := &port{paths: []devicewire.PathInfo{viaMember(home, "lap")}, answers: map[string]answer{home: {Code: "not_found"}},
+		lists: map[string]int{home: 1 << 30}}
+	if restart, err := Remove(context.Background(), p, "lap", "a", "device"); err != nil || !slices.Equal(restart, []string{"home"}) {
+		t.Fatalf("only the member had it: Remove = %v, %v; want [home]", restart, err)
+	}
+	p = &port{paths: []devicewire.PathInfo{viaMember(home, "lap"), viaMember(work, "lap")},
+		answers: map[string]answer{home: {Code: "not_found"}, work: {Removed: true}}, lists: map[string]int{home: 1 << 30}}
+	restart, err := Remove(context.Background(), p, "lap", "a", "device")
+	if err != nil || !slices.Equal(restart, []string{"home"}) || slices.Contains(p.did, "gone lap") {
+		t.Fatalf("Remove = %v, %v, did %q; want [home], still listed until home restarts", restart, err, p.did)
+	}
+}
+
+// A hub on the way with no route to the member is the member being away too: over the relay its error arrives as the
+// hub's text, not its value.
+func TestRemoveRelayedUnreachable(t *testing.T) {
+	p := &port{entry: true, paths: []devicewire.PathInfo{viaMember(home, "box2")},
+		callErrs: map[string]error{home: &rpc.Error{Message: errUnreachable.Error()}}}
+	_, err := Remove(context.Background(), p, "box", "a", "device")
+	if c := codeOf(err); c == nil || c.status != http.StatusServiceUnavailable || c.code != "member_unreachable" {
+		t.Fatalf("Remove: %v, want 503 member_unreachable", err)
+	}
+	if want := []string{"hold box", `call home machine.remove {"machine_id":"box2","actor":"a"}`, "release"}; !slices.Equal(p.did, want) {
+		t.Fatalf("did %q, want %q", p.did, want)
 	}
 }
