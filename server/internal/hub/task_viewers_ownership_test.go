@@ -3,8 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -54,23 +52,12 @@ func TestTaskViewersFollowMachineOwnershipChanges(t *testing.T) {
 					return err
 				}
 			} else {
-				h = newTestHub(t)
-				h.store = newMeshStore()
-				h.bus.idents = &keptIdents{ids: &memIdents{}, kept: map[string]json.RawMessage{}}
-				if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"machines":[]}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				h.startDevices(ctx)
-				srv := newHubServer(t, h)
+				kept, srv := keptHub(t, `{"machines":[]}`)
+				h = kept
 				one := connectKeeper(t, h, srv, "m-0a0a0a", json.RawMessage(`{"id":"box","name":"Box","kind":"ssh","ssh_host":"box.example"}`))
 				two := connectKeeper(t, h, srv, "m-0b0b0b")
 				a, b, gotA, gotB = one.id, two.id, one.clients, two.clients
-				h.devices.moving.Lock()
-				err := h.setKept(ctx, "box", a)
-				h.devices.moving.Unlock()
-				if err != nil {
-					t.Fatal(err)
-				}
+				keep(t, h, "box", a)
 				move = func(to string) error {
 					if kind == "kept move" {
 						_, err := h.moveMachine(ctx, "box", to)

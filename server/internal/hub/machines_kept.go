@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/keptentry"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -419,6 +420,8 @@ func (h *Hub) machineGone(mid string) {
 //     moves out at o's next report; the same entry is put once;
 //   - a machine o's report names that is no longer o's (moved away while o could not let it go) is taken out of o's
 //     list again;
+//   - a machine o's report names that the hub has no record of at all is recorded as kept by o, when o is the carrier
+//     (keepOwnListed);
 //   - a machine the hub has as kept by o that o's report lacks is said in the log (o lost its manager.json).
 //
 // One at a time with the moves (d.moving); one waiting per manager.
@@ -468,14 +471,14 @@ func (h *Hub) settleOwnList(o string) {
 		got, err := keeperCall(ctx, h, o, devicewire.MachinesGetMethod, devicewire.MachineRef{MachineID: mc.ID})
 		var re *rpc.Error
 		switch {
-		case err == nil && sameEntry(got.Entry, staged):
+		case err == nil && keptentry.Same(got.Entry, staged):
 			out = append(out, mc.ID)
 			continue
 		case err != nil && !(errors.As(err, &re) && re.Code == devicewire.CodeNoDevice):
 			h.logf("machines: [%s] staged in hub.json for %s: asking it: %v", mc.ID, o, err)
 			continue
 		}
-		key := o + "\x00" + canonical(staged)
+		key := o + "\x00" + keptentry.Canonical(staged)
 		d.mu.Lock()
 		tried := d.putTried[mc.ID] == key
 		d.mu.Unlock()
@@ -495,7 +498,11 @@ func (h *Hub) settleOwnList(o string) {
 		h.logf("machines: [%s] staged in hub.json for %s, which lacked it as hub.json has it: put there", mc.ID, o)
 	}
 	for mid := range named {
-		if h.entryOwner(mid) == o || h.knownEntry(mid) == nil && h.keptBy(mid) == "" {
+		if h.knownEntry(mid) == nil { // neither hub.json's nor a machine any manager is recorded to keep
+			h.keepOwnListed(ctx, o, mid)
+			continue
+		}
+		if h.entryOwner(mid) == o {
 			continue
 		}
 		if _, err := keeperCall(ctx, h, o, devicewire.MachinesRemoveMethod, devicewire.MachineRef{MachineID: mid}); err != nil {
@@ -536,17 +543,36 @@ func (h *Hub) settleOwnList(o string) {
 	}
 }
 
-// sameEntry: a and b are the same entry (as JSON values).
-func sameEntry(a, b json.RawMessage) bool { return len(a) > 0 && canonical(a) == canonical(b) }
-
-// canonical is raw as one JSON text whatever its key order and spacing ("" when it does not read).
-func canonical(raw json.RawMessage) string {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return ""
+// keepOwnListed records manager o as the keeper of machine mid, which o's report names from its own list and the hub
+// has no record of: written into o's manager.json outside the hub (docs/assistant/managers.md "Each manager's
+// computers": an edit by hand takes effect), put there by an add whose record failed (putKept), or its record lost.
+// The hub lists such a machine (applyDeviceStatesFrom takes what the carrier reports), but every edit goes by the
+// record: a rename, a removal and a move were answered 404, and the admin page showed it removed at the next restart
+// (#33193). Only the carrier's: an id no record names is the carrier's already (entryOwnerKnown), so nothing changes
+// hands, and another manager's report of such an id stays as it was. Recorded as o has it now (asked:
+// devices.machines.get), never as its report said: the report may be older than a removal. d.moving is held.
+func (h *Hub) keepOwnListed(ctx context.Context, o, mid string) {
+	if owner, recorded := h.entryOwnerKnown(mid); recorded || owner != o {
+		return
 	}
-	b, _ := json.Marshal(v)
-	return string(b)
+	entry, err := h.keptEntryFull(ctx, o, mid)
+	var re *rpc.Error
+	switch {
+	case errors.As(err, &re) && re.Code == devicewire.CodeNoDevice:
+		return // it let the machine go since that report
+	case err != nil:
+		h.logf("machines: [%s] is in %s's own list, but the hub has no record of it: asking it: %v", mid, o, err)
+		return
+	}
+	if err := h.setKept(ctx, mid, o); err != nil {
+		h.logf("machines: [%s] is in %s's own list, but the hub has no record of it: recording it: %v", mid, o, err)
+		return
+	}
+	h.seedMachineEntry(o, mid, entry)
+	detail, _ := json.Marshal(map[string]string{"manager": o})
+	h.machineAudit(ctx, mid, "keep", "hub", detail)
+	h.logf("machines: [%s] is in %s's own list, and the hub had no record of it: %s keeps it now", mid, o, o)
+	h.broadcastMachines()
 }
 
 // moveOutOfHubJSON makes ids manager o's to keep, out of hub.json: recorded first (a stop in between leaves them in

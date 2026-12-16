@@ -3,12 +3,11 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/keptentry"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -173,20 +172,22 @@ func (h *Hub) takeMachineEntries(owner string, st devicewire.States) {
 	}
 	next := map[string]reportedEntry{}
 	var refused []string
+	unrecorded := map[string]bool{} // refused, and no entry of anyone's: in owner's own list alone (machines_kept.go keepOwnListed)
 	for _, id := range ids {
 		mc, ok := handed[id]
 		if !ok || h.entryOwner(id) != owner {
 			refused = append(refused, id)
+			unrecorded[id] = !ok
 			continue
 		}
 		src := cfgs[id]
-		if keptEntry(src, id) == nil {
+		if keptentry.Of(src, id) == nil {
 			src = states[id].Config
 		}
-		if keptEntry(src, id) == nil {
+		if keptentry.Of(src, id) == nil {
 			src, _ = json.Marshal(mc)
 		}
-		e := reportedEntry{Cfg: keptEntry(src, id), Tailcat: hasTailcat(src)}
+		e := reportedEntry{Cfg: keptentry.Of(src, id), Tailcat: keptentry.HasTailcat(src)}
 		if s, ok := states[id]; ok {
 			e.Info, e.LastSeen = s.Info, s.Machine.LastSeen
 		}
@@ -247,6 +248,10 @@ func (h *Hub) takeMachineEntries(owner string, st devicewire.States) {
 	d.refused[owner] = now
 	d.mu.Unlock()
 	for _, id := range fresh {
+		if unrecorded[id] {
+			h.logf("machines: [%s] %s's report names it, but the hub has no record of it (it is in that manager's own list alone): not kept", id, owner)
+			continue
+		}
 		h.logf("machines: [%s] %s's report names it, but it is not that manager's machine now (moved or removed): not kept", id, owner)
 	}
 	if due {
@@ -262,17 +267,9 @@ func sameReported(a, b reportedEntry) bool {
 	return string(ja) == string(jb)
 }
 
-// hasTailcat: entry raw has a tailcat address.
-func hasTailcat(raw json.RawMessage) bool {
-	var e struct {
-		TailcatAddr string `json:"tailcat_addr"`
-	}
-	return json.Unmarshal(raw, &e) == nil && e.TailcatAddr != ""
-}
-
 // seedMachineEntry is what the hub shows of a machine it just put to manager o (machines_kept.go), until o reports it.
 func (h *Hub) seedMachineEntry(o, mid string, entry json.RawMessage) {
-	cfg := keptEntry(entry, mid)
+	cfg := keptentry.Of(entry, mid)
 	if cfg == nil {
 		return
 	}
@@ -285,43 +282,10 @@ func (h *Hub) seedMachineEntry(o, mid string, entry json.RawMessage) {
 		d.reported[o] = map[string]reportedEntry{}
 	}
 	e := d.reported[o][mid]
-	e.Cfg, e.Tailcat = cfg, hasTailcat(entry)
+	e.Cfg, e.Tailcat = cfg, keptentry.HasTailcat(entry)
 	d.reported[o][mid] = e
 	d.mu.Unlock()
 	h.machineEntriesChanged()
-}
-
-// keptEntry is entry id as the hub keeps it, nil when raw is no entry with that id: without its secrets (the tailcat
-// address, a proxy's password), which stay with its manager; the rest as the manager has it, keys the hub does not
-// know too.
-func keptEntry(raw json.RawMessage, id string) json.RawMessage {
-	var o map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &o) != nil || o == nil {
-		return nil
-	}
-	var got string
-	if json.Unmarshal(o["id"], &got) != nil || got != id {
-		return nil
-	}
-	delete(o, "tailcat_addr")
-	if p, ok := o["proxy"]; ok {
-		var s string
-		if json.Unmarshal(p, &s) != nil {
-			delete(o, "proxy")
-		} else if strings.Contains(s, "@") {
-			if u, err := url.Parse(s); err == nil && u.User != nil {
-				u.User = url.User(u.User.Username())
-				o["proxy"], _ = json.Marshal(u.String())
-			} else {
-				delete(o, "proxy")
-			}
-		}
-	}
-	b, err := json.Marshal(o)
-	if err != nil {
-		return nil
-	}
-	return b
 }
 
 // forgetMachineEntry drops machine mid from what the managers reported: its entry was removed.
