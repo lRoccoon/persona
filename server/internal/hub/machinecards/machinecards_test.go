@@ -1,4 +1,4 @@
-package hub
+package machinecards
 
 import (
 	"testing"
@@ -14,7 +14,7 @@ func machineIDs(ms []proto.Machine) []string {
 	return out
 }
 
-func TestDedupeMachinesByUID(t *testing.T) {
+func TestDedupeByUID(t *testing.T) {
 	canonical := proto.Machine{ID: "mini3", Name: "MacMiniWork3", Manager: "assistant", MachineUID: "uid-same"}
 	legacyAlias := proto.Machine{ID: "MacMiniWork1", Name: "MacMiniWork3", Manager: "assistant", MachineUID: "uid-same"}
 	oldMini1 := proto.Machine{ID: "mini1", Name: "MacMiniWork1", Manager: "assistant", MachineUID: "uid-old-mini1"}
@@ -22,7 +22,7 @@ func TestDedupeMachinesByUID(t *testing.T) {
 	otherManagerSameUID := proto.Machine{ID: "dup-other-mgr", Manager: "other-manager", MachineUID: "uid-same"}
 	noUID := proto.Machine{ID: "unreported", Manager: "assistant"}
 
-	got := dedupeMachinesByUID([]proto.Machine{canonical, legacyAlias, oldMini1, win, otherManagerSameUID, noUID})
+	got := DedupeByUID([]proto.Machine{canonical, legacyAlias, oldMini1, win, otherManagerSameUID, noUID})
 	want := []string{"mini3", "mini1", "win", "dup-other-mgr", "unreported"}
 	if ids := machineIDs(got); len(ids) != len(want) {
 		t.Fatalf("got %v, want %v", ids, want)
@@ -35,10 +35,10 @@ func TestDedupeMachinesByUID(t *testing.T) {
 	}
 }
 
-func TestDedupeMachinesByUIDKeepsFirst(t *testing.T) {
+func TestDedupeByUIDKeepsFirst(t *testing.T) {
 	first := proto.Machine{ID: "first", Manager: "assistant", MachineUID: "uid"}
 	second := proto.Machine{ID: "second", Manager: "assistant", MachineUID: "uid"}
-	got := dedupeMachinesByUID([]proto.Machine{first, second})
+	got := DedupeByUID([]proto.Machine{first, second})
 	if ids := machineIDs(got); len(ids) != 1 || ids[0] != "first" {
 		t.Fatalf("got %v, want only [first]", ids)
 	}

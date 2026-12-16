@@ -562,21 +562,6 @@ func TestAddingALinkComputerRevokesWhatWasLeft(t *testing.T) {
 	}
 }
 
-func TestMachineSlug(t *testing.T) {
-	for _, tc := range []struct{ name, os, want string }{
-		{"小林的 MacBook", "mac", "macbook"},
-		{"MacBook Pro (2024)", "", "macbook-pro-2024"},
-		{"书房", "windows", "windows"},
-		{"书房", "", "computer"},
-		{"--x__y--", "", "x-y"},
-		{strings.Repeat("a", 80), "", strings.Repeat("a", 40)},
-	} {
-		if got := machineSlug(tc.name, tc.os); got != tc.want || !adminMachineID.MatchString(got) {
-			t.Fatalf("%q: %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
 // rosterIdents is a roster in memory (keptIdents) with one manager still being installed.
 type rosterIdents struct {
 	*keptIdents

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/machineid"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -219,37 +220,6 @@ func toManagerErr(err error) error {
 	return err
 }
 
-// machineSlug is an id for a computer named name (which may be Chinese): its ASCII letters and digits, lower case,
-// the rest one "-" between them; with none, the system's name. Not checked against the ids there are.
-func machineSlug(name, os string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		default:
-			dash = true
-		}
-		if b.Len() >= 40 {
-			break
-		}
-	}
-	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		switch os {
-		case "mac", "linux", "windows":
-			return os
-		}
-		return "computer"
-	}
-	return s
-}
-
 // machineIDTaken: something answers to id already (an entry the hub has or hub.json has, a computer the manager
 // reports, the local one).
 func (h *Hub) machineIDTaken(id string) bool {
@@ -376,7 +346,7 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 		if name == "" {
 			return "", false, refuseAdd(http.StatusBadRequest, "invalid_name", i18n.Err("hub-pairing.name_required"))
 		}
-		base := machineSlug(name, osName)
+		base := machineid.Slug(name, osName)
 		for n := 1; ; n++ {
 			id = base
 			if n > 1 {

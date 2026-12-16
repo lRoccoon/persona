@@ -46,7 +46,7 @@ credentials with it.
   other side reports about itself, check it against every rule that keys on what the owner decided.
 - A pending entry is a computer of its own until confirmed. The manager holds the whole rule (`waits`): it does not
   group the entry on its uid, and it leaves the uid off the entry's card, because the hub lists one card a uid
-  (`dedupeMachinesByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
+  (`machinecards.DedupeByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
   so an older hub shows the card too and the hub's root package does not grow.
 - Assert such a state after the uids are known. Right after a first connection the entries are separate anyway, so a
   test that only waits for "two machines" passes without the fix; start merged, mark one pending, and wait for the

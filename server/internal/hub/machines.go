@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -112,29 +113,7 @@ func (h *Hub) machineList() []proto.Machine {
 		}
 		out = append(out, s)
 	}
-	return dedupeMachinesByUID(out)
-}
-
-// dedupeMachinesByUID collapses app-facing cards that name the same physical computer: a migrated legacy machine id
-// can be reported as a projected entry sharing the node's machine_uid with its canonical card (the MacMiniWork1
-// alias for mini3). Report order decides the kept card (the canonical config entry is reported first). The registry
-// (Hub.machines/byID) keeps every id for routing; only the list the apps render is deduplicated. Rows without a
-// machine_uid are untouched, and the same uid under different managers stays separate.
-func dedupeMachinesByUID(list []proto.Machine) []proto.Machine {
-	type cardKey struct{ manager, uid string }
-	seen := make(map[cardKey]struct{}, len(list))
-	out := make([]proto.Machine, 0, len(list))
-	for _, s := range list {
-		if s.MachineUID != "" {
-			key := cardKey{manager: s.Manager, uid: s.MachineUID}
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-		}
-		out = append(out, s)
-	}
-	return out
+	return machinecards.DedupeByUID(out)
 }
 
 // recordEntries are this hub's hub.json computers as its mesh record lists them: how each one's manager says it
