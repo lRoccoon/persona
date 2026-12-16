@@ -199,7 +199,7 @@ func (h *Hub) adminDeviceRoutes(mux *http.ServeMux) {
 		if h.memberRefuses(w) {
 			return
 		}
-		p, err := h.adminPairCode(r, "")
+		p, err := h.newPairCode(r.Context(), "")
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

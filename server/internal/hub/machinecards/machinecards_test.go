@@ -1,6 +1,7 @@
 package machinecards
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -41,5 +42,18 @@ func TestDedupeByUIDKeepsFirst(t *testing.T) {
 	got := DedupeByUID([]proto.Machine{first, second})
 	if ids := machineIDs(got); len(ids) != 1 || ids[0] != "first" {
 		t.Fatalf("got %v, want only [first]", ids)
+	}
+}
+
+func TestRedactProxyDropsOnlyThePassword(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://me:s3cret@proxy.example:8080": "http://me@proxy.example:8080",
+		"socks5://proxy.example:1080":         "socks5://proxy.example:1080",
+		"":                                    "",
+		"%zz":                                 "%zz",
+	} {
+		if got := RedactProxy(raw); got != want || strings.Contains(got, "s3cret") {
+			t.Fatalf("RedactProxy(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

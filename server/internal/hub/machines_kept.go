@@ -537,30 +537,21 @@ func (h *Hub) settleOwnList(o string) {
 		d.mu.Unlock()
 		h.logf("machines: [%s] staged in hub.json for %s, which lacked it as hub.json has it: put there", mc.ID, o)
 	}
-	d.mu.Lock()
-	left := maps.Clone(d.left)
-	d.mu.Unlock()
-	for mid, lo := range left {
-		if lo == o && (!named[mid] || h.knownEntry(mid) != nil) { // o let it go, or it was added again
-			if err := h.putRecord(ctx, machinesLeftKey, &d.left, mid, ""); err != nil {
-				h.logf("machines: [%s] let go by %s, but the note that the hub took it away: %v", mid, o, err)
-			}
-		}
-	}
+	away := h.takenAway(ctx, o, named)
 	for mid := range named {
-		known := h.knownEntry(mid) != nil // hub.json's, or a machine a manager is recorded to keep
-		if !known && left[mid] != o {
+		switch {
+		case away[mid]: // taken out of o's list, as one no longer o's
+		case h.knownEntry(mid) == nil: // neither hub.json's nor a machine a manager is recorded to keep
 			h.keepOwnListed(ctx, o, mid)
 			continue
-		}
-		if known && h.entryOwner(mid) == o {
+		case h.entryOwner(mid) == o:
 			continue
 		}
 		if _, err := keeperCall(ctx, h, o, devicewire.MachinesRemoveMethod, devicewire.MachineRef{MachineID: mid}); err != nil {
 			h.logf("machines: [%s] is not %s's now, but it still has it: taking it out: %v", mid, o, err)
 			continue
 		}
-		if !known { // the hub took it away (leaveBehind): o let it go now
+		if away[mid] { // o let it go now
 			if err := h.putRecord(ctx, machinesLeftKey, &d.left, mid, ""); err != nil {
 				h.logf("machines: [%s] let go by %s, but the note that the hub took it away: %v", mid, o, err)
 			}
@@ -597,6 +588,31 @@ func (h *Hub) settleOwnList(o string) {
 	if err := h.moveOutOfHubJSON(ctx, o, out); err != nil {
 		h.logf("machines: %s keeps %v now, but moving them out of hub.json failed: %v", o, out, err)
 	}
+}
+
+// takenAway are the machines the hub took away from o (leaveBehind) that o's report still names: settleOwnList takes
+// them out of o's list. The note of one o let go, or of one added again (in hub.json on disk, or recorded as kept), is
+// dropped. What the hub runs cannot tell: a removed hub.json entry stays there until the hub restarts. d.moving is held.
+func (h *Hub) takenAway(ctx context.Context, o string, named map[string]bool) map[string]bool {
+	d := &h.devices
+	d.mu.Lock()
+	left := maps.Clone(d.left)
+	d.mu.Unlock()
+	away := map[string]bool{}
+	for mid, lo := range left {
+		if lo != o {
+			continue
+		}
+		staged, _, err := hubJSONEntry(h.cfg.dir, mid) // unreadable: not added again
+		if named[mid] && (err != nil || staged == nil) && h.keptBy(mid) == "" {
+			away[mid] = true
+			continue
+		}
+		if err := h.putRecord(ctx, machinesLeftKey, &d.left, mid, ""); err != nil {
+			h.logf("machines: [%s] let go by %s, or added again, but the note that the hub took it away: %v", mid, o, err)
+		}
+	}
+	return away
 }
 
 // keepOwnListed records manager o as the keeper of machine mid, which only o's own list has (written into manager.json

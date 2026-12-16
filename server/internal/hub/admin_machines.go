@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,7 +85,7 @@ func (h *Hub) adminMachines() []adminMachine {
 		a := adminMachineFrom(m, state)
 		a.HubID = m.HubID
 		if mm != nil {
-			a.Address, a.Proxy, a.Paths = mm.cfg.Address, redactProxy(mm.cfg.Proxy), h.pathInfos(mm)
+			a.Address, a.Proxy, a.Paths = mm.cfg.Address, machinecards.RedactProxy(mm.cfg.Proxy), h.pathInfos(mm)
 		}
 		out = append(out, a)
 	}
@@ -100,7 +100,7 @@ func (h *Hub) adminMachines() []adminMachine {
 			icon = "laptop"
 		}
 		out = append(out, adminMachine{ID: mc.ID, Name: mc.Name, Kind: mc.Kind, Icon: icon, SSHHost: mc.SSHHost,
-			Tailcat: mc.TailcatAddr != "", Address: mc.Address, Proxy: redactProxy(mc.Proxy), State: "active"})
+			Tailcat: mc.TailcatAddr != "", Address: mc.Address, Proxy: machinecards.RedactProxy(mc.Proxy), State: "active"})
 	}
 	if disk != nil {
 		for _, m := range disk.Machines {
@@ -112,7 +112,7 @@ func (h *Hub) adminMachines() []adminMachine {
 				icon = "laptop"
 			}
 			out = append(out, adminMachine{ID: m.ID, Name: m.Name, Kind: m.Kind, Icon: icon, SSHHost: m.SSHHost,
-				Tailcat: m.TailcatAddr != "", Address: m.Address, Proxy: redactProxy(m.Proxy), State: "pending_add"})
+				Tailcat: m.TailcatAddr != "", Address: m.Address, Proxy: machinecards.RedactProxy(m.Proxy), State: "pending_add"})
 		}
 	}
 	return out
@@ -304,7 +304,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 				"or put the hub behind an HTTPS reverse proxy (public_url)"))
 			return
 		}
-		p, err := h.adminPairCode(r, id)
+		p, err := h.newPairCode(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -335,22 +335,6 @@ func machineEntryID(raw json.RawMessage) string {
 	}
 	_ = json.Unmarshal(raw, &m)
 	return m.ID
-}
-
-// adminPairCode makes a one-time pairing code like `personad hub pair` (pairing.go): for the app with machine "",
-// else for that link machine's persona-link.
-func (h *Hub) adminPairCode(r *http.Request, machine string) (*pairCode, error) {
-	return h.newPairCode(r.Context(), machine)
-}
-
-// redactProxy is a proxy URL without its password.
-func redactProxy(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
-	}
-	u.User = url.User(u.User.Username())
-	return u.String()
 }
 
 // setMachineField sets one key of a hub.json machine entry, keeping the others as they are.

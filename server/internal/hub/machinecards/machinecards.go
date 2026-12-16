@@ -1,9 +1,14 @@
-// Package machinecards shapes the list of computers the apps render (GET /api/v1/machines and its pushes).
+// Package machinecards shapes the lists of computers the apps render (GET /api/v1/machines and its pushes, and the
+// admin page's).
 //
 //persona:layer library
 package machinecards
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"net/url"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // DedupeByUID collapses app-facing cards that name the same physical computer: a migrated legacy machine id
 // can be reported as a projected entry sharing the node's machine_uid with its canonical card (the MacMiniWork1
@@ -25,4 +30,14 @@ func DedupeByUID(list []proto.Machine) []proto.Machine {
 		out = append(out, s)
 	}
 	return out
+}
+
+// RedactProxy is a proxy URL without its password.
+func RedactProxy(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = url.User(u.User.Username())
+	return u.String()
 }
