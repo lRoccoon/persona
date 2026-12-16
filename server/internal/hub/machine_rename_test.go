@@ -29,9 +29,7 @@ func renameHub(t *testing.T) *Hub {
 	}
 	b, _ := json.Marshal(map[string]any{"token": "t", "machines": []map[string]any{
 		{"id": "ren-a", "name": "A", "kind": "link", "icon": "desktop"}, {"id": "ren-b", "kind": "link"}}})
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), b, 0o600))
 	h.devices.entries, h.devices.started = slices.Clone(h.cfg.Machines), true
 	return h
 }

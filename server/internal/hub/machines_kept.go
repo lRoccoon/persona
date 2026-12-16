@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -421,7 +422,7 @@ func (h *Hub) machineGone(mid string) {
 //   - a machine o's report names that is no longer o's (moved away while o could not let it go) is taken out of o's
 //     list again;
 //   - a machine o's report names that the hub has no record of at all is recorded as kept by o, when o is the carrier
-//     (keepOwnListed);
+//     (keepOwnListed), unless the hub took it away from o (removedByHub): that one is taken out of o's list;
 //   - a machine the hub has as kept by o that o's report lacks is said in the log (o lost its manager.json).
 //
 // One at a time with the moves (d.moving); one waiting per manager.
@@ -498,17 +499,21 @@ func (h *Hub) settleOwnList(o string) {
 		h.logf("machines: [%s] staged in hub.json for %s, which lacked it as hub.json has it: put there", mc.ID, o)
 	}
 	for mid := range named {
-		if h.knownEntry(mid) == nil { // neither hub.json's nor a machine any manager is recorded to keep
+		known := h.knownEntry(mid) != nil // hub.json's, or a machine a manager is recorded to keep
+		if !known && !h.removedByHub(o, mid) {
 			h.keepOwnListed(ctx, o, mid)
 			continue
 		}
-		if h.entryOwner(mid) == o {
+		if known && h.entryOwner(mid) == o {
 			continue
 		}
 		if _, err := keeperCall(ctx, h, o, devicewire.MachinesRemoveMethod, devicewire.MachineRef{MachineID: mid}); err != nil {
 			h.logf("machines: [%s] is not %s's now, but it still has it: taking it out: %v", mid, o, err)
 			continue
 		}
+		d.mu.Lock()
+		delete(d.putTried, mid) // out of o's list: put afresh if it is staged again
+		d.mu.Unlock()
 		if h.keptBy(mid) == o { // an old record (hub.json has it with another owner)
 			if err := h.setKept(ctx, mid, ""); err != nil {
 				h.logf("machines: [%s] its old record of %s: %v", mid, o, err)
@@ -543,14 +548,20 @@ func (h *Hub) settleOwnList(o string) {
 	}
 }
 
-// keepOwnListed records manager o as the keeper of machine mid, which o's report names from its own list and the hub
-// has no record of: written into o's manager.json outside the hub (docs/assistant/managers.md "Each manager's
-// computers": an edit by hand takes effect), put there by an add whose record failed (putKept), or its record lost.
-// The hub lists such a machine (applyDeviceStatesFrom takes what the carrier reports), but every edit goes by the
-// record: a rename, a removal and a move were answered 404, and the admin page showed it removed at the next restart
-// (#33193). Only the carrier's: an id no record names is the carrier's already (entryOwnerKnown), so nothing changes
-// hands, and another manager's report of such an id stays as it was. Recorded as o has it now (asked:
-// devices.machines.get), never as its report said: the report may be older than a removal. d.moving is held.
+// removedByHub: the hub took machine mid away though o's list still has it: rejected while waiting to be confirmed
+// (setLeaving), or removed from hub.json after it was put to o (putTried). Recording it would undo that (#33353).
+func (h *Hub) removedByHub(o, mid string) bool {
+	d := &h.devices
+	d.mu.Lock()
+	put := strings.HasPrefix(d.putTried[mid], o+"\x00")
+	d.mu.Unlock()
+	return put || h.machineLeaving(mid)
+}
+
+// keepOwnListed records manager o as the keeper of machine mid, which only o's own list has (written into manager.json
+// outside the hub, an add whose record failed, a record lost): without the record its edits were answered 404 (#33193).
+// Only the carrier, which owns an unrecorded id already (entryOwnerKnown); as o has it now (devices.machines.get), not
+// as its report said, which may be older than a removal. d.moving is held.
 func (h *Hub) keepOwnListed(ctx context.Context, o, mid string) {
 	if owner, recorded := h.entryOwnerKnown(mid); recorded || owner != o {
 		return
@@ -613,7 +624,7 @@ func (h *Hub) moveOutOfHubJSON(ctx context.Context, o string, ids []string) erro
 		if len(moved) == 0 {
 			return nil
 		}
-		if err := keepMovedCopy(h.cfg.dir, moved); err != nil {
+		if err := keptentry.WriteMovedCopy(h.cfg.dir, moved); err != nil {
 			return err
 		}
 		return obj.Set("machines", kept)
@@ -650,17 +661,6 @@ func (h *Hub) moveOutOfHubJSON(ctx context.Context, o string, ids []string) erro
 		h.logf("machines: %s keeps %d of hub.json's machines in its own list now: moved out of hub.json (a copy is beside it)", o, len(moved))
 	}
 	return nil
-}
-
-// keepMovedCopy writes the entries moved out of hub.json beside it, for an older build switched back to (copy them
-// back into hub.json's machines): hub.json.machines-kept-<time>, 0600.
-func keepMovedCopy(dir string, moved []json.RawMessage) error {
-	b, err := json.MarshalIndent(map[string]any{"machines": moved}, "", "  ")
-	if err != nil {
-		return err
-	}
-	name := filepath.Join(dir, "hub.json.machines-kept-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
-	return os.WriteFile(name, append(b, '\n'), 0o600)
 }
 
 // hubJSONEntry is machine mid's entry in hub.json as the file has it (keys the hub does not read too); nil: none.

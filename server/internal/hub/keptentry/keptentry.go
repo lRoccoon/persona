@@ -1,6 +1,7 @@
 // Package keptentry reads a manager's own entry of a computer (one element of its manager.json "machines") for the
-// hub: the part of it the hub keeps, and whether two entries are the same. An entry is JSON the hub passes on as it
-// is, the keys it does not know too, so nothing here decodes it into a fixed shape.
+// hub: the part of it the hub keeps, and whether two entries are the same; and it writes the copy of the entries moved
+// out of hub.json. An entry is JSON the hub passes on as it is, the keys it does not know too, so nothing here decodes
+// it into a fixed shape.
 //
 //persona:layer library
 package keptentry
@@ -8,7 +9,10 @@ package keptentry
 import (
 	"encoding/json"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Of is entry id as the hub keeps it, nil when raw is no entry with that id: without its secrets (the tailcat
@@ -63,4 +67,15 @@ func Canonical(raw json.RawMessage) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// WriteMovedCopy writes the entries moved out of hub.json beside it in dir, for an older build switched back to (copy
+// them back into hub.json's machines): hub.json.machines-kept-<time>, 0600.
+func WriteMovedCopy(dir string, moved []json.RawMessage) error {
+	b, err := json.MarshalIndent(map[string]any{"machines": moved}, "", "  ")
+	if err != nil {
+		return err
+	}
+	name := filepath.Join(dir, "hub.json.machines-kept-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	return os.WriteFile(name, append(b, '\n'), 0o600)
 }

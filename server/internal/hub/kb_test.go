@@ -120,9 +120,7 @@ func TestKBRoutesRelayed(t *testing.T) {
 // (an older layout) changes nothing the hub says.
 func TestKBSectionIsNotTheHubs(t *testing.T) {
 	h := newTestHub(t)
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"kb":{"enabled":false,"ai":{"model":"k"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"kb":{"enabled":false,"ai":{"model":"k"}}}`), 0o600))
 	if hello, _ := (assistantLink{h}).Hello(context.Background()); hello.KB != nil || hello.Models.KBAI != nil ||
 		hello.LegacyConfig != nil {
 		t.Fatalf("hello %+v %+v", hello.KB, hello.Models)

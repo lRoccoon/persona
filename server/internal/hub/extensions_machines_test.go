@@ -335,9 +335,7 @@ func setupExtensionMachinesHub(t *testing.T) (*Hub, *memPairTrustStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), rawCfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), rawCfg, 0o600))
 
 	tlsSrv := httptest.NewTLSServer(h.routes())
 	t.Cleanup(tlsSrv.Close)

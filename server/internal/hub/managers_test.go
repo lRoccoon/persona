@@ -624,9 +624,7 @@ func TestHubSaysWhichSectionsAreTheManagers(t *testing.T) {
 		t.Fatalf("said %q", got)
 	}
 	logs.Reset()
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600))
 	if h.sayMovedSections(); logs.Len() != 0 {
 		t.Fatalf("said %q for a hub.json without them", logs.String())
 	}

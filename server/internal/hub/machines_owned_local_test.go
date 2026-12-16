@@ -52,9 +52,7 @@ func localMachineHub(t *testing.T) (*Hub, *localOwnersStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), raw, 0600))
 	return h, st
 }
 func TestOwnedLocalMachineFirstPublicationAndRestart(t *testing.T) {
