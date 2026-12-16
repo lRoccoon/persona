@@ -1,79 +1,38 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
+	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // Removing a computer (docs/protocol/protocol.md "Removing a computer"): the admin page (DELETE /api/v1/admin/machines/{id})
-// and a signed-in full device (DELETE /api/v1/machines/{id}) share one removal path. Persona Link credentials and unused
-// pairing codes are revoked immediately; a manager-kept entry leaves the live list at once, while a hub.json entry waits
-// for a hub restart.
+// and a signed-in full device (DELETE /api/v1/machines/{id}) share one removal, internal/hub/machineremove: member hubs
+// that have the computer remove it first, its credentials are revoked, then its entry goes (hub.json: after a restart).
 const featureMachineRemove = "machine_remove"
 
 // mayRemoveMachine: whether a computer may be removed by p's request (a signed-in full device, not a pairing stand-in,
 // or the master token), matching confirm / reject / rename.
 func mayRemoveMachine(p principal) bool { return mayTrust(p) }
 
-// removeMachine removes computer id on behalf of actor via ("admin" | "device") and returns the hub's pending restart
-// status in lang. Coded refusals come back as *addMachineError so HTTP callers write localized error bodies uniformly.
-func (h *Hub) removeMachine(ctx context.Context, id, actor, via string, lang i18n.Lang) (restartView, error) {
-	// Not while it switches (its manager runs the switch, and undoes it on failure), and no switch begins until
-	// this is done (link_switch.go).
-	release, err := h.holdLinkSwitch(ctx, id)
+// serveMachineRemove removes r's computer for actor via ("admin" | "device"), and answers what waits for a restart.
+func (h *Hub) serveMachineRemove(w http.ResponseWriter, r *http.Request, actor, via string) {
+	members, err := machineremove.Remove(r.Context(), removePort{h}, r.PathValue("id"), actor, via)
 	if err != nil {
-		return restartView{}, err
+		writeAddMachineErr(w, err)
+		return
 	}
-	defer release()
-	// One waiting to be confirmed goes as rejecting it does: its pending row and place too (machine_trust.go).
-	if h.machinePending(id) {
-		switch err := h.rejectMachine(ctx, id, actor, "remove"); {
-		case err == nil:
-			return h.pendingRestart(lang), nil
-		case errors.Is(err, errKeeperAway):
-			return restartView{}, refuseAdd(http.StatusServiceUnavailable, "assistant_offline", err)
-		case !errors.Is(err, errNotPending): // confirmed meanwhile: removed below as one
-			return restartView{}, err
-		}
+	out := map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))}
+	if len(members) > 0 {
+		out["member_restart"] = members
 	}
-	// Its Persona Link goes now, before the entry: until a restart a hub.json entry is still there to connect to,
-	// and a credential left under the id would let a computer added with it again back in. One that cannot be
-	// revoked leaves the entry, to delete again.
-	revoked, err := h.revokeComputer(ctx, id)
-	if err != nil {
-		return restartView{}, err
-	}
-	auditRemoved := func(where string) restartView {
-		payload := map[string]any{"credentials_revoked": revoked}
-		if via != "" && via != "admin" {
-			payload["via"] = via
-		}
-		detail, _ := json.Marshal(payload)
-		h.machineAudit(ctx, id, "remove", actor, detail)
-		h.logf("%s: machine %q removed%s", via, id, where)
-		return h.pendingRestart(lang)
-	}
-	// One its manager keeps: it lets it go now (machines_kept.go).
-	if kept, err := h.removeKeptMachine(ctx, id); kept {
-		if err != nil {
-			status, code := keeperErr(err)
-			return restartView{}, refuseAdd(status, code, err)
-		}
-		return auditRemoved(""), nil
-	}
-	found, err := removeMachineEntry(h.cfg.dir, id)
-	if err != nil {
-		return restartView{}, err
-	}
-	if !found {
-		return restartView{}, refuseAdd(http.StatusNotFound, "not_found", i18n.Err("hub-machine_trust.no_machine"))
-	}
-	h.clearKept(ctx, id) // an old record of a manager that kept it (machines_kept.go)
-	return auditRemoved(" from hub.json"), nil
+	writeJSON(w, out)
 }
 
 // machineRemoveRoutes: a signed-in full device removes a computer (the apps' machine details).
@@ -84,11 +43,53 @@ func (h *Hub) machineRemoveRoutes(api *http.ServeMux) {
 			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_remove.forbidden"))
 			return
 		}
-		restart, err := h.removeMachine(r.Context(), r.PathValue("id"), trustActor(p), "device", h.requestLang(r))
-		if err != nil {
-			writeAddMachineErr(w, err)
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true, "restart": restart})
+		h.serveMachineRemove(w, r, trustActor(p), "device")
 	})
 }
+
+// removePort is the hub as a removal sees it (machineremove.Port): its own parts of one, and the mesh.
+type removePort struct{ *Hub }
+
+func (p removePort) HoldLinkSwitch(ctx context.Context, id string) (func(), error) {
+	return p.holdLinkSwitch(ctx, id)
+}
+func (p removePort) Pending(id string) bool { return p.machinePending(id) }
+func (p removePort) Reject(ctx context.Context, id, actor string) error {
+	return p.rejectMachine(ctx, id, actor, "remove")
+}
+func (p removePort) KeeperAway(err error) bool { return errors.Is(err, errKeeperAway) }
+func (p removePort) NotPending(err error) bool { return errors.Is(err, errNotPending) }
+func (p removePort) Revoke(ctx context.Context, id string) (int, error) {
+	return p.revokeComputer(ctx, id)
+}
+func (p removePort) RemoveKept(ctx context.Context, id string) (bool, error) {
+	return p.removeKeptMachine(ctx, id)
+}
+func (p removePort) KeeperRefusal(err error) (int, string)    { return keeperErr(err) }
+func (p removePort) RemoveEntry(id string) (bool, error)      { return removeMachineEntry(p.cfg.dir, id) }
+func (p removePort) ClearKept(ctx context.Context, id string) { p.clearKept(ctx, id) }
+func (p removePort) Gone(id string)                           { p.machineGone(id) }
+func (p removePort) Audit(ctx context.Context, id, actor string, detail json.RawMessage) {
+	p.machineAudit(ctx, id, "remove", actor, detail)
+}
+func (p removePort) Logf(format string, args ...any) { p.logf(format, args...) }
+func (p removePort) Lang() i18n.Lang                 { return p.userLang() }
+func (p removePort) Refuse(status int, code string, err error) error {
+	return refuseAdd(status, code, err)
+}
+func (p removePort) MemberPaths(id string) (string, []pathInfo) {
+	if m := p.localMachine(id); p.isCenter() && m != nil && m.cfg.ID == id {
+		return p.hubID(), p.pathInfos(m)
+	}
+	return "", nil
+}
+func (p removePort) Call(ctx context.Context, hubID, method string, params, out any) error {
+	return p.meshCall(ctx, hubID, method, params, out)
+}
+func (p removePort) Unreachable(err error) bool  { return errors.Is(err, errHubUnreachable) }
+func (p removePort) HubName(hubID string) string { return cmp.Or(p.hubNameOf(hubID), shortID(hubID)) }
+func (p removePort) Lists(hubID, machineID string) bool {
+	rec := p.recordOf(hubID)
+	return rec != nil && slices.ContainsFunc(rec.Machines, func(rm recMachine) bool { return rm.ID == machineID })
+}
+func (p removePort) Primary(hubID string) bool { return !p.isCenter() && hubID == p.centerID() }

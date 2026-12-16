@@ -14,10 +14,10 @@ import { linkSwitchRunning } from "../../lib/link-switch";
 import type { MachineLinkSwitch } from "../../lib/types";
 import { LinkSwitch } from "../../views/machines/LinkSwitch";
 import { SSHSetup } from "../../views/machines/SSHSetup";
-import { canRemove, countdown, isLegacy, linuxInstallCommand, machineStatus, needsRepair, parseConnectorLink, pathRows, validHostPort, validMachineId, validProxy, viaLabel } from "../logic";
+import { canRemove, countdown, isLegacy, linuxInstallCommand, machineStatus, needsRepair, parseConnectorLink, pathRows, removedNotice, validHostPort, validMachineId, validProxy, viaLabel } from "../logic";
 import { devDialog, navigate } from "../router";
 import { share, useShared } from "../store";
-import type { AddedMachine, AdminMachine, LinkPair, MachinesView, MeshView, Restart } from "../types";
+import type { AddedMachine, AdminMachine, LinkPair, MachinesView, MeshView, RemovedMachine, Restart } from "../types";
 import { Card, CodeBlock, ConfirmButton, CopyValue, Dot, EmptyState, ErrorBox, Field, Loader, Notice, PageHeader, Segmented, Tag, useLoad, useVisiblePoll } from "../parts";
 
 const enc = encodeURIComponent;
@@ -177,11 +177,11 @@ function MachineRow({
   const st = machineStatus(m);
   const [busy, setBusy] = useState("");
   const active = m.state === "active";
-  const act = async (what: string, fn: () => Promise<{ restart?: Restart }>, ok: string) => {
+  const act = async (what: string, fn: () => Promise<RemovedMachine>, ok: string | ((r: RemovedMachine) => string)) => {
     setBusy(what);
     try {
       const r = await fn();
-      toast(ok, "ok");
+      toast(typeof ok === "function" ? ok(r) : ok, "ok");
       onChanged(r.restart);
     } catch (e) {
       toast(errorText(e), "error");
@@ -285,7 +285,7 @@ function MachineRow({
               label={t("admin-pages-machines.delete")}
               confirm={t("admin-pages-machines.delete")}
               busy={busy === "delete"}
-              onConfirm={() => act("delete", () => adminApi(`/machines/${enc(m.id)}`, "DELETE"), m.state === "pending_add" ? t("admin-pages-machines.withdrawn") : t("admin-pages-machines.deleted"))}
+              onConfirm={() => act("delete", () => adminApi(`/machines/${enc(m.id)}`, "DELETE"), (r) => removedNotice(m, r))}
             />
           )}
         </div>

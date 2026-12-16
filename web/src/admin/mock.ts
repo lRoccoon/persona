@@ -751,6 +751,11 @@ export function installMock(scenario: string) {
         return json({ ok: true, address, version: VERSION, restart_required: moved });
       }
       if (method === "DELETE") {
+        // One only a member has goes there, at once (its manager's own list): nothing of this hub waits for a restart.
+        if (machine.kind === "hub") {
+          machines.splice(machines.indexOf(machine), 1);
+          return json({ ok: true, restart });
+        }
         if (machine.state === "pending_add") machines.splice(machines.indexOf(machine), 1);
         else machine.state = "pending_remove";
         restart = { required: true, reasons: [...restart.reasons, `删除电脑「${id}」`] };

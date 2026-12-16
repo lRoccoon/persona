@@ -35,6 +35,7 @@ type addMachineError struct {
 
 func (e *addMachineError) Error() string { return e.err.Error() }
 func (e *addMachineError) Unwrap() error { return e.err }
+func (e *addMachineError) Code() string  { return e.code }
 
 func refuseAdd(status int, code string, err error) *addMachineError {
 	return &addMachineError{status: status, code: code, err: err}

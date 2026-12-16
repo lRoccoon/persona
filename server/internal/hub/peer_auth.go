@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/machineremove"
 )
 
 // meshRelayReq carries a call hop by hop to its destination.
@@ -95,6 +96,8 @@ func (h *Hub) meshLocalCall(ctx context.Context, from, method string, params jso
 			return nil, errors.New("that hub is not a member of this hub's group")
 		}
 	case "creds.revoked":
+	case machineremove.Method:
+		return machineremove.Serve(ctx, removePort{h}, from, params)
 	case meshMethodArtifactsBus:
 		return h.meshHandleArtifactsBus(ctx, from, params)
 	case meshMethodArtifactsCardRaise:

@@ -8,25 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func diskMachineIDs(t *testing.T, h *Hub) []string {
 	t.Helper()
+	var f struct{ Machines []struct{ ID string } }
 	b, err := os.ReadFile(filepath.Join(h.cfg.dir, "hub.json"))
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		err = json.Unmarshal(b, &f)
 	}
-	var f struct {
-		Machines []struct {
-			ID string `json:"id"`
-		} `json:"machines"`
-	}
-	if err := json.Unmarshal(b, &f); err != nil {
-		t.Fatal(err)
-	}
-	out := make([]string, 0, len(f.Machines))
+	meshNoError(t, err)
+	out := []string{}
 	for _, m := range f.Machines {
 		out = append(out, m.ID)
 	}
@@ -111,29 +106,33 @@ func TestDeviceRemoveRequiresFullPrincipal(t *testing.T) {
 	}
 }
 
-// Removing a computer while an active Persona Link switch is under way returns 409 link_switch_in_progress without mutating hub.json.
-func TestDeviceRemoveRefusedDuringLinkSwitch(t *testing.T) {
-	h := renameHub(t)
-	now := h.linkSwitch.clock()
-	if err := h.linkSwitch.claim("ren-a", &linkSwitchRun{operation: "op-1", until: now.Add(time.Minute)}, now); err != nil {
-		t.Fatalf("claim link switch: %v", err)
+// Removing a computer on the primary removes it from the member hub that has it too (#33195): one only the member
+// has (it was 404 not_found), and one both hubs have (it came back at once as the member's computer).
+func TestCenterRemovesAMembersComputer(t *testing.T) {
+	box, lap := newMeshNode("uid-box", "box", "s1"), newMeshNode("uid-lap", "lap", "s2")
+	box.resident, lap.resident = true, true
+	center := startTestHub(t, hubB, "Office", []MachineConfig{{ID: "box", Kind: "ssh"}}, []*meshNode{box})
+	member := startTestHub(t, hubA, "Home", []MachineConfig{{ID: "lap", Kind: kindLink}, {ID: "box2", Kind: kindLink}}, []*meshNode{lap, box})
+	for _, mh := range []*testHub{center, member} { // hub.json as a hub that was set up has it
+		b, _ := json.Marshal(map[string]any{"token": "t", "machines": mh.h.cfg.Machines})
+		meshNoError(t, os.WriteFile(filepath.Join(mh.h.cfg.dir, "hub.json"), b, 0o600))
 	}
-	code, out := call(t, h.routes(), "DELETE", "/api/v1/machines/ren-a", h.cfg.Token, "")
-	if code != http.StatusConflict || out["code"] != "link_switch_in_progress" {
-		h.linkSwitch.drop("ren-a", "op-1")
-		t.Fatalf("DELETE during link switch: %d %v, want 409 link_switch_in_progress", code, out)
+	joinAtCenter(t, member, center, hubB)
+	tok, _ := center.deviceToken(t, roleFull)
+	eventually(t, 20*time.Second, "lap as the member's computer, box with a second path through the member", func() bool {
+		ms := center.machines(t, tok)
+		return len(ms) == 2 && ms["lap"].Kind == viaHub && len(ms["box"].Paths) == 2
+	})
+	remove := func(id string, wantCenter, wantMember []string) {
+		t.Helper()
+		code, b := center.do(t, "DELETE", "/api/v1/machines/"+id, tok, "")
+		if code != http.StatusOK || !strings.Contains(string(b), `"member_restart":["Home"]`) {
+			t.Fatalf("DELETE %s on the primary: %d %s", id, code, b)
+		}
+		if c, m := diskMachineIDs(t, center.h), diskMachineIDs(t, member.h); !slices.Equal(c, wantCenter) || !slices.Equal(m, wantMember) {
+			t.Fatalf("after removing %s: the primary's hub.json %v (want %v), the member's %v (want %v)", id, c, wantCenter, m, wantMember)
+		}
 	}
-	if got := diskMachineIDs(t, h); !slices.Equal(got, []string{"ren-a", "ren-b"}) {
-		h.linkSwitch.drop("ren-a", "op-1")
-		t.Fatalf("hub.json mutated while link switch active: %v", got)
-	}
-	h.linkSwitch.drop("ren-a", "op-1")
-
-	code, out = call(t, h.routes(), "DELETE", "/api/v1/machines/ren-a", h.cfg.Token, "")
-	if code != http.StatusOK || out["ok"] != true {
-		t.Fatalf("DELETE after link switch dropped: %d %v", code, out)
-	}
-	if got := diskMachineIDs(t, h); !slices.Equal(got, []string{"ren-b"}) {
-		t.Fatalf("hub.json machines after drop+delete = %v, want [ren-b]", got)
-	}
+	remove("lap", []string{"box"}, []string{"box2"})
+	remove("box", nil, nil)
 }

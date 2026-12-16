@@ -4,7 +4,7 @@ import { nodeStatusNote } from "../lib/extensions";
 import { formatDate, formatLocale, t } from "../i18n";
 import type { UIItem } from "../lib/extension-ui";
 import { clock } from "../lib/format";
-import type { Access, AdminMachine, AdminExtension, Device, DeviceSharingIneligibleReason, DoctorItem, ExtensionMetrics, LogLine, MeshHub, MeshView, MetricsWindow, OwnerSubject, Peer, PeerProbe, Restart } from "./types";
+import type { Access, AdminMachine, AdminExtension, Device, DeviceSharingIneligibleReason, DoctorItem, ExtensionMetrics, LogLine, MeshHub, MeshView, MetricsWindow, OwnerSubject, Peer, PeerProbe, RemovedMachine, Restart } from "./types";
 
 // ── access scope (docs/operations/admin.md "Access scope") ──────────────
 
@@ -329,9 +329,19 @@ export function pathRows(m: AdminMachine, mesh: MeshView | null | undefined, sel
   return [...rows.filter((r) => r.active), ...rows.filter((r) => !r.active)];
 }
 
-// A computer configured on a member only (kind hub) is not in this hub's hub.json: it cannot be removed here.
+// Any computer listed can be removed, but one already on its way out. One a member hub has (kind hub, or a second path
+// through a member) is removed there too: the primary asks that member (docs/server/mesh.md "Removing a member's computer").
 export function canRemove(m: AdminMachine): boolean {
-  return m.kind !== "hub" && m.state !== "pending_remove";
+  return m.state !== "pending_remove";
+}
+
+// removedNotice: what to say once m is removed. A member that had it in its hub.json runs it until that member
+// restarts; one only a member had needs no restart of this server.
+export function removedNotice(m: AdminMachine, r: RemovedMachine): string {
+  if (m.state === "pending_add") return t("admin-pages-machines.withdrawn");
+  const members = r.member_restart ?? [];
+  if (members.length > 0) return t("admin-pages-machines.deleted_member_restart", { member: members.join(", ") });
+  return m.kind === "hub" ? t("admin-pages-machines.deleted_member") : t("admin-pages-machines.deleted");
 }
 
 // Existing Tailcat entries keep working without a setup flow.

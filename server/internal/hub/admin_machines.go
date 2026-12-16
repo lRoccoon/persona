@@ -231,12 +231,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "name": name})
 	})
 	mux.HandleFunc("DELETE /api/v1/admin/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		restart, err := h.removeMachine(r.Context(), r.PathValue("id"), "admin", "admin", h.requestLang(r))
-		if err != nil {
-			writeAddMachineErr(w, err)
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true, "restart": restart})
+		h.serveMachineRemove(w, r, "admin", "admin")
 	})
 	// Pair a service machine's connector again (it was paired with another hub, or reinstalled).
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/connector", func(w http.ResponseWriter, r *http.Request) {

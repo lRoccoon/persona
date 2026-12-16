@@ -27,6 +27,7 @@ import {
   needsRepair,
   parseConnectorLink,
   pathRows,
+  removedNotice,
   peerStatus,
   probeLinkable,
   qrPath,
@@ -238,10 +239,20 @@ describe("paths", () => {
 });
 
 describe("computers", () => {
-  it("never removes one only a member has", () => {
-    expect(canRemove(machine({ kind: "hub" }))).toBe(false);
+  it("removes any computer listed, one only a member has too (#33195)", () => {
+    expect(canRemove(machine({ kind: "hub" }))).toBe(true);
     expect(canRemove(machine({ kind: "service" }))).toBe(true);
     expect(canRemove(machine({ kind: "link", state: "pending_remove" }))).toBe(false);
+    expect(canRemove(machine({ kind: "hub", state: "pending_remove" }))).toBe(false);
+  });
+  it("says what a removal came to", () => {
+    expect(removedNotice(machine({ kind: "link", state: "pending_add" }), {})).toBe("已撤回");
+    expect(removedNotice(machine({ kind: "link" }), {})).toBe("已删除，将在重启 Persona 服务器后生效");
+    // One only a member had needs no restart of this server.
+    expect(removedNotice(machine({ kind: "hub" }), {})).toBe("已删除");
+    // A member that had it in its hub.json runs it until that member restarts: the notice names it.
+    expect(removedNotice(machine({ kind: "hub" }), { member_restart: ["公司"] })).toBe("已删除，将在重启「公司」后生效");
+    expect(removedNotice(machine({ kind: "link" }), { member_restart: ["公司", "机房"] })).toBe("已删除，将在重启「公司, 机房」后生效");
   });
   it("marks Tailcat as legacy", () => {
     expect(isLegacy(machine({ kind: "ssh" }))).toBe(false);

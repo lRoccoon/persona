@@ -1,3 +1,6 @@
 {
-  "forbidden": "Only a signed-in device can remove a computer"
+  "forbidden": "Only a signed-in device can remove a computer",
+  "member_unreachable": "\"{member}\" has this computer too and cannot be reached now. Nothing was removed; try again when it is online.",
+  "member_outdated": "\"{member}\" has this computer too, and its version cannot remove it from here. Nothing was removed; update that Persona server, or delete the computer on its admin page.",
+  "member_failed": "\"{member}\" has this computer too and did not remove it: {error}. Nothing was removed here."
 }

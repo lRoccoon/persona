@@ -189,6 +189,22 @@ which other hubs are reachable and how far away, and computers in member records
   `{via, hub_id, ok, rtt_ms, active}`.
 - The admin UI's "Computers" lists each machine's paths; `GET /api/v1/admin/routes` gives the full debug view (routes to every hub and every path to every computer).
 
+## Removing a member's computer
+
+(`server/internal/hub/machineremove/machineremove.go`, #33195.) A member's computer is registered on the member: in its hub.json or its manager's own list, with the Persona Link credentials the member issued. The primary only lists it, from the member's record.
+So removing a computer on the primary (`DELETE /api/v1/machines/{id}`, the admin page's `DELETE /api/v1/admin/machines/{id}`) first asks every member that has it to remove it there:
+
+- **Which members**: the hub paths of the machine (`via: hub`), each naming the member and its own id for the computer. A computer registered on the primary and on a member is one machine with two paths ("Multiple paths to one computer"), so both registrations go;
+  left on the member, the computer would be listed again as that member's the moment the primary's entry is gone. An id another entry absorbed is only that entry: no member is asked.
+- **The call**: `machine.remove` `{machine_id, actor}` over the mesh link (`meshCall`, relayed hop by hop like `creds.import`). The member accepts it only from the hub it recognizes as primary, and removes the computer as its own admin page does:
+  Persona Link credentials and unused pairing codes revoked, the entry dropped from its manager's own list (at once) or from hub.json (until the member restarts), an audit row with `via: "center"`.
+  It answers `{removed, restart_required}`, or `{code, error}` for a refusal of its own (`not_found` counts as already removed).
+- **Order**: members first, then the primary's Persona Link credentials and its own entry. A member that is away (503 `member_unreachable`), from before the call (409 `member_outdated`) or that refuses (502 `member_failed`) stops the removal with its name, before anything of the primary's changes;
+  what another member already removed stays removed, and removing again finishes it. A member that is gone for good is unlinked first (**Linked hubs**), which takes its computers off the list.
+- **After**: the member's next record no longer lists the computer and the primary's manager regroups; the primary waits up to 3 seconds for that record so the computer does not show once more in between.
+  A member that had it in hub.json keeps running it until it restarts: the answer names that hub in `member_restart`, and the computer stays listed until then.
+- The member's own admin page still removes its computers, as before. Renaming a member's computer is still done there.
+
 ## kind service: Hub connects
 
 (`service.go`; connector side in [link.md](../operations/link.md) ("Passive mode").)
@@ -247,7 +263,7 @@ Admin UI ([admin.md](../operations/admin.md)):
 | `POST /api/v1/admin/peers/{hub_id}/center` | Set as primary (hub_id may be self); `{"confirm":true}` when the former primary is unreachable; 409 `confirm_required` / `unreachable`, 404 `not_in_group` |
 | `POST /api/v1/admin/peers/code`, `POST /api/v1/admin/peers`, `POST …/probe`, `DELETE …/{hub_id}` | Generate a linking code, join using a peer's code, probe an address, disconnect |
 | `GET /api/v1/admin/routes` | Debug: route to every hub and every path to every computer |
-| `GET /api/v1/admin/machines` | Adds `hub_id`, `paths`, `address`, `proxy` per machine; kind `hub` means a computer configured only on a member (cannot delete) |
+| `GET /api/v1/admin/machines` | Adds `hub_id`, `paths`, `address`, `proxy` per machine; kind `hub` means a computer configured only on a member (deleting it asks that member, see "Removing a member's computer") |
 | `POST /api/v1/admin/machines` | kind `link` (Computer connects) or `service` (`pair_link`, optional `address`, `proxy`); starts connecting immediately after adding |
 | `POST /api/v1/admin/machines/{id}/connector` | Re-pair a service computer: `{"pair_link","address"?}` |
 
@@ -306,6 +322,8 @@ All optional; `plaintext` is covered in "Plaintext links". Peer relationships, t
 - Links use TLS and fingerprint pinning (except addresses in `mesh.plaintext.allow`, which have neither encryption nor pinning, see "Plaintext links"); linking codes are single-use, 10 minutes; credentials are stored only as hashes (issued) or encrypted (received).
 - The forwarding HTTP server has no listener and accepts streams only from authenticated links, so `X-Persona-Peer-*` headers cannot be forged from outside; incoming same-name client headers are removed or overwritten before member forwarding (`X-Persona-Peer-Node`, `-Tunnel`, `-Client`, and `-From` removed, `-Source` and `-Ttl` overwritten).
   Older members do not strip these two headers, so upgrade every hub: the primary refuses node streams with `-From` set to itself (valid streams originate only at the primary and can bounce back only during a route change; the origin retries after backoff), but an old member cannot block this when its next hop is not the primary.
+- The primary may ask a member to remove one of the member's computers (`machine.remove`), and a member takes that call only from the hub it recognizes as primary. This adds nothing to what the primary could already do to that computer:
+  it opens node streams to it and runs Agents on it. A removal there is undone by pairing the computer again.
 - Members do not authenticate credentials: the primary is the sole authority; revocations take effect there immediately (revocation clears the lookup cache; a concurrent lookup may allow up to 30 more seconds), and propagate to the other group hubs ("Credentials and push").
 - Connectors: the hub pins to the pairing fingerprint and stores credentials encrypted in the database; connectors open only streams to the resident node.
 - mDNS advertises only public information (already in unauthenticated `/api/v1/health`).
@@ -326,6 +344,8 @@ All optional; `plaintext` is covered in "Plaintext links". Peer relationships, t
     marks re-pair and stops probing; wrong database credentials show connector rejection.
   - `TestCenterMemberPairingViaAndTokenExchange` and `TestCenterBlockedClientPairsOnlyThroughMemberVia`: pairing codes issued on the primary, via `personad hub pair` on either hub, or via `POST /api/v1/admin/devices/pair` (`TestAdminDevicesPairIncludesViaForOnlineMember`) include the online member's public HTTPS URL in `via`; member health reports `center.hub_id` while primary health omits it; a client whose transport blocks direct center dials rejects unrelated hubs without sending the token, probes `via`, exchanges the temporary `jp_` token unchanged through the member for a primary-issued credential, confirms `hello.hub_id` matches the primary, and reads the primary's machines; the member's own link-machine code stays local without `via`; taking the member offline removes it from new pairing codes. Unit tests in `pairing_test.go`, `config_pair_test.go`, and `hello_test.go` cover `via` filtering, per-member / total caps, byte-for-byte unchanged standalone output, CLI passthrough, and member health disclosure.
   - Raw-TLS link tunnel (`server/internal/hub/peer_tunnel_test.go`, real CA-signed ECDSA TLS with `h2` ALPN behind a layer-4 PROXY protocol v2 forwarder, primary-dialed mesh link, unmodified `persona-link` `--proxy --proxy-always`, and real Postgres): `TestMeshLinkTunnelConnectTargetRefused` verifies non-primary `CONNECT` targets, host-header smuggling, non-member `CONNECT`, public plaintext `CONNECT`, and loopback-source spoofing are refused while valid `<primary_hub_id>.persona.invalid:<primary_tls_port>` opens an inner TLS tunnel restricted to link endpoints; `TestMeshLinkTunnelPinMismatchAndOpaqueRelay` verifies substituted certificates fail `persona-link` with `pin_mismatch` (pairing and active run) and that the entry hub relays only opaque TLS ciphertext in both directions; `TestMeshLinkTunnelEndToEndSharingAndDeletionPostgres` verifies end-to-end pairing, `ShareAuthority` issuance, admin session claim, `via=` phone catalog/preview/create, public share read, and 404 invalidation plus live disconnect after deleting the computer on the primary hub; `TestAcquireEntryTunnelSlotCaps` and `TestMeshLinkTunnelAvailabilityHardening` verify per-client-IP (`4`, IPv4 `/32` and IPv6 `/64` via PROXY protocol v2, `429` + `Retry-After`) and global (`64`, `503` + `Retry-After`) entry caps, immediate slot release on non-upgrade responses (`Connection: close`) and `5s` pre-auth idle teardown, and uninterrupted long-lived paired computer links while another IP saturates its cap.
+  - Removing a member's computer: `TestCenterRemovesAMembersComputer` (`server/internal/hub/machine_remove_test.go`) removes, on the primary, one only the member has and one both hubs have; both hubs' hub.json lose it and the answer names the member in `member_restart`.
+    Unit tests in `server/internal/hub/machineremove/machineremove_test.go` cover which members are asked, members before the primary's own credentials and entry, the first member that cannot stopping the removal with nothing of the primary's changed (`member_unreachable`, `member_outdated`, `member_failed`), a computer only members had, the wait for the member's record, and `machine.remove` taken only from the primary (`TestServe`).
   - Also `TestMeshDuplicateLink`, `TestMeshPairingCode`; `internal/db`'s `TestPeersAndPeerCodes`, `TestMeshGroupAndConnectors`,
     `TestAppTokensMoveToTheCenter` (require database); `internal/mdns` unit tests.
   - Run: `cd server && go test -count=1 -p 1 -run 'TestCenter|TestMesh|TestPeer' ./internal/hub/`; `PERSONA_MESH_LOG=1` prints each hub's logs.

@@ -1,3 +1,6 @@
 {
-  "forbidden": "只有已登录的设备能移除电脑"
+  "forbidden": "只有已登录的设备能移除电脑",
+  "member_unreachable": "「{member}」上也登记了这台电脑，但它现在连不上。这次什么都没删，等它在线后再试。",
+  "member_outdated": "「{member}」上也登记了这台电脑，但它的版本还不能从这里删除。这次什么都没删，请先更新那台 Persona 服务器，或到它的管理界面删除。",
+  "member_failed": "「{member}」上也登记了这台电脑，但它没能删除：{error}。这里什么都没删。"
 }
