@@ -152,22 +152,14 @@ func upsertEndpointHealth(eps []assistantwire.EndpointHealth, ep assistantwire.E
 	return out
 }
 
-func endpointSeverity(s assistantwire.LauncherHealthState) int {
-	switch s {
-	case assistantwire.LauncherHealthBlocked:
-		return 4
-	case assistantwire.LauncherHealthRepairing:
-		return 3
-	case assistantwire.LauncherHealthFailing:
-		return 2
-	case assistantwire.LauncherHealthNotLoggedIn:
-		return 1
-	case assistantwire.LauncherHealthOK:
-		return 0
-	default:
-		return 0
-	}
+var endpointSeverities = map[assistantwire.LauncherHealthState]int{
+	assistantwire.LauncherHealthBlocked:     4,
+	assistantwire.LauncherHealthRepairing:   3,
+	assistantwire.LauncherHealthFailing:     2,
+	assistantwire.LauncherHealthNotLoggedIn: 1,
 }
+
+func endpointSeverity(s assistantwire.LauncherHealthState) int { return endpointSeverities[s] }
 
 func aggregateEndpoints(rec *LauncherHealth, fallbackLauncher string) {
 	if len(rec.Endpoints) == 0 {
@@ -209,7 +201,15 @@ func deterministicNonQuotaBlocker(r HealthResult, kind, cleanErr string, nativeN
 	case ErrKindAuth, ErrKindCLIOutdated, ErrKindOnboarding, ErrKindModelRoute:
 		return true
 	}
-	return isIncompatibleRuntimeError(cleanErr)
+	return IsIncompatibleRuntimeError(cleanErr)
+}
+
+func (c *Component) persistRecheckFailure(ctx context.Context, machine, launcher, errText string) bool {
+	clean := textfmt.LauncherErrorSummary(errText, 400)
+	f := startfailure.Classify(startfailure.Observe(nil, nil, clean))
+	kind := launcherErrorKind(f)
+	return IsIncompatibleRuntimeError(clean) || kind == ErrKindUsageLimit ||
+		(kind == ErrKindAuth && (c.ResolveHealthTarget(ctx, machine, launcher).channelKind != proto.ChannelNative || !f.SuggestsSignIn()))
 }
 
 // RecordHealth keeps r as launcher's (and its canonical channel's) latest on machine; the apps are told when its state changes.

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -71,14 +72,37 @@ func (s *switchHealthMemStore) PutSetting(ctx context.Context, key string, val a
 }
 
 func (s *switchHealthMemStore) BeginConversationSwitch(ctx context.Context, machine, sid string, sw db.ConversationSwitch) error {
+	if sw.CreatedAt.IsZero() {
+		sw.CreatedAt = time.Now()
+	}
 	if err := s.handoffTestStore.BeginConversationSwitch(ctx, machine, sid, sw); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	if c := s.convs[[2]string{machine, sid}]; c != nil && c.Switch != nil && c.Switch.OperationID == sw.OperationID {
+		c.Switch.CreatedAt = sw.CreatedAt
+	}
+	s.mu.Unlock()
 	s.swMu.Lock()
 	sw.Phase = "preparing"
 	s.opHistory[[3]string{machine, sid, sw.OperationID}] = sw
 	s.swMu.Unlock()
 	return nil
+}
+
+func (s *switchHealthMemStore) setSwitchCreatedAt(machine, sid, opID string, at time.Time) {
+	s.mu.Lock()
+	if c := s.convs[[2]string{machine, sid}]; c != nil && c.Switch != nil && c.Switch.OperationID == opID {
+		c.Switch.CreatedAt = at
+	}
+	s.mu.Unlock()
+	s.swMu.Lock()
+	key := [3]string{machine, sid, opID}
+	if sw, ok := s.opHistory[key]; ok {
+		sw.CreatedAt = at
+		s.opHistory[key] = sw
+	}
+	s.swMu.Unlock()
 }
 
 func (s *switchHealthMemStore) ConversationSwitch(ctx context.Context, machine, sid, opID string) (*db.ConversationSwitch, error) {
@@ -181,31 +205,70 @@ func (s *switchHealthMemStore) ActivateConversationSegment(_ context.Context, ma
 }
 
 func (s *switchHealthMemStore) ResolveConversationPreparation(_ context.Context, machine, sid, opID, phase, reason string) error {
+	return s.resolvePreparation(machine, sid, opID, phase, reason, false)
+}
+
+func (s *switchHealthMemStore) RejectUnclaimedConversationPreparation(_ context.Context, machine, sid, opID, reason string) error {
+	return s.resolvePreparation(machine, sid, opID, "rejected", reason, true)
+}
+
+func (s *switchHealthMemStore) resolvePreparation(machine, sid, opID, phase, reason string, unclaimedOnly bool) error {
+	s.mu.Lock()
+	s.swMu.Lock()
+	c := s.convs[[2]string{machine, sid}]
+	if c == nil || c.Switch == nil || c.Switch.OperationID != opID || c.Epoch != c.Switch.ExpectedEpoch ||
+		(c.Switch.Phase != "preparing" && c.Switch.Phase != "in_doubt") {
+		s.swMu.Unlock()
+		s.mu.Unlock()
+		return db.ErrConversationEpoch
+	}
+	if unclaimedOnly && s.claimed[opID] {
+		s.swMu.Unlock()
+		s.mu.Unlock()
+		return db.ErrConversationEpoch
+	}
+	sw := *c.Switch
+	sw.Phase = phase
+	sw.Error = reason
+	if phase == "rejected" {
+		c.Switch = nil
+	} else {
+		c.Switch = &sw
+	}
+	s.opHistory[[3]string{machine, sid, opID}] = sw
+	s.swMu.Unlock()
+	s.mu.Unlock()
+	if phase == "rejected" {
+		select {
+		case s.rejectedCh <- opID:
+		default:
+		}
+	}
+	return nil
+}
+
+func (s *switchHealthMemStore) CancelConversationSwitch(_ context.Context, machine, sid, opID string, expectedEpoch int64, reason string) (bool, error) {
 	s.mu.Lock()
 	c := s.convs[[2]string{machine, sid}]
-	if c != nil && c.Switch != nil && c.Switch.OperationID == opID {
-		sw := *c.Switch
-		sw.Phase = phase
-		sw.Error = reason
-		if phase == "rejected" {
-			c.Switch = nil
-		} else {
-			c.Switch = &sw
-		}
+	if c == nil || c.Epoch != expectedEpoch || c.Switch == nil || c.Switch.OperationID != opID ||
+		(c.Switch.Phase != "preparing" && c.Switch.Phase != "prepared" && c.Switch.Phase != "in_doubt") {
 		s.mu.Unlock()
-		s.swMu.Lock()
-		s.opHistory[[3]string{machine, sid, opID}] = sw
-		s.swMu.Unlock()
-		if phase == "rejected" {
-			select {
-			case s.rejectedCh <- opID:
-			default:
-			}
-		}
-		return nil
+		return false, nil
 	}
+	sw := *c.Switch
+	sw.Phase = "rejected"
+	sw.Error = reason
+	c.Switch = nil
 	s.mu.Unlock()
-	return nil
+
+	s.swMu.Lock()
+	s.opHistory[[3]string{machine, sid, opID}] = sw
+	s.swMu.Unlock()
+	select {
+	case s.rejectedCh <- opID:
+	default:
+	}
+	return true, nil
 }
 
 func (s *switchHealthMemStore) ConversationInputReceipt(_ context.Context, machine, sid, clientID string, _ json.RawMessage) (string, error) {
@@ -378,15 +441,20 @@ type recordedSend struct {
 
 type switchHealthTestHub struct {
 	*handoffTestHub
-	callMu     sync.Mutex
-	checkResp  proto.LauncherCheck
-	checkWait  func(ctx context.Context) error
-	checkCount int
-	prepares   int
-	retires    int
-	sends      []recordedSend
-	sendCh     chan recordedSend
-	activateCh chan string
+	callMu      sync.Mutex
+	checkResp   proto.LauncherCheck
+	checkWait   func(ctx context.Context) error
+	handoffWait func(ctx context.Context) error
+	receiptResp map[string]any
+	receiptErr  error
+	checkCount  int
+	prepares    int
+	receipts    int
+	retires     int
+	sends       []recordedSend
+	sendCh      chan recordedSend
+	activateCh  chan string
+	receiptCh   chan struct{}
 }
 
 func newSwitchHealthTestHub(checkResp proto.LauncherCheck, sessions ...string) *switchHealthTestHub {
@@ -404,6 +472,7 @@ func newSwitchHealthTestHub(checkResp proto.LauncherCheck, sessions ...string) *
 		checkResp:      checkResp,
 		sendCh:         make(chan recordedSend, 16),
 		activateCh:     make(chan string, 16),
+		receiptCh:      make(chan struct{}, 16),
 	}
 }
 
@@ -437,6 +506,23 @@ func (h *switchHealthTestHub) DeviceCall(ctx context.Context, p assistant.Device
 			segID = "target-seg-2"
 		}
 		return json.Marshal(map[string]any{"session_id": segID, "prepared": true})
+	case "assistant.segment.receipt":
+		h.callMu.Lock()
+		h.receipts++
+		resp := h.receiptResp
+		err := h.receiptErr
+		h.callMu.Unlock()
+		select {
+		case h.receiptCh <- struct{}{}:
+		default:
+		}
+		if err != nil {
+			return nil, err
+		}
+		if resp != nil {
+			return json.Marshal(resp)
+		}
+		return json.Marshal(map[string]any{"prepared": false})
 	case "assistant.segment.retire":
 		h.callMu.Lock()
 		h.retires++
@@ -453,6 +539,14 @@ func (h *switchHealthTestHub) DeviceCall(ctx context.Context, p assistant.Device
 	case "assistant.segment.restore":
 		return json.RawMessage(`{"ok":true}`), nil
 	case assistant.DeviceAssistantHandoff:
+		h.callMu.Lock()
+		wait := h.handoffWait
+		h.callMu.Unlock()
+		if wait != nil {
+			if err := wait(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return json.Marshal(map[string]any{"summary": "prior context summary"})
 	case assistant.DeviceAssistantSend, assistant.DeviceSessionSend:
 		var req struct {
@@ -479,6 +573,12 @@ func (h *switchHealthTestHub) stats() (checks, prepares, retires int, sends []re
 	h.callMu.Lock()
 	defer h.callMu.Unlock()
 	return h.checkCount, h.prepares, h.retires, slices.Clone(h.sends)
+}
+
+func (h *switchHealthTestHub) receiptStats() int {
+	h.callMu.Lock()
+	defer h.callMu.Unlock()
+	return h.receipts
 }
 
 func setupSwitchHealthService(t *testing.T, hub *switchHealthTestHub, recs []models.LauncherHealth, signedOut map[string]time.Time) (*assistant.Service, *switchHealthMemStore) {
@@ -880,7 +980,7 @@ func TestSwitchRefusesFreshAndNonTransientHealthSynchronouslyWithZeroProbes(t *t
 			name: "aged_other_failing",
 			rec: models.LauncherHealth{
 				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
-				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "unexpected non-timeout failure",
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "unexpected launcher failure",
 				Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
 			},
 		},
@@ -890,6 +990,46 @@ func TestSwitchRefusesFreshAndNonTransientHealthSynchronouslyWithZeroProbes(t *t
 				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
 				Agent: "codex", State: models.HealthBlocked, Kind: models.ErrKindOther, Error: "persistent launcher error",
 				Source: models.HealthSourceCheck, Fails: 2, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_empty",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "",
+				Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_http_404",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "HTTP 404 Not Found",
+				Source: models.HealthSourceCheck, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_permanent_mixed_with_transient",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "work-gateway", Channel: "work-gateway", ChannelKind: proto.ChannelManaged,
+				Agent: "claude", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "401 Unauthorized: connection reset by peer",
+				Source: models.HealthSourceCheck, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_quota_429",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "HTTP 429 quota exceeded",
+				Source: models.HealthSourceCheck, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_incompatible_runtime_mixed",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "agy is not compatible with this Persona (503 Service Unavailable)",
+				Source: models.HealthSourceCheck, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
 			},
 		},
 		{
@@ -1174,6 +1314,572 @@ func TestSwitchConcurrentUsageLimitRejectsAndDrainsQueuedToSourceOnce(t *testing
 			svc.ServeHTTP(hw, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/launchers/health?machine=server", nil))
 			if hw.Code != http.StatusOK || !strings.Contains(hw.Body.String(), `"kind":"usage_limit"`) {
 				t.Fatalf("health after %s = %d %s, want usage_limit preserved", timing, hw.Code, hw.Body)
+			}
+		})
+	}
+}
+
+func TestSwitchAgedExplicitTransientOtherRecoversAsync(t *testing.T) {
+	cases := []struct {
+		name  string
+		state string
+		err   string
+	}{
+		{name: "tls_eof", state: models.HealthFailing, err: "TLS EOF"},
+		{name: "connection_reset", state: models.HealthFailing, err: "rpc: connection reset by peer"},
+		{name: "http_503_blocked", state: models.HealthBlocked, err: "HTTP 503 Service Unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			hub := newSwitchHealthTestHub(proto.LauncherCheck{OK: true, Agent: "codex", Model: "gpt-5"})
+			svc, store := setupSwitchHealthService(t, hub, []models.LauncherHealth{
+				{
+					Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+					Agent: "codex", State: tc.state, Kind: models.ErrKindOther, Error: tc.err,
+					Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+				},
+				{
+					Machine: "server", Launcher: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative,
+					Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+				},
+			}, nil)
+
+			opID := "op-other-" + tc.name
+			msgID := "msg-other-" + tc.name
+			if w := postSwitch(ctx, svc, "chat", opID, "codex", 1); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"preparing"`) {
+				t.Fatalf("POST /switch = %d %s, want 200 preparing", w.Code, w.Body)
+			}
+			if checks, _, _, _ := hub.stats(); checks != 0 {
+				t.Fatalf("POST /switch ran %d synchronous probes, want 0", checks)
+			}
+			var queued struct {
+				OK     bool `json:"ok"`
+				Queued bool `json:"queued"`
+			}
+			if err := svc.Call(ctx, "server", assistant.DeviceAssistantSend, map[string]any{
+				"session_id": "chat", "text": "deliver once", "client_msg_id": msgID,
+			}, &queued); err != nil || !queued.OK || !queued.Queued {
+				t.Fatalf("queue send = (%+v, %v), want ok+queued", queued, err)
+			}
+
+			runCtx, cancelRun := context.WithCancel(ctx)
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				svc.Run(runCtx)
+			}()
+			t.Cleanup(func() { cancelRun(); <-runDone })
+
+			select {
+			case gotMsg := <-store.drainedCh:
+				if gotMsg != msgID {
+					t.Fatalf("drained msg = %q, want %q", gotMsg, msgID)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for transient other recovery")
+			}
+
+			checks, prepares, _, sends := hub.stats()
+			if checks != 1 || prepares != 1 || len(sends) != 1 || sends[0].SessionID != "target-seg" || sends[0].ClientMsgID != msgID {
+				t.Fatalf("stats checks=%d prepares=%d sends=%+v, want 1/1/[target-seg/%s]", checks, prepares, sends, msgID)
+			}
+			if c, err := store.LogicalConversation(ctx, "server", "chat"); err != nil || c == nil || c.Epoch != 2 {
+				t.Fatalf("conversation after recovery = %+v, %v; want epoch=2", c, err)
+			}
+		})
+	}
+}
+
+func TestSwitchAgedTransientExpiresDuringFailedOrUnansweredProbeStaysRejected(t *testing.T) {
+	cases := []struct {
+		name      string
+		probeResp proto.LauncherCheck
+		probeErr  error
+		expire    bool
+	}{
+		{
+			name:      "failed_probe_cache_expired",
+			probeResp: proto.LauncherCheck{OK: false, Agent: "codex", Error: "request timed out"},
+			expire:    true,
+		},
+		{
+			name:     "unanswered_probe_no_reply",
+			probeErr: errors.New("node probe failed: no reply"),
+			expire:   false,
+		},
+		{
+			name:     "unanswered_probe_cache_expired",
+			probeErr: errors.New("node probe failed: no reply"),
+			expire:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			hub := newSwitchHealthTestHub(tc.probeResp)
+			checkedAt := time.Now().UTC().Add(-4 * time.Hour)
+			if tc.expire {
+				// Still within HealthStale during POST /switch and probe claim, then crosses HealthStale while probe runs.
+				checkedAt = time.Now().UTC().Add(-models.HealthStale + 400*time.Millisecond)
+			}
+			entered := make(chan struct{})
+			var enterOnce sync.Once
+			hub.checkWait = func(wctx context.Context) error {
+				enterOnce.Do(func() { close(entered) })
+				if tc.expire {
+					if wait := time.Until(checkedAt.Add(models.HealthStale)) + 25*time.Millisecond; wait > 0 {
+						timer := time.NewTimer(wait)
+						defer timer.Stop()
+						select {
+						case <-timer.C:
+						case <-wctx.Done():
+							return wctx.Err()
+						}
+					}
+				}
+				return tc.probeErr
+			}
+
+			svc, store := setupSwitchHealthService(t, hub, []models.LauncherHealth{
+				{
+					Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+					Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindTimeout, Error: "workspace routing discovery timed out",
+					Source: models.HealthSourceStart, Fails: 1, CheckedAt: checkedAt,
+				},
+				{
+					Machine: "server", Launcher: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative,
+					Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+				},
+			}, nil)
+
+			opID := "op-expire-" + tc.name
+			msgID := "msg-expire-" + tc.name
+			if w := postSwitch(ctx, svc, "chat", opID, "codex", 1); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"preparing"`) {
+				t.Fatalf("POST /switch = %d %s, want 200 preparing", w.Code, w.Body)
+			}
+			var queued struct {
+				OK     bool `json:"ok"`
+				Queued bool `json:"queued"`
+			}
+			if err := svc.Call(ctx, "server", assistant.DeviceAssistantSend, map[string]any{
+				"session_id": "chat", "text": "stay on source", "client_msg_id": msgID,
+			}, &queued); err != nil || !queued.OK || !queued.Queued {
+				t.Fatalf("queue send = (%+v, %v), want ok+queued", queued, err)
+			}
+
+			runCtx, cancelRun := context.WithCancel(ctx)
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				svc.Run(runCtx)
+			}()
+			t.Cleanup(func() { cancelRun(); <-runDone })
+
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("probe did not start")
+			}
+			select {
+			case gotOp := <-store.rejectedCh:
+				if gotOp != opID {
+					t.Fatalf("rejected op = %q, want %q", gotOp, opID)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for switch rejection")
+			}
+			select {
+			case gotMsg := <-store.drainedCh:
+				if gotMsg != msgID {
+					t.Fatalf("drained msg = %q, want %q", gotMsg, msgID)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for queued input drain to source")
+			}
+
+			checks, prepares, retires, sends := hub.stats()
+			if checks != 1 || prepares != 0 || retires != 0 || len(sends) != 1 || sends[0].SessionID != "chat" || sends[0].ClientMsgID != msgID {
+				t.Fatalf("stats checks=%d prepares=%d retires=%d sends=%+v, want 1/0/0/[chat/%s]", checks, prepares, retires, sends, msgID)
+			}
+			if phase, _ := getSwitchPhase(t, ctx, svc, "chat", opID); phase != "rejected" {
+				t.Fatalf("switch phase = %q, want rejected", phase)
+			}
+			if c, err := store.LogicalConversation(ctx, "server", "chat"); err != nil || c == nil || c.Epoch != 1 || c.Switch != nil {
+				t.Fatalf("conversation = %+v, %v; want epoch=1, switch=nil", c, err)
+			}
+		})
+	}
+}
+
+func TestSwitchRecheckPersistsGatewayAuthAndStopsFutureProbesAfterCooldown(t *testing.T) {
+	ctx := t.Context()
+	hub := newSwitchHealthTestHub(proto.LauncherCheck{
+		OK:    false,
+		Agent: "claude",
+		Error: `API Error: 401 {"error":"invalid or missing API key"}`,
+	})
+	hub.launchers = append(hub.launchers, proto.Launcher{Name: "work-gateway", Source: "persona", Agent: "claude", Assistant: true, SupervisionPolicy: true})
+	hub.engines["work-gateway"] = "claude"
+	svc, store := setupSwitchHealthService(t, hub, []models.LauncherHealth{
+		{
+			Machine: "server", Launcher: "work-gateway", Channel: "work-gateway", ChannelKind: proto.ChannelManaged,
+			Agent: "claude", State: models.HealthFailing, Kind: models.ErrKindTimeout, Error: "request timed out",
+			Source: models.HealthSourceStart, Fails: 4, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+		},
+		{
+			Machine: "server", Launcher: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative,
+			Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+		},
+	}, nil)
+
+	if w := postSwitch(ctx, svc, "chat", "op-gw-auth-1", "work-gateway", 1); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"preparing"`) {
+		t.Fatalf("POST /switch = %d %s, want 200 preparing", w.Code, w.Body)
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		svc.Run(runCtx)
+	}()
+
+	select {
+	case gotOp := <-store.rejectedCh:
+		if gotOp != "op-gw-auth-1" {
+			t.Fatalf("rejected op = %q, want op-gw-auth-1", gotOp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for gateway auth switch rejection")
+	}
+	cancelRun()
+	<-runDone
+
+	if checks, prepares, _, _ := hub.stats(); checks != 1 || prepares != 0 {
+		t.Fatalf("after first switch: checks=%d prepares=%d, want 1/0", checks, prepares)
+	}
+
+	// Verify ErrKindAuth was persisted in store, then age CheckedAt past 5m and construct a fresh service
+	// (empty in-memory RecheckAt cooldown) to prove future clicks after cooldown still refuse with zero probes.
+	var saved models.HealthStore
+	if ok, err := store.Setting(ctx, models.LaunchersHealthKey, &saved); err != nil || !ok {
+		t.Fatalf("read persisted health: ok=%v err=%v", ok, err)
+	}
+	foundAuth := false
+	for i := range saved.Records {
+		if saved.Records[i].Launcher == "work-gateway" {
+			if saved.Records[i].State != models.HealthFailing || saved.Records[i].Kind != models.ErrKindAuth {
+				t.Fatalf("persisted work-gateway health = %+v, want HealthFailing/ErrKindAuth", saved.Records[i])
+			}
+			saved.Records[i].CheckedAt = time.Now().UTC().Add(-10 * time.Minute)
+			foundAuth = true
+		}
+	}
+	if !foundAuth {
+		t.Fatalf("work-gateway missing from persisted health records: %+v", saved.Records)
+	}
+	if err := store.PutSetting(ctx, models.LaunchersHealthKey, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	svcAfterCooldown := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return store },
+		Modules: []modapi.Module{},
+	})
+	w2 := postSwitch(ctx, svcAfterCooldown, "chat", "op-gw-auth-2", "work-gateway", 1)
+	if w2.Code != http.StatusConflict || !strings.Contains(w2.Body.String(), "launcher_unhealthy") || !strings.Contains(w2.Body.String(), `"delivered":"none"`) {
+		t.Fatalf("post-cooldown switch after auth = %d %s, want 409 launcher_unhealthy delivered=none", w2.Code, w2.Body)
+	}
+	if checks, prepares, _, _ := hub.stats(); checks != 1 || prepares != 0 {
+		t.Fatalf("post-cooldown switch triggered extra probe: checks=%d prepares=%d, want 1/0", checks, prepares)
+	}
+}
+
+func TestSwitchPreClaimHealthRejectRaceAgainstConcurrentClaimOnlyQueriesReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		receiptResp map[string]any
+		receiptErr  error
+	}{
+		{
+			name:        "receipt_confirmed",
+			receiptResp: map[string]any{"session_id": "other-executor-seg", "prepared": true},
+		},
+		{
+			name:       "receipt_unknown_error",
+			receiptErr: errors.New("temporary receipt timeout"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			hub := newSwitchHealthTestHub(proto.LauncherCheck{OK: false, Agent: "codex", Error: "request timed out"})
+			hub.receiptResp = tc.receiptResp
+			hub.receiptErr = tc.receiptErr
+			entered, release := make(chan struct{}), make(chan struct{})
+			var enterOnce sync.Once
+			hub.checkWait = func(wctx context.Context) error {
+				enterOnce.Do(func() { close(entered) })
+				select {
+				case <-release:
+					return nil
+				case <-wctx.Done():
+					return wctx.Err()
+				}
+			}
+
+			svc, store := setupSwitchHealthService(t, hub, []models.LauncherHealth{
+				{
+					Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+					Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindTimeout, Error: "workspace routing discovery timed out",
+					Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+				},
+				{
+					Machine: "server", Launcher: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative,
+					Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+				},
+			}, nil)
+
+			opID := "op-claim-race-" + tc.name
+			msgID := "msg-claim-race-" + tc.name
+			if w := postSwitch(ctx, svc, "chat", opID, "codex", 1); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"preparing"`) {
+				t.Fatalf("POST /switch = %d %s, want 200 preparing", w.Code, w.Body)
+			}
+			var queued struct {
+				OK     bool `json:"ok"`
+				Queued bool `json:"queued"`
+			}
+			if err := svc.Call(ctx, "server", assistant.DeviceAssistantSend, map[string]any{
+				"session_id": "chat", "text": "never duplicate", "client_msg_id": msgID,
+			}, &queued); err != nil || !queued.OK || !queued.Queued {
+				t.Fatalf("queue send = (%+v, %v)", queued, err)
+			}
+
+			runCtx, cancelRun := context.WithCancel(ctx)
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				svc.Run(runCtx)
+			}()
+			t.Cleanup(func() { cancelRun(); <-runDone })
+
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("probe did not start")
+			}
+
+			// Simulate another executor writing handoff and claiming start_claimed while our probe is in flight.
+			if err := store.PutConversationHandoff(ctx, "server", "chat", opID, json.RawMessage(`{"summary":"other executor"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if won, err := store.ClaimConversationPreparation(ctx, "server", "chat", opID, ""); err != nil || !won {
+				t.Fatalf("concurrent claim = (%v, %v), want (true, nil)", won, err)
+			}
+			close(release)
+
+			select {
+			case <-hub.receiptCh:
+			case <-time.After(5 * time.Second):
+				t.Fatal("executor did not fall through to assistant.segment.receipt")
+			}
+
+			if tc.receiptErr == nil {
+				select {
+				case gotMsg := <-store.drainedCh:
+					if gotMsg != msgID {
+						t.Fatalf("drained msg = %q, want %q", gotMsg, msgID)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for confirmed receipt activation and delivery")
+				}
+				checks, prepares, _, sends := hub.stats()
+				if checks != 1 || prepares != 0 || hub.receiptStats() < 1 || len(sends) != 1 || sends[0].SessionID != "other-executor-seg" {
+					t.Fatalf("receipt_confirmed stats checks=%d prepares=%d receipts=%d sends=%+v", checks, prepares, hub.receiptStats(), sends)
+				}
+			} else {
+				// Wait for in_doubt settlement; switch must NOT be rejected and must NEVER send assistant.segment.prepare.
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					phase, _ := getSwitchPhase(t, ctx, svc, "chat", opID)
+					if phase == "in_doubt" {
+						break
+					}
+					if phase == "rejected" {
+						t.Fatal("already-claimed switch was wrongly rolled back to rejected")
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("timed out waiting for in_doubt phase; last=%q", phase)
+					}
+					timer := time.NewTimer(10 * time.Millisecond)
+					<-timer.C
+				}
+				checks, prepares, retires, sends := hub.stats()
+				if checks != 1 || prepares != 0 || retires != 0 || hub.receiptStats() < 1 || len(sends) != 0 {
+					t.Fatalf("receipt_unknown stats checks=%d prepares=%d retires=%d receipts=%d sends=%+v", checks, prepares, retires, hub.receiptStats(), sends)
+				}
+			}
+			select {
+			case badOp := <-store.rejectedCh:
+				t.Fatalf("claimed preparation %q was unexpectedly rejected", badOp)
+			default:
+			}
+		})
+	}
+}
+
+func TestSwitchHandoffBlockedReChecksCachedHealthAndDeadlineBeforePrepare(t *testing.T) {
+	for _, mode := range []string{"usage_limit_during_handoff", "gateway_auth_during_handoff", "deadline_expired_during_handoff"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			targetLauncher := "codex"
+			initialRec := models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+			}
+			probeResp := proto.LauncherCheck{OK: true, Agent: "codex", Model: "gpt-5"}
+			if mode == "gateway_auth_during_handoff" {
+				targetLauncher = "work-gateway"
+				initialRec = models.LauncherHealth{
+					Machine: "server", Launcher: "work-gateway", Channel: "work-gateway", ChannelKind: proto.ChannelManaged,
+					Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+				}
+				probeResp = proto.LauncherCheck{
+					OK:    false,
+					Agent: "claude",
+					Error: `API Error: 401 {"error":"invalid or missing API key"}`,
+				}
+			}
+			hub := newSwitchHealthTestHub(probeResp)
+			hub.launchers = append(hub.launchers, proto.Launcher{Name: "work-gateway", Source: "persona", Agent: "claude", Assistant: true, SupervisionPolicy: true})
+			hub.engines["work-gateway"] = "claude"
+
+			handoffEntered, handoffRelease := make(chan struct{}), make(chan struct{})
+			var enterOnce sync.Once
+			hub.handoffWait = func(wctx context.Context) error {
+				enterOnce.Do(func() { close(handoffEntered) })
+				select {
+				case <-handoffRelease:
+					return nil
+				case <-wctx.Done():
+					return wctx.Err()
+				}
+			}
+
+			svc, store := setupSwitchHealthService(t, hub, []models.LauncherHealth{
+				initialRec,
+				{
+					Machine: "server", Launcher: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative,
+					Agent: "claude", State: models.HealthOK, CheckedAt: time.Now().UTC(),
+				},
+			}, nil)
+
+			opID := "op-handoff-" + mode
+			msgID := "msg-handoff-" + mode
+			if w := postSwitch(ctx, svc, "chat", opID, targetLauncher, 1); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phase":"preparing"`) {
+				t.Fatalf("POST /switch = %d %s, want 200 preparing", w.Code, w.Body)
+			}
+			var expiredAt time.Time
+			if mode == "deadline_expired_during_handoff" {
+				createdAt := time.Now().Add(-5*time.Minute + 350*time.Millisecond)
+				expiredAt = createdAt.Add(5 * time.Minute)
+				store.setSwitchCreatedAt("server", "chat", opID, createdAt)
+			}
+			var queued struct {
+				OK     bool `json:"ok"`
+				Queued bool `json:"queued"`
+			}
+			if err := svc.Call(ctx, "server", assistant.DeviceAssistantSend, map[string]any{
+				"session_id": "chat", "text": "return to source", "client_msg_id": msgID,
+			}, &queued); err != nil || !queued.OK || !queued.Queued {
+				t.Fatalf("queue send = (%+v, %v)", queued, err)
+			}
+
+			runCtx, cancelRun := context.WithCancel(ctx)
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				svc.Run(runCtx)
+			}()
+			t.Cleanup(func() { cancelRun(); <-runDone })
+
+			select {
+			case <-handoffEntered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("handoff did not start")
+			}
+
+			switch mode {
+			case "usage_limit_during_handoff":
+				for {
+					select {
+					case <-store.healthSavedCh:
+					default:
+						goto readyLimit
+					}
+				}
+			readyLimit:
+				reset := time.Now().UTC().Add(2 * time.Hour)
+				hub.mu.Lock()
+				hub.sessions[[2]string{"server", "other-codex"}] = proto.Session{
+					MachineID: "server", SessionID: "other-codex", Agent: "codex", Launcher: "codex",
+					Status: proto.StatusIdle, TurnErrorKind: proto.TurnErrorUsageLimit,
+					TurnError: "You've hit your usage limit", TurnErrorResetsAt: &reset, UpdatedAt: time.Now().UTC(),
+				}
+				hub.mu.Unlock()
+				svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "other-codex"})
+				select {
+				case <-store.healthSavedCh:
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for usage_limit save")
+				}
+			case "gateway_auth_during_handoff":
+				hw := httptest.NewRecorder()
+				svc.ServeHTTP(hw, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/launchers/health/check?machine=server&launcher=work-gateway", nil))
+				if hw.Code != http.StatusOK {
+					t.Fatalf("health check trigger = %d %s", hw.Code, hw.Body)
+				}
+			case "deadline_expired_during_handoff":
+				if wait := time.Until(expiredAt) + 25*time.Millisecond; wait > 0 {
+					timer := time.NewTimer(wait)
+					<-timer.C
+				}
+			}
+
+			close(handoffRelease)
+
+			select {
+			case gotOp := <-store.rejectedCh:
+				if gotOp != opID {
+					t.Fatalf("rejected op = %q, want %q", gotOp, opID)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for switch rejection before prepare")
+			}
+			select {
+			case gotMsg := <-store.drainedCh:
+				if gotMsg != msgID {
+					t.Fatalf("drained msg = %q, want %q", gotMsg, msgID)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for queued input drain to source")
+			}
+
+			checks, prepares, retires, sends := hub.stats()
+			wantChecks := 0
+			if mode == "gateway_auth_during_handoff" {
+				wantChecks = 1 // the explicit health/check call that injected the auth failure
+			}
+			if checks != wantChecks || prepares != 0 || retires != 0 || len(sends) != 1 || sends[0].SessionID != "chat" || sends[0].ClientMsgID != msgID {
+				t.Fatalf("%s stats checks=%d prepares=%d retires=%d sends=%+v, want %d/0/0/[chat/%s]",
+					mode, checks, prepares, retires, sends, wantChecks, msgID)
+			}
+			if phase, _ := getSwitchPhase(t, ctx, svc, "chat", opID); phase != "rejected" {
+				t.Fatalf("switch phase = %q, want rejected", phase)
+			}
+			if c, err := store.LogicalConversation(ctx, "server", "chat"); err != nil || c == nil || c.Epoch != 1 || c.Switch != nil {
+				t.Fatalf("conversation after %s = %+v, %v; want epoch=1, switch=nil", mode, c, err)
 			}
 		})
 	}

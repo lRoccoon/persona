@@ -1384,7 +1384,7 @@ func launcherErrorKind(f startfailure.Fact) string {
 	return startfailure.KindString(f)
 }
 
-func isIncompatibleRuntimeError(text string) bool {
+func IsIncompatibleRuntimeError(text string) bool {
 	low := strings.ToLower(text)
 	return strings.Contains(low, "is not compatible with this persona") ||
 		(strings.Contains(low, "no longer serves") && strings.Contains(low, "on its language server")) ||

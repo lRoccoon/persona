@@ -763,7 +763,7 @@ func (c *Component) runHealthRecheck(ctx context.Context, machine, launcher stri
 	if rc.got && observed != nil {
 		rc.res.Observed = observed
 	}
-	if rc.got && (rc.res.Ok || rc.res.NotLoggedIn || recordFailure || ClassifyLauncherError(rc.res.Err) == ErrKindUsageLimit || isIncompatibleRuntimeError(rc.res.Err)) {
+	if rc.got && (rc.res.Ok || rc.res.NotLoggedIn || recordFailure || c.persistRecheckFailure(ctx, machine, launcher, rc.res.Err)) {
 		c.RecordHealth(ctx, machine, launcher, rc.res)
 	}
 }

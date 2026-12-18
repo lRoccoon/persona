@@ -767,9 +767,19 @@ func (d *DB) ResolveConversationPreparation(ctx context.Context, machine, sessio
 	})
 }
 
+// RejectUnclaimedConversationPreparation rejects a switch preparation only while the operation still owns
+// preparation at its expected epoch and no executor has claimed start_claimed yet. If another executor already
+// claimed preparation (and may have dispatched assistant.segment.prepare), it returns ErrConversationEpoch.
+func (d *DB) RejectUnclaimedConversationPreparation(ctx context.Context, machine, session, operation, reason string) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		return resolveConversationSwitch(ctx, tx, machine, session, operation, "rejected", reason, switchSettlement{preparationOnly: true, unclaimedOnly: true})
+	})
+}
+
 type switchSettlement struct {
 	keepHandoff     bool
 	preparationOnly bool
+	unclaimedOnly   bool
 	manual          bool
 }
 
@@ -782,10 +792,14 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 	}
 	var source, target, phase string
 	var expected int64
-	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation).Scan(&source, &target, &phase, &expected); err != nil {
+	var startClaimed bool
+	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch,start_claimed FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 FOR UPDATE`, machine, session, operation).Scan(&source, &target, &phase, &expected, &startClaimed); err != nil {
 		return err
 	}
 	if settlement.preparationOnly && (epoch != expected || phase != "preparing" && phase != "in_doubt") {
+		return ErrConversationEpoch
+	}
+	if settlement.unclaimedOnly && startClaimed {
 		return ErrConversationEpoch
 	}
 	if phase == outcome {

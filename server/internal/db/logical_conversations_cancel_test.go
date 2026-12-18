@@ -159,3 +159,47 @@ func TestLogicalConversationCancelNeverUndoesActivation(t *testing.T) {
 		t.Fatalf("an activated switch changed: %+v", after)
 	}
 }
+
+func TestRejectUnclaimedConversationPreparationRequiresUnclaimed(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	if err := d.AdoptConversation(ctx, "root-machine", "root-chat", "first", "claude", "source-one"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unclaimed preparation can be rejected atomically.
+	op1 := ConversationSwitch{OperationID: "switch-unclaimed", ExpectedEpoch: 1, SourceSegment: "first", Request: []byte(`{"launcher":"fake-target"}`)}
+	if err := d.BeginConversationSwitch(ctx, "root-machine", "root-chat", op1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RejectUnclaimedConversationPreparation(ctx, "root-machine", "root-chat", op1.OperationID, "target unhealthy"); err != nil {
+		t.Fatalf("reject unclaimed preparation: %v", err)
+	}
+	if got, err := d.ConversationSwitch(ctx, "root-machine", "root-chat", op1.OperationID); err != nil || got == nil || got.Phase != "rejected" || got.Error != "target unhealthy" {
+		t.Fatalf("unclaimed switch after reject = %+v, %v", got, err)
+	}
+
+	// Once another executor claims start_claimed, unclaimed rejection must refuse with ErrConversationEpoch
+	// and leave the claimed preparation untouched.
+	op2 := ConversationSwitch{OperationID: "switch-claimed", ExpectedEpoch: 1, SourceSegment: "first", Request: []byte(`{"launcher":"fake-target"}`)}
+	if err := d.BeginConversationSwitch(ctx, "root-machine", "root-chat", op2); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutConversationHandoff(ctx, "root-machine", "root-chat", op2.OperationID, []byte(`{"summary":"ok"}`)); err != nil {
+		t.Fatal(err)
+	}
+	won, err := d.ClaimConversationPreparation(ctx, "root-machine", "root-chat", op2.OperationID, "")
+	if err != nil || !won {
+		t.Fatalf("claim preparation = (%v, %v), want (true, nil)", won, err)
+	}
+	if err := d.RejectUnclaimedConversationPreparation(ctx, "root-machine", "root-chat", op2.OperationID, "target unhealthy"); !errors.Is(err, ErrConversationEpoch) {
+		t.Fatalf("reject claimed preparation err = %v, want ErrConversationEpoch", err)
+	}
+	got, err := d.ConversationSwitch(ctx, "root-machine", "root-chat", op2.OperationID)
+	if err != nil || got == nil || got.Phase != "preparing" || got.Error != "" {
+		t.Fatalf("claimed switch was altered by late unclaimed reject: %+v, %v", got, err)
+	}
+	if _, claimed, err := d.ConversationPreparation(ctx, "root-machine", "root-chat", op2.OperationID); err != nil || !claimed {
+		t.Fatalf("claimed flag = (%v, %v), want (true, nil)", claimed, err)
+	}
+}
