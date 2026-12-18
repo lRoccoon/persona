@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/herdrcore"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -231,5 +232,44 @@ func TestHerdrCoreSkipsANestedHerdr(t *testing.T) {
 		if a := fromTerminal(tm); a.Agent != "" {
 			t.Errorf("%+v: agent %q", fg, a.Agent)
 		}
+	}
+}
+
+func TestHerdrCorePaneForegroundArgvUsesRawReport(t *testing.T) {
+	hc := newFakeHC(t)
+	h := hcHost(hc)
+	// CoreHost deliberately does not implement host.ForegroundNamer: generic shell-name checks (close, typing,
+	// launcher switch, Run Agent Here) must stay closed for herdr-core, which cannot prove a pane is at rest.
+	if _, ok := any(h).(host.ForegroundNamer); ok {
+		t.Fatal("CoreHost must not satisfy host.ForegroundNamer")
+	}
+	pane := host.PaneRef{Kind: host.HerdrCore, ID: "t1"}
+	// The shell that ran the start wrapper is still in front (the wrapper has not exec'd the agent yet): the raw
+	// report carries its argv so exit detection recognises Persona's own wrapper.
+	term := hcTerminal("t1", "", "", 4242, "", hcCwd, "", "", "")
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err := h.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 1 || len(argvs[0]) != 1 || argvs[0][0] != "/usr/bin/fish" {
+		t.Fatalf("PaneForegroundArgv = %v, %v; want [[/usr/bin/fish]]", argvs, err)
+	}
+	// A wrapper's argv is passed through unchanged, never resolved to an agent below it.
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "-c", "persona-codex-start /tmp/x"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err = h.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 1 || len(argvs[0]) != 3 || argvs[0][2] != "persona-codex-start /tmp/x" {
+		t.Fatalf("PaneForegroundArgv wrapper = %v, %v", argvs, err)
+	}
+	// A report without argv (name only) cannot tell the wrapper from a plain shell: nothing is reported.
+	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "cwd": hcCwd}
+	hc.setTerminals(term)
+	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
+		t.Fatalf("PaneForegroundArgv without argv = %v, %v; want none", argvs, err)
+	}
+	// A terminal with no foreground program names nothing.
+	term = hcTerminal("t1", "", "", 0, "", hcCwd, "", "", "")
+	hc.setTerminals(term)
+	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
+		t.Fatalf("PaneForegroundArgv empty = %v, %v", argvs, err)
 	}
 }

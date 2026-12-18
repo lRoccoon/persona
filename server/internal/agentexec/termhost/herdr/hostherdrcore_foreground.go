@@ -3,6 +3,7 @@ package herdr
 import (
 	"context"
 	"runtime"
+	"slices"
 
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/herdrcore"
@@ -60,4 +61,19 @@ func shouldResolveAgentBelow(fg *herdrcore.Foreground, goos string) bool {
 		return false
 	}
 	return true
+}
+
+// PaneForegroundArgv reports the foreground process's argument vector from herdr-core's unmodified report. A report
+// without argv (only a name) is not reliable enough to tell Persona's own start wrapper from a shell back at its
+// prompt, so it yields nothing: exit detection then stays conservative rather than declaring a slow start dead.
+// Exit detection uses this to recognise Persona's own start wrapper and a shell at its prompt.
+func (h *CoreHost) PaneForegroundArgv(ctx context.Context, pane host.PaneRef) ([][]string, error) {
+	t, err := h.RawTerminal(ctx, pane.ID)
+	if err != nil {
+		return nil, hcErr(err)
+	}
+	if t.Foreground == nil || len(t.Foreground.Argv) == 0 {
+		return nil, nil
+	}
+	return [][]string{slices.Clone(t.Foreground.Argv)}, nil
 }
