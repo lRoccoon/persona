@@ -1821,15 +1821,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		s.updatePlanTask(ctx, planID, i, planUpdate)
 	} else if planUpdate.Placement != nil {
 		// Recording the decision must not pin launch defaults or overwrite a workspace saved at admission.
-		write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-		if err := s.patchPlanTask(write, planID, i, func(pt *PlanTask) {
-			if sameStartSettlement(*pt, t) {
-				pt.Placement = t.Placement
-			}
-		}); err != nil {
-			s.logf("task %s: save placement on plan: %v", t.TodoID, err)
-		}
-		stop()
+		patchSettlementTask(s, ctx, planID, i, t, "save placement on plan", func(pt *PlanTask) {
+			pt.Placement = t.Placement
+		})
 	}
 	launched := err == nil
 	linkedDone := false
@@ -1839,15 +1833,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 		// A failed start keeps its dispatch, with the candidate's failed starts in a row, for the next try to read
 		// (candidate_keep.go: three re-pick).
-		write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-		if saveErr := s.patchPlanTask(write, planID, i, func(pt *PlanTask) {
-			if sameStartSettlement(*pt, t) {
-				pt.Dispatch = t.Dispatch
-			}
-		}); saveErr != nil {
-			s.logf("task %s: record dispatch: %v", t.TodoID, saveErr)
-		}
-		stop()
+		patchSettlementTask(s, ctx, planID, i, t, "record dispatch", func(pt *PlanTask) {
+			pt.Dispatch = t.Dispatch
+		})
 	}
 	markLaunchedStage := func(st *todoStage) {
 		st.Readonly = t.Readonly
@@ -1907,21 +1895,15 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 			}
 		}
 		if err == nil {
-			write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-			if saveErr := s.patchPlanTask(write, planID, i, func(pt *PlanTask) {
-				if sameStartSettlement(*pt, t) {
-					pt.Dispatch = t.Dispatch
-					pt.WorkspaceError = nil
-					pt.StartOpID, pt.startAttempt = "", nil
-					pt.Error, pt.ErrorCode, pt.ErrorArgs, pt.RetryWith = "", "", nil, nil
-					if t.Queue != nil {
-						pt.Queue = nil
-					}
+			patchSettlementTask(s, ctx, planID, i, t, "record dispatch", func(pt *PlanTask) {
+				pt.Dispatch = t.Dispatch
+				pt.WorkspaceError = nil
+				pt.StartOpID, pt.startAttempt = "", nil
+				pt.Error, pt.ErrorCode, pt.ErrorArgs, pt.RetryWith = "", "", nil, nil
+				if t.Queue != nil {
+					pt.Queue = nil
 				}
-			}); saveErr != nil {
-				s.logf("task %s: record dispatch: %v", t.TodoID, saveErr)
-			}
-			stop()
+			})
 		}
 	}
 	if err == nil && t.deferredStart != nil {

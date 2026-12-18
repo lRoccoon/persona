@@ -181,8 +181,12 @@ func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallba
 	}
 	superseded := func() bool { return s.startAttemptSuperseded(ctx, t.planID, t.planIndex, *t) }
 	return startfailure.ReconcileKeyedAttempt(ctx, fallbackErr, superseded,
-		func() (proto.StartStatus, error) { return s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key) },
-		func(st proto.StartStatus) (string, bool, bool) { return s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st) },
+		func() (proto.StartStatus, error) {
+			return s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key)
+		},
+		func(st proto.StartStatus) (string, bool, bool) {
+			return s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st)
+		},
 		func(session string) (string, string, error) {
 			if sess, ok := s.session(ctx, t.startAttempt.Machine, session); ok {
 				t.startedAgent = sess.Agent
@@ -195,8 +199,7 @@ func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallba
 }
 
 func (s *Service) reconcileUnconfirmedAttempt(ctx context.Context, t *PlanTask, mid, sid string, err error) (string, string, error) {
-	if err == nil || errors.Is(err, startfailure.ErrStillPending) || errors.Is(err, startfailure.ErrAttemptSuperseded) ||
-		t.startAttempt == nil || !unconfirmedStartFailure(err) || !s.autoRetryStillWanted(t.TodoID) {
+	if !startfailure.ShouldReconcileUnconfirmed(err, t.startAttempt != nil, unconfirmedStartFailure(err), s.autoRetryStillWanted(t.TodoID)) {
 		return mid, sid, err
 	}
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
@@ -218,7 +221,9 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 		func() bool { return t.startAttempt != nil },
 		definiteRecordedStartFailure, unconfirmedStartFailure,
 		func(rctx context.Context) error { return s.clearRecordedStartAttempt(rctx, t) },
-		func(rctx context.Context, rerr error) (string, string, error) { return s.reconcileKeyedOutcome(rctx, t, rerr, true) },
+		func(rctx context.Context, rerr error) (string, string, error) {
+			return s.reconcileKeyedOutcome(rctx, t, rerr, true)
+		},
 		func(rctx context.Context, rerr error) (string, string, bool, bool) {
 			return startfailure.RunLegacyAutoRetryCheck(
 				startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()),
@@ -226,20 +231,20 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 				func() (string, string, bool, bool, bool) { return s.startedMeanwhile(rctx, *t) },
 				func(m, session string) (string, string, error) { return s.adoptReconciled(rctx, t, m, session) })
 		},
-		func() (context.Context, context.CancelFunc) { return context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout()) },
+		func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
+		},
 		func(rctx context.Context) (string, string, bool, error) {
 			prev := t.launchAttempted
-			var sent atomic.Bool
-			t.launchAttempted, t.autoRetrying = &sent, true
-			rm, rsid, rerr := s.startTaskAgent(rctx, t, retry)
-			t.autoRetrying, t.launchAttempted = false, prev
-			dispatched := startfailure.LaunchDispatched(sent.Load(), rerr)
-			if dispatched && prev != nil {
-				prev.Store(true)
-			}
-			return rm, rsid, dispatched, rerr
+			return startfailure.TrackLaunchDispatch(prev, func(sent *atomic.Bool) (string, string, error) {
+				t.launchAttempted, t.autoRetrying = sent, true
+				defer func() { t.autoRetrying, t.launchAttempted = false, prev }()
+				return s.startTaskAgent(rctx, t, retry)
+			})
 		},
-		func(rctx context.Context, n int, prevErr error) { s.noteStartAutoRetry(context.WithoutCancel(rctx), t.TodoID, n, prevErr) })
+		func(rctx context.Context, n int, prevErr error) {
+			s.noteStartAutoRetry(context.WithoutCancel(rctx), t.TodoID, n, prevErr)
+		})
 	if dispatched > 0 {
 		if r := s.startAutoRetriesOf(context.WithoutCancel(ctx), t.TodoID); r != nil {
 			t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.start_auto_retried", i18n.Args{"count": fmt.Sprint(dispatched), "reason": startfailure.LastAutoRetryReason(r.Reasons)}))
@@ -253,12 +258,22 @@ type planTaskSettlementStore interface {
 	LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error)
 }
 
-func (s *Service) withPlanEditLock(planID string, fn func()) {
+// withTodoWritePlanLock locks todos.writing before planEdits to match authorizeTaskTerminal and DB lock order.
+func (s *Service) withTodoWritePlanLock(planID string, lock func() error, fn func()) error {
+	if lock != nil {
+		if err := lock(); err != nil {
+			return err
+		}
+	} else {
+		s.todos.writing.Lock()
+	}
+	defer s.todos.writing.Unlock()
 	if planID != "" {
 		s.tasks.planEdits.acquire(planID)
 		defer s.tasks.planEdits.release(planID)
 	}
 	fn()
+	return nil
 }
 
 func (s *Service) failStartAttempt(ctx context.Context, planID string, i int, t PlanTask, reason string) (bool, error) {
@@ -273,10 +288,19 @@ func (s *Service) failStartAttempt(ctx context.Context, planID string, i int, t 
 		superseded = storeFail == nil && s.startAttemptSuperseded(ctx, planID, i, t)
 		return !superseded
 	}, storeFail, t.run)
-	if errors.Is(err, db.ErrStartAttemptSuperseded) {
-		return true, nil
+	return startfailure.NormalizeSupersededFailure(superseded, err, db.ErrStartAttemptSuperseded)
+}
+
+func patchSettlementTask(s *Service, ctx context.Context, planID string, i int, t PlanTask, what string, edit func(*PlanTask)) {
+	write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer stop()
+	if err := s.patchPlanTask(write, planID, i, func(pt *PlanTask) {
+		if sameStartSettlement(*pt, t) {
+			edit(pt)
+		}
+	}); err != nil {
+		s.logf("task %s: %s: %v", t.TodoID, what, err)
 	}
-	return superseded, err
 }
 
 func (s *Service) clearSettlementQueue(ctx context.Context, planID string, i int, t PlanTask) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -660,4 +661,30 @@ func RunLegacyAutoRetryCheck(couldHaveStarted, unconfirmed, hasOpID bool, starte
 	} else {
 		return "", "", false, pending || !listed
 	}
+}
+
+// ShouldReconcileUnconfirmed reports whether an error leaves a keyed attempt needing final receipt reconciliation.
+func ShouldReconcileUnconfirmed(err error, hasAttempt, unconfirmed, wanted bool) bool {
+	return err != nil && !errors.Is(err, ErrStillPending) && !errors.Is(err, ErrAttemptSuperseded) &&
+		hasAttempt && unconfirmed && wanted
+}
+
+// TrackLaunchDispatch runs one launch attempt with a fresh delivery marker, propagates confirmed dispatch to prev,
+// and reports whether the launch was actually dispatched.
+func TrackLaunchDispatch(prev *atomic.Bool, run func(sent *atomic.Bool) (string, string, error)) (string, string, bool, error) {
+	var sent atomic.Bool
+	mid, sid, err := run(&sent)
+	dispatched := LaunchDispatched(sent.Load(), err)
+	if dispatched && prev != nil {
+		prev.Store(true)
+	}
+	return mid, sid, dispatched, err
+}
+
+// NormalizeSupersededFailure turns an atomic store supersession error into (true, nil).
+func NormalizeSupersededFailure(superseded bool, err, errSuperseded error) (bool, error) {
+	if errors.Is(err, errSuperseded) {
+		return true, nil
+	}
+	return superseded, err
 }
