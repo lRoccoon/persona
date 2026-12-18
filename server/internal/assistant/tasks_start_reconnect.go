@@ -7,23 +7,22 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const reconnectStartQueue = "machine_reconnect"
 
 // taskStartAttempt is saved before the first write and binds all uncertain
-// outcomes to the same computer and node receipt.
+// outcomes to the same computer, launcher, and node receipt.
 type taskStartAttempt struct {
 	Key           proto.StartIdempotencyKey `json:"idempotency_key"`
 	Machine       string                    `json:"machine_id"`
+	Launcher      string                    `json:"launcher,omitempty"`
 	TerminalToken string                    `json:"terminal_token,omitempty"`
 	Since         time.Time                 `json:"since"`
 }
@@ -57,14 +56,17 @@ func (t PlanTask) canWaitForReconnect() bool {
 		t.inPane == "" && !t.usesPreparedWorkspace() && !t.startWithoutReplay()
 }
 
-func (s *Service) ensureStartAttempt(ctx context.Context, t *PlanTask, machine string) error {
+func (s *Service) ensureStartAttempt(ctx context.Context, t *PlanTask, machine, launcher string) error {
 	if t.startAttempt != nil {
 		if t.startAttempt.Machine != machine {
 			return errors.New("the Agent start is already bound to another computer")
 		}
+		if t.startAttempt.Launcher != "" && launcher != "" && t.startAttempt.Launcher != launcher {
+			return errors.New("the Agent start is already bound to another launcher")
+		}
 		return nil
 	}
-	candidate := &taskStartAttempt{Key: proto.NewStartIdempotencyKey(time.Now()), Machine: machine, Since: t.startSince}
+	candidate := &taskStartAttempt{Key: proto.NewStartIdempotencyKey(time.Now()), Machine: machine, Launcher: launcher, Since: t.startSince}
 	if t.CloseTabOnAccept {
 		candidate.TerminalToken = newStartSessionID()
 	}
@@ -72,14 +74,10 @@ func (s *Service) ensureStartAttempt(ctx context.Context, t *PlanTask, machine s
 	if err := s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) {
 		if pt.TodoID == t.TodoID {
 			if pt.startAttempt == nil {
-				pt.startAttempt = candidate
-				pt.StartOpID = string(candidate.Key)
-				pt.Machine = machine
-				pt.run = t.run
+				pt.startAttempt, pt.StartOpID, pt.Machine, pt.run = candidate, string(candidate.Key), machine, t.run
 			}
-			t.startAttempt = pt.startAttempt
-			t.StartOpID = pt.StartOpID
-			saved = pt.startAttempt.Machine == machine
+			t.startAttempt, t.StartOpID = pt.startAttempt, pt.StartOpID
+			saved = pt.startAttempt.Machine == machine && (pt.startAttempt.Launcher == "" || launcher == "" || pt.startAttempt.Launcher == launcher)
 		}
 	}); err != nil {
 		return err
@@ -96,30 +94,11 @@ func (s *Service) reconnectStartError(ctx context.Context, t PlanTask, err error
 	if err == nil || !t.canWaitForReconnect() || t.startAttempt == nil && t.StartOpID != "" {
 		return false
 	}
-	if errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) {
-		return s.canQueueDisconnectedStart(ctx, t)
-	}
-	if errors.Is(err, rpc.ErrClosed) {
-		return t.startAttempt != nil || errors.Is(err, rpc.ErrNotSent) && s.canQueueDisconnectedStart(ctx, t)
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		switch re.Code {
-		case devicewire.CodeMachineOffline, devicewire.CodeNodeReconnecting, nodeproto.CodeRestarting:
-			return s.canQueueDisconnectedStart(ctx, t)
-		case devicewire.CodeNodeClosed:
-			return t.startAttempt != nil
-		case devicewire.CodeDeadline, "":
-			if re.Message == rpc.ErrClosed.Error() {
-				return t.startAttempt != nil
-			}
-		default:
-			return false
-		}
-	}
-	return t.startAttempt != nil && (errors.Is(err, context.DeadlineExceeded) ||
-		refusedWith(err, devicewire.CodeDeadline) || models.StartWaitEnded(err) && !errors.Is(err, context.Canceled)) &&
-		!s.machineUp(context.WithoutCancel(ctx), t.startAttempt.Machine)
+	immediate, needQueueCap, needMachineDown := startfailure.ReconnectStartMatch(
+		err, t.startAttempt != nil, errors.Is(err, errMachineOffline), models.StartWaitEnded(err),
+	)
+	return immediate || needQueueCap && s.canQueueDisconnectedStart(ctx, t) ||
+		needMachineDown && !s.machineUp(context.WithoutCancel(ctx), t.startAttempt.Machine)
 }
 
 func (s *Service) canQueueDisconnectedStart(ctx context.Context, t PlanTask) bool {
@@ -141,10 +120,15 @@ func reconnectStartPending(todo Todo, task *PlanTask) bool {
 }
 
 func startAttemptUnconfirmed(err error) bool {
-	return startResultUnknown(err) || errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) ||
-		refusedWith(err, devicewire.CodeNodeClosed) || refusedWith(err, devicewire.CodeDeadline) && nodeDelivered(err) != "none" ||
-		refusedWith(err, proto.CodeStartOutcomeUnknown) || refusedWith(err, proto.CodeStartIdempotencyExpired) ||
-		refusedWith(err, proto.CodeNodeOutdated)
+	return startfailure.AttemptUnconfirmed(err, startResultUnknown(err), nodeDelivered(err))
+}
+
+func unconfirmedStartFailure(err error) bool {
+	return startAttemptUnconfirmed(err) || taskStartUnconfirmed(err)
+}
+
+func definiteRecordedStartFailure(err error) bool {
+	return startfailure.AutoRetryClearsRecordedAttempt(true, startfailure.RecordedStartFailure(err), unconfirmedStartFailure(err))
 }
 
 // parkReconnectStart keeps the to-do open. A reconnect or a manual Retry must
@@ -275,14 +259,6 @@ func (s *Service) releaseReconnectClaim(ctx context.Context, t PlanTask) {
 	if s.replaceTaskQueue(ctx, t, next, queueReconnectWait) {
 		s.todosChanged(ctx)
 	}
-}
-
-func recordedStartFailure(err error) bool {
-	var re *rpc.Error
-	var data struct {
-		Recorded bool `json:"idempotency_recorded"`
-	}
-	return errors.As(err, &re) && json.Unmarshal(re.Data, &data) == nil && data.Recorded
 }
 
 func (s *Service) sweepReconnectStart(ctx context.Context, p *TaskPlan, i int, t PlanTask, now time.Time) {

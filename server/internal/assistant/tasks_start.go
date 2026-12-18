@@ -1684,7 +1684,10 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	t.Permission = strings.TrimSpace(t.Permission)
 	mid, sid, err := s.startTaskAgent(ctx, &t, retry)
 	waitForReconnect := func(err error) bool {
-		if t.reconnectReplay || !s.reconnectStartError(ctx, t, err) {
+		if errors.Is(err, startfailure.ErrStillPending) && t.reconnectReplay {
+			return true
+		}
+		if t.reconnectReplay || (!errors.Is(err, startfailure.ErrStillPending) && !s.reconnectStartError(ctx, t, err)) {
 			return false
 		}
 		wait, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
@@ -1775,7 +1778,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr, release)
 		return
 	}
-	if waitForReconnect(err) {
+	if errors.Is(err, startfailure.ErrAttemptSuperseded) || waitForReconnect(err) {
 		return
 	}
 	if t.reconnectReplay && errors.Is(err, db.ErrTodoCompleted) {
@@ -1804,6 +1807,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	var quotaState *gatewayQueueStateError
 	if errors.As(err, &quotaState) {
 		s.logf("task %s: queued launch eligibility unconfirmed: %v", t.TodoID, quotaState)
+		return
+	}
+	if err != nil && s.startAttemptSuperseded(ctx, planID, i, t) {
 		return
 	}
 	planUpdate := t
@@ -2007,6 +2013,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	if !t.usesPreparedWorkspace() && t.RequestGate == "" && s.beginRemedy(ctx, planID, i, t, err, code, args, reason) {
 		return
 	}
+	if s.startAttemptSuperseded(ctx, planID, i, t) {
+		return
+	}
 	if ferr := s.failTodo(ctx, t.TodoID, reason, t.run); ferr != nil {
 		s.logf("task %s: fail: %v", t.TodoID, ferr)
 		return
@@ -2022,8 +2031,11 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		retryWith = s.retryLaunchers(ctx, m, failed, err)
 	}
 	var failedPlacement *placement
-	keepAttempt := launched || t.startAttempt != nil && !recordedStartFailure(err)
+	keepAttempt := launched || t.startAttempt != nil && !definiteRecordedStartFailure(err)
 	if perr := s.patchPlanTask(ctx, planID, i, func(pt *PlanTask) {
+		if !sameStartSettlement(*pt, t) {
+			return
+		}
 		pt.Error = err.Error()
 		if !keepAttempt && t.startAttempt != nil && pt.startAttempt != nil && pt.startAttempt.Key == t.startAttempt.Key {
 			pt.StartOpID, pt.startAttempt = "", nil

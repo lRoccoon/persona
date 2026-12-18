@@ -1,11 +1,19 @@
 package startfailure
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const reconcileClockSkew = 5 * time.Second
@@ -128,6 +136,167 @@ func AutoRetrySummary(count int, reasons []string) string {
 // outcome keeps its key so the retry replays it and the node can never start a second Agent.
 func AutoRetryClearsRecordedAttempt(hasAttempt, recorded, unknown bool) bool {
 	return hasAttempt && recorded && !unknown
+}
+
+// RecordedStartFailure reports whether err is a node RPC reply carrying idempotency_recorded=true.
+func RecordedStartFailure(err error) bool {
+	var re *rpc.Error
+	var data struct {
+		Recorded bool `json:"idempotency_recorded"`
+	}
+	return errors.As(err, &re) && json.Unmarshal(re.Data, &data) == nil && data.Recorded
+}
+
+// AttemptUnconfirmed reports whether err leaves a keyed start's outcome unconfirmed, so its saved
+// idempotency key must stay bound for replay or reconciliation instead of being cleared.
+func AttemptUnconfirmed(err error, resultUnknown bool, delivered string) bool {
+	if resultUnknown || delivered == "unknown" || delivered == "yes" {
+		return true
+	}
+	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) {
+		return true
+	}
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		return false
+	}
+	switch re.Code {
+	case devicewire.CodeNodeClosed, proto.CodeStartOutcomeUnknown, proto.CodeStartIdempotencyExpired,
+		proto.CodeNodeOutdated, proto.CodeAgyStartTimeout, "delivery_unknown",
+		assistantwire.CodeAssistantInDoubt, assistantwire.CodeChannelSendInDoubt, "identity_conflict":
+		return true
+	case devicewire.CodeDeadline:
+		return delivered != "none"
+	default:
+		return false
+	}
+}
+
+// ReconnectStartMatch classifies a start error for reconnect queueing without calling service dependencies.
+func ReconnectStartMatch(err error, hasAttempt, offline, startWaitEnded bool) (immediate, needQueueCap, needMachineDown bool) {
+	if offline || errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) {
+		return false, true, false
+	}
+	if errors.Is(err, rpc.ErrClosed) {
+		if hasAttempt {
+			return true, false, false
+		}
+		return false, errors.Is(err, rpc.ErrNotSent), false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		switch re.Code {
+		case devicewire.CodeMachineOffline, devicewire.CodeNodeReconnecting, nodeproto.CodeRestarting:
+			return false, true, false
+		case devicewire.CodeNodeClosed:
+			return hasAttempt, false, false
+		case devicewire.CodeDeadline, "":
+			if re.Message == rpc.ErrClosed.Error() {
+				return hasAttempt, false, false
+			}
+		default:
+			return false, false, false
+		}
+	}
+	if hasAttempt && (errors.Is(err, context.DeadlineExceeded) ||
+		re != nil && re.Code == devicewire.CodeDeadline ||
+		startWaitEnded && !errors.Is(err, context.Canceled)) {
+		return false, false, true
+	}
+	return false, false, false
+}
+
+// SameStartSettlement reports whether a persisted plan task still matches the task, run, and attempt key
+// owned by a start goroutine before recording failure state.
+func SameStartSettlement(ptTodo, tTodo string, ptRun, tRun *assistantwire.TodoRun, ptKey, tKey string) bool {
+	if ptTodo != tTodo {
+		return false
+	}
+	if tRun != nil && ptRun != nil && *ptRun != *tRun {
+		return false
+	}
+	if tKey != "" {
+		return ptKey == tKey
+	}
+	return ptKey == ""
+}
+
+// AppendAutoRetryReason appends reason to reasons, retaining at most the latest kept entries.
+func AppendAutoRetryReason(reasons []string, reason string, kept int) []string {
+	reasons = append(reasons, reason)
+	if len(reasons) > kept {
+		reasons = reasons[len(reasons)-kept:]
+	}
+	return reasons
+}
+
+// LastAutoRetryReason returns the latest recorded automatic retry reason, or "".
+func LastAutoRetryReason(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	return reasons[len(reasons)-1]
+}
+
+var (
+	// ErrAttemptSuperseded indicates another attempt replaced the plan's start attempt key.
+	ErrAttemptSuperseded = errors.New("start attempt superseded")
+	// ErrStillPending indicates the node confirmed the original start op is still running.
+	ErrStillPending = errors.New("agent start is still pending")
+)
+
+type stillPendingError struct{ err error }
+
+func (e stillPendingError) Error() string        { return e.err.Error() }
+func (e stillPendingError) Unwrap() error        { return e.err }
+func (e stillPendingError) Is(target error) bool { return target == ErrStillPending }
+
+// WrapStillPending wraps err so errors.Is matches ErrStillPending while preserving err for unwrapping.
+func WrapStillPending(err error) error { return stillPendingError{err: err} }
+
+// AutoRetryable classifies whether a failed start error qualifies for automatic retry.
+func AutoRetryable(err error, excluded, refusedOrStalled, i18nNonOffline, transientOrOffline bool, wsCode, wsReason string) bool {
+	if err == nil || excluded || refusedOrStalled || i18nNonOffline {
+		return false
+	}
+	if wsCode != "" && (wsCode != "operation_unknown" || strings.TrimSpace(wsReason) == "" || WorkspaceProblemStalledReason(wsReason)) {
+		return false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) && re.Code != "" && re.Code != proto.CodeTerminalNotReady {
+		return false
+	}
+	return transientOrOffline || ReadsPassing(err.Error())
+}
+
+// LiveWorkspaceSession reports whether c is a live non-assistant session eligible for reconciliation.
+func LiveWorkspaceSession(c proto.Session, stopped bool) bool {
+	return !c.Assistant && !c.Archived && c.StartError == "" &&
+		c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted && !stopped
+}
+
+// MatchCreationSession returns an unowned session whose creation_id matches todoID.
+func MatchCreationSession(list []proto.Session, todoID string, linked map[string]bool) (string, bool) {
+	for _, c := range list {
+		if c.CreationID() == todoID && !SessionOwnedByAnyTodo(linked, c) {
+			return c.SessionID, true
+		}
+	}
+	return "", false
+}
+
+// FilterLateWorkspaceSessions filters sessions created by a start attempt whose result was unknown.
+func FilterLateWorkspaceSessions(list []proto.Session, todoID string, linked, preStart map[string]bool, startAttemptAt time.Time, dedicated bool, launcher, wantAgent string, keep func(proto.Session) bool) []proto.Session {
+	var matches []proto.Session
+	for _, c := range list {
+		if !keep(c) || SessionBelongsToOtherTodo(c, todoID, linked) {
+			continue
+		}
+		if MatchLateWorkspaceSession(c, preStart, startAttemptAt, dedicated, launcher, wantAgent) {
+			matches = append(matches, c)
+		}
+	}
+	return matches
 }
 
 // MatchLateWorkspaceSession reports whether a live, directory-matched session c qualifies as a late session
