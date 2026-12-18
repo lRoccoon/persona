@@ -364,9 +364,22 @@ const compareTaskQueueSQL = `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRA
 // CompareTaskQueue changes a queued start only if both its queue and run still match.
 // A dispatch claim checks the current gate under the same transaction as the CAS.
 func (d *DB) CompareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, at time.Time, gate *TodoDispatchGate) (bool, error) {
+	return d.compareTaskQueue(ctx, id, index, todoID, before, after, placement, run, "", false, at, gate)
+}
+
+// CompareTaskQueueAttempt changes a queued start only if its queue, run, and start_attempt key all still match.
+func (d *DB) CompareTaskQueueAttempt(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, attemptKey string, at time.Time, gate *TodoDispatchGate) (bool, error) {
+	return d.compareTaskQueue(ctx, id, index, todoID, before, after, placement, run, attemptKey, true, at, gate)
+}
+
+func (d *DB) compareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, attemptKey string, checkAttempt bool, at time.Time, gate *TodoDispatchGate) (bool, error) {
 	observed, _ := json.Marshal(run)
 	query := compareTaskQueueSQL + ` AND COALESCE(tasks->$2::integer->'todo_run', 'null'::jsonb) = $8::jsonb`
 	args := []any{id, index, todoID, []byte(before), []byte(after), at, []byte(placement), observed}
+	if checkAttempt {
+		query += ` AND COALESCE(tasks->$2::integer->'start_attempt'->>'idempotency_key', '') = $9`
+		args = append(args, attemptKey)
+	}
 	if gate == nil {
 		tag, err := d.pool.Exec(ctx, query, args...)
 		return tag.RowsAffected() == 1, err

@@ -47,17 +47,34 @@ func autoRetryableStart(err error) bool {
 		taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline), wsCode, wsReason)
 }
 
-type startAutoRetries = startfailure.AutoRetryRecord
+type startAutoRetries struct {
+	Count   int       `json:"count"`
+	Reasons []string  `json:"reasons,omitempty"`
+	At      time.Time `json:"at"`
+}
 
 func (s *Service) noteStartAutoRetry(ctx context.Context, id string, n int, err error) {
 	s.updateStuckLedger(ctx, func(doc *stuckLedger) bool {
-		startfailure.RecordAutoRetry(&doc.Retries, id, n, clip(oneLine(err.Error()), 200), time.Now().UTC(), startAutoRetryReasonsKept)
+		if doc.Retries == nil {
+			doc.Retries = map[string]*startAutoRetries{}
+		}
+		if doc.Retries[id] == nil {
+			doc.Retries[id] = &startAutoRetries{}
+		}
+		r := doc.Retries[id]
+		r.Count, r.At, r.Reasons = n, time.Now().UTC(), startfailure.AppendAutoRetryReason(r.Reasons, clip(oneLine(err.Error()), 200), startAutoRetryReasonsKept)
 		return true
 	})
 }
 
 func (s *Service) startAutoRetriesOf(ctx context.Context, id string) (out *startAutoRetries) {
-	s.readStuckLedger(ctx, func(doc *stuckLedger) { out = startfailure.CloneAutoRetry(doc.Retries[id]) })
+	s.readStuckLedger(ctx, func(doc *stuckLedger) {
+		if r := doc.Retries[id]; r != nil {
+			cp := *r
+			cp.Reasons = append([]string(nil), r.Reasons...)
+			out = &cp
+		}
+	})
 	return out
 }
 
@@ -98,8 +115,8 @@ func (t PlanTask) workspaceErrorStage() string {
 
 func (s *Service) findLateWorkspaceSessions(ctx context.Context, m Device, t PlanTask, list []proto.Session, linked map[string]bool) []proto.Session {
 	wsDir, dedicated := t.dedicatedWorkspaceDir()
-	matchDir := startfailure.WorkspaceMatchDir(t.Cwd, wsDir, dedicated)
-	if startfailure.PreLaunchWorkspaceFailure(t.workspaceErrorStage()) || (t.preStartSessionIDs == nil && t.startAttemptAt.IsZero()) || matchDir == "" {
+	matchDir, ok := startfailure.CanFindLateWorkspaceSessions(t.workspaceErrorStage(), t.preStartSessionIDs != nil, t.startAttemptAt, t.Cwd, wsDir, dedicated)
+	if !ok {
 		return nil
 	}
 	dirKey, launcher := s.taskDirKey(ctx, m.ID), s.models().StartLauncher(ctx, t.Launcher)
@@ -196,47 +213,43 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 		return ctx, mid, sid, err
 	}
 	var dispatched int
-	ctx, mid, sid, err, dispatched = startfailure.RunAutoRetry(ctx, mid, sid, err, cancels, startfailure.AutoRetryHooks{
-		Backoff: startfailure.SelectRetryBackoff(s.startAutoRetry, startAutoRetryBackoff), AutoRetryable: autoRetryableStart,
-		Wait: func(wctx context.Context, werr error, base, capWait time.Duration) bool {
+	ctx, mid, sid, err, dispatched = startfailure.RunAutoRetry(ctx, mid, sid, err, cancels,
+		startfailure.SelectRetryBackoff(s.startAutoRetry, startAutoRetryBackoff), autoRetryableStart,
+		func(wctx context.Context, werr error, base, capWait time.Duration) bool {
 			return modelretry.WaitRetry(wctx, s.runCtx(), s.models().StartRetryWait(wctx, t.Machine, t.Launcher, t.Model, t.TodoID, werr.Error(), base, capWait, s.triageCfg(wctx), time.Now()))
 		},
-		StillWanted:     func() bool { return s.autoRetryStillWanted(t.TodoID) },
-		HasAttempt:      func() bool { return t.startAttempt != nil },
-		DefiniteFailure: definiteRecordedStartFailure, Unconfirmed: unconfirmedStartFailure,
-		ClearAttempt: func(rctx context.Context) error { return s.clearRecordedStartAttempt(rctx, t) },
-		ReconcileAttempt: func(rctx context.Context, rerr error) (string, string, error) {
+		func() bool { return s.autoRetryStillWanted(t.TodoID) },
+		func() bool { return t.startAttempt != nil },
+		definiteRecordedStartFailure, unconfirmedStartFailure,
+		func(rctx context.Context) error { return s.clearRecordedStartAttempt(rctx, t) },
+		func(rctx context.Context, rerr error) (string, string, error) {
 			return s.reconcileKeyedOutcome(rctx, t, rerr, true)
 		},
-		LegacyCheck: func(rctx context.Context, rerr error) (string, string, bool, bool) {
-			if !startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()) || (!unconfirmedStartFailure(rerr) && t.StartOpID == "") {
-				return "", "", false, false
-			}
-			if m, session, found, pending, listed := s.startedMeanwhile(rctx, *t); found {
-				am, as, aerr := s.adoptReconciled(rctx, t, m, session)
-				return am, as, aerr == nil, false
-			} else {
-				return "", "", false, pending || !listed
-			}
+		func(rctx context.Context, rerr error) (string, string, bool, bool) {
+			return startfailure.RunLegacyAutoRetryCheck(
+				startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()),
+				unconfirmedStartFailure(rerr), t.StartOpID != "",
+				func() (string, string, bool, bool, bool) { return s.startedMeanwhile(rctx, *t) },
+				func(m, session string) (string, string, error) { return s.adoptReconciled(rctx, t, m, session) })
 		},
-		NewAttemptCtx: func() (context.Context, context.CancelFunc) {
+		func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
 		},
-		Start: func(rctx context.Context) (string, string, bool, error) {
+		func(rctx context.Context) (string, string, bool, error) {
 			prev := t.launchAttempted
 			var sent atomic.Bool
 			t.launchAttempted, t.autoRetrying = &sent, true
 			rm, rsid, rerr := s.startTaskAgent(rctx, t, retry)
 			t.autoRetrying, t.launchAttempted = false, prev
-			if sent.Load() && prev != nil {
+			dispatched := startfailure.LaunchDispatched(sent.Load(), rerr)
+			if dispatched && prev != nil {
 				prev.Store(true)
 			}
-			return rm, rsid, sent.Load(), rerr
+			return rm, rsid, dispatched, rerr
 		},
-		NoteRetry: func(rctx context.Context, n int, prevErr error) {
+		func(rctx context.Context, n int, prevErr error) {
 			s.noteStartAutoRetry(context.WithoutCancel(rctx), t.TodoID, n, prevErr)
-		},
-	})
+		})
 	if dispatched > 0 {
 		if r := s.startAutoRetriesOf(context.WithoutCancel(ctx), t.TodoID); r != nil {
 			t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.start_auto_retried", i18n.Args{"count": fmt.Sprint(dispatched), "reason": startfailure.LastAutoRetryReason(r.Reasons)}))
@@ -266,17 +279,10 @@ func (s *Service) failStartAttempt(ctx context.Context, planID string, i int, t 
 			return fs.FailTodoForPlanTask(ctx, t.TodoID, reason, now, planID, i, t.startAttempt.KeyString(), t.run)
 		}
 	}
-	var after func()
-	var err error
-	s.withPlanEditLock(planID, func() {
-		after, _, err = s.commitFailTodo(ctx, t.TodoID, reason, func(Todo) bool {
-			superseded = storeFail == nil && s.startAttemptSuperseded(ctx, planID, i, t)
-			return !superseded
-		}, storeFail, t.run)
-	})
-	if after != nil {
-		after()
-	}
+	_, err := s.failTodoWithPlan(ctx, planID, t.TodoID, reason, func(Todo) bool {
+		superseded = storeFail == nil && s.startAttemptSuperseded(ctx, planID, i, t)
+		return !superseded
+	}, storeFail, t.run)
 	if errors.Is(err, db.ErrStartAttemptSuperseded) {
 		return true, nil
 	}
@@ -292,9 +298,12 @@ func (s *Service) clearSettlementQueue(ctx context.Context, planID string, i int
 		s.logf("task %s: admission queue: clear past the gate: %v", t.TodoID, err)
 	}
 }
-
-func autoRetrySummary(r *startAutoRetries) string { return startfailure.AutoRetryRecordSummary(r) }
-
+func autoRetrySummary(r *startAutoRetries) string {
+	if r == nil {
+		return ""
+	}
+	return startfailure.AutoRetrySummary(r.Count, r.Reasons)
+}
 func sameStartSettlement(pt, t PlanTask) bool {
 	return startfailure.SameStartSettlement(pt.TodoID, t.TodoID, pt.run, t.run, pt.startAttempt.KeyString(), t.startAttempt.KeyString())
 }
@@ -323,9 +332,9 @@ func (s *Service) clearRecordedStartAttempt(ctx context.Context, t *PlanTask) er
 			pt.StartOpID, pt.startAttempt = "", nil
 			return nil
 		})
-		if err != nil || !changed {
+		if cerr := startfailure.ClearAttemptCheck(changed, err); cerr != nil {
 			s.logf("task %s: recorded start attempt %s not cleared (changed=%v err=%v)", t.TodoID, key, changed, err)
-			return cmp.Or(err, errors.New("recorded start attempt could not be cleared"))
+			return cerr
 		}
 	}
 	t.StartOpID, t.startAttempt = "", nil

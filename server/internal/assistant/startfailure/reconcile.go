@@ -399,42 +399,43 @@ func PickNewestSession(matches []proto.Session) (proto.Session, bool) {
 	return best, true
 }
 
-// AutoRetryHooks binds the pure retry state machine to service I/O.
-type AutoRetryHooks struct {
-	Backoff          []time.Duration
-	AutoRetryable    func(error) bool
-	Wait             func(ctx context.Context, err error, base, capWait time.Duration) bool
-	StillWanted      func() bool
-	HasAttempt       func() bool
-	DefiniteFailure  func(error) bool
-	Unconfirmed      func(error) bool
-	ClearAttempt     func(context.Context) error
-	ReconcileAttempt func(context.Context, error) (string, string, error)
-	LegacyCheck      func(context.Context, error) (mid, sid string, found, wait bool)
-	NewAttemptCtx    func() (context.Context, context.CancelFunc)
-	Start            func(context.Context) (mid, sid string, sent bool, err error)
-	NoteRetry        func(context.Context, int, error)
-}
+// LaunchDispatched reports whether a launch crossed the send boundary without a confirmed NotSent return.
+func LaunchDispatched(sent bool, err error) bool { return sent && !errors.Is(err, rpc.ErrNotSent) }
 
 // RunAutoRetry drives automatic start retries, keeping unconfirmed starts from
 // duplicating launches and counting only actual dispatched retries.
-func RunAutoRetry(ctx context.Context, mid, sid string, err error, cancels *[]context.CancelFunc, h AutoRetryHooks) (context.Context, string, string, error, int) {
+func RunAutoRetry(
+	ctx context.Context, mid, sid string, err error, cancels *[]context.CancelFunc,
+	backoff []time.Duration,
+	autoRetryable func(error) bool,
+	wait func(ctx context.Context, err error, base, capWait time.Duration) bool,
+	stillWanted func() bool,
+	hasAttempt func() bool,
+	definiteFailure func(error) bool,
+	unconfirmed func(error) bool,
+	clearAttempt func(context.Context) error,
+	reconcileAttempt func(context.Context, error) (string, string, error),
+	legacyCheck func(context.Context, error) (mid, sid string, found, wait bool),
+	newAttemptCtx func() (context.Context, context.CancelFunc),
+	start func(context.Context) (mid, sid string, sent bool, err error),
+	noteRetry func(context.Context, int, error),
+) (context.Context, string, string, error, int) {
 	dispatched, waits := 0, 0
-	for err != nil && dispatched < len(h.Backoff) && waits < len(h.Backoff) && h.AutoRetryable(err) {
-		if !h.Wait(ctx, err, h.Backoff[max(dispatched, waits)], max(h.Backoff[len(h.Backoff)-1], 5*time.Minute)) || !h.StillWanted() {
+	for err != nil && dispatched < len(backoff) && waits < len(backoff) && autoRetryable(err) {
+		if !wait(ctx, err, backoff[max(dispatched, waits)], max(backoff[len(backoff)-1], 5*time.Minute)) || !stillWanted() {
 			break
 		}
-		rctx, rcancel := h.NewAttemptCtx()
+		rctx, rcancel := newAttemptCtx()
 		*cancels = append(*cancels, rcancel)
-		if h.HasAttempt() && h.DefiniteFailure(err) {
-			if cerr := h.ClearAttempt(rctx); cerr != nil {
+		if hasAttempt() && definiteFailure(err) {
+			if cerr := clearAttempt(rctx); cerr != nil {
 				if errors.Is(cerr, ErrAttemptSuperseded) {
 					return rctx, "", "", ErrAttemptSuperseded, dispatched
 				}
 				break
 			}
-		} else if h.HasAttempt() && h.Unconfirmed(err) {
-			if rm, rsid, rerr := h.ReconcileAttempt(rctx, err); rerr == nil {
+		} else if hasAttempt() && unconfirmed(err) {
+			if rm, rsid, rerr := reconcileAttempt(rctx, err); rerr == nil {
 				return rctx, rm, rsid, nil, dispatched
 			} else if errors.Is(rerr, ErrAttemptSuperseded) {
 				return rctx, "", "", ErrAttemptSuperseded, dispatched
@@ -442,10 +443,10 @@ func RunAutoRetry(ctx context.Context, mid, sid string, err error, cancels *[]co
 				waits++
 				continue
 			}
-		} else if !h.HasAttempt() {
-			if m, session, found, wait := h.LegacyCheck(rctx, err); found {
+		} else if !hasAttempt() {
+			if m, session, found, shouldWait := legacyCheck(rctx, err); found {
 				return rctx, m, session, nil, dispatched
-			} else if wait {
+			} else if shouldWait {
 				waits++
 				continue
 			}
@@ -453,10 +454,10 @@ func RunAutoRetry(ctx context.Context, mid, sid string, err error, cancels *[]co
 		prevErr := err
 		var sent bool
 		ctx = rctx
-		mid, sid, sent, err = h.Start(rctx)
-		if sent && !errors.Is(err, rpc.ErrNotSent) {
+		mid, sid, sent, err = start(rctx)
+		if LaunchDispatched(sent, err) {
 			dispatched++
-			h.NoteRetry(rctx, dispatched, prevErr)
+			noteRetry(rctx, dispatched, prevErr)
 		} else if err != nil {
 			waits++
 		}
@@ -477,6 +478,9 @@ func ReconcileKeyedAttempt(ctx context.Context, fallbackErr error, superseded fu
 			}
 			return adopt(sid)
 		} else if pending {
+			if superseded() {
+				return "", "", ErrAttemptSuperseded
+			}
 			return "", "", WrapStillPending(fallbackErr)
 		}
 	}
@@ -548,66 +552,11 @@ func ExpiredStartOutcome(ready bool, unknownErr error, query func() (proto.Start
 	return proto.Session{}, unknownErr
 }
 
-// AutoRetryRecord stores retry count and deduplicated reasons for stuck-watch reporting.
-type AutoRetryRecord struct {
-	Count   int       `json:"count"`
-	Reasons []string  `json:"reasons,omitempty"`
-	At      time.Time `json:"at"`
-}
-
-func RecordAutoRetry(retries *map[string]*AutoRetryRecord, id string, n int, reason string, at time.Time, maxReasons int) {
-	if *retries == nil {
-		*retries = map[string]*AutoRetryRecord{}
-	}
-	if (*retries)[id] == nil {
-		(*retries)[id] = &AutoRetryRecord{}
-	}
-	r := (*retries)[id]
-	r.Count, r.At, r.Reasons = n, at, AppendAutoRetryReason(r.Reasons, reason, maxReasons)
-}
-
-func CloneAutoRetry(r *AutoRetryRecord) *AutoRetryRecord {
-	if r == nil {
-		return nil
-	}
-	cp := *r
-	cp.Reasons = append([]string(nil), r.Reasons...)
-	return &cp
-}
-
-func AutoRetryRecordSummary(r *AutoRetryRecord) string {
-	if r == nil {
-		return ""
-	}
-	return AutoRetrySummary(r.Count, r.Reasons)
-}
-
 func SelectRetryBackoff(override, fallback []time.Duration) []time.Duration {
 	if override != nil {
 		return override
 	}
 	return fallback
-}
-
-// Attempt is saved before the first write and binds all uncertain outcomes
-// to the same computer, launcher, and node receipt.
-type Attempt struct {
-	Key           proto.StartIdempotencyKey `json:"idempotency_key"`
-	Machine       string                    `json:"machine_id"`
-	Launcher      string                    `json:"launcher,omitempty"`
-	TerminalToken string                    `json:"terminal_token,omitempty"`
-	Since         time.Time                 `json:"since"`
-}
-
-func (a *Attempt) Expired(now time.Time) bool {
-	return a != nil && AttemptKeyExpired(true, a.Key, now)
-}
-
-func (a *Attempt) KeyString() string {
-	if a != nil {
-		return string(a.Key)
-	}
-	return ""
 }
 
 // ReconnectSweepAction classifies what a sweep should do for a reconnect-queued task.
@@ -623,5 +572,92 @@ func ReconnectSweepAction(claimed, waits, expired bool, reachable func() bool) s
 		return "dispatch"
 	default:
 		return ""
+	}
+}
+
+// ClearAttemptCheck returns the error to propagate after attempting to clear a recorded start attempt.
+func ClearAttemptCheck(changed bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return errors.New("recorded start attempt could not be cleared")
+	}
+	return nil
+}
+
+// CanFindLateWorkspaceSessions reports whether late directory-based session matching may run.
+func CanFindLateWorkspaceSessions(workspaceErrStage string, hasPreStart bool, startAttemptAt time.Time, cwd, wsDir string, dedicated bool) (string, bool) {
+	matchDir := WorkspaceMatchDir(cwd, wsDir, dedicated)
+	if PreLaunchWorkspaceFailure(workspaceErrStage) || (!hasPreStart && startAttemptAt.IsZero()) || matchDir == "" {
+		return "", false
+	}
+	return matchDir, true
+}
+
+// ParkReconnect validates wait eligibility and expiry before persisting a reconnect queue entry.
+func ParkReconnect(waits, hasAttempt bool, key proto.StartIdempotencyKey, now time.Time, replace func(expires time.Time) bool, notify func()) bool {
+	if !waits {
+		return false
+	}
+	expires, ok := ReconnectWaitExpiry(hasAttempt, key, now)
+	if !ok || !replace(expires) {
+		return false
+	}
+	notify()
+	return true
+}
+
+// RetryReconnect decides whether a manual retry can dispatch a reconnect-queued task immediately.
+func RetryReconnect(hasMachine, reachable, claimed, beforeExpiry bool, offlineErr, notRetryableErr error, dispatch func() bool) (bool, error) {
+	if !hasMachine {
+		return false, notRetryableErr
+	}
+	if !reachable {
+		return false, offlineErr
+	}
+	return !claimed && beforeExpiry && dispatch(), nil
+}
+
+// CheckReconnectTodo normalizes todo-run queueing errors during a reconnect replay.
+func CheckReconnectTodo(waits bool, queueRun func() error, errNotFound, errRunChanged, errStateConflict, errCompleted error) error {
+	if !waits {
+		return errCompleted
+	}
+	err := queueRun()
+	if errors.Is(err, errNotFound) || errors.Is(err, errRunChanged) || errors.Is(err, errStateConflict) {
+		return errCompleted
+	}
+	return err
+}
+
+// EnsureAttempt validates an existing attempt binding or runs persist to save a new attempt.
+func EnsureAttempt(hasExisting, existingMatches bool, persist func() (bool, error)) error {
+	if hasExisting {
+		if !existingMatches {
+			return errors.New("the Agent start is already bound to another computer or launcher")
+		}
+		return nil
+	}
+	saved, err := persist()
+	if err != nil {
+		return err
+	}
+	if !saved {
+		return errors.New("the planned Agent start changed before dispatch")
+	}
+	return nil
+}
+
+// RunLegacyAutoRetryCheck checks whether an unkeyed start already created a session or must wait.
+func RunLegacyAutoRetryCheck(couldHaveStarted, unconfirmed, hasOpID bool, startedMeanwhile func() (string, string, bool, bool, bool), adopt func(string, string) (string, string, error)) (string, string, bool, bool) {
+	if !couldHaveStarted || (!unconfirmed && !hasOpID) {
+		return "", "", false, false
+	}
+	if m, session, found, pending, listed := startedMeanwhile(); found {
+		am, as, aerr := adopt(m, session)
+		return am, as, aerr == nil, false
+	} else {
+		return "", "", false, pending || !listed
 	}
 }

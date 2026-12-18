@@ -417,3 +417,89 @@ func TestLinkTodoAgentForPlanTaskAtomicSettlement(t *testing.T) {
 		t.Fatalf("matching link did not persist agent: %+v, %v", agents, err)
 	}
 }
+
+func TestCompareTaskQueueAttemptRejectsConcurrentKeySwap(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	base := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
+
+	if err := d.CreateTodo(ctx, TodoRow{ID: "todo_q_swap", Title: "Queue CAS attempt key", CreatedAt: base, UpdatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.QueueTodoRun(ctx, "todo_q_swap", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+		ID: "plan_q_swap", Conversation: "conv1",
+		Tasks:     testPlanTasksJSON(t, "todo_q_swap", run, "k1", nil),
+		State:     "started",
+		CreatedAt: base, UpdatedAt: base,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	holderTx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holderTx.Rollback(ctx) }()
+	var lockedID string
+	if err := holderTx.QueryRow(ctx, `SELECT id FROM task_plans WHERE id = $1 FOR UPDATE`, "plan_q_swap").Scan(&lockedID); err != nil {
+		t.Fatal(err)
+	}
+
+	waitQ := json.RawMessage(`{"key":"machine_reconnect","claimed":false}`)
+	type casResult struct {
+		changed bool
+		err     error
+	}
+	done := make(chan casResult, 1)
+	earlyErr := make(chan error, 1)
+	go func() {
+		changed, cerr := d.CompareTaskQueueAttempt(ctx, "plan_q_swap", 0, "todo_q_swap", json.RawMessage(`null`), waitQ, nil, &run, "k1", base.Add(time.Minute), nil)
+		if cerr != nil {
+			earlyErr <- cerr
+		}
+		done <- casResult{changed: changed, err: cerr}
+	}()
+	waitForPGBackendLock(t, d, ctx, `%UPDATE task_plans%`, earlyErr)
+
+	// Swap attempt key k1 -> k2 while the old CompareTaskQueueAttempt waits on task_plans row lock.
+	nextTasks := testPlanTasksJSON(t, "todo_q_swap", run, "k2", nil)
+	if _, err := holderTx.Exec(ctx, `UPDATE task_plans SET tasks = $2::jsonb, updated_at = $3 WHERE id = $1`,
+		"plan_q_swap", []byte(nextTasks), base.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := holderTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	res := <-done
+	if res.err != nil || res.changed {
+		t.Fatalf("stale CompareTaskQueueAttempt = (%v, %v), want (false, nil)", res.changed, res.err)
+	}
+	plan, err := d.TaskPlan(ctx, "plan_q_swap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []struct {
+		Queue        json.RawMessage `json:"queue"`
+		StartAttempt *struct {
+			Key string `json:"idempotency_key"`
+		} `json:"start_attempt"`
+	}
+	if err := json.Unmarshal(plan.Tasks, &stored); err != nil || len(stored) != 1 || stored[0].StartAttempt == nil || stored[0].StartAttempt.Key != "k2" || len(stored[0].Queue) != 0 {
+		t.Fatalf("stale queue CAS corrupted newer attempt: %s (%v)", string(plan.Tasks), err)
+	}
+
+	// Mismatched run with matching key must also be rejected.
+	wrongRun := TodoRun{ReopenEpoch: run.ReopenEpoch, RunEpoch: run.RunEpoch + 1}
+	if changed, err := d.CompareTaskQueueAttempt(ctx, "plan_q_swap", 0, "todo_q_swap", json.RawMessage(`null`), waitQ, nil, &wrongRun, "k2", base.Add(2*time.Minute), nil); err != nil || changed {
+		t.Fatalf("mismatched run CompareTaskQueueAttempt = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Matching key and run succeeds.
+	if changed, err := d.CompareTaskQueueAttempt(ctx, "plan_q_swap", 0, "todo_q_swap", json.RawMessage(`null`), waitQ, nil, &run, "k2", base.Add(3*time.Minute), nil); err != nil || !changed {
+		t.Fatalf("matching CompareTaskQueueAttempt = (%v, %v), want (true, nil)", changed, err)
+	}
+}

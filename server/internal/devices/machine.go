@@ -901,9 +901,9 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	if p == nil {
 		if m.expectedReload() {
-			return fmt.Errorf("%s: %w", m.name(), apierr.ErrReconnecting)
+			return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), apierr.ErrReconnecting))
 		}
-		return fmt.Errorf("%s: %w", m.name(), errOffline)
+		return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), errOffline))
 	}
 	if err := secretEnvRefusal(ctx, info, method, params); err != nil { // against the node it has, never one on its way
 		return err
@@ -919,7 +919,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	select {
 	case <-p.Done(): // closed, a new connection on its way: nothing was sent
-		return fmt.Errorf("%s: %w", m.name(), errOffline)
+		return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), errOffline))
 	default:
 	}
 	if method == devicewire.ProjectionMethod && !slices.Contains(info.Capabilities, devicewire.ProjectionCapability) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -131,5 +135,86 @@ func TestHubSSHInvocationsDisableMultiplexingAndForwardings(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertSSHIsolationOptions(t, "Machine.directWorks", strings.Split(strings.TrimSpace(string(raw)), "\n"))
+	})
+}
+
+func TestMachineCallMarksPreWriteOfflineAndClosedPeerNotSent(t *testing.T) {
+	t.Run("offline_nil_peer", func(t *testing.T) {
+		d := newTestDevices(t)
+		m := newMachine(d, MachineConfig{ID: "off", Name: "off"})
+		err := m.call(t.Context(), "session.start", map[string]any{}, nil)
+		if !errors.Is(err, apierr.ErrOffline) || !errors.Is(err, rpc.ErrNotSent) {
+			t.Fatalf("offline nil peer err = %v, want apierr.ErrOffline + rpc.ErrNotSent", err)
+		}
+	})
+
+	t.Run("reloading_nil_peer", func(t *testing.T) {
+		d := newTestDevices(t)
+		m := newMachine(d, MachineConfig{ID: "reload", Name: "reload"})
+		m.mu.Lock()
+		m.reloadUntil = time.Now().Add(time.Minute)
+		m.mu.Unlock()
+		err := m.callOnce(t.Context(), "session.start", map[string]any{}, nil, nil)
+		if !errors.Is(err, apierr.ErrReconnecting) || !errors.Is(err, rpc.ErrNotSent) {
+			t.Fatalf("reloading nil peer err = %v, want apierr.ErrReconnecting + rpc.ErrNotSent", err)
+		}
+	})
+
+	t.Run("closed_peer_before_write", func(t *testing.T) {
+		d := newTestDevices(t)
+		m := newMachine(d, MachineConfig{ID: "closed", Name: "closed"})
+		clientConn, serverConn := net.Pipe()
+		p := rpc.New("closed", clientConn)
+		served := make(chan struct{})
+		go func() {
+			_ = p.Serve(context.Background(), clientConn)
+			close(served)
+		}()
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		<-served
+		<-p.Done()
+		m.mu.Lock()
+		m.peer = p
+		m.mu.Unlock()
+		err := m.call(t.Context(), "session.start", map[string]any{}, nil)
+		if !errors.Is(err, apierr.ErrOffline) || !errors.Is(err, rpc.ErrNotSent) {
+			t.Fatalf("closed peer before write err = %v, want apierr.ErrOffline + rpc.ErrNotSent", err)
+		}
+	})
+
+	t.Run("written_then_dropped_mid_flight_not_marked_not_sent", func(t *testing.T) {
+		d := newTestDevices(t)
+		m := newMachine(d, MachineConfig{ID: "drop", Name: "drop"})
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+		p := rpc.New("drop", clientConn)
+		go func() { _ = p.Serve(context.Background(), clientConn) }()
+		// Simulate a node that receives the written request frame and drops the link before replying.
+		readStarted := make(chan struct{})
+		go func() {
+			buf := make([]byte, 4096)
+			if n, _ := serverConn.Read(buf); n > 0 {
+				close(readStarted)
+			}
+			_ = serverConn.Close()
+		}()
+		m.mu.Lock()
+		m.peer = p
+		m.info = proto.NodeInfo{Protocol: nodeproto.Version, Capabilities: nodeproto.Announced}
+		m.mu.Unlock()
+		err := m.callOnce(t.Context(), "session.start", map[string]any{}, nil, nil)
+		select {
+		case <-readStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected request bytes to be written before drop; callOnce err = %v", err)
+		}
+		if err == nil {
+			t.Fatal("expected mid-flight disconnect error, got nil")
+		}
+		if errors.Is(err, rpc.ErrNotSent) {
+			t.Fatalf("mid-flight disconnect after request was written must not be marked rpc.ErrNotSent: %v", err)
+		}
 	})
 }

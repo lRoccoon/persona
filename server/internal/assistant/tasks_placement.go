@@ -1091,7 +1091,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			attrLauncher = t.startAttempt.Launcher
 		}
 		s.models().RecordStartFailure(ctx, m.ID, attrLauncher, err)
-		if t.startAttempt != nil && (startAttemptUnconfirmed(err) || s.reconnectStartError(ctx, *t, err)) {
+		if t.startAttempt != nil && (startfailure.AttemptUnconfirmed(err, startResultUnknown(err), nodeDelivered(err)) || s.reconnectStartError(ctx, *t, err)) {
 			return "", "", err // only replay the saved key on its original computer
 		}
 		if _, dedicated := t.dedicatedWorkspaceDir(); refusedWith(err, proto.CodeWorkspaceSessionActive) && dedicated {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -791,9 +794,9 @@ func TestAutoRetryPendingOriginalStartPreservesWaitingAndExhaustedFailuresFail(t
 		if got := stuckRetryCount(t, st, todo.ID); got != 2 {
 			t.Fatalf("stuck ledger retry count = %d, want 2", got)
 		}
-		if got := planStartAttemptKey(t, st, planID); got != "" {
-			t.Fatalf("definite final failure should clear key on plan, got %q", got)
-		}
+		waitWorkspaceCond(t, "definite final failure clears key on plan", func() bool {
+			return planStartAttemptKey(t, st, planID) == ""
+		})
 	})
 }
 
@@ -1481,6 +1484,276 @@ func TestSameKeyReplayWithUnhealthyOriginalLauncherReconcilesInsteadOfFailing(t 
 	if proto.KeyOfStart(calls[0]) != proto.KeyOfStart(calls[1]) {
 		t.Fatalf("keys changed across unconfirmed replay: %q vs %q", proto.KeyOfStart(calls[0]), proto.KeyOfStart(calls[1]))
 	}
+}
+
+// A stale pending receipt whose attempt key was superseded (during start.status or right before parking)
+// must never write its reconnect wait queue onto the newer attempt.
+func TestStalePendingReceiptAfterKeySwapDoesNotParkReconnectOnNewAttempt(t *testing.T) {
+	swapPlanKey := func(st *autoRetryStore, planID string, newerKey proto.StartIdempotencyKey) {
+		st.plansMu.Lock()
+		defer st.plansMu.Unlock()
+		if row, ok := st.plans[planID]; ok {
+			var raw []map[string]any
+			if err := json.Unmarshal(row.Tasks, &raw); err == nil && len(raw) > 0 {
+				raw[0]["start_op_id"] = string(newerKey)
+				raw[0]["start_attempt"] = map[string]any{
+					"idempotency_key": string(newerKey),
+					"machine_id":      "box",
+					"launcher":        "first",
+					"since":           time.Now().UTC(),
+				}
+				if updated, err := json.Marshal(raw); err == nil {
+					row.Tasks = updated
+					st.plans[planID] = row
+				}
+			}
+		}
+	}
+
+	t.Run("stale_pending_during_status_query_does_not_park_new_attempt", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var planIDVal atomic.Value
+		var swapped atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			return "", unconfirmed
+		}
+		h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+			if swapped.CompareAndSwap(false, true) {
+				pid, _ := planIDVal.Load().(string)
+				swapPlanKey(st, pid, newerKey)
+			}
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+			"title":     "stale pending during status query",
+			"role":      "worker",
+			"machine":   "box",
+			"cwd":       "/Users/me/code/app",
+			"why":       "the repository is on box",
+			"prompt":    "Run the task.",
+			"done_when": []string{"Task finishes"},
+		}}})
+		planID := cleanupPlanID.FindString(out)
+		if err != nil || planID == "" {
+			t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+		}
+		planIDVal.Store(planID)
+		if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+			t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+		}
+		waitWorkspaceCond(t, "stale pending status swap observed", swapped.Load)
+		s.Close()
+
+		snap := planTaskSnapshot(t, st, planID)
+		if proto.StartIdempotencyKey(snap.StartOpID) != newerKey {
+			t.Fatalf("plan key = %q, want %q", snap.StartOpID, newerKey)
+		}
+		if snap.Queue != nil {
+			t.Fatalf("stale pending receipt parked reconnect queue onto newer attempt: %+v", snap.Queue)
+		}
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("stale pending receipt mutated todo: ok=%v todo=%+v", ok, todo)
+		}
+	})
+
+	t.Run("stale_pending_key_swap_after_status_query_before_park_rejected", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var statusReturned atomic.Bool
+		var postStatusReads atomic.Int32
+		var swapped atomic.Bool
+		st.onGetPlan = func(id string) {
+			if !statusReturned.Load() {
+				return
+			}
+			// Let ReconcileKeyedAttempt's post-query check pass (read #1), then swap before parkReconnectStart's replaceTaskQueue.
+			if postStatusReads.Add(1) == 1 && swapped.CompareAndSwap(false, true) {
+				swapPlanKey(st, id, newerKey)
+			}
+		}
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			return "", unconfirmed
+		}
+		h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+			statusReturned.Store(true)
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		planID := startAutoRetryPlan(t, s, "stale pending swap before park")
+		waitWorkspaceCond(t, "post-status key swap observed", swapped.Load)
+		s.Close()
+
+		snap := planTaskSnapshot(t, st, planID)
+		if proto.StartIdempotencyKey(snap.StartOpID) != newerKey {
+			t.Fatalf("plan key = %q, want %q", snap.StartOpID, newerKey)
+		}
+		if snap.Queue != nil {
+			t.Fatalf("stale pending receipt parked queue after post-query key swap: %+v", snap.Queue)
+		}
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("stale pending receipt mutated todo after key swap: ok=%v todo=%+v", ok, todo)
+		}
+	})
+}
+
+type noopDevicesHost struct{}
+
+func (noopDevicesHost) Call(context.Context, string, any, any) error { return nil }
+func (noopDevicesHost) Notify(string, any) error                     { return nil }
+
+// Retry accounting must distinguish confirmed device-layer NotSent (devices.CallNode returning wrapped
+// apierr.ErrOffline before writing RPC), mid-flight unknown disconnects, and confirmed node failures.
+func TestAutoRetryDistinguishesDeviceNotSentUnknownAndConfirmedSent(t *testing.T) {
+	t.Run("device_offline_before_write_not_counted_and_bounded", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		devCtx, devCancel := context.WithCancel(t.Context())
+		realDevs := devices.New(devices.Options{
+			Hub: noopDevicesHost{},
+			DialNode: func(string) func(context.Context) (net.Conn, error) {
+				return func(context.Context) (net.Conn, error) {
+					return nil, errors.New("dial offline")
+				}
+			},
+		})
+		devDone := make(chan struct{})
+		go func() {
+			defer close(devDone)
+			_ = realDevs.Run(devCtx)
+		}()
+		t.Cleanup(func() {
+			devCancel()
+			<-devDone
+		})
+		realDevs.Configure(devicewire.Config{Machines: []json.RawMessage{json.RawMessage(`{"id":"box","name":"box"}`)}})
+		waitWorkspaceCond(t, "offline machine registered in devices", func() bool {
+			return realDevs.Has("box")
+		})
+
+		recorded := recordedTimeoutFailure()
+		var calls atomic.Int32
+		var deviceOfflineCalls atomic.Int32
+		h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+			if calls.Add(1) == 1 {
+				return "", recorded
+			}
+			deviceOfflineCalls.Add(1)
+			raw, _ := json.Marshal(m)
+			_, err := realDevs.CallNode(context.Background(), "box", assistant.DeviceSessionStart, raw)
+			return "", err
+		}
+		h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+			return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+		planID := startAutoRetryPlan(t, s, "device offline before write zero retries")
+		waitWorkspaceCond(t, "bounded device-offline waits parked for reconnect", func() bool {
+			st.plansMu.Lock()
+			_, ok := st.plans[planID]
+			st.plansMu.Unlock()
+			if !ok {
+				return false
+			}
+			snap := planTaskSnapshot(t, st, planID)
+			return snap.Queue != nil && snap.Queue.Key == "machine_reconnect"
+		})
+		if deviceOfflineCalls.Load() != 2 {
+			t.Fatalf("device offline retries = %d, want 2 bounded waits", deviceOfflineCalls.Load())
+		}
+		snap := planTaskSnapshot(t, st, planID)
+		if got := stuckRetryCount(t, st, snap.TodoID); got != 0 {
+			t.Fatalf("stuck ledger retry count = %d, want 0 when devices.CallNode returned pre-write offline", got)
+		}
+		starts := h.startCalls()
+		if len(starts) != 3 {
+			t.Fatalf("total start hooks = %d, want 3 (1 initial + 2 bounded offline checks)", len(starts))
+		}
+		if proto.KeyOfStart(starts[1]) != proto.KeyOfStart(starts[2]) || starts[1]["launcher"] != starts[2]["launcher"] {
+			t.Fatalf("offline retry did not preserve dedup key/launcher: %v vs %v", starts[1], starts[2])
+		}
+	})
+
+	t.Run("mid_flight_disconnect_unknown_counted_keeps_key_and_launcher", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		recorded := recordedTimeoutFailure()
+		var calls atomic.Int32
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			switch calls.Add(1) {
+			case 1:
+				return "", recorded
+			case 2:
+				// Mid-flight link drop after request left the manager: NOT rpc.ErrNotSent.
+				return "", fmt.Errorf("box: %w", rpc.ErrDropped)
+			default:
+				return "sess-after-drop", nil
+			}
+		}
+		h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+			return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+		enableBackupLauncher(t, s, h)
+		_, todo := createAndWaitAutoRetryPlan(t, s, st, "mid-flight drop counted and preserves key")
+		if len(todo.Agents) != 1 || todo.StartError != "" {
+			t.Fatalf("todo = %+v, want started after replaying key on original launcher", todo)
+		}
+		if got := stuckRetryCount(t, st, todo.ID); got != 2 {
+			t.Fatalf("stuck ledger retry count = %d, want 2 (both written retry and replay counted)", got)
+		}
+		starts := h.startCalls()
+		if len(starts) != 3 {
+			t.Fatalf("session.start calls = %d, want 3", len(starts))
+		}
+		// Retry #1 switched to backup "second" after recorded failure on "first"; after mid-flight drop on "second",
+		// retry #2 must keep the same key and stay bound to "second".
+		if starts[1]["launcher"] != "second" || starts[2]["launcher"] != "second" {
+			t.Fatalf("launchers = %v, %v, %v; want second bound across mid-flight drop", starts[0]["launcher"], starts[1]["launcher"], starts[2]["launcher"])
+		}
+		if proto.KeyOfStart(starts[1]) != proto.KeyOfStart(starts[2]) {
+			t.Fatalf("key changed across mid-flight drop: %q vs %q", proto.KeyOfStart(starts[1]), proto.KeyOfStart(starts[2]))
+		}
+	})
+
+	t.Run("confirmed_sent_node_refusal_counted_and_switches_backup", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		recorded := recordedTimeoutFailure()
+		var calls atomic.Int32
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if calls.Add(1) == 1 {
+				return "", recorded
+			}
+			return "sess-backup-ok", nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+		enableBackupLauncher(t, s, h)
+		_, todo := createAndWaitAutoRetryPlan(t, s, st, "confirmed sent failure switches backup")
+		if len(todo.Agents) != 1 || todo.StartError != "" {
+			t.Fatalf("todo = %+v, want started on backup", todo)
+		}
+		if got := stuckRetryCount(t, st, todo.ID); got != 1 {
+			t.Fatalf("stuck ledger retry count = %d, want 1 for confirmed sent retry", got)
+		}
+		starts := h.startCalls()
+		if len(starts) != 2 || starts[0]["launcher"] != "first" || starts[1]["launcher"] != "second" || proto.KeyOfStart(starts[0]) == proto.KeyOfStart(starts[1]) {
+			t.Fatalf("expected fresh key on healthy backup second, got %+v", starts)
+		}
+	})
 }
 
 var _ assistant.Store = (*autoRetryStore)(nil)
