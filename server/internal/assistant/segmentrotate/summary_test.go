@@ -206,18 +206,34 @@ func TestForwardLogicalHandoffAcrossMachines(t *testing.T) {
 	}
 }
 
-// A reply cut off at max_tokens before any answer text says why, so the log and the switch show that the model ran
-// out of output room rather than that it wrote nothing. The previous summary is kept either way.
+// A reply cut off at max_tokens with empty or whitespace-only text reports max_tokens truncation while keeping the
+// existing fallback behavior (previous summary when present, or HandoffSummaryNone with recent turns preserved when
+// absent). A truncated reply that still carries non-empty summary text is accepted as a model summary.
 func TestLogicalHandoffSummaryReportsMaxTokensTruncation(t *testing.T) {
 	out := summaryDraft()
 	source, fallback, err := Summarize(t.Context(), &out, time.Minute, "fake earlier summary", func(context.Context) (assistantwire.ModelCompleteResult, error) {
 		return assistantwire.ModelCompleteResult{Text: "", StopReason: "max_tokens", Usage: assistantwire.ModelUsage{OutputTokens: 2048, Requests: 1}}, nil
 	})
-	if err != nil || !strings.Contains(fallback, "max_tokens") {
+	if err != nil || fallback != "the model reached max_tokens before writing a summary" {
 		t.Fatalf("truncated summary fallback = %q, err=%v", fallback, err)
 	}
 	if source != proto.HandoffSummaryPrevious || out.Summary != "fake earlier summary" || !out.Partial {
 		t.Fatalf("truncated summary did not keep the previous summary: %+v source=%s", out, source)
+	}
+	// Without a previous summary, whitespace-only text truncated at max_tokens falls back to HandoffSummaryNone,
+	// keeps Partial=true and recent turns intact, and still reports the max_tokens diagnostic.
+	out = summaryDraft()
+	source, fallback, err = Summarize(t.Context(), &out, time.Minute, "", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+		return assistantwire.ModelCompleteResult{Text: " \n\t ", StopReason: "max_tokens", Usage: assistantwire.ModelUsage{OutputTokens: 2048, Requests: 1}}, nil
+	})
+	if err != nil || fallback != "the model reached max_tokens before writing a summary" {
+		t.Fatalf("empty-previous truncated fallback = %q, err=%v", fallback, err)
+	}
+	if source != proto.HandoffSummaryNone || out.Summary != "" || !out.Partial {
+		t.Fatalf("empty-previous truncated summary = %+v source=%s; want none, empty summary, partial", out, source)
+	}
+	if len(out.Recent) != 1 || out.Recent[0].Role != "user" || out.Recent[0].Text != "fake recent turn" {
+		t.Fatalf("empty-previous truncated summary lost recent turns: %+v", out.Recent)
 	}
 	// A cut-off reply that still carried text is a summary: the truncation only matters when no text came.
 	out = summaryDraft()
