@@ -17,19 +17,7 @@ import (
 
 const reconnectStartQueue = "machine_reconnect"
 
-// taskStartAttempt is saved before the first write and binds all uncertain
-// outcomes to the same computer, launcher, and node receipt.
-type taskStartAttempt struct {
-	Key           proto.StartIdempotencyKey `json:"idempotency_key"`
-	Machine       string                    `json:"machine_id"`
-	Launcher      string                    `json:"launcher,omitempty"`
-	TerminalToken string                    `json:"terminal_token,omitempty"`
-	Since         time.Time                 `json:"since"`
-}
-
-func (a *taskStartAttempt) expired(now time.Time) bool {
-	return a != nil && startfailure.AttemptKeyExpired(true, a.Key, now)
-}
+type taskStartAttempt = startfailure.Attempt
 
 func (s *Service) supportsStartIdempotency(m Device) bool {
 	physical := s.physicalDevices()
@@ -241,15 +229,15 @@ func (s *Service) releaseReconnectClaim(ctx context.Context, t PlanTask) {
 }
 
 func (s *Service) sweepReconnectStart(ctx context.Context, p *TaskPlan, i int, t PlanTask, now time.Time) {
-	if t.Queue.Claimed {
-		return
-	}
 	t.planID, t.planIndex = p.ID, i
-	if todo, ok := s.todoNow(t.TodoID); !ok || !todoWaitsForStart(todo, t.Queue.QueuedAt) {
+	todo, ok := s.todoNow(t.TodoID)
+	switch startfailure.ReconnectSweepAction(t.Queue.Claimed, ok && todoWaitsForStart(todo, t.Queue.QueuedAt), !now.Before(t.Queue.NextAt), func() bool {
+		m, hasM := s.reconnectStartMachine(ctx, t)
+		return hasM && m.Reachable
+	}) {
+	case "clear":
 		s.replaceTaskQueue(ctx, t, nil, queueCAS)
-		return
-	}
-	if !now.Before(t.Queue.NextAt) {
+	case "fail":
 		claim := *t.Queue
 		claim.Claimed = true
 		if s.replaceTaskQueue(ctx, t, &claim, queueDispatch) {
@@ -257,9 +245,7 @@ func (s *Service) sweepReconnectStart(ctx context.Context, p *TaskPlan, i int, t
 			s.failQueuedStart(ctx, p, i, t, &claim)
 			s.releaseReconnectClaim(ctx, t)
 		}
-		return
-	}
-	if m, ok := s.reconnectStartMachine(ctx, t); ok && m.Reachable {
+	case "dispatch":
 		s.dispatchReconnectStart(ctx, p, i, t)
 	}
 }
@@ -300,27 +286,16 @@ func (s *Service) keyedStartStatus(ctx context.Context, machine string, key prot
 
 func (s *Service) expiredStartSession(ctx context.Context, t PlanTask, m Device) (proto.Session, error) {
 	unknown := retryRefused{i18n.Err("assistant-tasks.start_outcome_unknown")}
-	if t.startAttempt.Machine != m.ID || !s.supportsStartIdempotency(m) || !s.currentConnectionListed(m.ID) {
-		return proto.Session{}, unknown
-	}
-	status, err := s.keyedStartStatus(ctx, m.ID, t.startAttempt.Key)
-	retrySafe, sid, known := startfailure.ExpiredStartStatus(status)
-	if err != nil || !known {
-		return proto.Session{}, unknown
-	}
-	if retrySafe {
-		return proto.Session{}, nil
-	}
-	a := TodoAgent{MachineID: m.ID, SessionID: sid}
-	row, stopped, listed, err := s.todoAgentStopPresenceRow(ctx, a)
-	if err != nil || !s.currentConnectionListed(m.ID) {
-		return proto.Session{}, unknown
-	}
-	if listed && !stopped {
-		return row, nil
-	}
-	if listed || s.todoAgentConfirmedMissing(ctx, a) {
-		return proto.Session{}, nil
-	}
-	return proto.Session{}, unknown
+	return startfailure.ExpiredStartOutcome(
+		t.startAttempt.Machine == m.ID && s.supportsStartIdempotency(m) && s.currentConnectionListed(m.ID),
+		unknown,
+		func() (proto.StartStatus, error) { return s.keyedStartStatus(ctx, m.ID, t.startAttempt.Key) },
+		func(sid string) (proto.Session, bool, bool, bool, error) {
+			a := TodoAgent{MachineID: m.ID, SessionID: sid}
+			row, stopped, listed, err := s.todoAgentStopPresenceRow(ctx, a)
+			if err != nil || !s.currentConnectionListed(m.ID) {
+				return proto.Session{}, false, false, false, unknown
+			}
+			return row, stopped, listed, !listed && s.todoAgentConfirmedMissing(ctx, a), nil
+		})
 }

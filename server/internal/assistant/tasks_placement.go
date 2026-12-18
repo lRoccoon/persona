@@ -435,10 +435,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			t.admissionRelease, t.admissionClaimMachine = nil, ""
 		}
 	}()
-	resolveCtx := ctx
-	if t.startAttempt == nil {
-		resolveCtx = models.WithRetryDeferUnhealthy(ctx, retry, t.autoRetrying)
-	}
+	resolveCtx := models.WithRetryDeferUnhealthy(ctx, retry, t.autoRetrying)
 	placedEarly := t.Tier == "" && !t.canReroute() && t.Machine != "" && !s.collaborationRolesEnabled(ctx)
 	if placedEarly {
 		if m, err = s.placePlanStart(ctx, t, own, params, retry); err != nil {
@@ -449,7 +446,11 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(resolveCtx, t, launchadapt.DraftFromTaskPlan, keep)
 	}
 	if err != nil {
-		return "", "", s.models().FixedQuotaRefusal(ctx, t.Machine, placementrank.IsFixed(t.MachinePolicy), err)
+		err = s.models().FixedQuotaRefusal(ctx, t.Machine, placementrank.IsFixed(t.MachinePolicy), err)
+		if t.startAttempt != nil {
+			return s.reconcileKeyedOutcome(ctx, t, err, false)
+		}
+		return "", "", err
 	}
 	s.models().ApplyResolvedToParams(ctx, resolved, params)
 	t.Dispatch, t.tierChoice = nil, tierPickRes
@@ -1001,7 +1002,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		if !t.usesPreparedWorkspace() {
 			if t.launchAttempted != nil {
-				t.launchAttempted.Store(true)
+				bindCtx = context.WithValue(bindCtx, launchAttemptedKey{}, t.launchAttempted)
 			}
 			return s.call(bindCtx, m.ID, DeviceSessionStart, params, &res)
 		}
@@ -1284,6 +1285,9 @@ func (s *Service) adoptTaskStartSessionUntil(ctx context.Context, m Device, laun
 func (s *Service) updatePlanTask(ctx context.Context, planID string, i int, t PlanTask) {
 	launch := t.storedLaunch()
 	if err := s.patchPlanTask(ctx, planID, i, func(pt *PlanTask) {
+		if t.TodoID != "" && !sameStartSettlement(*pt, t) {
+			return
+		}
 		pt.Machine, pt.Cwd, pt.Why = t.Machine, t.Cwd, t.Why
 		if t.Placement != nil {
 			pt.Placement = t.Placement

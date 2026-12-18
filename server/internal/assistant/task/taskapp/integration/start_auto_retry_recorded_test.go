@@ -181,6 +181,14 @@ func (h *autoRetryHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (
 			return out, nil
 		}
 		return nil, fmt.Errorf("unknown method %s", p.Method)
+	case "workspace.resolve":
+		var in struct {
+			Path string `json:"path"`
+		}
+		b, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(b, &in)
+		cwd := strings.TrimSpace(in.Path)
+		return json.Marshal(proto.Workspace{ID: cwd, Cwd: cwd, Available: true})
 	default:
 		return h.resumeFakeHub.DeviceCall(ctx, p)
 	}
@@ -1159,6 +1167,319 @@ func TestAutoRetryNewAttemptSaveFailureDoesNotIncrementRetryCount(t *testing.T) 
 	}
 	if got := stuckRetryCount(t, st, todo.ID); got != 0 {
 		t.Fatalf("stuck ledger retry count = %d, want 0 when new key save failed before dispatch", got)
+	}
+}
+
+// A stale started receipt from an attempt key that has already been superseded (same run) must not link the old
+// session, clear the newer attempt key, or clear the newer attempt's queue.
+func TestStaleSuccessReceiptAfterKeySwapKeepsNewAttemptAndQueue(t *testing.T) {
+	t.Run("reconcile_started_receipt_after_key_swap", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var planIDVal atomic.Value
+		var swapped atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			return "", unconfirmed
+		}
+		h.onStartStatus = func(_ *autoRetryHub, sp proto.StartStatusParams) (proto.StartStatus, error) {
+			if swapped.CompareAndSwap(false, true) {
+				pid, _ := planIDVal.Load().(string)
+				st.plansMu.Lock()
+				if row, ok := st.plans[pid]; ok {
+					var raw []map[string]any
+					if err := json.Unmarshal(row.Tasks, &raw); err == nil && len(raw) > 0 {
+						raw[0]["start_op_id"] = string(newerKey)
+						raw[0]["start_attempt"] = map[string]any{
+							"idempotency_key": string(newerKey),
+							"machine_id":      "box",
+							"launcher":        "first",
+							"since":           time.Now().UTC(),
+						}
+						raw[0]["queue"] = map[string]any{
+							"key":       "machine_reconnect",
+							"reason":    "waiting for newer attempt",
+							"queued_at": time.Now().UTC(),
+							"next_at":   time.Now().UTC().Add(time.Minute),
+						}
+						if updated, err := json.Marshal(raw); err == nil {
+							row.Tasks = updated
+							st.plans[pid] = row
+						}
+					}
+				}
+				st.plansMu.Unlock()
+			}
+			return proto.StartStatus{State: proto.StartStatusStarted, SessionID: "sess-stale-a"}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+			"title":     "stale started receipt keeps newer key",
+			"role":      "worker",
+			"machine":   "box",
+			"cwd":       "/Users/me/code/app",
+			"why":       "the repository is on box",
+			"prompt":    "Run the task.",
+			"done_when": []string{"Task finishes"},
+		}}})
+		planID := cleanupPlanID.FindString(out)
+		if err != nil || planID == "" {
+			t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+		}
+		planIDVal.Store(planID)
+		if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+			t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+		}
+		waitWorkspaceCond(t, "stale start.status swap ran", swapped.Load)
+		s.Close()
+
+		snap := planTaskSnapshot(t, st, planID)
+		if proto.StartIdempotencyKey(snap.StartOpID) != newerKey {
+			t.Fatalf("stale started receipt cleared/overwrote newer key: got %q, want %q", snap.StartOpID, newerKey)
+		}
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" {
+			t.Fatalf("stale started receipt cleared/mutated newer queue: %+v", snap.Queue)
+		}
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || len(todo.Agents) != 0 || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("stale started receipt mutated todo: ok=%v todo=%+v", ok, todo)
+		}
+	})
+
+	t.Run("direct_start_success_after_precheck_key_swap", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+		var oldKey atomic.Value
+		var postStartReads atomic.Int32
+		var swapped atomic.Bool
+		st.onGetPlan = func(id string) {
+			k, _ := oldKey.Load().(string)
+			if k == "" {
+				return
+			}
+			// Swap to newerKey right after the early pre-check reads the old key before linkPlanAgent runs.
+			if postStartReads.Add(1) == 1 && swapped.CompareAndSwap(false, true) {
+				st.plansMu.Lock()
+				if row, ok := st.plans[id]; ok {
+					var raw []map[string]any
+					if err := json.Unmarshal(row.Tasks, &raw); err == nil && len(raw) > 0 {
+						raw[0]["start_op_id"] = string(newerKey)
+						raw[0]["start_attempt"] = map[string]any{
+							"idempotency_key": string(newerKey),
+							"machine_id":      "box",
+							"launcher":        "first",
+							"since":           time.Now().UTC(),
+						}
+						raw[0]["queue"] = map[string]any{
+							"key":       "machine_reconnect",
+							"reason":    "waiting for newer attempt",
+							"queued_at": time.Now().UTC(),
+							"next_at":   time.Now().UTC().Add(time.Minute),
+						}
+						if updated, err := json.Marshal(raw); err == nil {
+							row.Tasks = updated
+							st.plans[id] = row
+						}
+					}
+				}
+				st.plansMu.Unlock()
+			}
+		}
+		h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+			oldKey.Store(string(proto.KeyOfStart(m)))
+			return "sess-stale-direct", nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		planID := startAutoRetryPlan(t, s, "atomic link rejects post-precheck key swap")
+		waitWorkspaceCond(t, "post-precheck key swap observed", swapped.Load)
+		s.Close()
+
+		snap := planTaskSnapshot(t, st, planID)
+		if proto.StartIdempotencyKey(snap.StartOpID) != newerKey {
+			t.Fatalf("raced success cleared/overwrote newer key: got %q, want %q", snap.StartOpID, newerKey)
+		}
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" {
+			t.Fatalf("raced success cleared/mutated newer queue: %+v", snap.Queue)
+		}
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || len(todo.Agents) != 0 || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("raced success linked stale session or mutated todo: ok=%v todo=%+v", ok, todo)
+		}
+	})
+}
+
+// When an automatic retry is refused during s.call's pre-dispatch LauncherScopeErr check (rpc.ErrNotSent) with zero
+// additional DeviceCall invocations, the retry counter in the stuck ledger must not increment.
+func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *testing.T) {
+	st := newAutoRetryStore()
+	h := newAutoRetryHub()
+	recorded := recordedTimeoutFailure()
+	var calls atomic.Int32
+	var cleared atomic.Bool
+	var scopeRestricted atomic.Bool
+	st.onUpdate = func(store *autoRetryStore, _ string, _, _ string, tasks json.RawMessage) {
+		if calls.Load() == 0 {
+			return
+		}
+		if !cleared.Load() {
+			if !strings.Contains(string(tasks), `"start_attempt"`) {
+				cleared.Store(true)
+			}
+			return
+		}
+		// Restrict launcher scope right after ensureStartAttempt saves the retry's new key
+		// (immediately before callNode -> s.call), so s.call rejects at LauncherScopeErr before callDevice.
+		if strings.Contains(string(tasks), `"start_attempt"`) && scopeRestricted.CompareAndSwap(false, true) {
+			if err := store.PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{
+				{ManagedLauncher: proto.ManagedLauncher{Name: "first"}, Share: models.ShareNone},
+			}); err != nil {
+				t.Errorf("PutSetting managed launchers: %v", err)
+			}
+		}
+	}
+	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+		if calls.Add(1) == 1 {
+			return "", recorded
+		}
+		return "unexpected-second-call", nil
+	}
+	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	_, todo := createAndWaitAutoRetryPlan(t, s, st, "launcher scope precheck not sent zero retries")
+	if !scopeRestricted.Load() {
+		t.Fatal("expected managed launcher scope restriction to trigger after new attempt save")
+	}
+	if todo.StartError == "" || todo.DoneAt == nil {
+		t.Fatalf("todo = %+v, want failed after scope refusal", todo)
+	}
+	if got := len(h.startCalls()); got != 1 {
+		t.Fatalf("session.start DeviceCalls = %d, want 1 (retry rejected before callDevice)", got)
+	}
+	if got := stuckRetryCount(t, st, todo.ID); got != 0 {
+		t.Fatalf("stuck ledger retry count = %d, want 0 when retry was NotSent at precheck", got)
+	}
+}
+
+// Two tasks in the same plan sharing one workspace must not deadlock when the first task fails and synchronously
+// drains the second task waiting on that workspace.
+func TestSamePlanWorkspaceWaiterDrainsWithoutDeadlockOnTaskFailure(t *testing.T) {
+	st := newAutoRetryStore()
+	h := newAutoRetryHub()
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+	var secondStarted atomic.Bool
+	h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+		prompt, _ := m["prompt"].(string)
+		if strings.Contains(prompt, "Run task A.") {
+			firstOnce.Do(func() { close(firstStarted) })
+			<-releaseFirst
+			return "", &rpc.Error{Code: "permission_denied", Message: "denied", Data: json.RawMessage(`{"idempotency_recorded":true}`)}
+		}
+		secondStarted.Store(true)
+		return "sess-task-b", nil
+	}
+	s := newAutoRetryService(t, h, st, []time.Duration{})
+	out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{
+		{
+			"title":     "same-plan task-a",
+			"role":      "worker",
+			"machine":   "box",
+			"cwd":       "/Users/me/code/shared-app",
+			"workspace": map[string]any{"existing": "/Users/me/code/shared-app", "queue": true},
+			"why":       "the repository is on box",
+			"prompt":    "Run task A.",
+			"done_when": []string{"Task A finishes"},
+		},
+		{
+			"title":     "same-plan task-b",
+			"role":      "worker",
+			"machine":   "box",
+			"cwd":       "/Users/me/code/shared-app",
+			"workspace": map[string]any{"existing": "/Users/me/code/shared-app", "queue": true},
+			"why":       "the repository is on box",
+			"prompt":    "Run task B.",
+			"done_when": []string{"Task B finishes"},
+		},
+	}})
+	planID := cleanupPlanID.FindString(out)
+	if err != nil || planID == "" {
+		t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+	}
+	if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+		t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for task A to reach session.start")
+	}
+	// Wait until task B is parked in the workspace queue on the same plan.
+	waitWorkspaceCond(t, "task B parked in workspace queue", func() bool {
+		st.plansMu.Lock()
+		row := st.plans[planID]
+		st.plansMu.Unlock()
+		var tasks []planTaskState
+		if err := json.Unmarshal(row.Tasks, &tasks); err != nil || len(tasks) < 2 {
+			return false
+		}
+		return tasks[1].Queue != nil && tasks[1].Queue.Key == "workspace_occupied"
+	})
+	// Fail task A: draining task B on the same plan must not deadlock on planEdits.
+	close(releaseFirst)
+	waitWorkspaceCond(t, "task A failed and task B drained to started", func() bool {
+		st.plansMu.Lock()
+		row := st.plans[planID]
+		st.plansMu.Unlock()
+		var tasks []planTaskState
+		if err := json.Unmarshal(row.Tasks, &tasks); err != nil || len(tasks) < 2 {
+			return false
+		}
+		tdA, okA := todoByID(t, s, tasks[0].TodoID)
+		tdB, okB := todoByID(t, s, tasks[1].TodoID)
+		return okA && tdA.StartError != "" && tdA.DoneAt != nil && okB && len(tdB.Agents) == 1 && secondStarted.Load()
+	})
+}
+
+// After an unconfirmed timeout marks the original launcher unhealthy, same-key replay must preserve timeout
+// health deferral for the bound pair (without switching launchers) and reconcile the existing key if pre-dispatch
+// resolution fails while the original start is still pending or already started.
+func TestSameKeyReplayWithUnhealthyOriginalLauncherReconcilesInsteadOfFailing(t *testing.T) {
+	st := newAutoRetryStore()
+	h := newAutoRetryHub()
+	var starts atomic.Int32
+	var statusChecks atomic.Int32
+	h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+		if starts.Add(1) == 1 {
+			return "", context.DeadlineExceeded
+		}
+		return "sess-replayed-first", nil
+	}
+	h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+		if statusChecks.Add(1) == 1 {
+			return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+		}
+		return proto.StartStatus{State: proto.StartStatusPending}, nil
+	}
+	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	enableBackupLauncher(t, s, h)
+	_, todo := createAndWaitAutoRetryPlan(t, s, st, "same-key replay defers timeout health on bound launcher")
+	if len(todo.Agents) != 1 || todo.StartError != "" {
+		t.Fatalf("todo = %+v, want started on bound launcher first after timeout deferral", todo)
+	}
+	calls := h.startCalls()
+	if len(calls) != 2 {
+		t.Fatalf("session.start calls = %d, want 2", len(calls))
+	}
+	if calls[0]["launcher"] != "first" || calls[1]["launcher"] != "first" {
+		t.Fatalf("launchers = %v then %v, want bound launcher first on both attempts", calls[0]["launcher"], calls[1]["launcher"])
+	}
+	if proto.KeyOfStart(calls[0]) != proto.KeyOfStart(calls[1]) {
+		t.Fatalf("keys changed across unconfirmed replay: %q vs %q", proto.KeyOfStart(calls[0]), proto.KeyOfStart(calls[1]))
 	}
 }
 

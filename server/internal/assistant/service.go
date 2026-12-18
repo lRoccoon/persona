@@ -1228,6 +1228,9 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	if channelStart && method == DeviceAssistantSend {
 		a.issued = true
 	}
+	if attempted, ok := ctx.Value(launchAttemptedKey{}).(*atomic.Bool); ok && attempted != nil {
+		attempted.Store(true)
+	}
 	res, err := s.callDevice(cctx, p)
 	if err != nil && sessionSend {
 		if sent, ok := params.(map[string]any); ok {

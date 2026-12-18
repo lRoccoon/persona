@@ -2514,9 +2514,12 @@ func (s *Service) linkTodoAgentWithSourceAllowingDone(ctx context.Context, todoI
 }
 
 type todoAgentLinkMode struct {
-	allowDone bool
-	recovered *proto.Session // A recovered Agent must still be unlinked when the link commits.
-	still     func() bool    // A decision made before the write lock must still hold under it (errTodoLinksChanged).
+	allowDone   bool
+	recovered   *proto.Session // A recovered Agent must still be unlinked when the link commits.
+	still       func() bool    // A decision made before the write lock must still hold under it (errTodoLinksChanged).
+	planID      string
+	beforeWrite func() error
+	storeLink   func(time.Time) ([]string, error)
 }
 
 var errTodoLinksChanged = errors.New("the to-do's Agents changed since this was decided")
@@ -2525,18 +2528,27 @@ func (s *Service) linkTodoAgentMembership(ctx context.Context, todoID, mid, sid,
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
 	}
-	if !mode.allowDone {
-		if err := s.lockTodoWritingWithIdleFence(ctx, mid, sid); err != nil {
-			return err
+	var err error
+	s.withPlanEditLock(mode.planID, func() {
+		if !mode.allowDone {
+			if err = s.lockTodoWritingWithIdleFence(ctx, mid, sid); err != nil {
+				return
+			}
+		} else {
+			s.todos.writing.Lock()
 		}
-	} else {
-		s.todos.writing.Lock()
-	}
-	err := errTodoLinksChanged
-	if mode.still == nil || mode.still() {
+		defer s.todos.writing.Unlock()
+		if mode.still != nil && !mode.still() {
+			err = errTodoLinksChanged
+			return
+		}
+		if mode.beforeWrite != nil {
+			if err = mode.beforeWrite(); err != nil {
+				return
+			}
+		}
 		err = s.writeTodoAgentMembership(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, mode, runs...)
-	}
-	s.todos.writing.Unlock()
+	})
 	if err != nil {
 		return err
 	}
@@ -2614,8 +2626,12 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		s.todos.mu.RUnlock()
 	}
 
-	if st := s.todoDB(); st != nil {
-		if mode.recovered != nil {
+	if st := s.todoDB(); mode.storeLink != nil || st != nil {
+		if mode.storeLink != nil {
+			if _, err := mode.storeLink(now); err != nil {
+				return err
+			}
+		} else if mode.recovered != nil {
 			var run *db.TodoRun
 			if len(runs) > 0 {
 				run = runs[0]
@@ -2721,22 +2737,26 @@ func (s *Service) failTodo(ctx context.Context, id, reason string, runs ...*db.T
 // failTodoIf checks keep under the same write lock as completion and agent linking. Startup recovery must not
 // turn a task the user just completed, or one whose agent was just linked, into a failed start.
 func (s *Service) failTodoIf(ctx context.Context, id, reason string, keep func(Todo) bool, runs ...*db.TodoRun) (bool, error) {
-	return s.failTodoWithStore(ctx, id, reason, keep, nil, runs...)
+	after, ok, err := s.commitFailTodo(ctx, id, reason, keep, nil, runs...)
+	if after != nil {
+		after()
+	}
+	return ok, err
 }
 
-func (s *Service) failTodoWithStore(ctx context.Context, id, reason string, keep func(Todo) bool, storeFail func(time.Time) (*db.TodoRow, error), runs ...*db.TodoRun) (bool, error) {
+func (s *Service) commitFailTodo(ctx context.Context, id, reason string, keep func(Todo) bool, storeFail func(time.Time) (*db.TodoRow, error), runs ...*db.TodoRun) (func(), bool, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return false, err
+		return nil, false, err
 	}
 	s.todos.writing.Lock() // memory takes the rows in the order the store committed them (todoBook.writing)
 	if t, ok := s.todoNow(id); ok && t.isConcern() {
 		s.todos.writing.Unlock()
-		return false, nil // an agent of a concern not starting does not close it (concerns.go)
+		return nil, false, nil // an agent of a concern not starting does not close it (concerns.go)
 	}
 	if keep != nil {
 		if t, ok := s.todoNow(id); !ok || !keep(t) {
 			s.todos.writing.Unlock()
-			return false, nil
+			return nil, false, nil
 		}
 	}
 	now := time.Now().UTC()
@@ -2751,12 +2771,12 @@ func (s *Service) failTodoWithStore(ctx context.Context, id, reason string, keep
 		}
 		if err != nil {
 			s.todos.writing.Unlock()
-			return false, err
+			return nil, false, err
 		}
 		row = *saved
 	} else if cur, ok := s.todoNow(id); ok && cur.closedForGood() {
 		s.todos.writing.Unlock()
-		return false, db.ErrTodoCompleted
+		return nil, false, db.ErrTodoCompleted
 	} else {
 		row = todoRowOf(cur)
 		row.ProjectStartFailure(reason, now)
@@ -2786,26 +2806,27 @@ func (s *Service) failTodoWithStore(ctx context.Context, id, reason string, keep
 	s.todos.mu.Unlock()
 	s.todos.writing.Unlock()
 	if t == nil {
-		return false, db.ErrTodoNotFound
+		return nil, false, db.ErrTodoNotFound
 	}
-	if becameFailed && after.ItemType != db.ItemTypePersonal && !after.isConcern() && !isAskTodo(id) {
-		s.notifyInboxTaskTerminal(todoTerminalEvent(after))
-	}
-	if closing != nil {
-		s.postThreadEvent(ctx, id, "", "", *closing)
-		s.sourceReportSoon(id, threadPostSettle) // no outcome is coming for a start that failed
-	}
-	if len(failKeys) > 0 {
-		s.retireTodoWork(false, failKeys...)
-	}
-	s.linksChanged(ctx)
-	s.todosChanged(ctx)
-	s.onTodoWorkspaceReleased(ctx, before, false)
-	if becameFailed {
-		s.evaluateTodoAfterDependents(ctx, id)
-		s.evaluateParentCloseoutForChild(ctx, id)
-	}
-	return true, nil
+	return func() {
+		if becameFailed && after.ItemType != db.ItemTypePersonal && !after.isConcern() && !isAskTodo(id) {
+			s.notifyInboxTaskTerminal(todoTerminalEvent(after))
+		}
+		if closing != nil {
+			s.postThreadEvent(ctx, id, "", "", *closing)
+			s.sourceReportSoon(id, threadPostSettle) // no outcome is coming for a start that failed
+		}
+		if len(failKeys) > 0 {
+			s.retireTodoWork(false, failKeys...)
+		}
+		s.linksChanged(ctx)
+		s.todosChanged(ctx)
+		s.onTodoWorkspaceReleased(ctx, before, false)
+		if becameFailed {
+			s.evaluateTodoAfterDependents(ctx, id)
+			s.evaluateParentCloseoutForChild(ctx, id)
+		}
+	}, true, nil
 }
 
 // autoDoneTodo marks an open todo done by the assistant, fencing completion against a later reopen.

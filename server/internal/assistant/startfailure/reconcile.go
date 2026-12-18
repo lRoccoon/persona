@@ -398,3 +398,230 @@ func PickNewestSession(matches []proto.Session) (proto.Session, bool) {
 	}
 	return best, true
 }
+
+// AutoRetryHooks binds the pure retry state machine to service I/O.
+type AutoRetryHooks struct {
+	Backoff          []time.Duration
+	AutoRetryable    func(error) bool
+	Wait             func(ctx context.Context, err error, base, capWait time.Duration) bool
+	StillWanted      func() bool
+	HasAttempt       func() bool
+	DefiniteFailure  func(error) bool
+	Unconfirmed      func(error) bool
+	ClearAttempt     func(context.Context) error
+	ReconcileAttempt func(context.Context, error) (string, string, error)
+	LegacyCheck      func(context.Context, error) (mid, sid string, found, wait bool)
+	NewAttemptCtx    func() (context.Context, context.CancelFunc)
+	Start            func(context.Context) (mid, sid string, sent bool, err error)
+	NoteRetry        func(context.Context, int, error)
+}
+
+// RunAutoRetry drives automatic start retries, keeping unconfirmed starts from
+// duplicating launches and counting only actual dispatched retries.
+func RunAutoRetry(ctx context.Context, mid, sid string, err error, cancels *[]context.CancelFunc, h AutoRetryHooks) (context.Context, string, string, error, int) {
+	dispatched, waits := 0, 0
+	for err != nil && dispatched < len(h.Backoff) && waits < len(h.Backoff) && h.AutoRetryable(err) {
+		if !h.Wait(ctx, err, h.Backoff[max(dispatched, waits)], max(h.Backoff[len(h.Backoff)-1], 5*time.Minute)) || !h.StillWanted() {
+			break
+		}
+		rctx, rcancel := h.NewAttemptCtx()
+		*cancels = append(*cancels, rcancel)
+		if h.HasAttempt() && h.DefiniteFailure(err) {
+			if cerr := h.ClearAttempt(rctx); cerr != nil {
+				if errors.Is(cerr, ErrAttemptSuperseded) {
+					return rctx, "", "", ErrAttemptSuperseded, dispatched
+				}
+				break
+			}
+		} else if h.HasAttempt() && h.Unconfirmed(err) {
+			if rm, rsid, rerr := h.ReconcileAttempt(rctx, err); rerr == nil {
+				return rctx, rm, rsid, nil, dispatched
+			} else if errors.Is(rerr, ErrAttemptSuperseded) {
+				return rctx, "", "", ErrAttemptSuperseded, dispatched
+			} else if errors.Is(rerr, ErrStillPending) {
+				waits++
+				continue
+			}
+		} else if !h.HasAttempt() {
+			if m, session, found, wait := h.LegacyCheck(rctx, err); found {
+				return rctx, m, session, nil, dispatched
+			} else if wait {
+				waits++
+				continue
+			}
+		}
+		prevErr := err
+		var sent bool
+		ctx = rctx
+		mid, sid, sent, err = h.Start(rctx)
+		if sent && !errors.Is(err, rpc.ErrNotSent) {
+			dispatched++
+			h.NoteRetry(rctx, dispatched, prevErr)
+		} else if err != nil {
+			waits++
+		}
+	}
+	return ctx, mid, sid, err, dispatched
+}
+
+// ReconcileKeyedAttempt checks whether a keyed start attempt was superseded,
+// already started, or is still pending on the node.
+func ReconcileKeyedAttempt(ctx context.Context, fallbackErr error, superseded func() bool, query func() (proto.StartStatus, error), check func(proto.StartStatus) (sid string, found, pending bool), adopt func(sid string) (string, string, error)) (string, string, error) {
+	if superseded() {
+		return "", "", ErrAttemptSuperseded
+	}
+	if st, err := query(); err == nil {
+		if sid, found, pending := check(st); found {
+			if superseded() {
+				return "", "", ErrAttemptSuperseded
+			}
+			return adopt(sid)
+		} else if pending {
+			return "", "", WrapStillPending(fallbackErr)
+		}
+	}
+	return "", "", fallbackErr
+}
+
+// ReconcileUnkeyedStart checks start.status, creation_id, and late workspace sessions
+// for a start attempt without a persisted idempotency key.
+func ReconcileUnkeyedStart(todoID string, opID string, queryOp func(string) (proto.StartStatus, bool), checkStatus func(proto.StartStatus) (string, bool, bool), listSessions func() ([]proto.Session, map[string]bool, bool), filterLate func([]proto.Session, map[string]bool) []proto.Session) (sid string, found, pending, listed bool) {
+	if opID != "" {
+		if st, ok := queryOp(opID); ok {
+			if id, ok, pend := checkStatus(st); ok || pend {
+				return id, ok, pend, true
+			}
+		}
+	}
+	list, linked, ok := listSessions()
+	if !ok {
+		return "", false, false, false
+	}
+	if id, ok := MatchCreationSession(list, todoID, linked); ok {
+		return id, true, false, true
+	}
+	if best, ok := PickNewestSession(filterLate(list, linked)); ok {
+		return best.SessionID, true, false, true
+	}
+	return "", false, false, true
+}
+
+// CheckStartStatus resolves a node start.status reply against known to-do sessions.
+func CheckStartStatus(todoID string, st proto.StartStatus, known func() (map[string]bool, bool), lookup func(id string) proto.Session) (sid string, found, pending bool) {
+	id, started, pending := StartStatusOutcome(st)
+	if started {
+		if linked, ok := known(); ok {
+			sess := lookup(id)
+			sess.SessionID = id
+			if !SessionBelongsToOtherTodo(sess, todoID, linked) {
+				return id, true, false
+			}
+		}
+	}
+	return "", false, pending
+}
+
+// ExpiredStartOutcome decides whether an expired keyed start is safe to retry,
+// still running (returning the live session), or unknown.
+func ExpiredStartOutcome(ready bool, unknownErr error, query func() (proto.StartStatus, error), presence func(sid string) (proto.Session, bool, bool, bool, error)) (proto.Session, error) {
+	if !ready {
+		return proto.Session{}, unknownErr
+	}
+	status, err := query()
+	retrySafe, sid, known := ExpiredStartStatus(status)
+	if err != nil || !known {
+		return proto.Session{}, unknownErr
+	}
+	if retrySafe {
+		return proto.Session{}, nil
+	}
+	row, stopped, listed, confirmedMissing, err := presence(sid)
+	if err != nil {
+		return proto.Session{}, unknownErr
+	}
+	if listed && !stopped {
+		return row, nil
+	}
+	if listed || confirmedMissing {
+		return proto.Session{}, nil
+	}
+	return proto.Session{}, unknownErr
+}
+
+// AutoRetryRecord stores retry count and deduplicated reasons for stuck-watch reporting.
+type AutoRetryRecord struct {
+	Count   int       `json:"count"`
+	Reasons []string  `json:"reasons,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+func RecordAutoRetry(retries *map[string]*AutoRetryRecord, id string, n int, reason string, at time.Time, maxReasons int) {
+	if *retries == nil {
+		*retries = map[string]*AutoRetryRecord{}
+	}
+	if (*retries)[id] == nil {
+		(*retries)[id] = &AutoRetryRecord{}
+	}
+	r := (*retries)[id]
+	r.Count, r.At, r.Reasons = n, at, AppendAutoRetryReason(r.Reasons, reason, maxReasons)
+}
+
+func CloneAutoRetry(r *AutoRetryRecord) *AutoRetryRecord {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.Reasons = append([]string(nil), r.Reasons...)
+	return &cp
+}
+
+func AutoRetryRecordSummary(r *AutoRetryRecord) string {
+	if r == nil {
+		return ""
+	}
+	return AutoRetrySummary(r.Count, r.Reasons)
+}
+
+func SelectRetryBackoff(override, fallback []time.Duration) []time.Duration {
+	if override != nil {
+		return override
+	}
+	return fallback
+}
+
+// Attempt is saved before the first write and binds all uncertain outcomes
+// to the same computer, launcher, and node receipt.
+type Attempt struct {
+	Key           proto.StartIdempotencyKey `json:"idempotency_key"`
+	Machine       string                    `json:"machine_id"`
+	Launcher      string                    `json:"launcher,omitempty"`
+	TerminalToken string                    `json:"terminal_token,omitempty"`
+	Since         time.Time                 `json:"since"`
+}
+
+func (a *Attempt) Expired(now time.Time) bool {
+	return a != nil && AttemptKeyExpired(true, a.Key, now)
+}
+
+func (a *Attempt) KeyString() string {
+	if a != nil {
+		return string(a.Key)
+	}
+	return ""
+}
+
+// ReconnectSweepAction classifies what a sweep should do for a reconnect-queued task.
+func ReconnectSweepAction(claimed, waits, expired bool, reachable func() bool) string {
+	switch {
+	case claimed:
+		return ""
+	case !waits:
+		return "clear"
+	case expired:
+		return "fail"
+	case reachable():
+		return "dispatch"
+	default:
+		return ""
+	}
+}
