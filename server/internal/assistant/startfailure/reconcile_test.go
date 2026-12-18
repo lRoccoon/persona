@@ -160,3 +160,23 @@ func TestFreshSince(t *testing.T) {
 		t.Error("stale working session must not be adopted")
 	}
 }
+
+func TestAutoRetryClearsRecordedAttempt(t *testing.T) {
+	cases := []struct {
+		name       string
+		hasAttempt bool
+		recorded   bool
+		unknown    bool
+		want       bool
+	}{
+		{"definite recorded failure clears", true, true, false, true},
+		{"uncertain recorded outcome keeps key", true, true, true, false},
+		{"unrecorded failure keeps key", true, false, false, false},
+		{"no saved attempt has nothing to clear", false, true, false, false},
+	}
+	for _, tc := range cases {
+		if got := AutoRetryClearsRecordedAttempt(tc.hasAttempt, tc.recorded, tc.unknown); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

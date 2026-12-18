@@ -1,6 +1,7 @@
 package startfailure
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -103,4 +104,60 @@ func FreshForDedicatedReconcile(c proto.Session, since time.Time) bool {
 		return true
 	}
 	return c.Status == proto.StatusWorking || c.Status == proto.StatusBlocked || c.Starting
+}
+
+// WorkspaceProblemStalledReason reports whether a workspace problem reason names a node-stalled start
+// that cannot heal by blind automatic retry.
+func WorkspaceProblemStalledReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return strings.HasPrefix(r, proto.CodeAgentStartStalled+":") ||
+		strings.HasPrefix(r, proto.CodeShellWaiting+":") ||
+		strings.HasPrefix(r, proto.CodeStartLineRejected+":")
+}
+
+// AutoRetrySummary formats how a failed start's automatic retries read in its supervisor's wake: "" when none ran.
+func AutoRetrySummary(count int, reasons []string) string {
+	if count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the hub retried the start automatically %d time(s) first (reasons: %s)", count, strings.Join(reasons, " | "))
+}
+
+// AutoRetryClearsRecordedAttempt reports whether an automatic retry must drop the saved start attempt: only a
+// definite failure the node recorded under its key is cleared so the next retry mints a fresh key. An uncertain
+// outcome keeps its key so the retry replays it and the node can never start a second Agent.
+func AutoRetryClearsRecordedAttempt(hasAttempt, recorded, unknown bool) bool {
+	return hasAttempt && recorded && !unknown
+}
+
+// MatchLateWorkspaceSession reports whether a live, directory-matched session c qualifies as a late session
+// created by a start attempt whose result was unknown.
+func MatchLateWorkspaceSession(c proto.Session, preStart map[string]bool, startAttemptAt time.Time, dedicated bool, launcher, wantAgent string) bool {
+	if preStart != nil && preStart[c.SessionID] {
+		return false
+	}
+	if dedicated {
+		if c.SourceKind != proto.SourceRuntime && !c.StartedByPersona {
+			return false
+		}
+		return (preStart != nil && c.UpdatedAt.IsZero()) || FreshSince(c.UpdatedAt, startAttemptAt)
+	}
+	if preStart == nil || !c.StartedByPersona || !FreshSince(c.UpdatedAt, startAttemptAt) {
+		return false
+	}
+	return launcher == "" || c.Launcher == launcher || (wantAgent != "" && c.Agent == wantAgent)
+}
+
+// PickNewestSession selects the session with the latest UpdatedAt from matches.
+func PickNewestSession(matches []proto.Session) (proto.Session, bool) {
+	if len(matches) == 0 {
+		return proto.Session{}, false
+	}
+	best := matches[0]
+	for _, c := range matches[1:] {
+		if c.UpdatedAt.After(best.UpdatedAt) {
+			best = c
+		}
+	}
+	return best, true
 }

@@ -45,13 +45,13 @@ func autoRetryableStart(err error) bool {
 	}
 	var (
 		blocked    *todoStartBlocked
+		duplicate  *errDuplicateQueuedStart
 		quota      *gatewayQuotaWaitError
 		quotaState *gatewayQueueStateError
 		wsWait     *workspaceBusyQueueError
 		reqBlocked *requestBlocked
 		problem    *taskworkspace.Problem
 	)
-	var duplicate *errDuplicateQueuedStart
 	if errors.As(err, &blocked) || errors.As(err, &duplicate) || errors.As(err, &quota) || errors.As(err, &quotaState) || errors.As(err, &wsWait) ||
 		errors.As(err, &reqBlocked) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled) {
 		return false
@@ -60,7 +60,7 @@ func autoRetryableStart(err error) bool {
 		if problem.Code != "operation_unknown" {
 			return false // the workspace's own failure: a checkout or directory problem, not a passing one
 		}
-		if strings.TrimSpace(problem.Reason) == "" || workspaceProblemStalledReason(problem.Reason) {
+		if strings.TrimSpace(problem.Reason) == "" || startfailure.WorkspaceProblemStalledReason(problem.Reason) {
 			return false // bare operation_unknown or a node-stalled start cannot heal by blind auto-retry
 		}
 	}
@@ -79,13 +79,6 @@ func autoRetryableStart(err error) bool {
 		return true
 	}
 	return startfailure.ReadsPassing(err.Error()) // words that read as passing, saying nothing definite
-}
-
-func workspaceProblemStalledReason(reason string) bool {
-	r := strings.TrimSpace(reason)
-	return strings.HasPrefix(r, proto.CodeAgentStartStalled+":") ||
-		strings.HasPrefix(r, proto.CodeShellWaiting+":") ||
-		strings.HasPrefix(r, proto.CodeStartLineRejected+":")
 }
 
 // startAutoRetries is what the hub kept of a to-do's automatic start retries: how many ran, and why each was needed.
@@ -160,21 +153,19 @@ func (s *Service) queryStartOpStatus(ctx context.Context, machineID, opID string
 }
 
 func (t PlanTask) dedicatedWorkspaceDir() (string, bool) {
-	hasResolved, resolvedPath, createdOrReused := false, "", false
+	resolvedPath, createdOrReused := "", false
 	if t.WorkspaceResolved != nil {
-		hasResolved = true
-		resolvedPath = t.WorkspaceResolved.Path
-		createdOrReused = t.WorkspaceResolved.Created || t.WorkspaceResolved.Reused
+		resolvedPath, createdOrReused = t.WorkspaceResolved.Path, t.WorkspaceResolved.Created || t.WorkspaceResolved.Reused
 	}
 	newOrScratch := t.Workspace != nil && (t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch)
-	return startfailure.DedicatedWorkspaceDir(t.Cwd, hasResolved, resolvedPath, t.usesPreparedWorkspace(), newOrScratch, createdOrReused)
+	return startfailure.DedicatedWorkspaceDir(t.Cwd, t.WorkspaceResolved != nil, resolvedPath, t.usesPreparedWorkspace(), newOrScratch, createdOrReused)
 }
 
 func (t PlanTask) workspaceErrorStage() string {
-	if t.WorkspaceError == nil {
-		return ""
+	if t.WorkspaceError != nil {
+		return t.WorkspaceError.Stage
 	}
-	return t.WorkspaceError.Stage
+	return ""
 }
 
 // findLateWorkspaceSessions returns live unlinked sessions in t's workspace that
@@ -199,26 +190,9 @@ func (s *Service) findLateWorkspaceSessions(ctx context.Context, m Device, t Pla
 		if !liveWorkspaceSession(c) || startfailure.SessionBelongsToOtherTodo(c, t.TodoID, linked) || !sessionMatchesTaskDir(dirKey, c, matchDir) {
 			continue
 		}
-		if t.preStartSessionIDs != nil && t.preStartSessionIDs[c.SessionID] {
-			continue
-		}
-		if dedicated {
-			if c.SourceKind != proto.SourceRuntime && !c.StartedByPersona {
-				continue
-			}
-			if (t.preStartSessionIDs == nil || !c.UpdatedAt.IsZero()) && !startfailure.FreshSince(c.UpdatedAt, t.startAttemptAt) {
-				continue
-			}
+		if startfailure.MatchLateWorkspaceSession(c, t.preStartSessionIDs, t.startAttemptAt, dedicated, launcher, wantAgent) {
 			matches = append(matches, c)
-			continue
 		}
-		if t.preStartSessionIDs == nil || !c.StartedByPersona || !startfailure.FreshSince(c.UpdatedAt, t.startAttemptAt) {
-			continue
-		}
-		if launcher != "" && c.Launcher != launcher && (wantAgent == "" || c.Agent != wantAgent) {
-			continue
-		}
-		matches = append(matches, c)
 	}
 	return matches
 }
@@ -261,14 +235,7 @@ func (s *Service) startedMeanwhile(ctx context.Context, t PlanTask) (mid, sid st
 			return m.ID, c.SessionID, true, false, true
 		}
 	}
-	matches := s.findLateWorkspaceSessions(ctx, m, t, list, linked)
-	if len(matches) > 0 {
-		best := matches[0]
-		for _, c := range matches[1:] {
-			if c.UpdatedAt.After(best.UpdatedAt) {
-				best = c
-			}
-		}
+	if best, ok := startfailure.PickNewestSession(s.findLateWorkspaceSessions(ctx, m, t, list, linked)); ok {
 		return m.ID, best.SessionID, true, false, true
 	}
 	return "", "", false, false, true
@@ -293,7 +260,13 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 		}
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
 		*cancels = append(*cancels, rcancel)
-		if t.startAttempt == nil &&
+		// Clear a definite recorded failure so the retry mints a fresh key; keep uncertain outcomes to avoid duplicates.
+		recorded := startfailure.AutoRetryClearsRecordedAttempt(t.startAttempt != nil, recordedStartFailure(err), startResultUnknown(err))
+		if recorded && !s.clearRecordedStartAttempt(rctx, t) {
+			s.logf("task %s: recorded start attempt could not be cleared; automatic retries stopped", t.TodoID)
+			break
+		}
+		if !recorded && t.startAttempt == nil &&
 			startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()) &&
 			(startResultUnknown(err) || taskStartUnconfirmed(err) || t.StartOpID != "") {
 			m, session, found, pending, listed := s.startedMeanwhile(rctx, *t)
@@ -341,8 +314,32 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 
 // autoRetrySummary is how a failed start's automatic retries read in its supervisor's wake: "" when none ran.
 func autoRetrySummary(r *startAutoRetries) string {
-	if r == nil || r.Count == 0 {
+	if r == nil {
 		return ""
 	}
-	return fmt.Sprintf("the hub retried the start automatically %d time(s) first (reasons: %s)", r.Count, strings.Join(r.Reasons, " | "))
+	return startfailure.AutoRetrySummary(r.Count, r.Reasons)
+}
+
+// clearRecordedStartAttempt drops a definite recorded start attempt from the plan and t so the next retry mints a
+// fresh key; returns false if the plan write failed or the plan holds another attempt so the caller stops retrying.
+func (s *Service) clearRecordedStartAttempt(ctx context.Context, t *PlanTask) bool {
+	if t == nil || t.startAttempt == nil {
+		return true
+	}
+	key := t.startAttempt.Key
+	if t.planID != "" {
+		matched := false
+		changed, err := s.patchPlanTaskOptsChecked(ctx, t.planID, t.planIndex, nil, func(pt *PlanTask) error {
+			if pt.TodoID == t.TodoID && pt.startAttempt != nil && pt.startAttempt.Key == key {
+				pt.StartOpID, pt.startAttempt, matched = "", nil, true
+			}
+			return nil
+		})
+		if err != nil || !changed || !matched {
+			s.logf("task %s: recorded start attempt %s not cleared (changed=%v matched=%v err=%v)", t.TodoID, key, changed, matched, err)
+			return false
+		}
+	}
+	t.StartOpID, t.startAttempt = "", nil
+	return true
 }
