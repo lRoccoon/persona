@@ -45,7 +45,7 @@ func Summarize(ctx context.Context, h *prompts.SegmentHandoff, timeout time.Dura
 	fallback := ""
 	summary := SanitizeText(result.Text)
 	if err != nil || summary == "" {
-		fallback = summaryFallback(err, timeout)
+		fallback = summaryFallback(result, err, timeout)
 		h.Partial = true
 		summary = SanitizeText(previous)
 		source = proto.HandoffSummaryPrevious
@@ -57,10 +57,15 @@ func Summarize(ctx context.Context, h *prompts.SegmentHandoff, timeout time.Dura
 	return source, fallback, nil
 }
 
-// summaryFallback says, for the log, why a handoff went without a new summary.
-func summaryFallback(err error, timeout time.Duration) string {
+// summaryFallback says, for the log, why a handoff went without a new summary. It is diagnostic only: it changes
+// neither the output budget, the timeout nor the previous-summary fallback. A reply cut off at max_tokens with no
+// text is reported as such instead of "no summary"; the caller's output breakdown (thinking vs answer tokens) is
+// estimated from streamed blocks when the provider reports no separate counts, so it is not an exact vendor count.
+func summaryFallback(result assistantwire.ModelCompleteResult, err error, timeout time.Duration) string {
 	var re *rpc.Error
 	switch {
+	case err == nil && result.StopReason == "max_tokens":
+		return "the model reached max_tokens before writing a summary"
 	case err == nil:
 		return "the model returned no summary"
 	case errors.Is(err, context.DeadlineExceeded):
