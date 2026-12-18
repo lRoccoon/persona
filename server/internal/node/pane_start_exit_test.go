@@ -104,6 +104,10 @@ func TestPaneStartExitHerdrCoreForegroundArgv(t *testing.T) {
 		{"claude custom script", "Claude Code", claudeGoneWait + time.Second, map[string]any{"pid": 4242, "name": "bash", "argv": []string{"bash", "/tmp/custom-launch.sh"}, "cwd": "/tmp/project"}, false},
 		{"codex shell -c", "Codex", codexExitStallWait + time.Second, map[string]any{"pid": 4242, "name": "sh", "argv": []string{"/bin/sh", "-c", "codex --model gpt-5"}, "cwd": "/tmp/project"}, false},
 		{"claude shell -c", "Claude Code", claudeGoneWait + time.Second, map[string]any{"pid": 4242, "name": "sh", "argv": []string{"/bin/sh", "-c", "claude"}, "cwd": "/tmp/project"}, false},
+		{"codex fish --command=", "Codex", codexExitStallWait + time.Second, map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "--command=codex"}, "cwd": "/tmp/project"}, false},
+		{"claude fish --command", "Claude Code", claudeGoneWait + time.Second, map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "--command", "claude"}, "cwd": "/tmp/project"}, false},
+		{"codex fish debug-output idle", "Codex", codexExitStallWait + time.Second, map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "--debug-output", "/tmp/fish.log", "-i"}, "cwd": "/tmp/project"}, true},
+		{"claude fish debug-output idle", "Claude Code", claudeGoneWait + time.Second, map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "--debug-output", "/tmp/fish.log", "-i"}, "cwd": "/tmp/project"}, true},
 		{"own wrapper", "Codex", time.Hour, map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "-c", ". /home/u/.persona/agent-start-1.sh"}, "cwd": "/tmp/project"}, false},
 		{"no argv", "Codex", time.Hour, map[string]any{"pid": 4242, "name": "fish", "cwd": "/tmp/project"}, false},
 	} {

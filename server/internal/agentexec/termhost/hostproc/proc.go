@@ -105,7 +105,10 @@ func ShellRunsCommand(argv []string) bool {
 		if arg == "--" || arg == "-" {
 			return i+1 < len(args) && args[i+1] != ""
 		}
-		if arg == "-o" || arg == "+o" || arg == "-O" || arg == "+O" || arg == "--rcfile" || arg == "--init-file" {
+		if arg == "--command" || strings.HasPrefix(arg, "--command=") {
+			return true
+		}
+		if arg == "-o" || arg == "+o" || arg == "-O" || arg == "+O" || arg == "--rcfile" || arg == "--init-file" || arg == "--debug-output" {
 			i++
 			continue
 		}
