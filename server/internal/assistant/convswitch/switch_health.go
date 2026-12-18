@@ -25,18 +25,21 @@ import (
 // between failed switch rechecks on the same (machine, launcher).
 const SwitchTransientRecheckAfter = 5 * time.Minute
 
+func isRecheckableStartFact(f startfailure.Fact) bool {
+	return f.Is(startfailure.KindUnknown()) || f.Is(startfailure.KindTimeout()) || f.Is(startfailure.KindRateLimited())
+}
+
 func hasExplicitTransientOtherEvidence(text string) bool {
 	text = strings.TrimSpace(text)
-	if text == "" || modelretry.Permanent(text) || modelretry.AccountExhausted(text) || models.IsIncompatibleRuntimeError(text) {
+	if text == "" ||
+		modelretry.Permanent(text) ||
+		startfailure.ReadsPermanent(text) ||
+		modelretry.AccountExhausted(text) ||
+		models.IsIncompatibleRuntimeError(text) {
 		return false
 	}
-	f := startfailure.Classify(startfailure.ObserveLauncher(text))
-	if f.Is(startfailure.KindQuotaExhausted()) {
-		return false
-	}
-	switch startfailure.KindString(f) {
-	case "", models.ErrKindOther, models.ErrKindTimeout:
-	default:
+	if !isRecheckableStartFact(startfailure.Classify(startfailure.ObserveLauncher(text))) ||
+		!isRecheckableStartFact(startfailure.Classify(startfailure.Observe(nil, nil, text))) {
 		return false
 	}
 	return modelretry.Temporary(text) || startfailure.ReadsPassing(text)
@@ -238,7 +241,6 @@ func UnhealthyTargetRefusal(ctx context.Context, m *models.Component, machine, l
 	}
 }
 
-// RejectionDetail formats the human-readable switch rejection detail from storedReason and optional cause.
 func RejectionDetail(storedReason string, cause error) string {
 	detail := storedReason
 	if cause != nil {

@@ -1017,6 +1017,38 @@ func TestSwitchRefusesFreshAndNonTransientHealthSynchronouslyWithZeroProbes(t *t
 			},
 		},
 		{
+			name: "aged_other_missing_file_mixed_with_connection_reset",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "open /usr/local/bin/codex: no such file or directory: connection reset by peer",
+				Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_missing_dir_mixed_with_connection_reset",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "directory /workspace/demo does not exist: connection reset by peer",
+				Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_command_not_found_mixed_with_connection_reset",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthFailing, Kind: models.ErrKindOther, Error: "command not found: codex (connection reset by peer)",
+				Source: models.HealthSourceStart, Fails: 1, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
+			name: "aged_other_not_installed_mixed_with_socket_hang_up",
+			rec: models.LauncherHealth{
+				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
+				Agent: "codex", State: models.HealthBlocked, Kind: models.ErrKindOther, Error: "codex not installed: socket hang up",
+				Source: models.HealthSourceCheck, Fails: 2, CheckedAt: time.Now().UTC().Add(-4 * time.Hour),
+			},
+		},
+		{
 			name: "aged_other_quota_429",
 			rec: models.LauncherHealth{
 				Machine: "server", Launcher: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative,
@@ -1327,6 +1359,8 @@ func TestSwitchAgedExplicitTransientOtherRecoversAsync(t *testing.T) {
 	}{
 		{name: "tls_eof", state: models.HealthFailing, err: "TLS EOF"},
 		{name: "connection_reset", state: models.HealthFailing, err: "rpc: connection reset by peer"},
+		{name: "socket_hang_up", state: models.HealthFailing, err: "socket hang up"},
+		{name: "broken_pipe", state: models.HealthFailing, err: "write tcp 127.0.0.1:443: broken pipe"},
 		{name: "http_503_blocked", state: models.HealthBlocked, err: "HTTP 503 Service Unavailable"},
 	}
 	for _, tc := range cases {

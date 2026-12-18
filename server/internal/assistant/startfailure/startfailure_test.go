@@ -112,6 +112,10 @@ func TestReadsPassing(t *testing.T) {
 	if !ReadsPassing("rpc: connection reset by peer") || ReadsPassing("directory /x does not exist") || ReadsPassing("the disk is full") {
 		t.Fatal("passing / definite words read wrong")
 	}
+	if !ReadsPermanent("open /usr/local/bin/codex: no such file or directory: connection reset by peer") ||
+		ReadsPermanent("rpc: connection reset by peer") {
+		t.Fatal("permanent words read wrong")
+	}
 }
 
 // The queued start's give-up sentence says its wait for people, in every language (never Go's "30m0s").

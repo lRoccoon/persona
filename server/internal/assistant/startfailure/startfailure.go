@@ -166,9 +166,14 @@ var permanentWords = lazyre.New(`(?i)does not exist|no such file|not a directory
 	`\binvalid\b|unknown (?:launcher|permission|effort|agent)|unsupported|not installed|unauthori[sz]ed|forbidden|` +
 	`authenticat|api key|usage limit|quota`)
 
+// ReadsPermanent reports whether text contains definite failure markers (permanentWords) that retrying cannot fix.
+func ReadsPermanent(text string) bool {
+	return permanentWords.MatchString(text)
+}
+
 // ReadsPassing: text reads as a failure that passes (transientWords) and says nothing definite (permanentWords).
 func ReadsPassing(text string) bool {
-	return !permanentWords.MatchString(text) && transientWords.MatchString(text)
+	return !ReadsPermanent(text) && transientWords.MatchString(text)
 }
 
 // WaitWords is how long a start waited in its queue, for people: "30 minutes", "2 hours", "1 hour 30 minutes";
