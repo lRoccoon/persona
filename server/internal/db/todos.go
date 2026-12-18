@@ -1062,7 +1062,7 @@ func checkPlanTaskSettlementRaw(state string, index int, raw json.RawMessage, to
 	if pt.StartAttempt != nil {
 		ptKey = pt.StartAttempt.Key
 	}
-	if pt.TodoID != todoID || (run != nil && pt.Run != nil && *pt.Run != *run) || ptKey != attemptKey {
+	if pt.TodoID != todoID || (pt.Run != nil && (run == nil || *pt.Run != *run)) || ptKey != attemptKey {
 		return ErrStartAttemptSuperseded
 	}
 	return nil

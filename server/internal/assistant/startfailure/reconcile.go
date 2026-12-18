@@ -212,7 +212,7 @@ func SameStartSettlement(ptTodo, tTodo string, ptRun, tRun *assistantwire.TodoRu
 	if ptTodo != tTodo {
 		return false
 	}
-	if tRun != nil && ptRun != nil && *ptRun != *tRun {
+	if ptRun != nil && (tRun == nil || *ptRun != *tRun) {
 		return false
 	}
 	if tKey != "" {

@@ -181,12 +181,8 @@ func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallba
 	}
 	superseded := func() bool { return s.startAttemptSuperseded(ctx, t.planID, t.planIndex, *t) }
 	return startfailure.ReconcileKeyedAttempt(ctx, fallbackErr, superseded,
-		func() (proto.StartStatus, error) {
-			return s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key)
-		},
-		func(st proto.StartStatus) (string, bool, bool) {
-			return s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st)
-		},
+		func() (proto.StartStatus, error) { return s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key) },
+		func(st proto.StartStatus) (string, bool, bool) { return s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st) },
 		func(session string) (string, string, error) {
 			if sess, ok := s.session(ctx, t.startAttempt.Machine, session); ok {
 				t.startedAgent = sess.Agent
@@ -222,9 +218,7 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 		func() bool { return t.startAttempt != nil },
 		definiteRecordedStartFailure, unconfirmedStartFailure,
 		func(rctx context.Context) error { return s.clearRecordedStartAttempt(rctx, t) },
-		func(rctx context.Context, rerr error) (string, string, error) {
-			return s.reconcileKeyedOutcome(rctx, t, rerr, true)
-		},
+		func(rctx context.Context, rerr error) (string, string, error) { return s.reconcileKeyedOutcome(rctx, t, rerr, true) },
 		func(rctx context.Context, rerr error) (string, string, bool, bool) {
 			return startfailure.RunLegacyAutoRetryCheck(
 				startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()),
@@ -232,9 +226,7 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 				func() (string, string, bool, bool, bool) { return s.startedMeanwhile(rctx, *t) },
 				func(m, session string) (string, string, error) { return s.adoptReconciled(rctx, t, m, session) })
 		},
-		func() (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
-		},
+		func() (context.Context, context.CancelFunc) { return context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout()) },
 		func(rctx context.Context) (string, string, bool, error) {
 			prev := t.launchAttempted
 			var sent atomic.Bool
@@ -247,9 +239,7 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 			}
 			return rm, rsid, dispatched, rerr
 		},
-		func(rctx context.Context, n int, prevErr error) {
-			s.noteStartAutoRetry(context.WithoutCancel(rctx), t.TodoID, n, prevErr)
-		})
+		func(rctx context.Context, n int, prevErr error) { s.noteStartAutoRetry(context.WithoutCancel(rctx), t.TodoID, n, prevErr) })
 	if dispatched > 0 {
 		if r := s.startAutoRetriesOf(context.WithoutCancel(ctx), t.TodoID); r != nil {
 			t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.start_auto_retried", i18n.Args{"count": fmt.Sprint(dispatched), "reason": startfailure.LastAutoRetryReason(r.Reasons)}))

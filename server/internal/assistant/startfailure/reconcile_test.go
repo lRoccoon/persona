@@ -285,6 +285,7 @@ func TestSameStartSettlement(t *testing.T) {
 		{"matching without keys", "t1", "t1", run1, run1, "", "", true},
 		{"different todo id", "t2", "t1", run1, run1, "k1", "k1", false},
 		{"different run epoch", "t1", "t1", run2, run1, "k1", "k1", false},
+		{"persisted run rejected when caller has nil run", "t1", "t1", run1, nil, "k1", "k1", false},
 		{"different attempt key", "t1", "t1", run1, run1, "k2", "k1", false},
 		{"persisted key cleared while goroutine holds old key", "t1", "t1", run1, run1, "", "k1", false},
 		{"persisted key added while goroutine has none", "t1", "t1", run1, run1, "k2", "", false},

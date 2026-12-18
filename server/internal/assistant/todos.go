@@ -2528,27 +2528,29 @@ func (s *Service) linkTodoAgentMembership(ctx context.Context, todoID, mid, sid,
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
 	}
+	if !mode.allowDone {
+		if err := s.lockTodoWritingWithIdleFence(ctx, mid, sid); err != nil {
+			return err
+		}
+	} else {
+		s.todos.writing.Lock()
+	}
 	var err error
-	s.withPlanEditLock(mode.planID, func() {
-		if !mode.allowDone {
-			if err = s.lockTodoWritingWithIdleFence(ctx, mid, sid); err != nil {
-				return
-			}
-		} else {
-			s.todos.writing.Lock()
-		}
+	func() {
 		defer s.todos.writing.Unlock()
-		if mode.still != nil && !mode.still() {
-			err = errTodoLinksChanged
-			return
-		}
-		if mode.beforeWrite != nil {
-			if err = mode.beforeWrite(); err != nil {
+		s.withPlanEditLock(mode.planID, func() {
+			if mode.still != nil && !mode.still() {
+				err = errTodoLinksChanged
 				return
 			}
-		}
-		err = s.writeTodoAgentMembership(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, mode, runs...)
-	})
+			if mode.beforeWrite != nil {
+				if err = mode.beforeWrite(); err != nil {
+					return
+				}
+			}
+			err = s.writeTodoAgentMembership(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, mode, runs...)
+		})
+	}()
 	if err != nil {
 		return err
 	}
@@ -2749,61 +2751,63 @@ func (s *Service) failTodoWithPlan(ctx context.Context, planID, id, reason strin
 	var closing *larkhost.ThreadEvent
 	var becameFailed, committed bool
 	var err error
-	s.withPlanEditLock(planID, func() {
-		s.todos.writing.Lock() // memory takes the rows in the order the store committed them (todoBook.writing)
+	func() {
+		s.todos.writing.Lock() // lock todos.writing before planEdits to match authorizeTaskTerminal and DB lock order
 		defer s.todos.writing.Unlock()
-		if t, ok := s.todoNow(id); ok && t.isConcern() {
-			return // an agent of a concern not starting does not close it (concerns.go)
-		}
-		if keep != nil {
-			if t, ok := s.todoNow(id); !ok || !keep(t) {
+		s.withPlanEditLock(planID, func() {
+			if t, ok := s.todoNow(id); ok && t.isConcern() {
+				return // an agent of a concern not starting does not close it (concerns.go)
+			}
+			if keep != nil {
+				if t, ok := s.todoNow(id); !ok || !keep(t) {
+					return
+				}
+			}
+			now := time.Now().UTC()
+			if storeFail == nil {
+				if st := s.todoDB(); st != nil {
+					storeFail = func(at time.Time) (*db.TodoRow, error) { return st.FailTodo(ctx, id, reason, at, runs...) }
+				}
+			}
+			var row db.TodoRow
+			if storeFail != nil {
+				saved, ferr := storeFail(now)
+				if ferr != nil {
+					err = ferr
+					return
+				}
+				row = *saved
+			} else if cur, ok := s.todoNow(id); ok && cur.closedForGood() {
+				err = db.ErrTodoCompleted
+				return
+			} else {
+				row = todoRowOf(cur)
+				row.ProjectStartFailure(reason, now)
+			}
+			s.todos.mu.Lock()
+			defer s.todos.mu.Unlock()
+			t := s.todos.todos[id]
+			if t == nil {
+				err = db.ErrTodoNotFound
 				return
 			}
-		}
-		now := time.Now().UTC()
-		if storeFail == nil {
-			if st := s.todoDB(); st != nil {
-				storeFail = func(at time.Time) (*db.TodoRow, error) { return st.FailTodo(ctx, id, reason, at, runs...) }
+			before = copyTodoLocked(t)
+			becameFailed = t.DoneAt == nil && row.StartError != ""
+			closing = larkhost.ThreadClosing(t.DoneAt == nil, reason, "")
+			s.todos.indexTodoLocked(t, false)
+			t.DoneAt, t.StartError, t.UpdatedAt = row.DoneAt, row.StartError, row.UpdatedAt
+			s.todos.indexTodoLocked(t, true)
+			after = formatOwnedTodo(copyTodoLocked(t))
+			for _, a := range t.Agents {
+				key := [2]string{a.MachineID, a.SessionID}
+				if s.todos.activeBySession[key] == id {
+					failKeys = append(failKeys, key) // its pending wake and work card are withdrawn with the todo
+					delete(s.todos.activeBySession, key)
+				}
 			}
-		}
-		var row db.TodoRow
-		if storeFail != nil {
-			saved, ferr := storeFail(now)
-			if ferr != nil {
-				err = ferr
-				return
-			}
-			row = *saved
-		} else if cur, ok := s.todoNow(id); ok && cur.closedForGood() {
-			err = db.ErrTodoCompleted
-			return
-		} else {
-			row = todoRowOf(cur)
-			row.ProjectStartFailure(reason, now)
-		}
-		s.todos.mu.Lock()
-		defer s.todos.mu.Unlock()
-		t := s.todos.todos[id]
-		if t == nil {
-			err = db.ErrTodoNotFound
-			return
-		}
-		before = copyTodoLocked(t)
-		becameFailed = t.DoneAt == nil && row.StartError != ""
-		closing = larkhost.ThreadClosing(t.DoneAt == nil, reason, "")
-		s.todos.indexTodoLocked(t, false)
-		t.DoneAt, t.StartError, t.UpdatedAt = row.DoneAt, row.StartError, row.UpdatedAt
-		s.todos.indexTodoLocked(t, true)
-		after = formatOwnedTodo(copyTodoLocked(t))
-		for _, a := range t.Agents {
-			key := [2]string{a.MachineID, a.SessionID}
-			if s.todos.activeBySession[key] == id {
-				failKeys = append(failKeys, key) // its pending wake and work card are withdrawn with the todo
-				delete(s.todos.activeBySession, key)
-			}
-		}
-		committed = true
-	})
+			committed = true
+		})
+	}()
 	if err != nil || !committed {
 		return false, err
 	}

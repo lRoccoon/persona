@@ -204,10 +204,15 @@ func (s *Service) dispatchReconnectStart(ctx context.Context, p *TaskPlan, i int
 	}
 	s.todosChanged(ctx)
 	t.Queue, t.reconnectReplay, t.Machine = &q, true, q.ReconnectMachine
-	s.startPlanTaskAsync(p.ID, p.Conversation, i, t, q.Retry, func() {
-		defer s.endTaskStart(t.TodoID, st, proto.Session{})
-		s.releaseReconnectClaim(s.runCtx(), t)
-	})
+	s.taskStarting.Add(1)
+	go func() {
+		defer s.taskStarting.Add(-1)
+		s.runPlanTaskStart(p.ID, p.Conversation, i, t, q.Retry, func(final PlanTask) {
+			defer s.endTaskStart(t.TodoID, st, proto.Session{})
+			t.startAttempt, t.run = final.startAttempt, final.run
+			s.releaseReconnectClaim(s.runCtx(), t)
+		})
+	}()
 	return true
 }
 

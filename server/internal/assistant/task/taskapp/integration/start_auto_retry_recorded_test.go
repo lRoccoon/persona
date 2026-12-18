@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,10 +270,17 @@ func healthOf(t *testing.T, st *autoRetryStore, machine, launcher string) models
 }
 
 type planTaskState struct {
-	TodoID    string `json:"todo_id"`
-	StartOpID string `json:"start_op_id"`
-	Error     string `json:"error"`
-	Queue     *struct {
+	TodoID       string      `json:"todo_id"`
+	StartOpID    string      `json:"start_op_id"`
+	Error        string      `json:"error"`
+	Run          *db.TodoRun `json:"todo_run,omitempty"`
+	StartAttempt *struct {
+		Key string `json:"idempotency_key"`
+	} `json:"start_attempt,omitempty"`
+	Placement *struct {
+		Reason string `json:"reason"`
+	} `json:"placement,omitempty"`
+	Queue *struct {
 		Key     string `json:"key"`
 		Claimed bool   `json:"claimed"`
 	} `json:"queue"`
@@ -1754,6 +1762,735 @@ func TestAutoRetryDistinguishesDeviceNotSentUnknownAndConfirmedSent(t *testing.T
 			t.Fatalf("expected fresh key on healthy backup second, got %+v", starts)
 		}
 	})
+}
+
+type runTrackedAutoRetryStore struct {
+	*autoRetryStore
+	runMu sync.Mutex
+	runs  map[string]db.TodoRun
+}
+
+func newRunTrackedAutoRetryStore() *runTrackedAutoRetryStore {
+	return &runTrackedAutoRetryStore{
+		autoRetryStore: newAutoRetryStore(),
+		runs:           map[string]db.TodoRun{},
+	}
+}
+
+func (s *runTrackedAutoRetryStore) ReadTodoRun(_ context.Context, id string) (db.TodoRun, error) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.runs[id], nil
+}
+
+func (s *runTrackedAutoRetryStore) QueueTodoRun(_ context.Context, id string, restart bool, expected *db.TodoRun) (db.TodoRun, error) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	cur := s.runs[id]
+	if expected != nil && cur != *expected {
+		return db.TodoRun{}, db.ErrTodoRunChanged
+	}
+	if cur.RunEpoch == 0 || restart {
+		cur.RunEpoch++
+		s.runs[id] = cur
+	}
+	return cur, nil
+}
+
+// Offline-queued starts have no start_attempt key until the first reconnect dispatch mints one.
+// When that first reconnect receives a pending receipt, cleanup must release the claim using the
+// attempt key and run owned by that execution so a later reconnect replays the same key once,
+// while stale cleanups still refuse to touch a concurrently swapped attempt key or run.
+func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
+	createOfflineQueuedPlan := func(t *testing.T, s *assistant.Service, h *autoRetryHub, readPlan func(string) planTaskState, title string) string {
+		t.Helper()
+		out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+			"title":     title,
+			"role":      "worker",
+			"machine":   "box",
+			"cwd":       "/Users/me/code/app",
+			"why":       "the repository is on box",
+			"prompt":    "Run the task.",
+			"done_when": []string{"Task finishes"},
+		}}})
+		planID := cleanupPlanID.FindString(out)
+		if err != nil || planID == "" {
+			t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+		}
+		h.setReachable("box", false)
+		s.NodeConnected(t.Context(), "server")
+		if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+			t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+		}
+		waitWorkspaceCond(t, "offline start parked without attempt key", func() bool {
+			snap := readPlan(planID)
+			return snap.TodoID != "" && snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed
+		})
+		snap := readPlan(planID)
+		if snap.StartOpID != "" || snap.StartAttempt != nil {
+			t.Fatalf("offline enqueue unexpectedly minted attempt key before reconnect: %+v", snap)
+		}
+		if got := len(h.startCalls()); got != 0 {
+			t.Fatalf("offline enqueue dispatched %d starts, want 0", got)
+		}
+		return planID
+	}
+
+	t.Run("in_memory_offline_without_key_mints_key_pending_releases_and_replays_once", func(t *testing.T) {
+		st := newRunTrackedAutoRetryStore()
+		h := newAutoRetryHub()
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var starts atomic.Int32
+		var pendingChecked atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if starts.Add(1) == 1 {
+				return "", unconfirmed
+			}
+			return "sess-reconnected-once", nil
+		}
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == "" {
+				return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+			}
+			pendingChecked.Store(true)
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		ctx := t.Context()
+		if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+			Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutSetting(ctx, "assistant", map[string]any{
+			"machine_id":          "server",
+			"main":                "conv1",
+			"collaboration_roles": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s := assistant.New(assistant.Options{
+			Hub:            h,
+			Store:          func() assistant.Store { return st },
+			Logf:           func(string, ...any) {},
+			StartAutoRetry: []time.Duration{},
+		})
+		t.Cleanup(s.Close)
+
+		readPlan := func(planID string) planTaskState {
+			st.plansMu.Lock()
+			_, ok := st.plans[planID]
+			st.plansMu.Unlock()
+			if !ok {
+				return planTaskState{}
+			}
+			return planTaskSnapshot(t, st.autoRetryStore, planID)
+		}
+		planID := createOfflineQueuedPlan(t, s, h, readPlan, "offline reconnect mints key and releases claim")
+
+		h.setReachable("box", true)
+		s.NodeConnected(ctx, "box")
+		waitWorkspaceCond(t, "first reconnect checked pending status", pendingChecked.Load)
+
+		waitClaimReleased := func(desc string) {
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				snap := readPlan(planID)
+				if snap.Queue != nil && !snap.Queue.Claimed {
+					return
+				}
+				select {
+				case <-ticker.C:
+				case <-timer.C:
+					t.Fatalf("%s: %+v", desc, snap)
+				}
+			}
+		}
+		waitClaimReleased("first reconnect with newly minted key left queue stuck claimed")
+		snap := readPlan(planID)
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" || snap.Queue.Claimed {
+			t.Fatalf("first reconnect with newly minted key left queue stuck claimed: %+v", snap)
+		}
+		if snap.StartAttempt == nil || snap.StartAttempt.Key == "" || snap.StartOpID != snap.StartAttempt.Key {
+			t.Fatalf("minted start attempt key not preserved after claim release: %+v", snap)
+		}
+		if snap.Run == nil || snap.Run.RunEpoch == 0 {
+			t.Fatalf("todo_run not persisted on minted attempt: %+v", snap)
+		}
+		mintedKey := proto.StartIdempotencyKey(snap.StartAttempt.Key)
+
+		// Second reconnect must replay the exact same minted key and link the session once.
+		s.NodeConnected(ctx, "box")
+		var settled assistant.Todo
+		waitWorkspaceCond(t, "replayed minted key linked once", func() bool {
+			td, ok := todoByID(t, s, snap.TodoID)
+			if ok && (len(td.Agents) > 0 || td.StartError != "") {
+				settled = td
+				return true
+			}
+			return false
+		})
+		if len(settled.Agents) != 1 || settled.Agents[0].SessionID != "sess-reconnected-once" || settled.StartError != "" {
+			t.Fatalf("todo = %+v, want single linked session sess-reconnected-once", settled)
+		}
+		calls := h.startCalls()
+		if len(calls) != 2 {
+			t.Fatalf("session.start calls = %d, want 2", len(calls))
+		}
+		if proto.KeyOfStart(calls[0]) != mintedKey || proto.KeyOfStart(calls[1]) != mintedKey {
+			t.Fatalf("replayed keys = %q then %q, want %q on both", proto.KeyOfStart(calls[0]), proto.KeyOfStart(calls[1]), mintedKey)
+		}
+		waitWorkspaceCond(t, "queue and attempt cleared after link", func() bool {
+			after := readPlan(planID)
+			return after.Queue == nil && after.StartAttempt == nil && after.StartOpID == ""
+		})
+		// A further reconnect must not dispatch or link again.
+		s.NodeConnected(ctx, "box")
+		s.Close()
+		if got := len(h.startCalls()); got != 2 {
+			t.Fatalf("extra reconnect dispatched duplicate start: %d calls", got)
+		}
+		if td, ok := todoByID(t, s, snap.TodoID); !ok || len(td.Agents) != 1 {
+			t.Fatalf("todo after extra reconnect = %+v (ok=%v), want 1 agent", td, ok)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		swapKey bool
+	}{
+		{name: "stale_reconnect_cleanup_rejects_concurrent_key_swap", swapKey: true},
+		{name: "stale_reconnect_cleanup_rejects_concurrent_run_change", swapKey: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newRunTrackedAutoRetryStore()
+			h := newAutoRetryHub()
+			newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+			unconfirmed := &rpc.Error{
+				Message: "session.start timed out waiting for confirmation",
+				Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+			}
+			var statusReturned atomic.Bool
+			var postStatusReads atomic.Int32
+			var mutated atomic.Bool
+			var wantKey string
+			var wantRun int64
+			wantReason := "newer-claim-placement"
+			st.onGetPlan = func(id string) {
+				if !statusReturned.Load() {
+					return
+				}
+				// Let ReconcileKeyedAttempt's post-query check pass (read #1), then mutate before releaseReconnectClaim's replaceTaskQueue.
+				if postStatusReads.Add(1) != 1 || !mutated.CompareAndSwap(false, true) {
+					return
+				}
+				st.plansMu.Lock()
+				defer st.plansMu.Unlock()
+				row, ok := st.plans[id]
+				if !ok {
+					return
+				}
+				var raw []map[string]any
+				if err := json.Unmarshal(row.Tasks, &raw); err != nil || len(raw) == 0 {
+					return
+				}
+				if tc.swapKey {
+					wantKey = string(newerKey)
+					raw[0]["start_op_id"] = wantKey
+					raw[0]["start_attempt"] = map[string]any{
+						"idempotency_key": wantKey,
+						"machine_id":      "box",
+						"launcher":        "first",
+						"since":           time.Now().UTC(),
+					}
+				} else {
+					wantKey, _ = raw[0]["start_op_id"].(string)
+					runObj, _ := raw[0]["todo_run"].(map[string]any)
+					curEpoch := int64(1)
+					if runObj != nil {
+						if f, ok := runObj["run_epoch"].(float64); ok {
+							curEpoch = int64(f)
+						}
+					}
+					wantRun = curEpoch + 1
+					raw[0]["todo_run"] = map[string]any{"reopen_epoch": int64(0), "run_epoch": wantRun}
+				}
+				raw[0]["placement"] = map[string]any{
+					"task_id": raw[0]["todo_id"],
+					"target":  "box",
+					"reason":  wantReason,
+				}
+				if updated, err := json.Marshal(raw); err == nil {
+					row.Tasks = updated
+					st.plans[id] = row
+				}
+			}
+			h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+				return "", unconfirmed
+			}
+			h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+				statusReturned.Store(true)
+				return proto.StartStatus{State: proto.StartStatusPending}, nil
+			}
+			ctx := t.Context()
+			if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+				Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutSetting(ctx, "assistant", map[string]any{
+				"machine_id":          "server",
+				"main":                "conv1",
+				"collaboration_roles": false,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s := assistant.New(assistant.Options{
+				Hub:            h,
+				Store:          func() assistant.Store { return st },
+				Logf:           func(string, ...any) {},
+				StartAutoRetry: []time.Duration{},
+			})
+			t.Cleanup(s.Close)
+
+			readPlan := func(planID string) planTaskState {
+				st.plansMu.Lock()
+				_, ok := st.plans[planID]
+				st.plansMu.Unlock()
+				if !ok {
+					return planTaskState{}
+				}
+				return planTaskSnapshot(t, st.autoRetryStore, planID)
+			}
+			planID := createOfflineQueuedPlan(t, s, h, readPlan, tc.name)
+			h.setReachable("box", true)
+			s.NodeConnected(ctx, "box")
+			waitWorkspaceCond(t, "concurrent mutation injected before reconnect claim release", mutated.Load)
+			s.Close()
+
+			snap := readPlan(planID)
+			if snap.Queue == nil || !snap.Queue.Claimed {
+				t.Fatalf("stale reconnect cleanup released or cleared newer claim: %+v", snap)
+			}
+			if snap.Placement == nil || snap.Placement.Reason != wantReason {
+				t.Fatalf("stale reconnect cleanup overwrote placement: got %+v, want reason %q", snap.Placement, wantReason)
+			}
+			if snap.StartOpID != wantKey {
+				t.Fatalf("plan key = %q, want %q", snap.StartOpID, wantKey)
+			}
+			if !tc.swapKey && (snap.Run == nil || snap.Run.RunEpoch != wantRun) {
+				t.Fatalf("plan run = %+v, want run_epoch %d", snap.Run, wantRun)
+			}
+		})
+	}
+
+	t.Run("postgres_offline_without_key_mints_key_pending_releases_and_replays_once", func(t *testing.T) {
+		dbURL := os.Getenv("PERSONA_TEST_DATABASE_URL")
+		if dbURL == "" {
+			t.Skip("PERSONA_TEST_DATABASE_URL not set")
+		}
+		ctx := t.Context()
+		pgStore, err := db.Open(ctx, dbURL, db.AllSets)
+		if err != nil {
+			t.Fatalf("db.Open: %v", err)
+		}
+		t.Cleanup(pgStore.Close)
+		if err := pgStore.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+			Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pgStore.PutSetting(ctx, "assistant", map[string]any{
+			"machine_id":          "server",
+			"main":                "conv1",
+			"collaboration_roles": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h := newAutoRetryHub()
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var starts atomic.Int32
+		var pendingChecked atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if starts.Add(1) == 1 {
+				return "", unconfirmed
+			}
+			return "sess-pg-reconnected-once", nil
+		}
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == "" {
+				return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+			}
+			pendingChecked.Store(true)
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		s := assistant.New(assistant.Options{
+			Hub:            h,
+			Store:          func() assistant.Store { return pgStore },
+			Logf:           func(string, ...any) {},
+			StartAutoRetry: []time.Duration{},
+		})
+		t.Cleanup(s.Close)
+
+		readPlan := func(planID string) planTaskState {
+			row, err := pgStore.TaskPlan(ctx, planID)
+			if err != nil || row == nil {
+				return planTaskState{}
+			}
+			var rawTasks []planTaskState
+			if err := json.Unmarshal(row.Tasks, &rawTasks); err != nil || len(rawTasks) == 0 {
+				return planTaskState{}
+			}
+			return rawTasks[0]
+		}
+		planID := createOfflineQueuedPlan(t, s, h, readPlan, "postgres offline reconnect mints key and releases claim")
+
+		h.setReachable("box", true)
+		s.NodeConnected(ctx, "box")
+		waitWorkspaceCond(t, "postgres first reconnect checked pending status", pendingChecked.Load)
+
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			snap := readPlan(planID)
+			if snap.Queue != nil && !snap.Queue.Claimed {
+				break
+			}
+			select {
+			case <-ticker.C:
+			case <-timer.C:
+				t.Fatalf("postgres first reconnect with newly minted key left queue stuck claimed: %+v", snap)
+			}
+		}
+		snap := readPlan(planID)
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" || snap.Queue.Claimed {
+			t.Fatalf("postgres first reconnect with newly minted key left queue stuck claimed: %+v", snap)
+		}
+		if snap.StartAttempt == nil || snap.StartAttempt.Key == "" || snap.Run == nil {
+			t.Fatalf("postgres minted key or todo_run missing after claim release: %+v", snap)
+		}
+		mintedKey := proto.StartIdempotencyKey(snap.StartAttempt.Key)
+
+		s.NodeConnected(ctx, "box")
+		var settled assistant.Todo
+		waitWorkspaceCond(t, "postgres replayed minted key linked once", func() bool {
+			td, ok := todoByID(t, s, snap.TodoID)
+			if ok && (len(td.Agents) > 0 || td.StartError != "") {
+				settled = td
+				return true
+			}
+			return false
+		})
+		if len(settled.Agents) != 1 || settled.Agents[0].SessionID != "sess-pg-reconnected-once" || settled.StartError != "" {
+			t.Fatalf("postgres todo = %+v, want single linked session sess-pg-reconnected-once", settled)
+		}
+		calls := h.startCalls()
+		if len(calls) != 2 || proto.KeyOfStart(calls[0]) != mintedKey || proto.KeyOfStart(calls[1]) != mintedKey {
+			t.Fatalf("postgres start calls = %+v, want 2 calls with minted key %q", calls, mintedKey)
+		}
+		waitWorkspaceCond(t, "postgres queue and attempt cleared after link", func() bool {
+			after := readPlan(planID)
+			return after.Queue == nil && after.StartAttempt == nil && after.StartOpID == ""
+		})
+	})
+}
+
+type autoRetryDevices struct {
+	*devices.Devices
+	hub *autoRetryHub
+}
+
+func (d *autoRetryDevices) Has(id string) bool         { return id == "box" || id == "server" }
+func (d *autoRetryDevices) Canonical(id string) string { return id }
+func (d *autoRetryDevices) Summary(id string) (devices.Summary, bool) {
+	if !d.Has(id) {
+		return devices.Summary{}, false
+	}
+	return devices.Summary{ID: id, Name: id, Online: true, Reachable: true}, true
+}
+func (d *autoRetryDevices) List() []devices.Summary {
+	return []devices.Summary{
+		{ID: "server", Name: "server", Online: true, Reachable: true},
+		{ID: "box", Name: "box", Online: true, Reachable: true},
+	}
+}
+func (d *autoRetryDevices) ConnectedNodeIDs() []string { return []string{"server", "box"} }
+func (d *autoRetryDevices) Shown(id string) (devices.Shown, bool) {
+	return devices.Shown{Listed: d.Has(id)}, d.Has(id)
+}
+func (d *autoRetryDevices) Sessions(id string) ([]proto.Session, bool) {
+	if !d.Has(id) {
+		return nil, false
+	}
+	d.hub.resumeFakeHub.mu.Lock()
+	defer d.hub.resumeFakeHub.mu.Unlock()
+	return append([]proto.Session(nil), d.hub.resumeFakeHub.sessions[id]...), true
+}
+func (d *autoRetryDevices) Session(id, sid string) (proto.Session, bool) {
+	list, ok := d.Sessions(id)
+	if !ok {
+		return proto.Session{}, false
+	}
+	for _, sess := range list {
+		if sess.SessionID == sid {
+			return sess, true
+		}
+	}
+	return proto.Session{}, false
+}
+func (d *autoRetryDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
+	raw, _ := json.Marshal(params)
+	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: raw})
+}
+
+// Synchronized concurrent smoke test verifying that start settlement (failure via failTodoWithPlan
+// and success via linkTodoAgentMembership) and authorizeTaskTerminal both reach their target paths
+// on the same started plan without deadlocking. Because neither path yields to a store hook between
+// acquiring todos.writing and planEdits (and no production test hooks are added), this verifies
+// concurrent execution rather than deterministically forcing the pre-fix lock-inversion deadlock.
+func TestStartSettlementAndTerminalAuthorizeDoNotDeadlock(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failTaskA bool
+	}{
+		{name: "fail_settlement_and_terminal_authorize", failTaskA: true},
+		{name: "link_settlement_and_terminal_authorize", failTaskA: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newAutoRetryStore()
+			h := newAutoRetryHub()
+			releaseA := make(chan struct{})
+			var releaseOnce sync.Once
+			unblockA := func() { releaseOnce.Do(func() { close(releaseA) }) }
+			t.Cleanup(unblockA)
+
+			aEntered := make(chan struct{})
+			var aOnce sync.Once
+			h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+				tab, _ := m["tab_name"].(string)
+				if strings.Contains(tab, "task-a") {
+					aOnce.Do(func() { close(aEntered) })
+					<-releaseA
+					if tc.failTaskA {
+						return "", &rpc.Error{Message: "launcher refused task-a", Data: json.RawMessage(`{"idempotency_recorded":true}`)}
+					}
+					return "sess-a", nil
+				}
+				return "sess-b", nil
+			}
+			ctx := t.Context()
+			if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+				Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutSetting(ctx, "assistant", map[string]any{
+				"machine_id":          "server",
+				"main":                "conv1",
+				"collaboration_roles": false,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			devs := &autoRetryDevices{Devices: devices.New(devices.Options{}), hub: h}
+			s := assistant.New(assistant.Options{
+				Hub:            h,
+				Devices:        devs,
+				Store:          func() assistant.Store { return st },
+				Logf:           func(string, ...any) {},
+				StartAutoRetry: []time.Duration{},
+			})
+			// Ensure unblockA runs before s.Close() (LIFO cleanup: register s.Close first, then unblockA).
+			t.Cleanup(s.Close)
+			t.Cleanup(unblockA)
+
+			out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{
+				{
+					"title":     "task-a",
+					"role":      "worker",
+					"machine":   "box",
+					"cwd":       "/Users/me/code/app-a",
+					"why":       "the repository is on box",
+					"prompt":    "Run task A.",
+					"done_when": []string{"Task A finishes"},
+				},
+				{
+					"title":     "task-b",
+					"role":      "worker",
+					"machine":   "box",
+					"cwd":       "/Users/me/code/app-b",
+					"why":       "the repository is on box",
+					"prompt":    "Run task B.",
+					"done_when": []string{"Task B finishes"},
+				},
+			}})
+			planID := cleanupPlanID.FindString(out)
+			if err != nil || planID == "" {
+				t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+			}
+			if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+				t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+			}
+			select {
+			case <-aEntered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for task A to enter session.start")
+			}
+			var todoA, todoB string
+			waitWorkspaceCond(t, "task B linked while task A is in flight", func() bool {
+				st.plansMu.Lock()
+				row, ok := st.plans[planID]
+				st.plansMu.Unlock()
+				if !ok {
+					return false
+				}
+				var tasks []planTaskState
+				if json.Unmarshal(row.Tasks, &tasks) != nil || len(tasks) != 2 {
+					return false
+				}
+				todoA, todoB = tasks[0].TodoID, tasks[1].TodoID
+				td, ok := todoByID(t, s, todoB)
+				return ok && len(td.Agents) == 1
+			})
+
+			// Mark task B accepted by review with pending terminal cleanup on an idle session.
+			if res, rerr := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+				"todo_id": todoB,
+				"verdict": "accepted",
+				"note":    "Reviewed task B",
+				"checks":  []map[string]any{{"criterion": "Task B finishes", "met": true, "evidence": "verified"}},
+			}); rerr != nil {
+				t.Fatalf("task_review task B failed: err=%v res=%s", rerr, res)
+			}
+			tdB, ok := todoByID(t, s, todoB)
+			if !ok || tdB.DoneAt == nil || tdB.DoneBy != db.DoneByReview {
+				t.Fatalf("task B not accepted by review: ok=%v todo=%+v", ok, tdB)
+			}
+			h.setSessions("box", proto.Session{
+				SessionID:        "sess-b",
+				MachineID:        "box",
+				Cwd:              "/Users/me/code/app-b",
+				Agent:            "claude",
+				Status:           proto.StatusIdle,
+				StartedByPersona: true,
+				PaneID:           "pane-b",
+				TabID:            "tab-b",
+				WorkspaceID:      "ws-b",
+			})
+			st.plansMu.Lock()
+			row := st.plans[planID]
+			var rawTasks []map[string]any
+			if err := json.Unmarshal(row.Tasks, &rawTasks); err != nil || len(rawTasks) != 2 {
+				st.plansMu.Unlock()
+				t.Fatalf("unmarshal plan tasks: %v", err)
+			}
+			rawTasks[1]["close_tab_on_accept"] = true
+			rawTasks[1]["terminal_cleanup"] = devicewire.TaskTerminalPending
+			rawTasks[1]["terminal_target"] = map[string]any{
+				"machine":      "box",
+				"session_id":   "sess-b",
+				"pane_id":      "pane-b",
+				"tab_id":       "tab-b",
+				"workspace_id": "ws-b",
+				"token":        "tok-b",
+			}
+			updatedTasks, err := json.Marshal(rawTasks)
+			if err != nil {
+				st.plansMu.Unlock()
+				t.Fatal(err)
+			}
+			row.Tasks = updatedTasks
+			st.plans[planID] = row
+			st.plansMu.Unlock()
+
+			reqRaw, err := json.Marshal(devicewire.TaskTerminalCloseRequest{
+				TodoID:     todoB,
+				AcceptedAt: *tdB.DoneAt,
+				Terminal: devicewire.TaskTerminal{
+					SessionID:   "sess-b",
+					PaneID:      "pane-b",
+					TabID:       "tab-b",
+					WorkspaceID: "ws-b",
+					Token:       "tok-b",
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Align task A settlement with authorizeTaskTerminal right after its pre-lock taskTerminalPlan read.
+			var authArmed atomic.Bool
+			var authReleased atomic.Bool
+			st.onGetPlan = func(id string) {
+				if id == planID && authArmed.Load() && authReleased.CompareAndSwap(false, true) {
+					unblockA()
+				}
+			}
+			authArmed.Store(true)
+
+			type authResult struct {
+				out     any
+				handled bool
+				err     error
+			}
+			authDone := make(chan authResult, 1)
+			go func() {
+				out, handled, rerr := s.NodeRequest(ctx, "box", devicewire.MethodAuthorizeTaskTerminal, reqRaw)
+				authDone <- authResult{out: out, handled: handled, err: rerr}
+			}()
+
+			select {
+			case res := <-authDone:
+				if res.err != nil || !res.handled {
+					t.Fatalf("authorizeTaskTerminal = (out=%#v, handled=%v, err=%v), want handled without error", res.out, res.handled, res.err)
+				}
+				reply, _ := res.out.(map[string]bool)
+				if !reply["authorized"] {
+					t.Fatalf("authorizeTaskTerminal = %#v, want authorized=true", res.out)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("deadlock or timeout waiting for authorizeTaskTerminal")
+			}
+			unblockA()
+
+			waitWorkspaceCond(t, "task A settled without deadlock", func() bool {
+				td, ok := todoByID(t, s, todoA)
+				if !ok {
+					return false
+				}
+				if tc.failTaskA {
+					return td.StartError != "" && td.DoneAt != nil
+				}
+				return len(td.Agents) == 1 && td.Agents[0].SessionID == "sess-a" && td.StartError == ""
+			})
+
+			st.plansMu.Lock()
+			finalRow := st.plans[planID]
+			st.plansMu.Unlock()
+			var finalTasks []struct {
+				Error              string `json:"error"`
+				TerminalAuthorized bool   `json:"terminal_authorized"`
+			}
+			if err := json.Unmarshal(finalRow.Tasks, &finalTasks); err != nil || len(finalTasks) != 2 {
+				t.Fatalf("unmarshal final plan tasks: %v raw=%s", err, string(finalRow.Tasks))
+			}
+			if !finalTasks[1].TerminalAuthorized {
+				t.Fatalf("authorizeTaskTerminal did not persist terminal_authorized=true: %+v", finalTasks[1])
+			}
+			if tc.failTaskA && finalTasks[0].Error == "" {
+				t.Fatalf("fail settlement did not record plan task error: %+v", finalTasks[0])
+			}
+		})
+	}
 }
 
 var _ assistant.Store = (*autoRetryStore)(nil)

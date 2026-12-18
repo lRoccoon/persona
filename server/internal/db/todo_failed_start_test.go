@@ -70,6 +70,7 @@ func TestCheckPlanTaskSettlementRaw(t *testing.T) {
 		{"matching task run and key", "started", 0, validRaw, "t1", "k1", run1, nil},
 		{"superseded by newer attempt key", "started", 0, validRaw, "t1", "k0", run1, ErrStartAttemptSuperseded},
 		{"superseded by newer run", "started", 0, validRaw, "t1", "k1", run2, ErrStartAttemptSuperseded},
+		{"superseded when caller has nil run against persisted run", "started", 0, validRaw, "t1", "k1", nil, ErrStartAttemptSuperseded},
 		{"superseded by different todo id", "started", 0, validRaw, "t2", "k1", run1, ErrStartAttemptSuperseded},
 		{"plan no longer started", "dismissed", 0, validRaw, "t1", "k1", run1, ErrStartAttemptSuperseded},
 		{"empty task json", "started", 0, nil, "t1", "k1", run1, ErrStartAttemptSuperseded},
@@ -501,5 +502,159 @@ func TestCompareTaskQueueAttemptRejectsConcurrentKeySwap(t *testing.T) {
 	// Matching key and run succeeds.
 	if changed, err := d.CompareTaskQueueAttempt(ctx, "plan_q_swap", 0, "todo_q_swap", json.RawMessage(`null`), waitQ, nil, &run, "k2", base.Add(3*time.Minute), nil); err != nil || !changed {
 		t.Fatalf("matching CompareTaskQueueAttempt = (%v, %v), want (true, nil)", changed, err)
+	}
+}
+
+func TestCompareTaskQueueAttemptReconnectClaimRelease(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	base := time.Date(2026, 12, 19, 2, 30, 0, 0, time.UTC)
+
+	if err := d.CreateTodo(ctx, TodoRow{ID: "todo_rc_rel", Title: "Reconnect claim release", CreatedAt: base, UpdatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	run1, err := d.QueueTodoRun(ctx, "todo_rc_rel", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedQ := json.RawMessage(`{"key":"machine_reconnect","claimed":true}`)
+	unclaimedQ := json.RawMessage(`{"key":"machine_reconnect","claimed":false}`)
+	initialTask, err := json.Marshal([]map[string]any{{
+		"todo_id": "todo_rc_rel",
+		"queue":   json.RawMessage(claimedQ),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+		ID: "plan_rc_rel", Conversation: "conv1",
+		Tasks:     initialTask,
+		State:     "started",
+		CreatedAt: base, UpdatedAt: base,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate first reconnect ensureStartAttempt persisting key k1 and run1 while queue remains claimed.
+	mintedTasks := testPlanTasksJSON(t, "todo_rc_rel", run1, "k1", claimedQ)
+	if _, err := d.pool.Exec(ctx, `UPDATE task_plans SET tasks = $2::jsonb, updated_at = $3 WHERE id = $1`,
+		"plan_rc_rel", []byte(mintedTasks), base.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Old empty-key / nil-run callback must NOT match and must NOT relax empty-key matching.
+	if changed, err := d.CompareTaskQueueAttempt(ctx, "plan_rc_rel", 0, "todo_rc_rel", claimedQ, unclaimedQ, nil, nil, "", base.Add(20*time.Second), nil); err != nil || changed {
+		t.Fatalf("empty-key CompareTaskQueueAttempt = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Passing the execution's owned run1 and minted key k1 releases the claim atomically.
+	if changed, err := d.CompareTaskQueueAttempt(ctx, "plan_rc_rel", 0, "todo_rc_rel", claimedQ, unclaimedQ, nil, &run1, "k1", base.Add(30*time.Second), nil); err != nil || !changed {
+		t.Fatalf("owned (run1, k1) CompareTaskQueueAttempt = (%v, %v), want (true, nil)", changed, err)
+	}
+
+	// Concurrent two-connection interleaving: stale (run1, k1) release must reject both key swap and run change
+	// without touching the newer claim or placement.
+	for _, tc := range []struct {
+		name    string
+		swapKey bool
+	}{
+		{name: "concurrent_key_swap_preserves_new_claim_and_placement", swapKey: true},
+		{name: "concurrent_run_change_preserves_new_claim_and_placement", swapKey: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTasks := testPlanTasksJSON(t, "todo_rc_rel", run1, "k1", claimedQ)
+			if _, err := d.pool.Exec(ctx, `UPDATE task_plans SET tasks = $2::jsonb, updated_at = $3 WHERE id = $1`,
+				"plan_rc_rel", []byte(resetTasks), base.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+
+			holderTx, err := d.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holderTx.Rollback(ctx) }()
+			var lockedID string
+			if err := holderTx.QueryRow(ctx, `SELECT id FROM task_plans WHERE id = $1 FOR UPDATE`, "plan_rc_rel").Scan(&lockedID); err != nil {
+				t.Fatal(err)
+			}
+
+			type casResult struct {
+				changed bool
+				err     error
+			}
+			done := make(chan casResult, 1)
+			earlyErr := make(chan error, 1)
+			stalePlacement := json.RawMessage(`{"reason":"stale-release-placement"}`)
+			go func() {
+				changed, cerr := d.CompareTaskQueueAttempt(ctx, "plan_rc_rel", 0, "todo_rc_rel", claimedQ, unclaimedQ, stalePlacement, &run1, "k1", base.Add(2*time.Minute), nil)
+				if cerr != nil {
+					earlyErr <- cerr
+				}
+				done <- casResult{changed: changed, err: cerr}
+			}()
+			waitForPGBackendLock(t, d, ctx, `%UPDATE task_plans%`, earlyErr)
+
+			nextRun := run1
+			nextKey := "k1"
+			if tc.swapKey {
+				nextKey = "k2"
+			} else {
+				nextRun = TodoRun{ReopenEpoch: run1.ReopenEpoch, RunEpoch: run1.RunEpoch + 1}
+			}
+			nextRow, err := json.Marshal([]map[string]any{{
+				"todo_id":  "todo_rc_rel",
+				"todo_run": map[string]int64{"reopen_epoch": nextRun.ReopenEpoch, "run_epoch": nextRun.RunEpoch},
+				"start_attempt": map[string]string{
+					"idempotency_key": nextKey,
+				},
+				"queue":     json.RawMessage(claimedQ),
+				"placement": map[string]string{"reason": "newer-pg-placement"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holderTx.Exec(ctx, `UPDATE task_plans SET tasks = $2::jsonb, updated_at = $3 WHERE id = $1`,
+				"plan_rc_rel", []byte(nextRow), base.Add(90*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := holderTx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			res := <-done
+			if res.err != nil || res.changed {
+				t.Fatalf("stale CompareTaskQueueAttempt = (%v, %v), want (false, nil)", res.changed, res.err)
+			}
+			plan, err := d.TaskPlan(ctx, "plan_rc_rel")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored []struct {
+				Run          *TodoRun `json:"todo_run"`
+				StartAttempt *struct {
+					Key string `json:"idempotency_key"`
+				} `json:"start_attempt"`
+				Queue *struct {
+					Claimed bool `json:"claimed"`
+				} `json:"queue"`
+				Placement *struct {
+					Reason string `json:"reason"`
+				} `json:"placement"`
+			}
+			if err := json.Unmarshal(plan.Tasks, &stored); err != nil || len(stored) != 1 {
+				t.Fatalf("unmarshal plan tasks: %v raw=%s", err, string(plan.Tasks))
+			}
+			if stored[0].StartAttempt == nil || stored[0].StartAttempt.Key != nextKey {
+				t.Fatalf("attempt key corrupted: %+v, want %q", stored[0].StartAttempt, nextKey)
+			}
+			if stored[0].Run == nil || *stored[0].Run != nextRun {
+				t.Fatalf("todo_run corrupted: %+v, want %+v", stored[0].Run, nextRun)
+			}
+			if stored[0].Queue == nil || !stored[0].Queue.Claimed {
+				t.Fatalf("new claim released by stale callback: %+v", stored[0].Queue)
+			}
+			if stored[0].Placement == nil || stored[0].Placement.Reason != "newer-pg-placement" {
+				t.Fatalf("new placement overwritten by stale callback: %+v", stored[0].Placement)
+			}
+		})
 	}
 }

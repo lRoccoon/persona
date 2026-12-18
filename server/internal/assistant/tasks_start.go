@@ -1478,15 +1478,13 @@ func (s *Service) startPlanTask(planID, conversation string, i int, t PlanTask, 
 // goroutine is scheduled, and the manager must not see that gap as idle. Keep the reservation through cleanup.
 func (s *Service) startPlanTaskAsync(planID, conversation string, i int, t PlanTask, retry bool, after func()) {
 	s.taskStarting.Add(1)
-	if after != nil {
-		after = sync.OnceFunc(after)
-	}
 	go func() {
 		defer s.taskStarting.Add(-1)
-		if after != nil {
-			defer after()
-		}
-		s.runPlanTaskStart(planID, conversation, i, t, retry, after)
+		s.runPlanTaskStart(planID, conversation, i, t, retry, func(PlanTask) {
+			if after != nil {
+				after()
+			}
+		})
 	}()
 }
 
@@ -1588,9 +1586,17 @@ func taskStartUnconfirmed(err error) bool {
 	return startResultUnknown(err) || errors.As(err, &lost) || nodeMayHaveTaken(err) || errCode(err) == "identity_conflict"
 }
 
-func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTask, retry bool, onDone ...func()) {
+func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTask, retry bool, onDone ...func(PlanTask)) {
 	t.planID, t.planIndex = planID, i
 	t.startSince = time.Now().UTC()
+	runOnDone := sync.OnceFunc(func() {
+		for _, fn := range onDone {
+			if fn != nil {
+				fn(t)
+			}
+		}
+	})
+	defer runOnDone()
 	ctx, cancel := context.WithTimeout(context.Background(), t.planStartTimeout())
 	defer cancel()
 	if t.RequestGate != "" {
@@ -1643,11 +1649,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 			t.admissionRelease = nil
 		}
 		s.releaseTaskWorkspace(t.TodoID)
-		for _, fn := range onDone {
-			if fn != nil {
-				fn()
-			}
-		}
+		runOnDone()
 	})
 	defer release()
 	restoreStage := t.Queue != nil && !t.roleInitial && t.ReuseTodo == "" && t.RolePipeline != nil && t.RolePipeline.Enabled && s.rolePipelineOn(ctx)
