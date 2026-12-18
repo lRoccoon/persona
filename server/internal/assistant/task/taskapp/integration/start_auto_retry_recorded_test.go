@@ -46,6 +46,18 @@ func (s *autoRetryStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanR
 	return row, err
 }
 
+func (s *autoRetryStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
+	s.plansMu.Lock()
+	defer s.plansMu.Unlock()
+	out := make([]db.TaskPlanRow, 0, len(s.plans))
+	for _, row := range s.plans {
+		if row.State == "started" {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
 func (s *autoRetryStore) UpdateTaskPlan(ctx context.Context, id, expectState, nextState string, tasks json.RawMessage, at time.Time) (bool, error) {
 	if s.onUpdate != nil {
 		s.onUpdate(s, id, expectState, nextState, tasks)
@@ -830,6 +842,323 @@ func TestAutoRetryRecordedFailureSwitchesToBackupWithFreshKey(t *testing.T) {
 	}
 	if r := healthOf(t, st, "box", "second"); r.State != models.HealthOK || r.Kind != "" || r.Failing() {
 		t.Fatalf("primary's old error tainted backup launcher health: %+v", r)
+	}
+}
+
+// Reconnect replays and coded unconfirmed receipts must reconcile keyed start.status before failing the to-do so a
+// start the node confirms is still pending stays waiting instead of flipping to start-failed.
+func TestReconnectReplayAndCodedUnconfirmedReceiptReconcilePendingStart(t *testing.T) {
+	t.Run("reconnect_replay_still_pending_preserves_waiting", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		unconfirmed := &rpc.Error{
+			Message: "session.start timed out waiting for confirmation",
+			Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+		}
+		var starts atomic.Int32
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			starts.Add(1)
+			return "", unconfirmed
+		}
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == "" {
+				return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+			}
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond})
+		planID := startAutoRetryPlan(t, s, "reconnect replay pending stays open")
+		waitWorkspaceCond(t, "initial pending start parked", func() bool {
+			st.plansMu.Lock()
+			_, ok := st.plans[planID]
+			st.plansMu.Unlock()
+			if !ok {
+				return false
+			}
+			snap := planTaskSnapshot(t, st, planID)
+			return snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed
+		})
+		// Trigger reconnect re-dispatch while the node still reports pending.
+		s.NodeConnected(t.Context(), "box")
+		waitWorkspaceCond(t, "reconnect replay attempted", func() bool {
+			return starts.Load() >= 2
+		})
+		waitWorkspaceCond(t, "reconnect replay settled back to waiting or failed", func() bool {
+			snap := planTaskSnapshot(t, st, planID)
+			td, ok := todoByID(t, s, snap.TodoID)
+			if !ok {
+				return false
+			}
+			return td.StartError != "" || (snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed)
+		})
+		snap := planTaskSnapshot(t, st, planID)
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("reconnect replay marked pending start failed: ok=%v todo=%+v snap=%+v", ok, todo, snap)
+		}
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" || snap.Queue.Claimed {
+			t.Fatalf("expected reconnect waiting queue retained after pending replay, got %+v", snap)
+		}
+	})
+
+	t.Run("coded_unconfirmed_receipt_reconciles_pending_start", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		coded := &rpc.Error{
+			Code:    proto.CodeStartOutcomeUnknown,
+			Message: "The computer could not confirm the previous Agent start.",
+			Data:    json.RawMessage(`{"idempotency_recorded":true}`),
+		}
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			return "", coded
+		}
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == "" {
+				return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+			}
+			return proto.StartStatus{State: proto.StartStatusPending}, nil
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond})
+		planID := startAutoRetryPlan(t, s, "coded unconfirmed receipt pending")
+		waitWorkspaceCond(t, "coded unconfirmed receipt settled", func() bool {
+			st.plansMu.Lock()
+			_, ok := st.plans[planID]
+			st.plansMu.Unlock()
+			if !ok {
+				return false
+			}
+			snap := planTaskSnapshot(t, st, planID)
+			if snap.TodoID == "" {
+				return false
+			}
+			td, ok := todoByID(t, s, snap.TodoID)
+			return ok && (td.StartError != "" || (snap.Queue != nil && snap.Queue.Key == "machine_reconnect"))
+		})
+		snap := planTaskSnapshot(t, st, planID)
+		todo, ok := todoByID(t, s, snap.TodoID)
+		if !ok || todo.StartError != "" || todo.DoneAt != nil {
+			t.Fatalf("coded unconfirmed receipt marked pending start failed: ok=%v todo=%+v snap=%+v", ok, todo, snap)
+		}
+		if snap.Queue == nil || snap.Queue.Key != "machine_reconnect" {
+			t.Fatalf("expected pending coded start parked in machine_reconnect, got %+v", snap)
+		}
+	})
+}
+
+// Legacy persisted start attempts that lack Launcher must recover a verifiable launcher when present, or query only
+// the receipt when none can be verified, never dispatching or attributing failure to a newly configured default.
+func TestLegacyAttemptWithoutLauncherDoesNotGuessNewDefault(t *testing.T) {
+	setupLegacyQueuedAttempt := func(t *testing.T, withResolved bool) (*autoRetryStore, *autoRetryHub, *assistant.Service, string, proto.StartIdempotencyKey) {
+		t.Helper()
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond})
+		enableBackupLauncher(t, s, h)
+		// Default launcher has moved to "second" while the legacy attempt ran earlier without saving Launcher.
+		if err := st.PutSetting(t.Context(), models.ModelRecordKey("agent.new"), models.ModelRecord{
+			Binding: w.ModelBinding{Provider: "launcher.second", Model: "model-one", Effort: "high"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Park an initial attempt, then rewrite its persisted task to simulate an older server's attempt without Launcher.
+		var parked atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if parked.CompareAndSwap(false, true) {
+				return "", rpc.ErrClosed
+			}
+			return "", &rpc.Error{Message: "unexpected start replay", Data: json.RawMessage(`{"idempotency_recorded":true}`)}
+		}
+		planID := startAutoRetryPlan(t, s, "legacy attempt missing launcher")
+		waitWorkspaceCond(t, "initial attempt parked for reconnect", func() bool {
+			st.plansMu.Lock()
+			_, ok := st.plans[planID]
+			st.plansMu.Unlock()
+			if !ok {
+				return false
+			}
+			snap := planTaskSnapshot(t, st, planID)
+			return snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed
+		})
+		key := planStartAttemptKey(t, st, planID)
+		st.plansMu.Lock()
+		row := st.plans[planID]
+		var tasks []map[string]any
+		if err := json.Unmarshal(row.Tasks, &tasks); err != nil {
+			st.plansMu.Unlock()
+			t.Fatal(err)
+		}
+		if sa, ok := tasks[0]["start_attempt"].(map[string]any); ok {
+			delete(sa, "launcher")
+		}
+		delete(tasks[0], "launcher")
+		delete(tasks[0], "dispatch")
+		if withResolved {
+			tasks[0]["resolved"] = map[string]any{"legacy_launcher": "first", "runtime": "claude", "model": "model-one"}
+		} else {
+			delete(tasks[0], "resolved")
+		}
+		raw, err := json.Marshal(tasks)
+		if err != nil {
+			st.plansMu.Unlock()
+			t.Fatal(err)
+		}
+		row.Tasks = raw
+		st.plans[planID] = row
+		st.plansMu.Unlock()
+		h.resumeFakeHub.mu.Lock()
+		h.resumeFakeHub.starts = nil
+		h.resumeFakeHub.mu.Unlock()
+		return st, h, s, planID, key
+	}
+
+	t.Run("unverifiable_launcher_queries_receipt_without_guessing_new_default", func(t *testing.T) {
+		st, h, s, planID, key := setupLegacyQueuedAttempt(t, false)
+		var statusQueries atomic.Int32
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == key {
+				statusQueries.Add(1)
+			}
+			return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+		}
+		s.NodeConnected(t.Context(), "box")
+		waitWorkspaceCond(t, "legacy attempt settled", func() bool {
+			snap := planTaskSnapshot(t, st, planID)
+			td, ok := todoByID(t, s, snap.TodoID)
+			return ok && td.StartError != ""
+		})
+		if got := h.startCalls(); len(got) != 0 {
+			t.Fatalf("legacy attempt without verifiable launcher dispatched session.start to guessed candidate: %+v", got)
+		}
+		if statusQueries.Load() == 0 {
+			t.Fatalf("expected receipt-only start.status query for legacy key %q", key)
+		}
+		if got := planStartAttemptKey(t, st, planID); got != key {
+			t.Fatalf("legacy key cleared: got %q, want %q", got, key)
+		}
+		if r := healthOf(t, st, "box", "second"); r.State != models.HealthOK || r.Kind != "" || r.Failing() {
+			t.Fatalf("legacy attempt tainted new default launcher health: %+v", r)
+		}
+	})
+
+	t.Run("unverifiable_launcher_adopts_started_receipt", func(t *testing.T) {
+		st, h, s, planID, key := setupLegacyQueuedAttempt(t, false)
+		h.onStartStatus = func(_ *autoRetryHub, p proto.StartStatusParams) (proto.StartStatus, error) {
+			if p.IdempotencyKey == key {
+				return proto.StartStatus{State: proto.StartStatusStarted, SessionID: "sess-legacy-ok"}, nil
+			}
+			return proto.StartStatus{State: proto.StartStatusUnknown}, nil
+		}
+		s.NodeConnected(t.Context(), "box")
+		waitWorkspaceCond(t, "legacy started receipt adopted", func() bool {
+			snap := planTaskSnapshot(t, st, planID)
+			td, ok := todoByID(t, s, snap.TodoID)
+			return ok && len(td.Agents) == 1
+		})
+		if got := h.startCalls(); len(got) != 0 {
+			t.Fatalf("expected receipt adoption without session.start replay, got %d calls", len(got))
+		}
+	})
+
+	t.Run("verifiable_resolved_launcher_replays_original", func(t *testing.T) {
+		st, h, s, planID, key := setupLegacyQueuedAttempt(t, true)
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			return "sess-recovered-first", nil
+		}
+		s.NodeConnected(t.Context(), "box")
+		waitWorkspaceCond(t, "legacy attempt with resolved launcher adopted", func() bool {
+			snap := planTaskSnapshot(t, st, planID)
+			td, ok := todoByID(t, s, snap.TodoID)
+			return ok && len(td.Agents) == 1
+		})
+		starts := h.startCalls()
+		if len(starts) != 1 || starts[0]["launcher"] != "first" || proto.KeyOfStart(starts[0]) != key {
+			t.Fatalf("expected replay on recovered launcher first with key %q, got %+v", key, starts)
+		}
+	})
+}
+
+// Even if a newer attempt key is written right after an unlocked pre-check reads the old key, atomic failure
+// settlement must detect the supersession and leave the to-do and newer plan attempt untouched.
+func TestStartFailureSettlementRejectsKeySwapAfterPrecheck(t *testing.T) {
+	st := newAutoRetryStore()
+	h := newAutoRetryHub()
+	newerKey := proto.NewStartIdempotencyKey(time.Now().Add(time.Minute))
+	var oldKey atomic.Value
+	var postStartReads atomic.Int32
+	var swapped atomic.Bool
+	st.onGetPlan = func(id string) {
+		k, _ := oldKey.Load().(string)
+		if k == "" {
+			return
+		}
+		// Swap to newerKey right after the early pre-check reads the old key (simulating a TOCTOU race before fail).
+		if postStartReads.Add(1) == 1 && swapped.CompareAndSwap(false, true) {
+			st.plansMu.Lock()
+			if row, ok := st.plans[id]; ok && strings.Contains(string(row.Tasks), k) {
+				row.Tasks = json.RawMessage(strings.ReplaceAll(string(row.Tasks), k, string(newerKey)))
+				st.plans[id] = row
+			}
+			st.plansMu.Unlock()
+		}
+	}
+	h.onStart = func(_ *autoRetryHub, m map[string]any) (string, error) {
+		oldKey.Store(string(proto.KeyOfStart(m)))
+		return "", &rpc.Error{Code: "permission_denied", Message: "denied", Data: json.RawMessage(`{"idempotency_recorded":true}`)}
+	}
+	s := newAutoRetryService(t, h, st, []time.Duration{})
+	planID := startAutoRetryPlan(t, s, "atomic settlement rejects key swap")
+	waitWorkspaceCond(t, "key swap after precheck observed", swapped.Load)
+	s.Close()
+
+	snap := planTaskSnapshot(t, st, planID)
+	if proto.StartIdempotencyKey(snap.StartOpID) != newerKey || snap.Error != "" {
+		t.Fatalf("raced settlement corrupted plan: %+v", snap)
+	}
+	todo, ok := todoByID(t, s, snap.TodoID)
+	if !ok || todo.StartError != "" || todo.DoneAt != nil {
+		t.Fatalf("raced settlement failed todo after key swap: ok=%v todo=%+v", ok, todo)
+	}
+}
+
+// When clearing the old recorded key succeeds but saving the new attempt key fails before any retry RPC is sent,
+// no retry must be counted in the stuck ledger.
+func TestAutoRetryNewAttemptSaveFailureDoesNotIncrementRetryCount(t *testing.T) {
+	st := newAutoRetryStore()
+	h := newAutoRetryHub()
+	recorded := recordedTimeoutFailure()
+	var startSeen atomic.Bool
+	var clearDone atomic.Bool
+	st.onUpdate = func(store *autoRetryStore, _ string, _, _ string, tasks json.RawMessage) {
+		if !startSeen.Load() {
+			return
+		}
+		if clearDone.Load() {
+			store.failUpdate.Store(true)
+			return
+		}
+		// Allow the first post-start clear (clearRecordedStartAttempt) to succeed; fail the next save
+		// (ensureStartAttempt saving the new key).
+		if !strings.Contains(string(tasks), `"start_attempt"`) {
+			clearDone.Store(true)
+		}
+	}
+	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+		startSeen.Store(true)
+		return "", recorded
+	}
+	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	_, todo := createAndWaitAutoRetryPlan(t, s, st, "new key save failure zero retries")
+	if todo.StartError == "" || todo.DoneAt == nil {
+		t.Fatalf("todo = %+v, want failed after new key save error", todo)
+	}
+	if !clearDone.Load() {
+		t.Fatal("expected clearRecordedStartAttempt to succeed before failing new key save")
+	}
+	if got := len(h.startCalls()); got != 1 {
+		t.Fatalf("session.start calls = %d, want 1 (zero retries dispatched after new key save failed)", got)
+	}
+	if got := stuckRetryCount(t, st, todo.ID); got != 0 {
+		t.Fatalf("stuck ledger retry count = %d, want 0 when new key save failed before dispatch", got)
 	}
 }
 

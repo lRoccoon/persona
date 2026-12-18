@@ -221,7 +221,82 @@ func SameStartSettlement(ptTodo, tTodo string, ptRun, tRun *assistantwire.TodoRu
 	return ptKey == ""
 }
 
-// AppendAutoRetryReason appends reason to reasons, retaining at most the latest kept entries.
+// LegacyAttemptLauncher recovers a verifiable launcher recorded on a persisted task before falling back to
+// receipt-only reconciliation when none can be confirmed.
+func LegacyAttemptLauncher(attemptLauncher, taskLauncher, dispatchLauncher, resolvedLegacy, resolvedRuntime string) string {
+	for _, candidate := range []string{attemptLauncher, taskLauncher, dispatchLauncher, resolvedLegacy, resolvedRuntime} {
+		if strings.TrimSpace(candidate) != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func AttemptKeyExpired(hasAttempt bool, key proto.StartIdempotencyKey, now time.Time) bool {
+	if !hasAttempt {
+		return false
+	}
+	issued, err := key.IssuedAt()
+	return err == nil && !now.Before(issued.Add(proto.StartIdempotencyKeep))
+}
+
+func ReconnectWaitExpiry(hasAttempt bool, key proto.StartIdempotencyKey, now time.Time) (time.Time, bool) {
+	if !hasAttempt {
+		return now.Add(proto.StartIdempotencyKeep), true
+	}
+	issued, err := key.IssuedAt()
+	if err != nil || !now.Before(issued.Add(proto.StartIdempotencyKeep)) {
+		return time.Time{}, false
+	}
+	return issued.Add(proto.StartIdempotencyKeep), true
+}
+
+func TodoWaitsForStart(origin, startError string, done, cancelled, hasActive bool, reopenedAt *time.Time, since time.Time) bool {
+	return !since.IsZero() && origin != "" && !done && !cancelled && startError == "" &&
+		!hasActive && (reopenedAt == nil || !reopenedAt.After(since))
+}
+
+func ReconnectStartTarget(taskMachine string, hasAttempt bool, attemptMachine string, queued bool, queueMachine string) string {
+	if hasAttempt {
+		return attemptMachine
+	}
+	if queued && queueMachine != "" {
+		return queueMachine
+	}
+	return taskMachine
+}
+
+func ExpiredStartStatus(st proto.StartStatus) (retrySafe bool, sessionID string, known bool) {
+	if st.State == proto.StartStatusUnknown && st.SessionID == "" && st.RetrySafe {
+		return true, "", true
+	}
+	if st.State == proto.StartStatusStarted && st.SessionID != "" {
+		return false, st.SessionID.String(), true
+	}
+	return false, "", false
+}
+
+func StartStatusOutcome(st proto.StartStatus) (sessionID string, started, pending bool) {
+	if st.State == proto.StartStatusPending {
+		return "", false, true
+	}
+	if id := strings.TrimSpace(st.SessionID.String()); st.State == proto.StartStatusStarted && id != "" {
+		return id, true, false
+	}
+	return "", false, false
+}
+
+func AttemptMatchesBinding(attemptMachine, wantMachine, attemptLauncher, wantLauncher string) bool {
+	return attemptMachine == wantMachine && (attemptLauncher == "" || wantLauncher == "" || attemptLauncher == wantLauncher)
+}
+
+func WorkspaceMatchDir(cwd, wsDir string, dedicated bool) string {
+	if dedicated {
+		return strings.TrimSpace(wsDir)
+	}
+	return strings.TrimSpace(cwd)
+}
+
 func AppendAutoRetryReason(reasons []string, reason string, kept int) []string {
 	reasons = append(reasons, reason)
 	if len(reasons) > kept {
@@ -230,7 +305,6 @@ func AppendAutoRetryReason(reasons []string, reason string, kept int) []string {
 	return reasons
 }
 
-// LastAutoRetryReason returns the latest recorded automatic retry reason, or "".
 func LastAutoRetryReason(reasons []string) string {
 	if len(reasons) == 0 {
 		return ""
@@ -251,10 +325,8 @@ func (e stillPendingError) Error() string        { return e.err.Error() }
 func (e stillPendingError) Unwrap() error        { return e.err }
 func (e stillPendingError) Is(target error) bool { return target == ErrStillPending }
 
-// WrapStillPending wraps err so errors.Is matches ErrStillPending while preserving err for unwrapping.
 func WrapStillPending(err error) error { return stillPendingError{err: err} }
 
-// AutoRetryable classifies whether a failed start error qualifies for automatic retry.
 func AutoRetryable(err error, excluded, refusedOrStalled, i18nNonOffline, transientOrOffline bool, wsCode, wsReason string) bool {
 	if err == nil || excluded || refusedOrStalled || i18nNonOffline {
 		return false
@@ -269,13 +341,11 @@ func AutoRetryable(err error, excluded, refusedOrStalled, i18nNonOffline, transi
 	return transientOrOffline || ReadsPassing(err.Error())
 }
 
-// LiveWorkspaceSession reports whether c is a live non-assistant session eligible for reconciliation.
 func LiveWorkspaceSession(c proto.Session, stopped bool) bool {
 	return !c.Assistant && !c.Archived && c.StartError == "" &&
 		c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted && !stopped
 }
 
-// MatchCreationSession returns an unowned session whose creation_id matches todoID.
 func MatchCreationSession(list []proto.Session, todoID string, linked map[string]bool) (string, bool) {
 	for _, c := range list {
 		if c.CreationID() == todoID && !SessionOwnedByAnyTodo(linked, c) {
@@ -285,7 +355,6 @@ func MatchCreationSession(list []proto.Session, todoID string, linked map[string
 	return "", false
 }
 
-// FilterLateWorkspaceSessions filters sessions created by a start attempt whose result was unknown.
 func FilterLateWorkspaceSessions(list []proto.Session, todoID string, linked, preStart map[string]bool, startAttemptAt time.Time, dedicated bool, launcher, wantAgent string, keep func(proto.Session) bool) []proto.Session {
 	var matches []proto.Session
 	for _, c := range list {
@@ -317,7 +386,6 @@ func MatchLateWorkspaceSession(c proto.Session, preStart map[string]bool, startA
 	return launcher == "" || c.Launcher == launcher || (wantAgent != "" && c.Agent == wantAgent)
 }
 
-// PickNewestSession selects the session with the latest UpdatedAt from matches.
 func PickNewestSession(matches []proto.Session) (proto.Session, bool) {
 	if len(matches) == 0 {
 		return proto.Session{}, false

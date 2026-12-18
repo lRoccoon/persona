@@ -6,19 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
-// startAutoRetryBackoff is the wait before each automatic retry; its length is how many there are.
 var startAutoRetryBackoff = []time.Duration{15 * time.Second, 45 * time.Second, 120 * time.Second}
 
 const startAutoRetryReasonsKept = 5
@@ -30,32 +31,26 @@ func (s *Service) autoRetryBackoff() []time.Duration {
 	return startAutoRetryBackoff
 }
 
-// autoRetryableStart reports whether err is a passing start failure the hub retries automatically.
 func autoRetryableStart(err error) bool {
 	if err == nil {
 		return false
 	}
-	var (
-		blocked    *todoStartBlocked
-		duplicate  *errDuplicateQueuedStart
-		quota      *gatewayQuotaWaitError
-		quotaState *gatewayQueueStateError
-		wsWait     *workspaceBusyQueueError
-		reqBlocked *requestBlocked
-		problem    *taskworkspace.Problem
-		msg        *i18n.Message
-	)
-	excluded := errors.As(err, &blocked) || errors.As(err, &duplicate) || errors.As(err, &quota) || errors.As(err, &quotaState) ||
-		errors.As(err, &wsWait) || errors.As(err, &reqBlocked) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled)
+	var b *todoStartBlocked
+	var d *errDuplicateQueuedStart
+	var q *gatewayQuotaWaitError
+	var qs *gatewayQueueStateError
+	var ws *workspaceBusyQueueError
+	var rb *requestBlocked
+	var p *taskworkspace.Problem
+	var msg *i18n.Message
 	wsCode, wsReason := "", ""
-	if errors.As(err, &problem) {
-		wsCode, wsReason = problem.Code, problem.Reason
+	if errors.As(err, &p) {
+		wsCode, wsReason = p.Code, p.Reason
 	}
-	return startfailure.AutoRetryable(err, excluded,
+	return startfailure.AutoRetryable(err, errors.As(err, &b) || errors.As(err, &d) || errors.As(err, &q) || errors.As(err, &qs) || errors.As(err, &ws) || errors.As(err, &rb) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled),
 		models.StartRefused(err) || models.StartStalled(err) || launcherSpecificFailure(err),
 		errors.As(err, &msg) && !errors.Is(err, errMachineOffline),
-		taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline),
-		wsCode, wsReason)
+		taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline), wsCode, wsReason)
 }
 
 type startAutoRetries struct {
@@ -70,19 +65,16 @@ func (s *Service) noteStartAutoRetry(ctx context.Context, id string, n int, err 
 		if doc.Retries == nil {
 			doc.Retries = map[string]*startAutoRetries{}
 		}
-		r := doc.Retries[id]
-		if r == nil {
-			r = &startAutoRetries{}
-			doc.Retries[id] = r
+		if doc.Retries[id] == nil {
+			doc.Retries[id] = &startAutoRetries{}
 		}
-		r.Count, r.At = n, time.Now().UTC()
-		r.Reasons = startfailure.AppendAutoRetryReason(r.Reasons, reason, startAutoRetryReasonsKept)
+		r := doc.Retries[id]
+		r.Count, r.At, r.Reasons = n, time.Now().UTC(), startfailure.AppendAutoRetryReason(r.Reasons, reason, startAutoRetryReasonsKept)
 		return true
 	})
 }
 
-func (s *Service) startAutoRetriesOf(ctx context.Context, id string) *startAutoRetries {
-	var out *startAutoRetries
+func (s *Service) startAutoRetriesOf(ctx context.Context, id string) (out *startAutoRetries) {
 	s.readStuckLedger(ctx, func(doc *stuckLedger) {
 		if r := doc.Retries[id]; r != nil {
 			cp := *r
@@ -109,10 +101,7 @@ func (s *Service) queryStartOpStatus(ctx context.Context, machineID, opID string
 	qctx, cancel := context.WithTimeout(ctx, agentStartListTimeout)
 	defer cancel()
 	var st proto.StartStatus
-	if err := s.call(qctx, machineID, proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(opID)}, &st); err != nil {
-		return proto.StartStatus{}, false
-	}
-	return st, st.State != ""
+	return st, s.call(qctx, machineID, proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(opID)}, &st) == nil && st.State != ""
 }
 
 func (t PlanTask) dedicatedWorkspaceDir() (string, bool) {
@@ -132,15 +121,9 @@ func (t PlanTask) workspaceErrorStage() string {
 }
 
 func (s *Service) findLateWorkspaceSessions(ctx context.Context, m Device, t PlanTask, list []proto.Session, linked map[string]bool) []proto.Session {
-	if startfailure.PreLaunchWorkspaceFailure(t.workspaceErrorStage()) || (t.preStartSessionIDs == nil && t.startAttemptAt.IsZero()) {
-		return nil
-	}
 	wsDir, dedicated := t.dedicatedWorkspaceDir()
-	matchDir := t.Cwd
-	if dedicated {
-		matchDir = wsDir
-	}
-	if strings.TrimSpace(matchDir) == "" {
+	matchDir := startfailure.WorkspaceMatchDir(t.Cwd, wsDir, dedicated)
+	if startfailure.PreLaunchWorkspaceFailure(t.workspaceErrorStage()) || (t.preStartSessionIDs == nil && t.startAttemptAt.IsZero()) || matchDir == "" {
 		return nil
 	}
 	dirKey, launcher := s.taskDirKey(ctx, m.ID), s.models().StartLauncher(ctx, t.Launcher)
@@ -151,21 +134,17 @@ func (s *Service) findLateWorkspaceSessions(ctx context.Context, m Device, t Pla
 }
 
 func (s *Service) checkStartStatus(ctx context.Context, machineID, todoID string, st proto.StartStatus) (sid string, found, pending bool) {
-	if st.State == proto.StartStatusPending {
-		return "", false, true
-	}
-	id := strings.TrimSpace(st.SessionID.String())
-	if st.State != proto.StartStatusStarted || id == "" {
-		return "", false, false
-	}
-	if linked, ok := s.knownTodoSessionIDs(ctx, machineID); ok {
-		sess, _ := s.session(ctx, machineID, id)
-		sess.SessionID = id
-		if !startfailure.SessionBelongsToOtherTodo(sess, todoID, linked) {
-			return id, true, false
+	id, started, pending := startfailure.StartStatusOutcome(st)
+	if started {
+		if linked, ok := s.knownTodoSessionIDs(ctx, machineID); ok {
+			sess, _ := s.session(ctx, machineID, id)
+			sess.SessionID = id
+			if !startfailure.SessionBelongsToOtherTodo(sess, todoID, linked) {
+				return id, true, false
+			}
 		}
 	}
-	return "", false, false
+	return "", false, pending
 }
 
 func (s *Service) startedMeanwhile(ctx context.Context, t PlanTask) (mid, sid string, found, pending, listed bool) {
@@ -194,37 +173,67 @@ func (s *Service) startedMeanwhile(ctx context.Context, t PlanTask) (mid, sid st
 	return "", "", false, false, true
 }
 
-func (s *Service) adoptReconciled(ctx, rctx context.Context, t *PlanTask, m, session string) (context.Context, string, string, error) {
+func (s *Service) adoptReconciled(ctx context.Context, t *PlanTask, m, session string) (string, string, error) {
 	if t.Placement == nil {
 		t.Placement = newPlacement(m, "enforce")
 		t.Placement.TaskID = t.TodoID
 	}
 	t.Placement.markChosen(m, session)
 	s.savePlacement(context.WithoutCancel(ctx), t.Placement)
-	return rctx, m, session, nil
+	return m, session, nil
 }
 
-func (s *Service) reconcileKeyedStart(ctx context.Context, t PlanTask) (mid, sid string, found, pending bool) {
-	if t.startAttempt == nil {
-		return "", "", false, false
+func (t PlanTask) verifiableAttemptLauncher() string {
+	al, dl, rl, rr := "", "", "", ""
+	if t.startAttempt != nil {
+		al = t.startAttempt.Launcher
 	}
-	if st, err := s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key); err == nil {
-		id, found, pending := s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st)
-		return t.startAttempt.Machine, id, found, pending
+	if t.Dispatch != nil {
+		dl = t.Dispatch.Launcher
 	}
-	return "", "", false, false
+	if t.Resolved != nil {
+		rl, rr = t.Resolved.LegacyLauncher, t.Resolved.Runtime
+	}
+	return startfailure.LegacyAttemptLauncher(al, t.Launcher, dl, rl, rr)
 }
 
-// autoRetryStart runs automatic retries for passing start failures while preserving unknown outcomes and pending ops.
+func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallbackErr error, adoptPlacement bool) (string, string, error) {
+	if t.startAttempt != nil {
+		if st, err := s.keyedStartStatus(ctx, t.startAttempt.Machine, t.startAttempt.Key); err == nil {
+			if session, found, pending := s.checkStartStatus(ctx, t.startAttempt.Machine, t.TodoID, st); found {
+				if sess, ok := s.session(ctx, t.startAttempt.Machine, session); ok {
+					t.startedAgent = sess.Agent
+				}
+				if adoptPlacement {
+					return s.adoptReconciled(ctx, t, t.startAttempt.Machine, session)
+				}
+				return t.startAttempt.Machine, session, nil
+			} else if pending {
+				return "", "", startfailure.WrapStillPending(fallbackErr)
+			}
+		}
+	}
+	return "", "", fallbackErr
+}
+
+func (s *Service) reconcileUnconfirmedAttempt(ctx context.Context, t *PlanTask, mid, sid string, err error) (string, string, error) {
+	if err == nil || errors.Is(err, startfailure.ErrStillPending) || errors.Is(err, startfailure.ErrAttemptSuperseded) ||
+		t.startAttempt == nil || !unconfirmedStartFailure(err) || !s.autoRetryStillWanted(t.TodoID) {
+		return mid, sid, err
+	}
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
+	defer rcancel()
+	return s.reconcileKeyedOutcome(rctx, t, err, true)
+}
+
 func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, mid, sid string, err error, cancels *[]context.CancelFunc) (context.Context, string, string, error) {
 	backoff := s.autoRetryBackoff()
 	if t.startWithoutReplay() {
 		return ctx, mid, sid, err
 	}
-	dispatched, pendingWaits := 0, 0
-	for err != nil && dispatched < len(backoff) && pendingWaits < len(backoff) && autoRetryableStart(err) {
-		delay := s.models().StartRetryWait(ctx, t.Machine, t.Launcher, t.Model, t.TodoID, err.Error(), backoff[max(dispatched, pendingWaits)], max(backoff[len(backoff)-1], 5*time.Minute), s.triageCfg(ctx), time.Now())
-		s.logf("task %s: start failed for a passing reason (%v); automatic retry %d of %d in %s", t.TodoID, err, dispatched+1, len(backoff), delay)
+	dispatched, waits := 0, 0
+	for err != nil && dispatched < len(backoff) && waits < len(backoff) && autoRetryableStart(err) {
+		delay := s.models().StartRetryWait(ctx, t.Machine, t.Launcher, t.Model, t.TodoID, err.Error(), backoff[max(dispatched, waits)], max(backoff[len(backoff)-1], 5*time.Minute), s.triageCfg(ctx), time.Now())
 		if !modelretry.WaitRetry(ctx, s.runCtx(), delay) || !s.autoRetryStillWanted(t.TodoID) {
 			break
 		}
@@ -238,66 +247,82 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 				break
 			}
 		} else if t.startAttempt != nil && unconfirmedStartFailure(err) {
-			if m, session, found, pending := s.reconcileKeyedStart(rctx, *t); found {
-				ctx, mid, sid, err = s.adoptReconciled(ctx, rctx, t, m, session)
+			if rm, rsid, rerr := s.reconcileKeyedOutcome(rctx, t, err, true); rerr == nil {
+				ctx, mid, sid, err = rctx, rm, rsid, nil
 				break
-			} else if pending {
-				pendingWaits++
+			} else if errors.Is(rerr, startfailure.ErrStillPending) {
+				waits++
 				continue
 			}
-		} else if t.startAttempt == nil &&
-			startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()) &&
-			(unconfirmedStartFailure(err) || t.StartOpID != "") {
-			m, session, found, pending, listed := s.startedMeanwhile(rctx, *t)
-			if found {
-				ctx, mid, sid, err = s.adoptReconciled(ctx, rctx, t, m, session)
+		} else if t.startAttempt == nil && startfailure.LaunchCouldHaveStarted(t.StartOpID, t.HandoffID, t.startAttemptAt, t.preStartSessionIDs != nil, t.workspaceErrorStage()) && (unconfirmedStartFailure(err) || t.StartOpID != "") {
+			if m, session, found, pending, listed := s.startedMeanwhile(rctx, *t); found {
+				ctx = rctx
+				mid, sid, err = s.adoptReconciled(ctx, t, m, session)
 				break
-			}
-			if pending || !listed {
-				pendingWaits++
+			} else if pending || !listed {
+				waits++
 				continue
 			}
 		}
-		dispatched++
-		s.noteStartAutoRetry(context.WithoutCancel(ctx), t.TodoID, dispatched, err)
-		ctx, t.autoRetrying = rctx, true
+		prevErr, prevAttempted := err, t.launchAttempted
+		var sent atomic.Bool
+		t.launchAttempted, ctx, t.autoRetrying = &sent, rctx, true
 		mid, sid, err = s.startTaskAgent(ctx, t, retry)
-		t.autoRetrying = false
-	}
-	if err != nil && t.startAttempt != nil && unconfirmedStartFailure(err) && s.autoRetryStillWanted(t.TodoID) {
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), t.planStartTimeout())
-		*cancels = append(*cancels, rcancel)
-		if m, session, found, pending := s.reconcileKeyedStart(rctx, *t); found {
-			ctx, mid, sid, err = s.adoptReconciled(ctx, rctx, t, m, session)
-		} else if pending {
-			err = startfailure.WrapStillPending(err)
+		t.autoRetrying, t.launchAttempted = false, prevAttempted
+		if sent.Load() {
+			if prevAttempted != nil {
+				prevAttempted.Store(true)
+			}
+			dispatched++
+			s.noteStartAutoRetry(context.WithoutCancel(ctx), t.TodoID, dispatched, prevErr)
+		} else if err != nil {
+			waits++
 		}
 	}
 	if dispatched > 0 {
 		if r := s.startAutoRetriesOf(context.WithoutCancel(ctx), t.TodoID); r != nil {
 			t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.start_auto_retried", i18n.Args{"count": fmt.Sprint(dispatched), "reason": startfailure.LastAutoRetryReason(r.Reasons)}))
 		}
-		if err == nil {
-			s.logf("task %s: started after %d automatic retries", t.TodoID, dispatched)
-		} else if autoRetryableStart(err) && !errors.Is(err, startfailure.ErrStillPending) {
-			s.logf("task %s: automatic retries used up (%d): %v", t.TodoID, dispatched, err)
-		}
 	}
 	return ctx, mid, sid, err
 }
 
-func autoRetrySummary(r *startAutoRetries) string {
-	if r == nil {
-		return ""
+func (s *Service) failStartAttempt(ctx context.Context, planID string, i int, t PlanTask, reason string) (bool, error) {
+	if planID != "" {
+		s.tasks.planEdits.acquire(planID)
+		defer s.tasks.planEdits.release(planID)
 	}
-	return startfailure.AutoRetrySummary(r.Count, r.Reasons)
+	var superseded bool
+	var storeFail func(time.Time) (*db.TodoRow, error)
+	if fs, ok := s.store().(interface {
+		FailTodoForPlanTask(context.Context, string, string, time.Time, string, int, string, ...*db.TodoRun) (*db.TodoRow, error)
+	}); ok && planID != "" {
+		storeFail = func(now time.Time) (*db.TodoRow, error) {
+			return fs.FailTodoForPlanTask(ctx, t.TodoID, reason, now, planID, i, t.startAttempt.keyString(), t.run)
+		}
+	}
+	_, err := s.failTodoWithStore(ctx, t.TodoID, reason, func(Todo) bool {
+		superseded = storeFail == nil && s.startAttemptSuperseded(ctx, planID, i, t)
+		return !superseded
+	}, storeFail, t.run)
+	if errors.Is(err, db.ErrStartAttemptSuperseded) {
+		return true, nil
+	}
+	return superseded, err
+}
+
+func autoRetrySummary(r *startAutoRetries) string {
+	if r != nil {
+		return startfailure.AutoRetrySummary(r.Count, r.Reasons)
+	}
+	return ""
 }
 
 func (a *taskStartAttempt) keyString() string {
-	if a == nil {
-		return ""
+	if a != nil {
+		return string(a.Key)
 	}
-	return string(a.Key)
+	return ""
 }
 
 func sameStartSettlement(pt, t PlanTask) bool {
@@ -305,11 +330,10 @@ func sameStartSettlement(pt, t PlanTask) bool {
 }
 
 func (s *Service) startAttemptSuperseded(ctx context.Context, planID string, i int, t PlanTask) bool {
-	if planID == "" {
-		return false
+	if p, err := s.loadPlan(ctx, planID); planID != "" && err == nil {
+		return i < 0 || i >= len(p.Tasks) || !sameStartSettlement(p.Tasks[i], t)
 	}
-	p, err := s.loadPlan(ctx, planID)
-	return err == nil && (i < 0 || i >= len(p.Tasks) || !sameStartSettlement(p.Tasks[i], t))
+	return false
 }
 
 func (s *Service) clearRecordedStartAttempt(ctx context.Context, t *PlanTask) error {
@@ -325,12 +349,9 @@ func (s *Service) clearRecordedStartAttempt(ctx context.Context, t *PlanTask) er
 			pt.StartOpID, pt.startAttempt = "", nil
 			return nil
 		})
-		if err != nil {
-			s.logf("task %s: recorded start attempt %s not cleared: %v", t.TodoID, key, err)
-			return err
-		}
-		if !changed {
-			return errors.New("recorded start attempt could not be cleared")
+		if err != nil || !changed {
+			s.logf("task %s: recorded start attempt %s not cleared (changed=%v err=%v)", t.TodoID, key, changed, err)
+			return cmp.Or(err, errors.New("recorded start attempt could not be cleared"))
 		}
 	}
 	t.StartOpID, t.startAttempt = "", nil

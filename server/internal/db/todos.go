@@ -1001,38 +1001,101 @@ func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time)
 	return &r, true, nil
 }
 
+// ErrStartAttemptSuperseded reports that the persisted plan task moved to another attempt before settlement.
+var ErrStartAttemptSuperseded = errors.New("start attempt superseded")
+
 // FailTodo records a launch failure. Concerns keep their own lifecycle and can only close with a report.
 func (d *DB) FailTodo(ctx context.Context, id, startError string, at time.Time, runs ...*TodoRun) (row *TodoRow, err error) {
 	err = d.Transaction(ctx, func(tx pgx.Tx) error {
-		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
-		if err != nil {
-			return err
-		}
-		if len(runs) > 0 {
-			if err := edit.checkRun(runs[0]); err != nil {
-				return err
-			}
-		}
-		if edit.completed() {
-			return ErrTodoCompleted
-		}
-		if cur.Kind != KindConcern {
-			cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
-			change := TodoStateRecord{ExecutionState: "start_failed"}
-			if edit.record.Lifecycle == "someday" {
-				change.Lifecycle = "open"
-			}
-			if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
-				return err
-			}
-			if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
-				return err
-			}
-		}
-		row = cur
-		return nil
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, runs...)
+		return err
 	})
 	return row, err
+}
+
+// FailTodoForPlanTask verifies the persisted plan task attempt key and fails the to-do in one transaction.
+func (d *DB) FailTodoForPlanTask(ctx context.Context, id, startError string, at time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) (row *TodoRow, err error) {
+	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+		var run *TodoRun
+		if len(runs) > 0 {
+			run = runs[0]
+		}
+		if err := checkPlanTaskSettlementTx(ctx, tx, planID, index, id, attemptKey, run); err != nil {
+			return err
+		}
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, runs...)
+		return err
+	})
+	return row, err
+}
+
+func checkPlanTaskSettlementTx(ctx context.Context, tx pgx.Tx, planID string, index int, todoID, attemptKey string, run *TodoRun) error {
+	if planID == "" {
+		return nil
+	}
+	var state string
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, `SELECT state, tasks->$2::integer FROM task_plans WHERE id = $1 FOR UPDATE`, planID, index).Scan(&state, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return checkPlanTaskSettlementRaw(state, index, raw, todoID, attemptKey, run)
+}
+
+func checkPlanTaskSettlementRaw(state string, index int, raw json.RawMessage, todoID, attemptKey string, run *TodoRun) error {
+	if state != "started" || index < 0 || len(raw) == 0 {
+		return ErrStartAttemptSuperseded
+	}
+	var pt struct {
+		TodoID       string   `json:"todo_id"`
+		Run          *TodoRun `json:"todo_run,omitempty"`
+		StartAttempt *struct {
+			Key string `json:"idempotency_key"`
+		} `json:"start_attempt,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &pt); err != nil {
+		return err
+	}
+	ptKey := ""
+	if pt.StartAttempt != nil {
+		ptKey = pt.StartAttempt.Key
+	}
+	if pt.TodoID != todoID || (run != nil && pt.Run != nil && *pt.Run != *run) || ptKey != attemptKey {
+		return ErrStartAttemptSuperseded
+	}
+	return nil
+}
+
+func (d *DB) failTodoTx(ctx context.Context, tx pgx.Tx, id, startError string, at time.Time, runs ...*TodoRun) (*TodoRow, error) {
+	cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) > 0 {
+		if err := edit.checkRun(runs[0]); err != nil {
+			return nil, err
+		}
+	}
+	if edit.completed() {
+		return nil, ErrTodoCompleted
+	}
+	if cur.Kind != KindConcern {
+		cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
+		change := TodoStateRecord{ExecutionState: "start_failed"}
+		if edit.record.Lifecycle == "someday" {
+			change.Lifecycle = "open"
+		}
+		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
+			return nil, err
+		}
+		if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
+			return nil, err
+		}
+	}
+	return cur, nil
 }
 
 // ProjectStartFailure supplies the v1 timestamp for a failed launch.

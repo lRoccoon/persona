@@ -1764,8 +1764,6 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		return
 	}
 	if !t.reconnectReplay && err != nil && autoRetryableStart(err) {
-		// Still failing for a passing reason: the hub retries it by itself, with a growing wait, before anyone is told
-		// (start_auto_retry.go).
 		var cancels []context.CancelFunc
 		ctx, mid, sid, err = s.autoRetryStart(ctx, &t, retry, mid, sid, err, &cancels)
 		defer func() {
@@ -1778,6 +1776,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr, release)
 		return
 	}
+	mid, sid, err = s.reconcileUnconfirmedAttempt(ctx, &t, mid, sid, err)
 	if errors.Is(err, startfailure.ErrAttemptSuperseded) || waitForReconnect(err) {
 		return
 	}
@@ -2013,10 +2012,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	if !t.usesPreparedWorkspace() && t.RequestGate == "" && s.beginRemedy(ctx, planID, i, t, err, code, args, reason) {
 		return
 	}
-	if s.startAttemptSuperseded(ctx, planID, i, t) {
+	if superseded, ferr := s.failStartAttempt(ctx, planID, i, t, reason); superseded {
 		return
-	}
-	if ferr := s.failTodo(ctx, t.TodoID, reason, t.run); ferr != nil {
+	} else if ferr != nil {
 		s.logf("task %s: fail: %v", t.TodoID, ferr)
 		return
 	}

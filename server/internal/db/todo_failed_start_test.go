@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -45,5 +47,34 @@ func TestTodoOwnerClosesAFailedStart(t *testing.T) {
 	row, err = d.EditTodo(ctx, "todo_retry", TodoEdit{Done: &notDone}, at)
 	if err != nil || row.StartError != "" || row.DoneAt != nil || row.ReopenedAt == nil {
 		t.Fatalf("reopening a failed start: %+v %v", row, err)
+	}
+}
+
+func TestCheckPlanTaskSettlementRaw(t *testing.T) {
+	run1 := &TodoRun{ReopenEpoch: 1, RunEpoch: 1}
+	run2 := &TodoRun{ReopenEpoch: 1, RunEpoch: 2}
+	validRaw := json.RawMessage(`{"todo_id":"t1","todo_run":{"reopen_epoch":1,"run_epoch":1},"start_attempt":{"idempotency_key":"k1"}}`)
+	for _, tc := range []struct {
+		name  string
+		state string
+		index int
+		raw   json.RawMessage
+		todo  string
+		key   string
+		run   *TodoRun
+		want  error
+	}{
+		{"matching task run and key", "started", 0, validRaw, "t1", "k1", run1, nil},
+		{"superseded by newer attempt key", "started", 0, validRaw, "t1", "k0", run1, ErrStartAttemptSuperseded},
+		{"superseded by newer run", "started", 0, validRaw, "t1", "k1", run2, ErrStartAttemptSuperseded},
+		{"superseded by different todo id", "started", 0, validRaw, "t2", "k1", run1, ErrStartAttemptSuperseded},
+		{"plan no longer started", "dismissed", 0, validRaw, "t1", "k1", run1, ErrStartAttemptSuperseded},
+		{"empty task json", "started", 0, nil, "t1", "k1", run1, ErrStartAttemptSuperseded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkPlanTaskSettlementRaw(tc.state, tc.index, tc.raw, tc.todo, tc.key, tc.run); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

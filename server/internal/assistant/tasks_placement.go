@@ -317,7 +317,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		t.MachinePolicy = machineFixed
 		if t.startAttempt != nil {
 			t.Machine = t.startAttempt.Machine
-			replayLauncher = cmp.Or(t.startAttempt.Launcher, t.Launcher)
+			replayLauncher = t.verifiableAttemptLauncher()
 		}
 		defer func() { t.MachinePolicy = policy }()
 	}
@@ -346,6 +346,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	if err := s.checkTodoStartReadiness(ctx, *t); err != nil {
 		return "", "", err
+	}
+	if t.startAttempt != nil && replayLauncher == "" {
+		return s.reconcileKeyedOutcome(ctx, t, &rpc.Error{Code: proto.CodeStartOutcomeUnknown, Message: i18n.T(s.lang(ctx), "assistant-tasks.start_outcome_unknown")}, false)
 	}
 	if (t.HandoffID != "" || t.HandoffOperationID != "") && (t.Permission != "" || t.Readonly) {
 		t.preservePermission = true

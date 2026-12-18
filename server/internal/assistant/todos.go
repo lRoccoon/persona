@@ -2721,6 +2721,10 @@ func (s *Service) failTodo(ctx context.Context, id, reason string, runs ...*db.T
 // failTodoIf checks keep under the same write lock as completion and agent linking. Startup recovery must not
 // turn a task the user just completed, or one whose agent was just linked, into a failed start.
 func (s *Service) failTodoIf(ctx context.Context, id, reason string, keep func(Todo) bool, runs ...*db.TodoRun) (bool, error) {
+	return s.failTodoWithStore(ctx, id, reason, keep, nil, runs...)
+}
+
+func (s *Service) failTodoWithStore(ctx context.Context, id, reason string, keep func(Todo) bool, storeFail func(time.Time) (*db.TodoRow, error), runs ...*db.TodoRun) (bool, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return false, err
 	}
@@ -2730,16 +2734,21 @@ func (s *Service) failTodoIf(ctx context.Context, id, reason string, keep func(T
 		return false, nil // an agent of a concern not starting does not close it (concerns.go)
 	}
 	if keep != nil {
-		t, ok := s.todoNow(id)
-		if !ok || !keep(t) {
+		if t, ok := s.todoNow(id); !ok || !keep(t) {
 			s.todos.writing.Unlock()
 			return false, nil
 		}
 	}
 	now := time.Now().UTC()
 	var row db.TodoRow
-	if st := s.todoDB(); st != nil {
-		saved, err := st.FailTodo(ctx, id, reason, now, runs...)
+	if st := s.todoDB(); storeFail != nil || st != nil {
+		var saved *db.TodoRow
+		var err error
+		if storeFail != nil {
+			saved, err = storeFail(now)
+		} else {
+			saved, err = st.FailTodo(ctx, id, reason, now, runs...)
+		}
 		if err != nil {
 			s.todos.writing.Unlock()
 			return false, err
