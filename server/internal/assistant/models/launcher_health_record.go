@@ -310,7 +310,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		stale := false
 		if multiProtoEndpoints {
 			if idx := findEndpointIndex(rec.Endpoints, target.protocol); idx >= 0 {
-				stale = !rec.Endpoints[idx].CheckedAt.Equal(o.CheckedAt)
+				stale = !rec.Endpoints[idx].CheckedAt.Equal(o.CheckedAt) || string(rec.Endpoints[idx].State) != o.State
 			} else {
 				stale = !o.CheckedAt.IsZero()
 			}
@@ -592,53 +592,52 @@ func (b *healthBook) wakeForRecovery() {
 // reset clears it.
 func (c *Component) SetHealthState(ctx context.Context, machine, launcher, state, why string, fixed *launcherFixed) {
 	target := c.ResolveHealthTarget(ctx, machine, launcher)
-	b := &c.health
-	b.Mu.Lock()
-	c.HealthLoadLocked(ctx)
-	rec, _ := b.RecordFor(machine, launcher, target)
-	if rec == nil {
-		b.Mu.Unlock()
-		return
-	}
-	multiProtoEndpoints := target.multiProto && target.protocol != "" && len(rec.Endpoints) > 0
-	epIdx := -1
-	if multiProtoEndpoints {
-		epIdx = findEndpointIndex(rec.Endpoints, target.protocol)
-		if epIdx < 0 {
-			b.Mu.Unlock()
-			return
+	b, before, out := &c.health, "", LauncherHealth{}
+	if func() bool {
+		b.Mu.Lock()
+		defer b.Mu.Unlock()
+		c.HealthLoadLocked(ctx)
+		rec, _ := b.RecordFor(machine, launcher, target)
+		if rec == nil {
+			return false
 		}
-		ep := rec.Endpoints[epIdx]
-		if ep.State == assistantwire.LauncherHealthOK || ep.State == assistantwire.LauncherHealthNotLoggedIn || ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit) {
-			b.Mu.Unlock()
-			return
-		}
-	} else if rec.State == HealthOK || rec.State == HealthNotLoggedIn || rec.Kind == ErrKindUsageLimit {
-		b.Mu.Unlock()
-		return
-	}
-	before := rec.State
-	if state != "" {
+		multiProtoEndpoints := target.multiProto && target.protocol != "" && len(rec.Endpoints) > 0
+		epIdx := -1
 		if multiProtoEndpoints {
-			rec.Endpoints = slices.Clone(rec.Endpoints)
-			rec.Endpoints[epIdx].State = assistantwire.LauncherHealthState(state)
-			aggregateEndpoints(rec, launcher)
-		} else {
-			rec.State = state
+			if epIdx = findEndpointIndex(rec.Endpoints, target.protocol); epIdx < 0 {
+				return false
+			}
+			if ep := rec.Endpoints[epIdx]; ep.State == assistantwire.LauncherHealthOK || ep.State == assistantwire.LauncherHealthNotLoggedIn || ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit) {
+				return false
+			}
+		} else if rec.State == HealthOK || rec.State == HealthNotLoggedIn || rec.Kind == ErrKindUsageLimit {
+			return false
 		}
-	}
-	if state == HealthBlocked {
-		rec.BlockedReason = textfmt.Clip(textfmt.OneLine(textfmt.StripTerminalEscapes(why)), 600)
-	}
-	if fixed != nil {
-		f := *fixed
-		rec.Repair = &f
-		rec.Repairs++
-	}
-	out := *rec
-	c.healthSaveLocked(ctx)
-	b.Mu.Unlock()
-	if before != out.State {
+		before = rec.State
+		if state != "" {
+			if multiProtoEndpoints {
+				rec.Endpoints = slices.Clone(rec.Endpoints)
+				rec.Endpoints[epIdx].State = assistantwire.LauncherHealthState(state)
+				aggregateEndpoints(rec, launcher)
+			} else {
+				rec.State = state
+			}
+		}
+		if state == HealthBlocked {
+			rec.BlockedReason = textfmt.Clip(textfmt.OneLine(textfmt.StripTerminalEscapes(why)), 600)
+		}
+		if fixed != nil {
+			f := *fixed
+			rec.Repair, rec.Repairs = &f, rec.Repairs+1
+		}
+		if state != "" || fixed != nil {
+			b.rev++
+			rec.Rev = b.rev
+		}
+		out = *rec
+		c.healthSaveLocked(ctx)
+		return before != out.State
+	}() {
 		c.healthChanged(ctx, out, before)
 	}
 }
@@ -706,8 +705,8 @@ func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, t
 		return
 	}
 	// Reserve before launching the goroutine: a task's immediate detour must join this check, even before it runs.
-	if rc, run := c.claimHealthRecheck(ctx, machine, launcher); run {
-		go c.runHealthRecheck(context.WithoutCancel(ctx), machine, launcher, rc, true)
+	if rc, run, observed := c.claimHealthRecheck(ctx, machine, launcher, HealthRecheckThrottle, nil); run {
+		go c.runHealthRecheck(context.WithoutCancel(ctx), machine, launcher, rc, true, observed)
 	}
 }
 

@@ -371,8 +371,8 @@ func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id
 	if err != nil {
 		return nil, err
 	}
-	if health, bad := s.models().LauncherUnusable(ctx, p.MachineID, p.Launcher); bad {
-		return nil, s.logicalUnhealthyTargetRefusal(ctx, p.MachineID, p.Launcher, health)
+	if health, bad := convswitch.UnusableForSwitchStart(ctx, s.models(), p.MachineID, p.Launcher); bad {
+		return nil, convswitch.UnhealthyTargetRefusal(ctx, s.models(), p.MachineID, p.Launcher, health)
 	}
 	p.ConfigDir, err = s.models().SwitchConfigDir(ctx, target.Engine, p.ConfigDir)
 	if err != nil {
@@ -859,6 +859,14 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		handoff, claimed, err := st.ConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID)
 		if err != nil {
 			return err
+		}
+		if clear == nil && !claimed && p.MachineID != "" && p.Launcher != "" {
+			if health, bad := convswitch.UnusableForSwitchPrepare(ctx, s.models(), p.MachineID, p.Launcher); bad {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "target unhealthy", convswitch.UnhealthyTargetRefusal(ctx, s.models(), p.MachineID, p.Launcher, health))
+			}
 		}
 		if clear != nil && len(handoff) == 0 {
 			if err := s.prepareDirectionClear(ctx, st, c, clear); err != nil {
@@ -1768,29 +1776,6 @@ func logicalNodeOperation(c *db.LogicalConversation, operation string) string {
 	data, _ := json.Marshal([3]string{c.MachineID, c.SessionID, operation})
 	digest := sha256.Sum256(data)
 	return "segment-" + hex.EncodeToString(digest[:])
-}
-
-func (s *Service) logicalUnhealthyTargetRefusal(ctx context.Context, machine, launcher string, health models.LauncherHealth) error {
-	lang := i18n.From(ctx)
-	reason := ""
-	if detail := strings.TrimSpace(clip(oneLine(health.Error), 120)); detail != "" {
-		reason = " (" + detail + ")"
-	}
-	args := i18n.Args{
-		"launcher": launcher,
-		"state":    health.State,
-		"reason":   reason,
-	}
-	key := "assistant-conversation_segments.target_unhealthy"
-	if alts := s.models().HealthyLauncherAlternatives(ctx, machine, launcher); len(alts) > 0 {
-		args["alternatives"] = strings.Join(alts, ", ")
-		key = "assistant-conversation_segments.target_unhealthy_alternatives"
-	}
-	return &rpc.Error{
-		Code:    CodeBadRequest,
-		Message: i18n.T(lang, key, args),
-		Data:    json.RawMessage(`{"delivered":"none","reason":"launcher_unhealthy"}`),
-	}
 }
 
 // specSwitchRequest is p with its spec and alias (projectSpec) on its target computer: a switch that names a runtime

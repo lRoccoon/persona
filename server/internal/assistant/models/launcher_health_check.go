@@ -688,12 +688,27 @@ func Rehome(dir string, from, to assistantwire.Device) string {
 // A probe already running is joined; a probe within healthRecheckThrottle is not repeated (checked=false), and the
 // caller keeps the usual reroute behavior. got=false means the machine could not be asked.
 func (c *Component) RecheckLauncherNow(ctx context.Context, machine, launcher string) (res HealthResult, got, checked bool) {
-	rc, run := c.claimHealthRecheck(ctx, machine, launcher)
+	return c.RecheckLauncherIf(ctx, machine, launcher, HealthRecheckThrottle, nil)
+}
+
+// CanRecheckLauncher reports whether (machine, launcher) has an in-flight probe to join or is outside minGap.
+func (c *Component) CanRecheckLauncher(ctx context.Context, machine, launcher string, minGap time.Duration) bool {
+	b, key := &c.health, HealthKey(machine, launcher)
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	c.HealthLoadLocked(ctx)
+	return b.Recheck[key] != nil || b.RecheckAt[key].IsZero() || time.Since(b.RecheckAt[key]) >= minGap
+}
+
+// RecheckLauncherIf runs or joins one on-demand probe when allow accepts the current record under lock and no probe
+// ran within minGap; the probe's Observed snapshot is pinned to the claimed record so concurrent transitions win.
+func (c *Component) RecheckLauncherIf(ctx context.Context, machine, launcher string, minGap time.Duration, allow func(LauncherHealth) bool) (res HealthResult, got, checked bool) {
+	rc, run, observed := c.claimHealthRecheck(ctx, machine, launcher, minGap, allow)
 	if rc == nil {
 		return HealthResult{}, false, false
 	}
 	if run {
-		c.runHealthRecheck(ctx, machine, launcher, rc, false)
+		c.runHealthRecheck(ctx, machine, launcher, rc, false, observed)
 	}
 	select {
 	case <-rc.done:
@@ -703,31 +718,41 @@ func (c *Component) RecheckLauncherNow(ctx context.Context, machine, launcher st
 	}
 }
 
-// claimHealthRecheck reserves one probe for both a failed start and the detour that follows it. A nil result is
-// throttled; run means the caller owns the probe, otherwise it joins the already reserved one.
-func (c *Component) claimHealthRecheck(ctx context.Context, machine, launcher string) (rc *HealthRecheck, run bool) {
-	b := &c.health
-	key := HealthKey(machine, launcher)
+// claimHealthRecheck reserves one probe for a failed start, detour, or conditional switch recheck.
+func (c *Component) claimHealthRecheck(ctx context.Context, machine, launcher string, minGap time.Duration, allow func(LauncherHealth) bool) (rc *HealthRecheck, run bool, observed *LauncherHealth) {
+	var target healthTarget
+	if allow != nil {
+		target = c.ResolveHealthTarget(ctx, machine, launcher)
+	}
+	b, key := &c.health, HealthKey(machine, launcher)
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
 	c.HealthLoadLocked(ctx)
+	if allow != nil {
+		raw, _ := b.RecordFor(machine, launcher, target)
+		if raw == nil {
+			return nil, false, nil
+		}
+		view, ok := projectEndpointHealth(*raw, target)
+		if !ok || !allow(view) {
+			return nil, false, nil
+		}
+		observed = &view
+	}
 	if rc := b.Recheck[key]; rc != nil {
 		rc.Waiters++
-		return rc, false
+		return rc, false, nil
 	}
-	if at := b.RecheckAt[key]; !at.IsZero() && time.Since(at) < HealthRecheckThrottle {
-		return nil, false
+	if at := b.RecheckAt[key]; !at.IsZero() && time.Since(at) < minGap {
+		return nil, false, nil
 	}
 	rc = &HealthRecheck{done: make(chan struct{})}
-	b.Recheck[key] = rc
-	b.RecheckAt[key] = time.Now()
-	return rc, true
+	b.Recheck[key], b.RecheckAt[key] = rc, time.Now()
+	return rc, true, observed
 }
 
-// runHealthRecheck publishes the health result before releasing waiters. A start's follow-up records failures too;
-// an on-demand detour also records usage-limit failures so a later reset is not discarded. Other failures keep the
-// periodic repair cadence.
-func (c *Component) runHealthRecheck(ctx context.Context, machine, launcher string, rc *HealthRecheck, recordFailure bool) {
+// runHealthRecheck publishes the health result before releasing waiters.
+func (c *Component) runHealthRecheck(ctx context.Context, machine, launcher string, rc *HealthRecheck, recordFailure bool, observed *LauncherHealth) {
 	defer func() {
 		c.health.Mu.Lock()
 		delete(c.health.Recheck, HealthKey(machine, launcher))
@@ -735,6 +760,9 @@ func (c *Component) runHealthRecheck(ctx context.Context, machine, launcher stri
 		c.health.Mu.Unlock()
 	}()
 	rc.res, rc.got = c.ProbeLauncherHealth(ctx, machine, launcher)
+	if rc.got && observed != nil {
+		rc.res.Observed = observed
+	}
 	if rc.got && (rc.res.Ok || rc.res.NotLoggedIn || recordFailure || ClassifyLauncherError(rc.res.Err) == ErrKindUsageLimit || isIncompatibleRuntimeError(rc.res.Err)) {
 		c.RecordHealth(ctx, machine, launcher, rc.res)
 	}
@@ -951,25 +979,18 @@ func UnhealthyUnavailable(lang i18n.Lang, where string, left []UnhealthyLauncher
 // unhealthyLineMax bounds the record's line in a picker row's reason; the record keeps the whole of it.
 const unhealthyLineMax = 160
 
+var unhealthyReasonKeys = map[string]string{
+	ErrKindAuth:        "assistant-model_pick.unhealthy_auth",
+	ErrKindModelRoute:  "assistant-model_pick.unhealthy_model_route",
+	ErrKindCLIOutdated: "assistant-model_pick.unhealthy_cli_outdated",
+	ErrKindTimeout:     "assistant-model_pick.unhealthy_timeout",
+	ErrKindUsageLimit:  "assistant-model_pick.unhealthy_usage_limit",
+	ErrKindUpstream:    "assistant-model_pick.unhealthy_upstream",
+	ErrKindOnboarding:  "assistant-model_pick.unhealthy_onboarding",
+	ErrKindNotLoggedIn: "assistant-model_pick.unhealthy_not_logged_in",
+}
+
 // UnhealthyReasonKey is the catalog key that words a failure class in a picker row; an unknown class is "other".
 func UnhealthyReasonKey(kind string) string {
-	switch kind {
-	case ErrKindAuth:
-		return "assistant-model_pick.unhealthy_auth"
-	case ErrKindModelRoute:
-		return "assistant-model_pick.unhealthy_model_route"
-	case ErrKindCLIOutdated:
-		return "assistant-model_pick.unhealthy_cli_outdated"
-	case ErrKindTimeout:
-		return "assistant-model_pick.unhealthy_timeout"
-	case ErrKindUsageLimit:
-		return "assistant-model_pick.unhealthy_usage_limit"
-	case ErrKindUpstream:
-		return "assistant-model_pick.unhealthy_upstream"
-	case ErrKindOnboarding:
-		return "assistant-model_pick.unhealthy_onboarding"
-	case ErrKindNotLoggedIn:
-		return "assistant-model_pick.unhealthy_not_logged_in"
-	}
-	return "assistant-model_pick.unhealthy_other"
+	return cmp.Or(unhealthyReasonKeys[kind], "assistant-model_pick.unhealthy_other")
 }

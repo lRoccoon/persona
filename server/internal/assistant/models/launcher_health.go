@@ -318,36 +318,24 @@ func (s *Component) ResolveHealthTarget(ctx context.Context, machine, name strin
 	}
 	stored := s.StoredLaunchers(ctx)
 	caps := s.RuntimeCaps(ctx)
-	var apiMatch *StoredLauncher
+	var match *StoredLauncher
 	for i := range stored {
-		l := stored[i]
-		if l.Name != name {
+		if stored[i].Name != name {
 			continue
 		}
-		if l.Kind == "api" {
-			cp := l
-			apiMatch = &cp
-			continue
-		}
-		ch := cmp.Or(l.Channel, l.Name)
-		return healthTarget{
-			channel:     ch,
-			channelKind: proto.ChannelManaged,
-			launcher:    l.Name,
-			runtime:     l.AgentType(),
-			protocol:    managedProtocol(l.ManagedLauncher, caps),
-			multiProto:  l.Channel != "",
+		match = &stored[i]
+		if stored[i].Kind != "api" {
+			break
 		}
 	}
-	if apiMatch != nil {
-		ch := cmp.Or(apiMatch.Channel, apiMatch.Name)
+	if match != nil {
 		return healthTarget{
-			channel:     ch,
+			channel:     cmp.Or(match.Channel, match.Name),
 			channelKind: proto.ChannelManaged,
-			launcher:    apiMatch.Name,
-			runtime:     apiMatch.AgentType(),
-			protocol:    managedProtocol(apiMatch.ManagedLauncher, caps),
-			multiProto:  apiMatch.Channel != "",
+			launcher:    match.Name,
+			runtime:     match.AgentType(),
+			protocol:    managedProtocol(match.ManagedLauncher, caps),
+			multiProto:  match.Channel != "",
 		}
 	}
 	if catalog, ok := s.channelCatalog(ctx); ok {
@@ -368,27 +356,19 @@ func (s *Component) ResolveHealthTarget(ctx context.Context, machine, name strin
 
 // healthRecordLocked finds the canonical record for (machine, name), falling back to legacy keys (b.mu held).
 func (b *healthBook) RecordFor(machine, name string, target healthTarget) (*LauncherHealth, string) {
+	var keys [6]string
+	n := 0
 	if target.channel != "" {
-		if k := ChannelHealthKey(machine, target.channel); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
+		keys[n], n = ChannelHealthKey(machine, target.channel), n+1
 	}
 	if name != "" {
-		if k := ChannelHealthKey(machine, name); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := HealthKey(machine, name); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := ChannelHealthKey(machine, proto.ShellChannel(name)); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
+		keys[n], keys[n+1], keys[n+2], n = ChannelHealthKey(machine, name), HealthKey(machine, name), ChannelHealthKey(machine, proto.ShellChannel(name)), n+3
 	}
 	if target.launcher != "" && target.launcher != name {
-		if k := HealthKey(machine, target.launcher); b.Recs[k] != nil {
-			return b.Recs[k], k
-		}
-		if k := ChannelHealthKey(machine, proto.ShellChannel(target.launcher)); b.Recs[k] != nil {
+		keys[n], keys[n+1], n = HealthKey(machine, target.launcher), ChannelHealthKey(machine, proto.ShellChannel(target.launcher)), n+2
+	}
+	for _, k := range keys[:n] {
+		if b.Recs[k] != nil {
 			return b.Recs[k], k
 		}
 	}
