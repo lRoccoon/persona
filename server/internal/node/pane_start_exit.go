@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/host"
 )
 
@@ -107,11 +108,7 @@ func (n *Node) startForegroundState(ctx context.Context, pane string) foreground
 		}
 		st := foregroundState{allShell: true}
 		for _, argv := range argvs {
-			name := ""
-			if len(argv) > 0 {
-				name = argv[0]
-			}
-			if !shellProgram(name) {
+			if len(argv) == 0 || !shellProgram(argv[0]) || hostproc.ShellRunsCommand(argv) {
 				st.allShell = false
 			}
 			if startWrapperArgv(argv) {

@@ -244,8 +244,7 @@ func TestHerdrCorePaneForegroundArgvUsesRawReport(t *testing.T) {
 		t.Fatal("CoreHost must not satisfy host.ForegroundNamer")
 	}
 	pane := host.PaneRef{Kind: host.HerdrCore, ID: "t1"}
-	// The shell that ran the start wrapper is still in front (the wrapper has not exec'd the agent yet): the raw
-	// report carries its argv so exit detection recognises Persona's own wrapper.
+	// A plain interactive shell at its prompt reports its raw argv so startup exit detection can detect an exit.
 	term := hcTerminal("t1", "", "", 4242, "", hcCwd, "", "", "")
 	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish"}, "cwd": hcCwd}
 	hc.setTerminals(term)
@@ -253,14 +252,14 @@ func TestHerdrCorePaneForegroundArgvUsesRawReport(t *testing.T) {
 	if err != nil || len(argvs) != 1 || len(argvs[0]) != 1 || argvs[0][0] != "/usr/bin/fish" {
 		t.Fatalf("PaneForegroundArgv = %v, %v; want [[/usr/bin/fish]]", argvs, err)
 	}
-	// A wrapper's argv is passed through unchanged, never resolved to an agent below it.
+	// Persona's own start wrapper (before the agent launches) reports its raw argv unchanged.
 	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "argv": []string{"/usr/bin/fish", "-c", "persona-codex-start /tmp/x"}, "cwd": hcCwd}
 	hc.setTerminals(term)
 	argvs, err = h.PaneForegroundArgv(t.Context(), pane)
 	if err != nil || len(argvs) != 1 || len(argvs[0]) != 3 || argvs[0][2] != "persona-codex-start /tmp/x" {
 		t.Fatalf("PaneForegroundArgv wrapper = %v, %v", argvs, err)
 	}
-	// A report without argv (name only) cannot tell the wrapper from a plain shell: nothing is reported.
+	// A report without argv (name only) cannot tell a running script/wrapper from an idle shell: nothing is reported.
 	term["foreground"] = map[string]any{"pid": 4242, "name": "fish", "cwd": hcCwd}
 	hc.setTerminals(term)
 	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
@@ -271,5 +270,20 @@ func TestHerdrCorePaneForegroundArgvUsesRawReport(t *testing.T) {
 	hc.setTerminals(term)
 	if argvs, err := h.PaneForegroundArgv(t.Context(), pane); err != nil || len(argvs) != 0 {
 		t.Fatalf("PaneForegroundArgv empty = %v, %v", argvs, err)
+	}
+	// A non-exec shell wrapper with a live coding agent child reports both the raw wrapper argv and the resolved
+	// child agent so startup exit detection never misclassifies a live wrapped agent as an idle shell.
+	wrappedHost := NewCoreHost(h.c, WithProcLister(func(context.Context) (map[int]hostproc.Proc, error) {
+		return map[int]hostproc.Proc{
+			200: hostproc.NewProc(100, "", "bash"),
+			201: hostproc.NewProc(200, "", "codex"),
+		}, nil
+	}))
+	term = hcTerminal("t1", "", "", 200, "", hcCwd, "", "", "")
+	term["foreground"] = map[string]any{"pid": 200, "name": "bash", "argv": []string{"/bin/bash", "/usr/local/bin/codex-wrapper.sh"}, "cwd": hcCwd}
+	hc.setTerminals(term)
+	argvs, err = wrappedHost.PaneForegroundArgv(t.Context(), pane)
+	if err != nil || len(argvs) != 2 || argvs[0][0] != "/bin/bash" || argvs[1][0] != "codex" {
+		t.Fatalf("PaneForegroundArgv non-exec wrapper with live agent = %v, %v; want wrapper + codex", argvs, err)
 	}
 }
