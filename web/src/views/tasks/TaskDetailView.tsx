@@ -2512,17 +2512,20 @@ export function TaskDetailView({
                               {isRec ? ` · ${t("tasks-core.ask_recommended")}` : ""}
                             </Button>
                           );
-                          if (!permission && !opt.drops_findings?.length) return action;
-                          return (
-                            <div key={permission?.key ?? opt.label} className="flex min-w-0 basis-full flex-col gap-2">
-                              {permission && <ExecutionPermission choice={permission} disabled={!canWrite || Boolean(busyAction)} />}
-                              {!!opt.drops_findings?.length && (
-                                <div className="min-w-0 [overflow-wrap:anywhere]">
-                                  <strong>{opt.label}</strong>
-                                  <FindingDropScope ids={opt.drops_findings} />
-                                </div>
-                              )}
+                          const option = opt.drops_findings?.length ? (
+                            <div key={opt.label} className="flex min-w-0 basis-full flex-col gap-2">
+                              <div className="min-w-0 [overflow-wrap:anywhere]">
+                                <strong>{opt.label}</strong>
+                                <FindingDropScope ids={opt.drops_findings} />
+                              </div>
                               {action}
+                            </div>
+                          ) : action;
+                          if (!permission) return option;
+                          return (
+                            <div key={permission.key} className="flex min-w-0 basis-full flex-col gap-2">
+                              <ExecutionPermission choice={permission} disabled={!canWrite || Boolean(busyAction)} />
+                              {option}
                             </div>
                           );
                         })}
