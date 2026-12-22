@@ -2,9 +2,12 @@ package gitops
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"path/filepath"
 	"strings"
 
+	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -40,6 +43,10 @@ func (n *Service) GitIdentity(ctx context.Context, cwd string) (proto.Repository
 		common = filepath.Join(result.Root, common)
 	}
 	result.CommonDir, result.IsRepo = realPath(common), true
+	// Leave the ID absent on failure. Callers requiring physical identity must fail closed.
+	if id, err := localws.FileID(result.CommonDir); err == nil {
+		result.CommonDirFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+	}
 	if head, err := git(ctx, result.Root, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
 		result.HeadOID = strings.TrimSpace(head)
 	}

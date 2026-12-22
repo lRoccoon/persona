@@ -438,13 +438,25 @@ func TestConfirmedWorktreeBinding(t *testing.T) {
 	p := &assistantwire.TaskPermissionPreview{Machine: "box", Workspace: preview, Revision: "card", Effective: proto.ModeDefault}
 	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew, Branch: "topic"}
 	r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: preview, Branch: "topic"}
-	w := permconfirm.ReviewWorktree(p, source, ws, r, "")
+	read := func(dir string) proto.RepositoryIdentity {
+		return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: dir, Root: dir, CommonDir: "/repo/.git", CommonDirFingerprint: "1:2"}
+	}
+	w := permconfirm.ReviewWorktree(p, source, ws, r, "", read)
 	refused := func(err error) {
 		t.Helper()
 		if !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 			t.Fatalf("expected permission conflict, got %v", err)
 		}
 	}
+	// Neither a path-only saved card nor a fresh proof for another directory is usable.
+	var old permconfirm.Worktree
+	if err := json.Unmarshal([]byte(`{"source":"/repo","preview":"/predicted","branch":"topic"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	_, err := old.Target(p, "box", source, ws, r)
+	refused(err)
+	refused(w.CheckEngineSource(source, func(string) proto.RepositoryIdentity { return read("/linked") }))
+	refused(w.CheckEngineSource(source, func(string) proto.RepositoryIdentity { return proto.RepositoryIdentity{} }))
 	target, err := w.Target(p, "box", source, ws, r)
 	if err != nil || target != p {
 		t.Fatalf("review: %+v, %v", target, err)
@@ -456,11 +468,21 @@ func TestConfirmedWorktreeBinding(t *testing.T) {
 	refused(err)
 	_, err = w.Admit(r, "other")
 	refused(err)
-	r.Branch = "unrelated"
 	_, err = w.Admit(r, "")
 	refused(err)
+	_, err = w.AdmitEngine(r, func(dir string) proto.RepositoryIdentity {
+		id := read(dir)
+		if dir == checkout {
+			id.CommonDirFingerprint = "another-clone"
+		}
+		return id
+	})
+	refused(err)
+	r.Branch = "unrelated"
+	_, err = w.AdmitEngine(r, read)
+	refused(err)
 	r.Branch = "topic"
-	bound, err := w.Admit(r, "")
+	bound, err := w.AdmitEngine(r, read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +498,7 @@ func TestConfirmedWorktreeBinding(t *testing.T) {
 	ws.Mode, r.Path = assistantwire.WorkspaceModeNew, "/substituted"
 	_, err = bound.Target(p, "box", r.Path, ws, r)
 	refused(err)
-	_, err = bound.Admit(r, "")
+	_, err = bound.AdmitEngine(r, read)
 	refused(err)
 }
 
@@ -484,7 +506,7 @@ func TestConfirmedWorktreeSnapshot(t *testing.T) {
 	p := &assistantwire.TaskPermissionPreview{Machine: "box", Workspace: "/planned", Revision: "card"}
 	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew}
 	r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: p.Workspace}
-	w := permconfirm.ReviewWorktree(p, "/repo", ws, r, "repo-a")
+	w := permconfirm.ReviewWorktree(p, "/repo", ws, r, "repo-a", nil)
 	r.Created = true
 	if _, err := w.Admit(r, "repo-b"); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("accepted changed source: %v", err)
@@ -495,5 +517,20 @@ func TestConfirmedWorktreeSnapshot(t *testing.T) {
 	r.Path = "/other"
 	if _, err := w.Admit(r, "repo-a"); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("accepted changed destination: %v", err)
+	}
+}
+
+func TestEngineReviewNeedsPhysicalRepository(t *testing.T) {
+	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew}
+	r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: "/planned", Branch: "topic"}
+	review := func(id string) assistantwire.TaskPermissionPreview {
+		p := assistantwire.TaskPermissionPreview{Machine: "box", Workspace: r.Path, Revision: "card"}
+		permconfirm.ReviewWorktree(&p, "/repo", ws, r, "", func(dir string) proto.RepositoryIdentity {
+			return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: dir, Root: dir, CommonDir: "/repo/.git", CommonDirFingerprint: id}
+		})
+		return p
+	}
+	if review("").Reason != "unverified" || review("a").Revision == review("b").Revision {
+		t.Fatal("card not bound to verified physical directory")
 	}
 }

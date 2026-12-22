@@ -1393,7 +1393,7 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 				if draft := cand.dispatchedWorkspace; draft != nil && draft.Plan() != nil {
 					snapshot = draft.Plan().Source.Repositories.Digest
 				}
-				binding := permconfirm.ReviewWorktree(&fresh, cand.Cwd, cand.Workspace, cand.WorkspaceResolved, snapshot)
+				binding := permconfirm.ReviewWorktree(&fresh, cand.Cwd, cand.Workspace, cand.WorkspaceResolved, snapshot, s.managedWorkspace().CheckoutIdentity(ctx, cand.Machine))
 				if opts.permissions != nil {
 					task.confirmedWorktree = binding
 				}

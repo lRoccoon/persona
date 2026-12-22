@@ -728,17 +728,10 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 				locked = false
 				return s.admitDispatchedWorkspace(ctx, t)
 			}
-			var wt proto.WorktreeCreateResult
-			var reused bool
-			var err error
-			if t.dispatchedWorkspace != nil && t.dispatchedWorkspace.ExistingPath() != "" {
-				wt, reused, err = s.findTaskWorktree(ctx, t)
-				if err == nil && !reused {
-					err = taskworkspace.Failure("resource_conflict", "admission", "", "", t.WorkspaceResolved.Path)
-				}
-			} else {
-				wt, reused, err = s.newTaskWorktree(ctx, t)
+			if err := t.confirmedWorktree.CheckEngineSource(t.Cwd, s.managedWorkspace().CheckoutIdentity(ctx, t.Machine)); err != nil {
+				return err
 			}
+			wt, reused, err := s.newTaskWorktree(ctx, t)
 			if err != nil {
 				return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-tasks_workspace.create"), err)
 			}
@@ -747,13 +740,16 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			}
 			t.WorkspaceResolved = &TaskWorkspaceResolved{Machine: t.Machine, Path: proto.NodeClean(wt.Path),
 				Branch: firstNonEmpty(wt.Branch, t.WorkspaceResolved.Branch), WorkspaceID: string(wt.WorkspaceID), Created: !reused, Reused: reused}
-			if t.confirmedWorktree, err = t.confirmedWorktree.Admit(t.WorkspaceResolved, ""); err != nil {
-				return err
-			}
 			if reused && t.Workspace.Branch != "" {
 				t.WorkspaceResolved.Origin = repositorywire.WorkspaceOriginBorrowedLocal
 			}
 			t.MachinePolicy = machineFixed
+		}
+	}
+	if t.confirmedWorktree != nil {
+		var err error
+		if t.confirmedWorktree, err = t.confirmedWorktree.AdmitEngine(t.WorkspaceResolved, s.managedWorkspace().CheckoutIdentity(ctx, t.Machine)); err != nil {
+			return err
 		}
 	}
 	t.Cwd = t.WorkspaceResolved.Path
@@ -831,6 +827,9 @@ func (s *Service) findTaskWorktree(ctx context.Context, t *PlanTask) (proto.Work
 func (s *Service) newTaskWorktree(ctx context.Context, t *PlanTask) (proto.WorktreeCreateResult, bool, error) {
 	if wt, reused, err := s.findTaskWorktree(ctx, t); reused || err != nil {
 		return wt, reused, err
+	}
+	if t.dispatchedWorkspace != nil && t.dispatchedWorkspace.ExistingPath() != "" {
+		return proto.WorktreeCreateResult{}, false, taskworkspace.Failure("resource_conflict", "admission", "", "", t.WorkspaceResolved.Path)
 	}
 	kind := s.taskWorktreeKind(ctx, t)
 	wt, err := s.newWorktreeOn(ctx, t.Machine, t.Cwd, t.WorkspaceResolved.Branch, kind, s.taskCheckoutOnly(ctx, t, kind))

@@ -24,16 +24,16 @@ func TestGitIdentityAcrossWorktreesAndClones(t *testing.T) {
 			t.Fatal(err)
 		}
 		identity, ok := out.(proto.RepositoryIdentity)
-		if !ok || identity.Version != 1 || !identity.PathResolved || !identity.IsRepo {
+		if !ok || identity.Version != 1 || !identity.PathResolved || !identity.IsRepo || identity.CommonDirFingerprint == "" {
 			t.Fatalf("identity-only response: %#v", out)
 		}
 		return identity
 	}
 	main, worktree, otherClone := read(f.local), read(tree), read(clone)
-	if main.CommonDir != worktree.CommonDir || main.Root == worktree.Root {
+	if main.CommonDirFingerprint != worktree.CommonDirFingerprint || main.CommonDir != worktree.CommonDir || main.Root == worktree.Root {
 		t.Fatalf("worktree identity: %+v %+v", main, worktree)
 	}
-	if main.Origin == "" || main.Origin != otherClone.Origin || main.CommonDir == otherClone.CommonDir {
+	if main.Origin == "" || main.Origin != otherClone.Origin || main.CommonDirFingerprint == otherClone.CommonDirFingerprint || main.CommonDir == otherClone.CommonDir {
 		t.Fatalf("clone identity: %+v %+v", main, otherClone)
 	}
 	if main.Root != realPath(f.local) || worktree.Cwd != realPath(tree) {

@@ -10,6 +10,8 @@ type RepositoryIdentity struct {
 	Cwd             string `json:"cwd"`
 	Root            string `json:"root,omitempty"`
 	CommonDir       string `json:"common_dir,omitempty"`
-	HeadOID         string `json:"head_oid,omitempty"`
-	Origin          string `json:"origin,omitempty"`
+	// CommonDirFingerprint identifies the physical Git directory even if another clone replaces it in place.
+	CommonDirFingerprint string `json:"common_dir_fingerprint,omitempty"`
+	HeadOID              string `json:"head_oid,omitempty"`
+	Origin               string `json:"origin,omitempty"`
 }

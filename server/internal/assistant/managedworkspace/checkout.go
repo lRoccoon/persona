@@ -1,6 +1,7 @@
 package managedworkspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,18 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
+
+// CheckoutIdentity returns an uncached reader. A cached result cannot attest
+// that the directory still belongs to the repository the owner reviewed.
+func (c Component) CheckoutIdentity(ctx context.Context, machine string) func(string) proto.RepositoryIdentity {
+	return func(cwd string) proto.RepositoryIdentity {
+		var id proto.RepositoryIdentity
+		if err := c.host.Call(ctx, machine, proto.MethodGitStatus, proto.GitIdentityParams{Cwd: cwd, IdentityOnly: true}, &id); err != nil {
+			return proto.RepositoryIdentity{}
+		}
+		return id
+	}
+}
 
 // ReusableCheckout verifies the engine receipt before the hub checks occupancy.
 // Only an automatically named branch can fall back to creation after a lookup error.

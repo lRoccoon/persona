@@ -1592,6 +1592,7 @@ func roleExecutionService(t *testing.T, mode string) (*Service, *fakeHub) {
 func TestRoleExecutionPermissionHandoffPostgres(t *testing.T) {
 	ctx := t.Context()
 	s, f := roleExecutionService(t, "acceptEdits")
+	f.answerNode(proto.MethodGitStatus, engineIdentity)
 	const cwd = "/wt/app/actual"
 	f.answerNode(DeviceWorktreePrepare, ownBranchPrepare(func(branch string) (map[string]any, error) {
 		return map[string]any{"branch": branch, "path": cwd}, nil
