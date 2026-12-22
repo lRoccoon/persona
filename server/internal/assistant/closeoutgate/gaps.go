@@ -191,7 +191,7 @@ func ForFinding(f Facts) []Gap {
 	case f.hasDrop:
 		if !f.dropOK {
 			add(KindDropMissing,
-				fmt.Sprintf("Obtain a current explicit owner-app drop decision for finding %q (Drop investigation finding %s?), then pass its owner_drop_decision_id.", f.id, f.id))
+				fmt.Sprintf("Use task_review needs_user with drops_findings:[%q] on the drop option. After the owner presses it in the app or Feishu, pass the decision ID as owner_drop_decision_id.", f.id))
 		}
 	default:
 		add(KindFindingOpen,

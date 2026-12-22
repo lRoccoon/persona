@@ -112,7 +112,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked; someone_else prefers wake_on; max 14d unless date target is RFC3339 owner decision ID"
+      "description": "someone_else: prefer wake_on; 14d max unless date target=RFC3339 owner decision ID"
     },
     "until": {
       "type": "string"
@@ -149,6 +149,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
           "label": {"type": "string"},
           "leads_to": {"type": "string", "maxLength": 80},
           "grants_execute": {"type": "boolean"},
+          "drops_findings":{"type":"array","items":{"type":"string"}},
           "attests_delivery": {"type": "boolean"},
           "follow_up_message": {
             "type": "object",
@@ -184,10 +185,9 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
       "items": {"type": "string"}
     },
     "withdraw_needs_user": {
-      "type": "boolean",
-      "description": "silent"
+      "type": "boolean"
     },
-    "delivery_review_key": { "type":"string", "description":"changed delivery" },
+    "delivery_review_key": { "type":"string" },
     "user_check": {
       "type": "boolean"
     },

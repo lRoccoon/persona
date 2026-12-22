@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f rec
 	}
 	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
 		current.CreatedAt = current.CreatedAt.UTC()
-		return current == d && current.SupersededBy == ""
+		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
 	})
 }
 

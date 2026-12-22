@@ -1042,16 +1042,19 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
     public var leadsTo: String
     public var grantsExecute: Bool?
     public var executionPermission: TodoExecutionPermission?
+    /// Investigation finding IDs this option drops only on an explicit owner press.
+    public var dropsFindings: [String]?
     /// The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
     /// deployment proof for the delivery gate.
     public var attestsDelivery: Bool?
 
-    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "", grantsExecute: Bool? = nil, executionPermission: TodoExecutionPermission? = nil, attestsDelivery: Bool? = nil) {
+    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "", grantsExecute: Bool? = nil, executionPermission: TodoExecutionPermission? = nil, dropsFindings: [String]? = nil, attestsDelivery: Bool? = nil) {
         self.id = id
         self.label = label
         self.leadsTo = leadsTo
         self.grantsExecute = grantsExecute
         self.executionPermission = executionPermission
+        self.dropsFindings = dropsFindings
         self.attestsDelivery = attestsDelivery
     }
 
@@ -1061,6 +1064,7 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
         case leadsTo = "leads_to"
         case grantsExecute = "grants_execute"
         case executionPermission = "execution_permission"
+        case dropsFindings = "drops_findings"
         case attestsDelivery = "attests_delivery"
     }
 
@@ -1071,6 +1075,7 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
         self.leadsTo = (try? c.decodeIfPresent(String.self, forKey: .leadsTo)) ?? ""
         self.grantsExecute = try? c.decodeIfPresent(Bool.self, forKey: .grantsExecute)
         self.executionPermission = try? c.decodeIfPresent(TodoExecutionPermission.self, forKey: .executionPermission)
+        self.dropsFindings = try? c.decodeIfPresent([String].self, forKey: .dropsFindings)
         self.attestsDelivery = try? c.decodeIfPresent(Bool.self, forKey: .attestsDelivery)
     }
 }

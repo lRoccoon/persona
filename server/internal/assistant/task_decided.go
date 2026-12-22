@@ -82,6 +82,9 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	if t.DoneAt == nil && t.Supervision.state(t) == reviewUserCheck || ok && t.DoneAt != nil && !decideAsk(&asked) && asked.AcceptedAt.IsZero() {
 		return s.toolTaskDecidedUserCheck(ctx, machine, self, t.ID, a.Option, a.Said)
 	}
+	if ok && decideAsk(&asked) && findingDropCard(asked.Reason, asked.Options) {
+		return "", errFindingDropOwnerRequired
+	}
 	if ok && asked.Check == "" && terminationWords(a.Option) && terminationWords(a.Said) &&
 		slices.ContainsFunc(asked.Options, func(option DecisionOption) bool { return option.Label == a.Option }) {
 		return s.cancelFromChatDecision(ctx, t, asked, machine, self, a.Option, a.Said)
@@ -188,7 +191,7 @@ func (s *Service) decisionToldLocked(ctx context.Context, id, label, machine, se
 	if err != nil || a == nil {
 		return false, err
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+	if findingDropCard(a.Reason, a.Options) {
 		return false, errFindingDropOwnerRequired
 	}
 	label = strings.TrimSpace(label)

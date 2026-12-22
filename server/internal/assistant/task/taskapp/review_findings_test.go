@@ -342,3 +342,22 @@ func TestReportFindingNextAliases(t *testing.T) {
 		t.Fatalf("conflict: %v", err)
 	}
 }
+
+func TestOwnerFindingDropStoredScopeWins(t *testing.T) {
+	at := time.Now()
+	d := db.TodoDecisionRow{ID: "dec_scope", Question: "Drop investigation finding other?", Choice: "确认放弃", Reason: "No longer needed",
+		Source: db.DecisionManual, SourceMessage: FindingOwnerDecisionPrefix + "dec_scope", CreatedAt: at, DropsFindings: []string{"logs", "metrics"}}
+	if !OwnerFindingDrop(d, d.ID, "logs", at) || !OwnerFindingDrop(d, d.ID, "metrics", at) || OwnerFindingDrop(d, d.ID, "other", at) {
+		t.Fatal("only selected IDs should be authorized")
+	}
+	d.Choice = "Drop"
+	if OwnerFindingDrop(d, d.ID, "other", at) || OwnerFindingDrop(d, d.ID, "logs", at.Add(time.Second)) {
+		t.Fatal("legacy text widened the scope or authorized a later report")
+	}
+	for _, ids := range [][]string{{}, {"logs", "logs"}, {"logs", "*"}, {"logs", " logs"}} {
+		d.DropsFindings = ids
+		if OwnerFindingDrop(d, d.ID, "logs", at) || OwnerFindingDrop(d, d.ID, "other", at) {
+			t.Fatalf("accepted malformed stored scope %q", ids)
+		}
+	}
+}

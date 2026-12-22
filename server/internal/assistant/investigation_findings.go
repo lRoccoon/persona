@@ -96,7 +96,53 @@ func cleanInvestigationFindings(in []json.RawMessage) ([]investigationFinding, e
 	}
 	return out, nil
 }
-func findingDropID(question string) (string, bool) { return taskapp.FindingDropNames(question) }
+func hasFindingDropOption(options []DecisionOption) bool {
+	return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 })
+}
+
+func findingDropNotice(l i18n.Lang, i int, o DecisionOption) string {
+	return i18n.T(l, "assistant-reports.finding_drop_option", i18n.Args{
+		"n": i + 1, "label": o.Label, "ids": strings.Join(o.DropsFindings, ", "),
+	})
+}
+
+// Treat every answer on a drop card (including Keep) as owner-only.
+func findingDropCard(question string, options []DecisionOption) bool {
+	if hasFindingDropOption(options) {
+		return true
+	}
+	_, legacy := taskapp.FindingDropIDs(question)
+	return legacy
+}
+
+func findingDropScope(options []DecisionOption) []string {
+	var scope []string
+	for _, o := range options {
+		scope = append(scope, o.DropsFindings...)
+	}
+	return scope
+}
+
+// Recheck at settlement too. A new report can reuse an ID while a card is open.
+func validateFindingDropOptions(t Todo, options []DecisionOption, asked time.Time) error {
+	v := t.Supervision
+	if v == nil || v.Investigation == nil || !v.Investigation.current(t, v) {
+		return errors.New("drops_findings requires a current investigation report")
+	}
+	scope := findingDropScope(options)
+	if !taskapp.ValidFindingDropIDs(scope) {
+		return errors.New("drops_findings requires at most 30 distinct valid finding IDs across the options")
+	}
+	for _, id := range scope {
+		if !slices.ContainsFunc(v.Investigation.Items, func(f recordedFinding) bool {
+			return f.ID == id && (asked.IsZero() || !f.ReportedAt.Truncate(time.Microsecond).After(asked))
+		}) {
+			return fmt.Errorf("drops_findings: %q is missing or changed in the current investigation report", id)
+		}
+	}
+	return nil
+}
+
 func (d findingDisposition) followUpIDs() []string {
 	if len(d.FollowUps) > 0 {
 		return d.FollowUps

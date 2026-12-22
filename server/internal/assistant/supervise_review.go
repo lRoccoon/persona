@@ -247,6 +247,9 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		options := make([]DecisionOption, len(a.Options))
 		followUps := make([]*compositeBotMessage, len(a.Options))
 		for i, opt := range a.Options {
+			if opt.DropsFindings != nil && (a.Verdict != reviewNeedsUser || len(opt.DropsFindings) == 0 || strings.TrimSpace(opt.Label) == "") {
+				return taskReviewCall{}, errors.New("drops_findings requires a labeled needs_user option with non-empty IDs")
+			}
 			options[i] = opt.DecisionOption
 			followUps[i] = opt.FollowUpMessage
 		}
@@ -460,6 +463,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if plan.CloseTabOnAccept || plan.TerminalCleanup != "" {
 			s.sendsAccepted(ctx, t.ID, time.Now())
 			return fmt.Sprintf("Task %s is already accepted and closed.", t.ID) + terminalCleanupWords(terminalCleanupStatus(plan)), nil
+		}
+	}
+	structuredDrop := hasFindingDropOption(decision.Options)
+	if structuredDrop {
+		if err := validateFindingDropOptions(t, decision.Options, time.Time{}); err != nil {
+			return "", err
+		}
+		if len(decision.OptionFollowUps) > 0 || slices.ContainsFunc(decision.Options, func(o DecisionOption) bool { return o.GrantsExecute || o.AttestsDelivery }) {
+			return "", errors.New("drops_findings requires a separate card without execution, attestation or follow-up actions")
 		}
 	}
 	if decided && slices.ContainsFunc(decision.Options, func(o DecisionOption) bool { return terminalResumeLabel(o.Label, t.Agents) }) {
@@ -726,7 +738,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		defer release()
 	}
 	var priorReply *decisionAgentReply
-	_, findingDrop := findingDropID(decision.Reason)
+	findingDrop := findingDropCard(decision.Reason, decision.Options)
 	if mayRaiseDecision && !findingDrop && checkSource == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
 			strings.TrimSpace(a.QuestionQuote),
@@ -739,7 +751,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	decisionDeadline := deadline
 	reversible := false
 	switch {
-	case parkDelayConsent:
+	case parkDelayConsent, findingDrop:
 		// No answer is not consent: this card has no deadline and its recommendation is never taken by default.
 		decisionDeadline, reversible = time.Time{}, false
 	case !deadline.IsZero():
@@ -855,9 +867,14 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		var followUpErr error
 		var coverTargetErr error
 		var guard func(Todo) bool
-		if selectorsResolved || a.FollowUpTodoID != "" || coverReg.targetID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if structuredDrop || selectorsResolved || a.FollowUpTodoID != "" || coverReg.targetID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
 				curOpen = cur.DoneAt == nil
+				if structuredDrop {
+					if findingErr = validateFindingDropOptions(cur, decision.Options, time.Time{}); findingErr != nil {
+						return false
+					}
+				}
 				if terminating && !terminationRoundCurrent(cur, terminationAt) {
 					criteriaErr = errAskStale
 					return false
@@ -1060,11 +1077,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				if parkDelayConsent {
 					r.ParkDelay = &parkDelayState{Reason: park.Reason, Until: park.Until, WaitingOn: park.WaitingOn, Evidence: park.Evidence.clone(), Supervisor: self}
 				}
-				if !deadline.IsZero() {
+				if !findingDrop && !deadline.IsZero() {
 					at := deadline.UTC()
 					r.Deadline = &at
 				}
-				if a.Reversible != nil { // as the supervisor said it; absent when it did not say
+				if !findingDrop && a.Reversible != nil { // as the supervisor said it; absent when it did not say
 					rev := *a.Reversible
 					r.Reversible = &rev
 				}

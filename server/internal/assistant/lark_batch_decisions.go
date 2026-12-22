@@ -82,7 +82,7 @@ func batchRecommendEligible(t Todo, a *acceptAsk) bool {
 	if !a.Reversible || a.manualTerminalRecommendation(t.Agents) {
 		return false
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+	if findingDropCard(a.Reason, a.Options) {
 		return false
 	}
 	if a.VisualEvidence.HasAny() || len(a.Links) > 1 {

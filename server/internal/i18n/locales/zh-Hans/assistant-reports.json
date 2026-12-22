@@ -216,6 +216,7 @@
   "decision_chosen_supervisor": "已选：{option}。已记入待办的决定并交给它的督办",
   "finding_drop_for_supervisor": "已记下并交给这个任务的督办，没有发给 worker",
   "finding_drop_owner_required": "当前渠道无法验证你的选择。请在 Persona 中打开这项决策并选择。卡片仍可作答。",
+  "finding_drop_option": "选项 {n}「{label}」将放弃这些调查项：{ids}",
   "finding_drop_to_supervisor": "用户已回答调查发现 {finding} 的丢弃决定 {decision}：{option}。已记下供你处理，没有发给 worker；请用 task_review 的 verdict=findings 记录处置。",
   "delivery_verification_unavailable": "任务 {task} 暂不能验收：交付状态暂时无法验证，{pr}（{reason}）。这不代表任务没有完成。请保持当前状态，待验证服务恢复后再次检查；不要仅因无法验证就要求重新合并、部署、搁置或取消。",
   "delivery_host_unavailable": "任务 {task} 暂不能验收：无法核验 {pr}（{reason}）。{guidance}请由任务所有者决定，不要仅因无法核验就要求重新合并、部署、搁置或取消任务。",

@@ -386,6 +386,8 @@ type TodoDecisionOption struct {
 	LeadsTo             string                   `json:"leads_to"`
 	GrantsExecute       bool                     `json:"grants_execute,omitempty"`
 	ExecutionPermission *TodoExecutionPermission `json:"execution_permission,omitempty"`
+	// Investigation finding IDs this option drops only on an explicit owner press.
+	DropsFindings []string `json:"drops_findings,omitempty"`
 	// The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
 	// deployment proof for the delivery gate.
 	AttestsDelivery bool `json:"attests_delivery,omitempty"`

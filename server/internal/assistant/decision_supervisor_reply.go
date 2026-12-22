@@ -110,7 +110,7 @@ func (s *Service) supervisedDecisionCandidates(supervisorID string) []Todo {
 			ownerDecisionReturned(t.Supervision) {
 			continue
 		}
-		if _, findingDrop := findingDropID(a.Reason); findingDrop {
+		if findingDropCard(a.Reason, a.Options) {
 			continue
 		}
 		out = append(out, t)
@@ -169,7 +169,7 @@ func (s *Service) settleSupervisorChoice(ctx context.Context, key [3]string, p s
 	}
 	a, ok := s.askCopy(id)
 	if !ok || heldForBriefing(&a) || !decisionOpen(&a, cur) || !a.RecheckAt.IsZero() || ownerDecisionReturned(cur.Supervision) ||
-		!p.at.After(a.AskedAt) || !a.AskedAt.Equal(p.asked) {
+		findingDropCard(a.Reason, a.Options) || !p.at.After(a.AskedAt) || !a.AskedAt.Equal(p.asked) {
 		return
 	}
 	label := supervisorOptionLabel(p.text, a.Options)
@@ -211,7 +211,7 @@ func (s *Service) handBackOneSupervisorReply(ctx context.Context, r SessionRef, 
 		return
 	}
 	a := b.asks[id]
-	if a == nil || heldForBriefing(a) || !decideAsk(a) || a.AskedAt.IsZero() || !a.AcceptedAt.IsZero() ||
+	if a == nil || findingDropCard(a.Reason, a.Options) || heldForBriefing(a) || !decideAsk(a) || a.AskedAt.IsZero() || !a.AcceptedAt.IsZero() ||
 		!at.After(a.AskedAt) || acceptAskStale(a, cur) || acceptAskEnded(a, cur) || !a.RecheckAt.IsZero() ||
 		ownerDecisionReturned(cur.Supervision) {
 		b.mu.Unlock()
@@ -371,7 +371,7 @@ func (s *Service) holdSupervisorChoice(ctx context.Context, r SessionRef, client
 	}
 	a, ok := s.askCopy(id)
 	if !ok || heldForBriefing(&a) || !decisionOpen(&a, cur) || !a.RecheckAt.IsZero() || ownerDecisionReturned(cur.Supervision) ||
-		!at.After(a.AskedAt) || supervisorOptionLabel(text, a.Options) == "" {
+		findingDropCard(a.Reason, a.Options) || !at.After(a.AskedAt) || supervisorOptionLabel(text, a.Options) == "" {
 		return
 	}
 	s.deferSupervisorSettle(ctx, r, clientMsgID, id, a.AskedAt, at, text)

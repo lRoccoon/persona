@@ -2,6 +2,7 @@
 （这是 Persona 的督办消息，不是用户发的。你督办自己派出和转交给你的任务；仅需用户决定时升级。）
 Question routing: timeout_minutes=5, low_distraction=false.
 <persona-supervision level="triage" />
+<persona-decision-history task="todo_1" />
 
 1. 任务「修登录崩溃」（todo_1，signal=ask）：它的 Agent 有卡片在等，先交给你处理，用户还没收到；在 box session_id=a1b2c3d4
    验收标准用 task_get 取原文

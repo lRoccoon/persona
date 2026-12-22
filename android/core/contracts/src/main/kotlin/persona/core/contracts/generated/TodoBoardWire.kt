@@ -609,6 +609,10 @@ data class TodoDecisionOption(
     @SerialName("grants_execute") val grantsExecute: Boolean? = null,
     @SerialName("execution_permission") val executionPermission: TodoExecutionPermission? = null,
     /**
+     * Investigation finding IDs this option drops only on an explicit owner press.
+     */
+    @SerialName("drops_findings") val dropsFindings: List<String>? = null,
+    /**
      * The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
      * deployment proof for the delivery gate.
      */

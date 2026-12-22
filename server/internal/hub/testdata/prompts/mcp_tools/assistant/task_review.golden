@@ -229,7 +229,7 @@
           "external_event",
           "date"
         ],
-        "description": "parked; someone_else prefers wake_on; max 14d unless date target is RFC3339 owner decision ID"
+        "description": "someone_else: prefer wake_on; 14d max unless date target=RFC3339 owner decision ID"
       },
       "until": {
         "type": "string"
@@ -281,6 +281,12 @@
             },
             "grants_execute": {
               "type": "boolean"
+            },
+            "drops_findings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "attests_delivery": {
               "type": "boolean"
@@ -340,12 +346,10 @@
         }
       },
       "withdraw_needs_user": {
-        "type": "boolean",
-        "description": "silent"
+        "type": "boolean"
       },
       "delivery_review_key": {
-        "type": "string",
-        "description": "changed delivery"
+        "type": "string"
       },
       "user_check": {
         "type": "boolean"

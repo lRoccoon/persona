@@ -709,6 +709,11 @@
         "execution_permission": {
           "$ref": "todo-view.schema.json#/$defs/TodoExecutionPermission"
         },
+        "drops_findings": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Investigation finding IDs this option drops only on an explicit owner press."
+        },
         "attests_delivery": {
           "type": "boolean",
           "description": "The owner's explicit option confirms an external deployment or release is live; used as an owner-attested deployment proof for the delivery gate."
