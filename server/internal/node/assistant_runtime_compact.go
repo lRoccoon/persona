@@ -424,9 +424,10 @@ func (b *runtimeRegistry) settleGeneration(h *runtimeConn, id, failure, generati
 }
 
 func (c *runtimeCompaction) observe(row proto.Session) {
+	// Idle or a new revision is not proof of a checkpoint.
 	if c.generation != "" {
 		return
-	} // idle or a new revision is not proof of a checkpoint
+	}
 	if c.state == nil || c.state.State != proto.CompactionRunning {
 		return
 	}

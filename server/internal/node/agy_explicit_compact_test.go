@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,12 +13,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func explicitAgyFixture(t *testing.T, tokens, window int32) (*Node, *fakeRuntime, proto.Session) {
 	t.Helper()
 	n, host, _ := runtimeCompactFixture(t)
-	row := proto.Session{SessionID: "agy-22222222-3333-4444-5555-666666666666", Cwd: filepath.Join(n.home, "project"), Status: proto.StatusIdle, Rev: 1, UpdatedAt: time.Now().UTC(), ContextTokens: tokens, ContextWindow: window, Capabilities: &proto.SessionCapabilities{Send: true, IdleCompactIfFull: true}}
+	row := proto.Session{
+		SessionID: "agy-22222222-3333-4444-5555-666666666666", Cwd: filepath.Join(n.home, "project"),
+		Status: proto.StatusIdle, Rev: 1, UpdatedAt: time.Now().UTC(),
+		ContextTokens: tokens, ContextWindow: window,
+		Capabilities: &proto.SessionCapabilities{Send: true, IdleCompactIfFull: true},
+	}
 	n.state.put(row.SessionID, sessionState{Launcher: "agy", Cwd: row.Cwd})
 	pushAgyRow(t, n, host, row)
 	return n, host, row
@@ -40,7 +47,8 @@ func TestAgyExplicitCompactBoundary(t *testing.T) {
 
 func requireAgyNotSent(t *testing.T, err error) {
 	t.Helper()
-	if rpcCode(err) != proto.CodeCompactFailed || !(strings.Contains(err.Error(), "not sent") || strings.Contains(err.Error(), "未发送")) {
+	var re *rpc.Error
+	if !errors.As(err, &re) || deliveredOf(re) != deliveredNone || re.Code != proto.CodeCompactFailed || !(strings.Contains(err.Error(), "not sent") || strings.Contains(err.Error(), "未发送")) {
 		t.Fatalf("expected undelivered compact failure, got %v", err)
 	}
 }
@@ -85,7 +93,7 @@ func TestAgyExplicitCompactGuards(t *testing.T) {
 }
 
 func TestAgyExplicitCompactGeneration(t *testing.T) {
-	for _, result := range []string{"success", "missing", "close", "cancel", "failure"} {
+	for _, result := range []string{"success", "missing", "close", "cancel", "failure", "pending"} {
 		t.Run(result, func(t *testing.T) {
 			n, host, row := explicitAgyFixture(t, 85000, 100000)
 			id := row.SessionID
@@ -122,11 +130,15 @@ func TestAgyExplicitCompactGeneration(t *testing.T) {
 			}
 			event := map[string]any{"session_id": id, "generation": p.Generation, "checkpoint": result != "missing"}
 			switch result {
+			case "success":
+				go func() { _, err := explicitAgySend(ctx, n, id); done <- err }()
 			case "cancel":
 				cancel()
 				requireAgyNotSent(t, <-done)
 			case "close":
 				n.runtimes.markClosedAtGen(h, id, 0, false)
+			case "pending":
+				n.setPendingInteractionSessions([]string{id})
 			case "failure":
 				event["error"] = "compaction interrupted"
 			}
@@ -134,8 +146,10 @@ func TestAgyExplicitCompactGeneration(t *testing.T) {
 				t.Fatal(err)
 			}
 			if result == "success" {
-				if err := <-done; err != nil {
-					t.Fatal(err)
+				for range 2 {
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
 				}
 				if _, err := explicitAgySend(ctx, n, id); err != nil {
 					t.Fatal(err)

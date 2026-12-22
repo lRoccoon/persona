@@ -9,7 +9,7 @@ import (
 )
 
 func agyCompactFailed(ctx context.Context, detail string) error {
-	return refusal(proto.CodeCompactFailed, i18n.T(i18n.From(ctx), "assistant-start.compact_if_full_failed", i18n.Args{"detail": detail}), map[string]any{"delivered": false})
+	return refusal(proto.CodeCompactFailed, i18n.T(i18n.From(ctx), "assistant-start.compact_if_full_failed", i18n.Args{"detail": detail}), nil)
 }
 
 func (n *Node) eligibleAgyCompact(h *runtimeConn, row proto.Session) bool {
@@ -24,7 +24,7 @@ func (n *Node) eligibleAgyCompact(h *runtimeConn, row proto.Session) bool {
 func (n *Node) compactIdleAgyTask(ctx context.Context, h *runtimeConn, id string, gen, closeGen uint64) (bool, error) {
 	row, ok := h.row(id)
 	live := func() bool {
-		return ctx.Err() == nil && h.closeGenOf(id) == closeGen && n.runtimes.ownsLiveAtGen(h, id, gen)
+		return ctx.Err() == nil && h.closeGenOf(id) == closeGen && n.runtimes.ownerOf(id) == h && n.runtimes.ownsLiveAtGen(h, id, gen)
 	}
 	if !ok || !live() || !n.eligibleAgyCompact(h, row) {
 		return false, agyCompactFailed(ctx, "a running, idle local task is required")
