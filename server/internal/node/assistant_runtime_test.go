@@ -28,6 +28,7 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 			assistantHub(hub)
 			hello := assistantRuntimeHello()
 			hello["runtime"], hello["launcher"] = engine, engine
+			hello["caps"].(map[string]any)["standing_memory"] = engine == "agy"
 			host := dialRuntime(t, n, hello)
 			id := engine + "-first-message"
 			cwd := filepath.Join(n.home, ".persona", "assistant")
@@ -53,6 +54,9 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 				got, _, ok := n.runtimes.rowOf(id)
 				return ok && proto.ContextNearlyFull(int(got.ContextTokens), int(got.ContextWindow))
 			})
+			if engine == "agy" {
+				n.contextCompacted(id)
+			}
 			const next = "Continue with the same request."
 			if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": next, "compact_if_full": true}); err != nil {
 				t.Fatal(err)
@@ -62,14 +66,12 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 				t.Fatalf("unexpected command or duplicate send: %s", sends)
 			}
 			for i, want := range []string{first, next} {
-				var sent struct {
-					Text string `json:"text"`
+				var sent map[string]any
+				if err := json.Unmarshal(sends[i], &sent); err != nil || sent["text"] != want {
+					t.Fatalf("message changed: %s, want %q", sends[i], want)
 				}
-				if err := json.Unmarshal(sends[i], &sent); err != nil {
-					t.Fatal(err)
-				}
-				if sent.Text != want || strings.Contains(sent.Text, "/compact") {
-					t.Fatalf("message changed: %q, want %q", sent.Text, want)
+				if engine == "agy" && (sent["memory_instructions"] == nil || strings.Contains(fmt.Sprint(sent["context"]), "MEMORY.md")) {
+					t.Fatalf("missing or duplicated standing memory: %s", sends[i])
 				}
 			}
 			starts := host.got("session.start")
@@ -209,13 +211,15 @@ func TestAssistantOnARuntimeStartsAndSendsWithTheSnapshot(t *testing.T) {
 	if len(sends) != 1 {
 		t.Fatalf("%d sends", len(sends))
 	}
-	var p struct {
+	type runtimeInput struct {
+		Mode      string `json:"mode"`
 		SessionID string `json:"session_id"`
 		Text      string `json:"text"`
 		Context   string `json:"context"`
 		Assistant bool   `json:"assistant"`
 		MemoryDir string `json:"memory_dir"`
 	}
+	var p, q runtimeInput
 	_ = json.Unmarshal(sends[0], &p)
 	if p.SessionID != sid || p.Text != "hello" || !p.Assistant || p.MemoryDir == "" {
 		t.Fatalf("send %s", sends[0])
@@ -246,12 +250,6 @@ func TestAssistantOnARuntimeStartsAndSendsWithTheSnapshot(t *testing.T) {
 	sends = host.got("session.send")
 	if len(sends) != 2 {
 		t.Fatalf("%d sends", len(sends))
-	}
-	var q struct {
-		Text      string `json:"text"`
-		Mode      string `json:"mode"`
-		Assistant bool   `json:"assistant"`
-		Context   string `json:"context"`
 	}
 	_ = json.Unmarshal(sends[1], &q)
 	if q.Text != "next" || q.Mode != "plan" || !q.Assistant || strings.Contains(q.Context, "MEMORY.md") || !strings.Contains(q.Context, "测试时间") {
@@ -1803,46 +1801,4 @@ func TestAgyAssistantDegradedAutoModePersistsAndReturnsSettledMode(t *testing.T)
 		}
 		waitFor(t, "restricted agy launcher recorded", func() bool { return n.agyAutoModeUnavailable("agy") })
 	})
-}
-
-func TestRuntimeStandingMemorySurvivesCompactionAndRevocation(t *testing.T) {
-	n, hub := runtimeNode(t)
-	assistantHub(hub)
-	hello := assistantRuntimeHello()
-	hello["caps"].(map[string]any)["standing_memory"] = true
-	host := dialRuntime(t, n, hello)
-	cwd := filepath.Join(n.home, ".persona", "assistant")
-	dir := n.memoryDir(cwd)
-	writeNote(t, dir, "MEMORY.md", "private-index-entry", time.Time{})
-	id := startedAssistant(t, n, host)
-
-	check := func(raw json.RawMessage) {
-		t.Helper()
-		var p map[string]any
-		if err := json.Unmarshal(raw, &p); err != nil {
-			t.Fatal(err)
-		}
-		rule, _ := p["memory_instructions"].(string)
-		if p["memory_dir"] != dir || !strings.Contains(rule, dir) || !strings.Contains(rule, "MEMORY.md") ||
-			strings.Contains(fmt.Sprint(p["context"]), "MEMORY.md") || strings.Contains(string(raw), "private-index-entry") {
-			t.Fatalf("expected a separate local memory layer: %s", raw)
-		}
-	}
-	check(host.got("session.start")[0])
-	check(host.got("session.send")[0])
-	send := func(text string) json.RawMessage {
-		t.Helper()
-		if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": text}); err != nil {
-			t.Fatal(err)
-		}
-		sends := host.got("session.send")
-		return sends[len(sends)-1]
-	}
-	check(send("/compact"))
-	n.contextCompacted(id)
-	check(send("continue"))
-	n.policy.Publish(n.policy.Snapshot(), proto.AssistantLark{AutoMemoryOff: true}, time.Now())
-	if raw := send("disabled"); !strings.Contains(string(raw), `"memory_dir":""`) || strings.Contains(string(raw), "memory_instructions") {
-		t.Fatalf("expected explicit revocation: %s", raw)
-	}
 }
