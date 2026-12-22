@@ -301,3 +301,39 @@ func TestResumeCompactionSaysWhereCodexQuit(t *testing.T) {
 		t.Fatalf("refusal: %v", err)
 	}
 }
+
+func TestAgentSendAgyIdleCompactNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, source string
+		capable, want        bool
+	}{
+		{"idle", proto.StatusIdle, proto.SourceRuntime, true, true},
+		{"done", proto.StatusDone, proto.SourceRuntime, true, true},
+		{"old node", proto.StatusIdle, proto.SourceRuntime, false, false},
+		{"busy", proto.StatusWorking, proto.SourceRuntime, true, false},
+		{"pane", proto.StatusIdle, "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietService(t)
+			c := nearlyFull(boxAgent("agy-0002"))
+			c.StartedByPersona = true
+			c.Agent, c.SourceKind, c.Status = "agy", tc.source, tc.status
+			c.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, IdleCompactIfFull: tc.capable}
+			f.setSessions("box", c)
+			f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
+				return map[string]any{"ok": true, "compacted": tc.want}, nil
+			})
+			_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": c.SessionID, "text": "next"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sends := sessionSendCalls(f); len(sends) != 1 || (sends[0]["compact_if_full"] == true) != tc.want {
+				t.Fatalf("sends %v", sends)
+			}
+			c.Status = proto.StatusOffline
+			if idleAgyCompact(c) || compactable(c) {
+				t.Fatal("stopped agent permitted")
+			}
+		})
+	}
+}

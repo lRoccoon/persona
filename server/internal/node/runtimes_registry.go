@@ -3063,6 +3063,9 @@ func (b *runtimeRegistry) markClosedAtGen(h *runtimeConn, id string, expectGen u
 		}
 		h.closed[id] = true
 		h.closeGen[id]++
+		if c := b.compactions[id]; c != nil && c.runtime == h && c.generation != "" {
+			c.settle("the session closed during compaction")
+		}
 		return true
 	})
 }

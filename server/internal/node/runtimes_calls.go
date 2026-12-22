@@ -794,6 +794,8 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				return nil, echoUnconfirmed(), true
 			}
 		}
+		explicit := opts.CompactIfFull && h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID)
+		var compacted bool
 		var said json.RawMessage // what the runtime answered: it may say the message only queued behind the turn
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
 		sendCloseGen := h.closeGenOf(p.SessionID)
@@ -808,6 +810,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			defer release()
 			sendFn := func() error {
 				if h.closeGenOf(p.SessionID) != sendCloseGen {
+					if explicit {
+						return agyCompactFailed(ctx, "the session closed before delivery")
+					}
 					return refusal("cancelled", "session was closed before send", nil)
 				}
 				if orch != nil {
@@ -824,7 +829,13 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				if err := n.a2aSendReady(ctx, p.SessionID); err != nil {
 					return err
 				}
-				if h.agent() == agyAgent {
+				if explicit {
+					var err error
+					compacted, err = n.compactIdleAgyTask(ctx, h, p.SessionID, expectGen, sendCloseGen)
+					if err != nil {
+						return err
+					}
+				} else if h.agent() == agyAgent {
 					if err := n.agyIdleCompactBeforeInput(ctx, h, p.SessionID, p.Text, p.Images, false, true); err != nil {
 						return err
 					}
@@ -883,7 +894,16 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 					return err
 				}
 				if h.closeGenOf(p.SessionID) != sendCloseGen {
+					if explicit {
+						return agyCompactFailed(ctx, "the session closed before delivery")
+					}
 					return refusal("cancelled", "session was closed before send", nil)
+				}
+				if explicit {
+					if ctx.Err() != nil || checkLive() != nil {
+						return agyCompactFailed(ctx, "the session changed before delivery")
+					}
+					input["require_idle"] = true
 				}
 				sentAt := time.Now()
 				n.ttft.armOwned(scopeKey, h.serial, expectGen, sentAt, "")
@@ -933,8 +953,14 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			return n.sendWithEchoKeyOwned(scopeKey, h.serial, expectGen, p.SessionID, opts.ClientMsgID, p.Text, len(p.Images), after, p.MessageSource, retry, sendFn)
 		})
 		if rpcCode(err) == runtimeHandover && ctx.Value(handingOver{}) == nil {
+			if explicit {
+				return nil, agyCompactFailed(ctx, "the local worker no longer owns the session"), true
+			}
 			res, err := n.handOver(ctx, h, p.SessionID, params)
 			return res, err, true
+		}
+		if err == nil && compacted && !runtimeAnswerFlag(said, "queued") {
+			return map[string]any{"ok": true, "compacted": true}, nil, true
 		}
 		return withFlag(okResult(err), said, "queued"), err, true
 	case "session.interrupt":

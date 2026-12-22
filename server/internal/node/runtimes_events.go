@@ -370,9 +370,10 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 			QueueEdit: capBool(caps.QueueEdit && !sub), QueueSendNow: capBool(caps.QueueSendNow && !sub),
 			Model: capBool(model),
 			// A runtime that queues a model change during a turn says so on the row (Antigravity, #38181).
-			ModelQueue:      model && own.ModelQueue,
-			PermissionModes: permissionModes,
-			StopCause:       own.StopCause}
+			ModelQueue:        model && own.ModelQueue,
+			IdleCompactIfFull: own.IdleCompactIfFull && agy && rt == agyRuntimeID && !caps.RemoteAgent && canSend && !sub && s.PaneID == "" && !s.Archived && !s.Starting && (s.Status == proto.StatusIdle || s.Status == proto.StatusDone),
+			PermissionModes:   permissionModes,
+			StopCause:         own.StopCause}
 		if own.StopCause != "" {
 			h.setStopCause(s.SessionID, own.StopCause)
 		} else if s.Status == proto.StatusWorking {

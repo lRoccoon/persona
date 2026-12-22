@@ -1648,6 +1648,20 @@ a compaction close to the model's hard limit: one the node starts at an Assistan
 lets input reach the queue at once, before the checkpoint (#35565;
 see `docs/assistant/assistant.md`, "Antigravity idle compaction").
 
+For a task already loaded on a local Antigravity ACP worker, `capabilities.idle_compact_if_full` lets
+`agent_send` request `compact_if_full` while the task is idle. The companion confirms it has the worker and the
+node checks ownership and safe idle state. Older nodes or companions, remote agents, terminal panes, unmanaged
+sessions and busy or stopped tasks omit the capability. Ordinary sends keep their existing behavior.
+This capability grants neither a deferred send nor a resume.
+
+Under the input lock the node checks usage again. Below 85% or without a known window it sends directly.
+At 85% or above, it shares the idle compaction quota, cooldown and concurrency limit but skips the idle timer.
+The silent maintenance prompt carries a fresh `compaction_generation`. Only its matching
+`session.compaction.settled` with `generation`, `checkpoint: true` and no error allows delivery.
+The companion must see a completed checkpoint beyond the prompt's initial export. A refreshed idle row
+or an earlier checkpoint cannot release the message. Refusal or failed compaction returns `compact_failed`
+with the message unsent. The final send requires an idle worker and uses the original client message ID.
+
 The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
 background command running. Once exported work follows the checkpoint, the queued messages are steered into
 that prompt in order, under the same conditions as Send Now, and later messages are steered instead of queued. A

@@ -48,6 +48,8 @@ type SessionCapabilities struct {
 	AnswerQuestions bool `json:"answer_questions,omitempty"`
 	// EditInPlace explicitly advertises in-place message editing with collapsed read-only history branches (#18238).
 	EditInPlace bool `json:"edit_in_place,omitempty"`
+	// IdleCompactIfFull permits a checked compaction before input on this live idle session only.
+	IdleCompactIfFull bool `json:"idle_compact_if_full,omitempty"`
 	// ModelQueue permits queuing an in-place model change while the session works.
 	ModelQueue bool `json:"model_queue,omitempty"`
 	// ReversibleClose reports that session.close suppresses the live row without archiving or blocking future sends.

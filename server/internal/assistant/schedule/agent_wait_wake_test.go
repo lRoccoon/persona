@@ -89,12 +89,16 @@ func TestAgentWaitWakeAsksANearlyFullConversationToCompactFirst(t *testing.T) {
 		want   bool
 	}{
 		{"nearly full", 190_000, 200_000, true},
+		{"unsupported agy", 190_000, 200_000, false},
 		{"room left", 120_000, 200_000, false},
 		{"unknown window", 190_000, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := platformtest.NewBase(t)
 			target := proto.Session{MachineID: "box", SessionID: "worker", ContextTokens: tc.tokens, ContextWindow: tc.window}
+			if tc.name == "unsupported agy" {
+				target.Agent = "agy"
+			}
 			var sent map[string]any
 			var deadline time.Time
 			b.HandleCalls(func(ctx context.Context, machine, method string, params any) (any, error) {

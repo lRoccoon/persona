@@ -830,3 +830,25 @@ test('cleanUserText strips phantom trailing /compact appended by agy CLI even wh
   const genuineEnding = '<USER_REQUEST>\nPlease run this next\n/compact\n</USER_REQUEST>'
   assert.equal(cleanUserText(genuineEnding), 'Please run this next\n/compact')
 })
+
+test('idle compact requires a loaded task and reports only the new checkpoint for each generation', async (t) => {
+  const { node, row, runtime } = await setupCompactRuntime(t, {
+    promptHandler: ({ msg, idx, send, ctx }) => {
+      const step = { step_index: idx + 2, created_at: new Date().toISOString(), status: 'DONE',
+        type: idx === 1 ? 'CHECKPOINT' : 'PLANNER_RESPONSE', content: 'Done.' }
+      ctx.appendFileSync(ctx.transcriptPath, JSON.stringify(step) + '\n')
+      send({ id: msg.id, result: { stopReason: 'end_turn' } })
+    },
+  })
+  const compact = generation => node.peer.call('session.send', { session_id: SESSION,
+    text: '/compact', silent_compaction: true, compaction_generation: generation })
+  assert.equal(row().capabilities?.idle_compact_if_full, undefined)
+  await assert.rejects(compact('cold'), { code: 'compact_failed' })
+  await node.peer.call('session.send', { session_id: SESSION, text: 'first' })
+  await until('loaded task', () => runtime.idle() && row().capabilities?.idle_compact_if_full)
+  for (const [generation, checkpoint] of [['first', true], ['second', false]]) {
+    await compact(generation)
+    await until('generation settled', () => runtime.idle() && node.last('session.compaction.settled')?.generation === generation)
+    assert.deepEqual(node.last('session.compaction.settled'), { session_id: SESSION, generation, checkpoint })
+  }
+})

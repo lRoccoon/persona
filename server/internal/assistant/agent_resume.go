@@ -281,6 +281,12 @@ func compactable(c proto.Session) bool {
 	return taskapp.Compactable(c, codexAppSpace, stoppedAgent(c))
 }
 
+func idleAgyCompact(c proto.Session) bool {
+	return c.Agent == "agy" && c.SourceKind == proto.SourceRuntime && c.PaneID == "" && !c.Assistant &&
+		!c.Archived && !c.IsSubagent && !c.Starting && (c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
+		c.Capabilities != nil && c.Capabilities.Send && c.Capabilities.IdleCompactIfFull
+}
+
 const codexAppSpace = "codex_app"
 
 func compactFailed(c proto.Session, am Device, err error, resumed bool) error {

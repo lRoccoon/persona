@@ -62,6 +62,7 @@ type agyIdleState struct {
 	gen                uint64
 	attemptToken       uint64
 	warmAttempt        bool
+	explicit           bool
 	safeIdleSince      time.Time
 	warmIdleSince      time.Time
 	lastRowTime        time.Time
@@ -469,6 +470,10 @@ func (n *Node) updateAgyIdleState(h *runtimeConn, row proto.Session, safe bool, 
 				tokenThreshold = min(tokenThreshold, limits.warmTokens)
 			}
 		}
+		if st.explicit && (st.attemptToken != 0 || agy.PreInputDue(int(row.ContextTokens), int(row.ContextWindow))) {
+			// A small model can be full below the automatic idle threshold.
+			tokenThreshold = 0
+		}
 		if int(row.ContextTokens) < tokenThreshold {
 			st.attempted = false
 			st.compactedRowAt = time.Time{}
@@ -561,6 +566,7 @@ func agyIdleQuotaScope(h *runtimeConn, row proto.Session) string {
 }
 
 type agyIdleMatch struct {
+	explicit  bool
 	scope     string
 	idleFor   time.Duration
 	threshold int
@@ -644,12 +650,16 @@ func (n *Node) beginAgyIdleAttempt(h *runtimeConn, id string, now time.Time, mat
 		n.agyQuota.Finish(permit, id, n.agyNow(), false, false)
 		return agyIdleAttempt{}, false
 	}
-	attempt := n.markAgyIdleAttempt(h, id, now, match.warm)
+	attempt := n.markAgyAttempt(h, id, now, match)
 	attempt.quota = permit
 	return attempt, true
 }
 
 func (n *Node) markAgyIdleAttempt(h *runtimeConn, id string, now time.Time, warm bool) agyIdleAttempt {
+	return n.markAgyAttempt(h, id, now, agyIdleMatch{warm: warm})
+}
+
+func (n *Node) markAgyAttempt(h *runtimeConn, id string, now time.Time, match agyIdleMatch) agyIdleAttempt {
 	n.agyIdleMu.Lock()
 	defer n.agyIdleMu.Unlock()
 	if n.agyIdleSessions == nil {
@@ -669,7 +679,8 @@ func (n *Node) markAgyIdleAttempt(h *runtimeConn, id string, now time.Time, warm
 		st.host = h
 	}
 	st.attemptToken = attempt.token
-	st.warmAttempt = warm
+	st.warmAttempt = match.warm
+	st.explicit = match.explicit
 	st.attempted = true
 	st.lastAttempt = now
 	st.gen++

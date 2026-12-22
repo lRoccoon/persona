@@ -28,8 +28,7 @@ import (
 //     wait. Failed when the Agent went back to rest without one, wrote an error, never began (compactStartGrace), its
 //     terminal went away, or no record came within compactBeforeSendDeadline; the message is then not sent and the
 //     refusal says why.
-//   - Only Claude Code and Codex: any other runtime (pi, agy, opencode, cursor, a runtime such as Paseo, a Claude
-//     outside Persona's terminals) has no compaction Persona can run, and its message goes in as before.
+//   - This terminal and Codex path is separate from idle ACP tasks (compactIdleAgyTask).
 
 var (
 	// compactBeforeSendDeadline bounds one compaction: a long conversation's summary takes a few minutes at most.
@@ -143,6 +142,9 @@ func (n *Node) contextUse(id string) (tokens, window int) {
 
 // sendCompacting is session.send with CompactIfFull: compacted first when nearly full (planCompaction), else n.send.
 func (n *Node) sendCompacting(ctx context.Context, id, text string, images []proto.Image, opts sendOpts) error {
+	if a, ok := n.agent(id); ok && a.Agent == agyAgent {
+		return agyCompactFailed(ctx, "terminal sessions cannot compact before input")
+	}
 	compactable, why := n.compactableRuntime(id)
 	busy, _ := n.compactBusy(id)
 	tokens, window := n.contextUse(id)

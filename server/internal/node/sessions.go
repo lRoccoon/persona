@@ -879,6 +879,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	for i := range out {
 		s := &out[i]
+		if s.Capabilities != nil && s.Capabilities.IdleCompactIfFull && !n.eligibleAgyCompact(n.runtimes.ownerOf(s.SessionID), *s) {
+			caps := *s.Capabilities // runtime rows share immutable capabilities
+			caps.IdleCompactIfFull = false
+			s.Capabilities = &caps
+		}
 		if !s.Assistant && (s.Status == proto.StatusDone || s.Status == proto.StatusIdle) && (s.Agent == "" || s.Agent == "claude") &&
 			(s.SourceKind == proto.SourceClaudeDesktop || s.AgentSurface == transcript.SurfaceDesktop) &&
 			n.offlineDesktopArchived(s.SessionID) {

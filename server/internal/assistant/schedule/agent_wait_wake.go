@@ -30,7 +30,9 @@ const (
 func SendAgentWaitWake(ctx context.Context, host platform.Base, target proto.Session, id, text string, retry bool) error {
 	wait := wakeSendWait
 	params := map[string]any{"session_id": target.SessionID, "text": text, "client_msg_id": id}
-	if proto.ContextNearlyFull(int(target.ContextTokens), int(target.ContextWindow)) {
+	// Older companions and busy task sessions still receive ordinary wakes.
+	canAsk := target.Agent != "agy" || target.Assistant || (target.Capabilities != nil && target.Capabilities.IdleCompactIfFull)
+	if canAsk && proto.ContextNearlyFull(int(target.ContextTokens), int(target.ContextWindow)) {
 		// A runtime Persona can compact compacts before this text goes in; one it cannot sends it as before, and a
 		// refusal that names an overflow is classified below instead of replayed.
 		params["compact_if_full"] = true

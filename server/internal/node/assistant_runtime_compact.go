@@ -21,6 +21,7 @@ import (
 )
 
 type runtimeCompaction struct {
+	generation       string // for idle-only sends, only the matching companion result can settle the prompt
 	runtime          *runtimeConn
 	state            *proto.Compaction
 	prevStatus       string
@@ -192,6 +193,9 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		compactText = n.assistantCompactCommand(id)
 	}
 	params := nodekit.CompactParams(id, compactText, cwd, localAgy, silent)
+	if compaction.generation != "" {
+		params["compaction_generation"] = compaction.generation
+	}
 	if main && host != nil && host.agent() == agyAgent {
 		writeboundary.ApplyRuntimeProfile(params, writeProfile, host.supportsWriteProfiles())
 	}
@@ -333,7 +337,8 @@ func (b *runtimeRegistry) beginCompaction(ctx context.Context, host *runtimeConn
 	if row.Starting || row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked {
 		return nil, refusal("busy", "Wait for the current turn to finish before compacting.", nil)
 	}
-	if onlyRunning {
+	// A silent, running-only request requires the loaded worker's explicit proof.
+	if onlyRunning && (!silent || row.Capabilities == nil || !row.Capabilities.IdleCompactIfFull || b.owner[id] != host) {
 		return nil, refusal("not_running", "The runtime cannot confirm this conversation is already running.", nil)
 	}
 	prevStatus := row.Status
@@ -344,6 +349,9 @@ func (b *runtimeRegistry) beginCompaction(ctx context.Context, host *runtimeConn
 		runtime: host, prevStatus: prevStatus, prevUpdatedAt: row.UpdatedAt, silent: silent, revision: row.Rev, turnError: row.TurnError,
 		settled: make(chan error, 1), done: make(chan struct{}),
 		state: &proto.Compaction{State: proto.CompactionRunning, StartedAt: time.Now().UTC()},
+	}
+	if onlyRunning {
+		compaction.generation = randHex(16)
 	}
 	if silent {
 		compaction.prevLastText = row.LastText
@@ -392,6 +400,10 @@ func (b *runtimeRegistry) compactionCheckpoint(h *runtimeConn, id string) {
 }
 
 func (b *runtimeRegistry) settleCompaction(h *runtimeConn, id, failure string) bool {
+	return b.settleGeneration(h, id, failure, "", false)
+}
+
+func (b *runtimeRegistry) settleGeneration(h *runtimeConn, id, failure, generation string, checkpoint bool) bool {
 	if b == nil || h == nil || id == "" {
 		return false
 	}
@@ -401,11 +413,20 @@ func (b *runtimeRegistry) settleCompaction(h *runtimeConn, id, failure string) b
 	if compact == nil || compact.runtime != h || compact.state == nil || compact.state.State != proto.CompactionRunning {
 		return false
 	}
+	if compact.generation != generation {
+		return false
+	}
+	if generation != "" && failure == "" && !checkpoint {
+		failure = "the compact prompt ended without a new checkpoint"
+	}
 	compact.settle(failure)
 	return true
 }
 
 func (c *runtimeCompaction) observe(row proto.Session) {
+	if c.generation != "" {
+		return
+	} // idle or a new revision is not proof of a checkpoint
 	if c.state == nil || c.state.State != proto.CompactionRunning {
 		return
 	}
