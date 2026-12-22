@@ -187,6 +187,7 @@ reference dispatch_wait_records.todo_id
 reference dispatch_wait_wake_outbox.todo_id
 reference interactions.todo_id
 reference model_routing.todo_id
+reference overview_outline_nodes.source_todo_id
 reference supervised_jobs.todo_id
 reference supervision_triage.todo_id
 reference task_brief_todos.continues
