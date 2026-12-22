@@ -1804,3 +1804,45 @@ func TestAgyAssistantDegradedAutoModePersistsAndReturnsSettledMode(t *testing.T)
 		waitFor(t, "restricted agy launcher recorded", func() bool { return n.agyAutoModeUnavailable("agy") })
 	})
 }
+
+func TestRuntimeStandingMemorySurvivesCompactionAndRevocation(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	hello := assistantRuntimeHello()
+	hello["caps"].(map[string]any)["standing_memory"] = true
+	host := dialRuntime(t, n, hello)
+	cwd := filepath.Join(n.home, ".persona", "assistant")
+	dir := n.memoryDir(cwd)
+	writeNote(t, dir, "MEMORY.md", "private-index-entry", time.Time{})
+	id := startedAssistant(t, n, host)
+
+	check := func(raw json.RawMessage) {
+		t.Helper()
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		rule, _ := p["memory_instructions"].(string)
+		if p["memory_dir"] != dir || !strings.Contains(rule, dir) || !strings.Contains(rule, "MEMORY.md") ||
+			strings.Contains(fmt.Sprint(p["context"]), "MEMORY.md") || strings.Contains(string(raw), "private-index-entry") {
+			t.Fatalf("expected a separate local memory layer: %s", raw)
+		}
+	}
+	check(host.got("session.start")[0])
+	check(host.got("session.send")[0])
+	send := func(text string) json.RawMessage {
+		t.Helper()
+		if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": text}); err != nil {
+			t.Fatal(err)
+		}
+		sends := host.got("session.send")
+		return sends[len(sends)-1]
+	}
+	check(send("/compact"))
+	n.contextCompacted(id)
+	check(send("continue"))
+	n.policy.Publish(n.policy.Snapshot(), proto.AssistantLark{AutoMemoryOff: true}, time.Now())
+	if raw := send("disabled"); !strings.Contains(string(raw), `"memory_dir":""`) || strings.Contains(string(raw), "memory_instructions") {
+		t.Fatalf("expected explicit revocation: %s", raw)
+	}
+}

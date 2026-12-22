@@ -1247,6 +1247,7 @@ func RenderMemoryDream() string { return render("assistant/memory_dream", nil) }
 // RuntimeInstructions is what the assistant on an agent runtime (DSH…) gets with a new conversation's first message
 // (assistant/runtime_instructions): the shared memory, and the skills' gated commands it runs as tools.
 type RuntimeInstructions struct {
+	Standing  bool // The runtime appends a fresh local index to these instructions each turn.
 	Dir       string
 	Index     string // MEMORY.md, trimmed
 	Truncated bool   // Index is the start of a longer one

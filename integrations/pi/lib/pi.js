@@ -140,6 +140,7 @@ export function createPiHost(deps, options = {}) {
     version: RUNTIME_VERSION,
     assistant: Boolean(web),
     supervisionPolicy: Boolean(web),
+    standingMemory: Boolean(web),
     ...(listDisk ? {
       launcher: 'pi-web', launcherModel: agent,
       // pi keeps its own model: the display label is not a model argument, so no model/effort is sent.

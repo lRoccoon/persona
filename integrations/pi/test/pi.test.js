@@ -210,6 +210,7 @@ test('a live pi-web runtime declares its pi catalog separately from its Assistan
   await n.ready
   assert.equal(n.hello.runtime, 'pi-web')
   assert.equal(n.hello.caps.start, true)
+  assert.equal(n.hello.caps.standing_memory, true)
   assert.equal(n.hello.launcher, undefined)
   const catalog = await n.peer.call('launchers.models', { launcher: 'pi' })
   assert.deepEqual(catalog.models, [{ id: 'test/model-x', name: 'Model X', default: true }])

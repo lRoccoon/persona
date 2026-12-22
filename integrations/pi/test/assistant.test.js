@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assistantState, recordAssistant, assistantBeforeTurn } from '../lib/assistant.js'
@@ -89,4 +92,44 @@ test('recordAssistant refuses to un-retire a closed session and assistantBeforeT
   content: [],
   details: { isError: false },
  })
+})
+
+test('pi reloads shared memory after compaction without replaying the index in history', async (t) => {
+ const dir = mkdtempSync(join(tmpdir(), 'pi-memory-'))
+ t.after(() => rmSync(dir, { recursive: true, force: true }))
+ const sm = manager('owner')
+ const turn = (sessionManager = sm) => assistantBeforeTurn({ tools: async () => [] }, {}, { sessionManager }, { systemPrompt: 'base' }, new Set())
+ const index = join(dir, 'MEMORY.md')
+ recordAssistant(sm, { assistant: true, supervision_instructions: 'policy', memory_dir: dir })
+ assert.ok((await turn()).systemPrompt.includes(index), 'keep the pointer before the first note exists')
+ recordAssistant(sm, { assistant: true, memory_dir: dir, memory_instructions: 'shared memory rules' })
+ writeFileSync(index, 'old-note')
+ assert.match((await turn()).systemPrompt, /old-note/)
+ sm.getEntries().push({ type: 'compaction', summary: 'no index here' })
+ writeFileSync(index, 'latest-note')
+ const result = await turn()
+ assert.ok(result.systemPrompt.startsWith('base\n\npolicy'))
+ assert.match(result.systemPrompt, /shared memory rules/)
+ assert.equal(result.systemPrompt.split('latest-note').length, 2)
+ assert.doesNotMatch(result.systemPrompt, /old-note/)
+ assert.equal(result.message, undefined)
+ assert.doesNotMatch(JSON.stringify(sm.getEntries()), /latest-note|old-note/)
+ assert.equal(await turn(manager('ordinary')), undefined)
+ recordAssistant(sm, { assistant: true, memory_dir: '' })
+ assert.equal((await turn()).systemPrompt, 'base\n\npolicy')
+ for (const isolated of [{ guest_policy: { kind: 'meeting' } }, { origin: 'inbox' }]) {
+  recordAssistant(sm, { assistant: true, memory_dir: dir, ...isolated })
+  assert.equal((await turn()).systemPrompt, 'base\n\npolicy')
+ }
+})
+
+test('pi skips a symlinked memory index', { skip: process.platform === 'win32' }, async (t) => {
+ const dir = mkdtempSync(join(tmpdir(), 'pi-memory-'))
+ t.after(() => rmSync(dir, { recursive: true, force: true }))
+ const sm = manager('owner')
+ writeFileSync(join(dir, 'private'), 'secret')
+ symlinkSync('private', join(dir, 'MEMORY.md'))
+ recordAssistant(sm, { assistant: true, memory_dir: dir })
+ const result = await assistantBeforeTurn({ tools: async () => [] }, {}, { sessionManager: sm }, {}, new Set())
+ assert.doesNotMatch(result.systemPrompt, /secret/)
 })

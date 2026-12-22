@@ -1,5 +1,6 @@
 // Per-session state; policy uses only the system-prompt hook.
 import { RpcError } from '../../runtime-sdk/index.js'
+import { memoryPrompt } from '../../runtime-sdk/lib/assistant-memory.js'
 
 export const ASSISTANT_ENTRY = 'persona-assistant-state'
 
@@ -16,11 +17,18 @@ export function recordAssistant(sm, params, previous = assistantState(sm)) {
   if (!['default', 'bypassPermissions'].includes(mode)) throw new RpcError('This pi session cannot apply that permission mode', 'readonly_unsupported')
   if (params.model || params.effort) throw new RpcError('Choose this pi session’s model before sending', 'model_unsupported')
   if (typeof sm.appendCustomEntry !== 'function') throw new RpcError('Update pi to enable assistant sessions', 'assistant_supervision_runtime')
+  const isolated = params.guest_policy !== undefined || params.guest_token !== undefined ||
+    params.origin === 'inbox' || params.inbox_policy !== undefined
+  const memoryDir = isolated || params.assistant === false ? '' :
+    typeof params.memory_dir === 'string' ? params.memory_dir : previous?.memoryDir || ''
+  const instructions = typeof params.memory_instructions === 'string' ? params.memory_instructions :
+    memoryDir === previous?.memoryDir ? previous?.memoryInstructions : ''
   const next = {
     mode,
     policy: typeof params.supervision_instructions === 'string' ? params.supervision_instructions : previous?.policy || '',
     context: typeof params.context === 'string' ? params.context : previous?.context || '',
-    memoryDir: typeof params.memory_dir === 'string' ? params.memory_dir : previous?.memoryDir || '',
+    memoryDir,
+    memoryInstructions: memoryDir && instructions || '',
     closed: previous?.closed === true || params.closed === true,
   }
   sm.appendCustomEntry(ASSISTANT_ENTRY, next)
@@ -53,7 +61,8 @@ export async function assistantBeforeTurn(rt, pi, ctx, event, installed) {
     })
     installed.add(key)
   }
-  const out = { systemPrompt: [event?.systemPrompt || '', latest.policy].filter(Boolean).join('\n\n') }
+  const memory = memoryPrompt(latest.memoryDir, latest.memoryInstructions)
+  const out = { systemPrompt: [event?.systemPrompt || '', latest.policy, memory].filter(Boolean).join('\n\n') }
   if (latest.context) out.message = { customType: 'persona-assistant-context', content: latest.context, display: false }
   return out
 }

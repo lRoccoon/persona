@@ -470,8 +470,14 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if main && isAgy {
 		writeboundary.ApplyRuntimeProfile(turn, writeProfile, h.supportsWriteProfiles())
 	}
-	if memDir != "" {
+	// An explicit empty directory revokes earlier state, including after a settings change.
+	// Guest and Inbox transports never receive memory parameters, even empty ones.
+	standing := !isGuest && origin != originInbox && h.standingMemory()
+	if memDir != "" || standing {
 		turn["memory_dir"] = memDir
+	}
+	if standing && memDir != "" {
+		turn["memory_instructions"] = prompts.RenderRuntimeInstructions(prompts.RuntimeInstructions{Dir: memDir, Standing: true})
 	}
 	if environment != nil {
 		turn["env"] = environment
@@ -508,6 +514,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
+		if standing && memDir != "" {
+			startParams["memory_dir"] = memDir
+			startParams["memory_instructions"] = turn["memory_instructions"]
+		}
 		if main && isAgy {
 			writeboundary.ApplyRuntimeProfile(startParams, writeProfile, h.supportsWriteProfiles())
 		}
@@ -806,6 +816,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			live = joinInstructionRemainderAndPolicy(remainder, live)
 		}
 		if !isGuest && st.AwaitingFirstMessage {
+			if standing {
+				memDir = "" // Keep the skill gates here, without duplicating the system layer.
+			}
 			memoryTools := h.remoteAgent() && origin != originInbox && n.guestOf(id) == nil && cwd != "" && identity.IsAssistantDir(filepath.Clean(cwd))
 			if inst := n.runtimeInstructionsWithTools(cwd, memDir, memoryTools); inst != "" {
 				live = strings.TrimSpace(inst + "\n" + live)
