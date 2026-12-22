@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -93,17 +93,19 @@ func TestTaskWorkspaceUsesReturnedEnginePathNotPreview(t *testing.T) {
 			return proto.WorktreeCreateResult{Path: "/engine/actual-checkout", Branch: in.Branch, WorkspaceID: "engine-id"}, nil
 		}
 		p := workspacePlan(t, s, `"new"`)
-		if p.Tasks[0].WorkspaceResolved.Path == "/engine/actual-checkout" {
-			t.Fatal("fixture preview must differ from the final engine answer")
-		}
-		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
+		ctx := ownerStart(t.Context())
+		review, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{})
+		mustDo(t, err)
+		perms := review.Review().Permissions
+		require(t, len(perms) == 1 && perms[0].Workspace != "/engine/actual-checkout", "preview %+v", perms)
+		_, err = s.startPlanWithOptions(ctx, p.ID, nil, false, planStartOptions{permissions: perms})
+		mustDo(t, err)
 		synctest.Wait()
 		saved, _ := s.loadPlan(context.Background(), p.ID)
-		if saved.Tasks[0].Cwd != "/engine/actual-checkout" || onlyTodo(s).Agents[0].Cwd != "/engine/actual-checkout" ||
-			f.starts[0]["cwd"] != "/engine/actual-checkout" || f.starts[0]["workspace_id"] != "engine-id" {
-			t.Fatalf("engine answer lost: plan=%+v starts=%v", saved, f.starts)
+		task := saved.Tasks[0]
+		require(t, len(f.starts) == 1 && task.Cwd == "/engine/actual-checkout" && onlyTodo(s).Agents[0].Cwd == task.Cwd && f.starts[0]["cwd"] == task.Cwd && f.starts[0]["workspace_id"] == "engine-id", "engine answer lost: %+v", task)
+		for _, params := range []map[string]any{{"cwd": perms[0].Workspace, "permission_mode": perms[0].Effective}, {"cwd": task.Cwd, "permission_mode": "other"}} {
+			require(t, errors.Is(task.checkReplacementParams(params), permconfirm.ErrExecutionPermissionChanged), "accepted drift: %v", params)
 		}
 	})
 }
@@ -288,18 +290,17 @@ func TestTaskWorkspaceRetryKeepsCreatedCheckout(t *testing.T) {
 		s, f := workspaceTaskService(t)
 		f.failStart = errors.New("launcher failed")
 		p := workspacePlan(t, s, `{"new":{"branch":"fix/Login"}}`)
-		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
+		ctx := ownerStart(t.Context())
+		review, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{})
+		mustDo(t, err)
+		_, err = s.startPlanWithOptions(ctx, p.ID, nil, false, planStartOptions{permissions: review.Review().Permissions})
+		mustDo(t, err)
 		synctest.Wait()
 		saved, _ := s.loadPlan(context.Background(), p.ID)
-		if !saved.Tasks[0].WorkspaceResolved.Created {
-			t.Fatalf("checkout was not recorded after failed launch: %+v", saved)
-		}
+		require(t, saved.Tasks[0].WorkspaceResolved.Created && saved.Tasks[0].PermissionConfirmation != nil, "missing confirmed checkout: %+v", saved)
 		f.failStart = nil
-		if _, err := s.retryTask(context.Background(), saved.Tasks[0].TodoID); err != nil {
-			t.Fatal(err)
-		}
+		_, err = s.retryTask(ctx, saved.Tasks[0].TodoID)
+		mustDo(t, err)
 		synctest.Wait()
 		creates := 0
 		for _, call := range f.worktrees {
@@ -853,23 +854,6 @@ func TestTaskWorkspaceOwnBranchLookupErrorFallsBackToCreate(t *testing.T) {
 }
 
 // The hub's sentence keeps the node's coded refusal under it.
-func TestTaskCheckoutRefusalKeepsTheNodeCode(t *testing.T) {
-	data, _ := json.Marshal(map[string]string{"path": "/wt/app/left", "branch": "task/x"})
-	node := &rpc.Error{Code: proto.CodeCheckoutDirty, Message: "dirty", Data: data}
-	err := ownCheckoutRefusal(node)
-	var re *rpc.Error
-	if err == nil || !errors.As(err, &re) || re.Code != proto.CodeCheckoutDirty || !strings.Contains(err.Error(), "/wt/app/left") {
-		t.Fatalf("refusal = %v", err)
-	}
-	if ownCheckoutRefusal(errors.New("other")) != nil || ownCheckoutRefusal(&rpc.Error{Code: "worktree_failed"}) != nil {
-		t.Fatal("an unclassified failure must fall back to creation")
-	}
-	if !spacework.PathWithin("/wt/app/task-x", "/wt/app") || spacework.PathWithin("/wt/app-other", "/wt/app") ||
-		!spacework.PathWithin(`c:\WT\app\x`, `C:\wt\app`) || spacework.PathWithin("/wt/app", "") {
-		t.Fatal("nodePathWithin")
-	}
-}
-
 func TestTaskWorkspaceExplicitBranchReusesIdleCheckout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := workspaceTaskService(t)

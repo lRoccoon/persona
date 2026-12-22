@@ -411,3 +411,89 @@ func TestWorkerPermissionAfterPlanApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckLaunchParamsPinsWorkspaceAndMode(t *testing.T) {
+	const checkout, source = "/managed/checkout", "/repo"
+	target := &assistantwire.TaskPermissionPreview{Workspace: checkout, Effective: proto.ModeDefault}
+	params := map[string]any{"cwd": checkout, "permission_mode": proto.ModeDefault}
+	if err := permconfirm.CheckLaunchParams("", target, source, proto.ModeDefault, params); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ decision, cwd, mode string }{
+		{"decision", checkout, proto.ModeDefault}, // a decision also pins the original directory
+		{"", source, proto.ModeDefault},
+		{"", checkout + "/other", proto.ModeDefault},
+		{"", "", proto.ModeDefault},
+		{"", checkout, proto.ModeBypass},
+	} {
+		params["cwd"], params["permission_mode"] = tc.cwd, tc.mode
+		if err := permconfirm.CheckLaunchParams(tc.decision, target, source, proto.ModeDefault, params); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+			t.Fatalf("accepted drift %+v: %v", tc, err)
+		}
+	}
+}
+
+func TestConfirmedWorktreeBinding(t *testing.T) {
+	const source, preview, checkout = "/repo", "/predicted", "/managed/checkout"
+	p := &assistantwire.TaskPermissionPreview{Machine: "box", Workspace: preview, Revision: "card", Effective: proto.ModeDefault}
+	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew, Branch: "topic"}
+	r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: preview, Branch: "topic"}
+	w := permconfirm.ReviewWorktree(p, source, ws, r, "")
+	refused := func(err error) {
+		t.Helper()
+		if !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+			t.Fatalf("expected permission conflict, got %v", err)
+		}
+	}
+	target, err := w.Target(p, "box", source, ws, r)
+	if err != nil || target != p {
+		t.Fatalf("review: %+v, %v", target, err)
+	}
+	_, err = w.Target(p, "box", "/other", ws, r)
+	refused(err)
+	r.Path, r.Created = checkout, true
+	_, err = w.Target(p, "box", checkout, ws, r)
+	refused(err)
+	_, err = w.Admit(r, "other")
+	refused(err)
+	r.Branch = "unrelated"
+	_, err = w.Admit(r, "")
+	refused(err)
+	r.Branch = "topic"
+	bound, err := w.Admit(r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err = bound.Target(p, "box", checkout, ws, r)
+	if err != nil || target.Workspace != checkout || p.Workspace != preview {
+		t.Fatalf("admission: %+v, %v", target, err)
+	}
+	_, err = bound.Target(p, "elsewhere", checkout, ws, r)
+	refused(err)
+	ws.Mode = assistantwire.WorkspaceModeExisting
+	_, err = bound.Target(p, "box", checkout, ws, r)
+	refused(err)
+	ws.Mode, r.Path = assistantwire.WorkspaceModeNew, "/substituted"
+	_, err = bound.Target(p, "box", r.Path, ws, r)
+	refused(err)
+	_, err = bound.Admit(r, "")
+	refused(err)
+}
+
+func TestConfirmedWorktreeSnapshot(t *testing.T) {
+	p := &assistantwire.TaskPermissionPreview{Machine: "box", Workspace: "/planned", Revision: "card"}
+	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew}
+	r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: p.Workspace}
+	w := permconfirm.ReviewWorktree(p, "/repo", ws, r, "repo-a")
+	r.Created = true
+	if _, err := w.Admit(r, "repo-b"); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		t.Fatalf("accepted changed source: %v", err)
+	}
+	if _, err := w.Admit(r, "repo-a"); err != nil {
+		t.Fatal(err)
+	}
+	r.Path = "/other"
+	if _, err := w.Admit(r, "repo-a"); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		t.Fatalf("accepted changed destination: %v", err)
+	}
+}

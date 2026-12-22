@@ -1592,6 +1592,10 @@ func roleExecutionService(t *testing.T, mode string) (*Service, *fakeHub) {
 func TestRoleExecutionPermissionHandoffPostgres(t *testing.T) {
 	ctx := t.Context()
 	s, f := roleExecutionService(t, "acceptEdits")
+	const cwd = "/wt/app/actual"
+	f.answerNode(DeviceWorktreePrepare, ownBranchPrepare(func(branch string) (map[string]any, error) {
+		return map[string]any{"branch": branch, "path": cwd}, nil
+	}))
 	plan := &TaskPlan{ID: "plan_execution", Conversation: "conv1", State: planOpen, Tasks: []PlanTask{{
 		Title: "Repair retry", Prompt: "Fix the retry and check the commit.", Machine: "box", Cwd: "/code/app", Tier: "dev", Permission: "acceptEdits",
 		RolePipeline: &assistantwire.RolePipelinePlanSpec{Enabled: true, Stages: []assistantwire.RolePipelineStage{
@@ -1612,9 +1616,9 @@ func TestRoleExecutionPermissionHandoffPostgres(t *testing.T) {
 	require(t, err == nil && len(review.Permissions) == 1 && review.Permissions[0].Effective == proto.ModeBypass && review.Permissions[0].Reason == "" && review.Permissions[0].Source == "once", "preview %v: %+v", err, review)
 	body["permissions"] = review.Permissions
 	post("start")
-	waitFor(t, "first worker", func() bool { return len(onlyTodo(s).Agents) == 1 })
+	waitFor(t, "first worker", func() bool { return len(onlyTodo(s).Agents) == 1 || onlyTodo(s).StartError != "" })
 	todo := onlyTodo(s)
-	cwd := review.Permissions[0].Workspace
+	require(t, todo.StartError == "" && cwd != review.Permissions[0].Workspace, "expected a reused checkout: %s", todo.StartError)
 	p := mustRolePipeline(t, s, todo.ID)
 	starts := startsOf(f)
 	require(t, len(starts) == 1 && starts[0]["permission_mode"] == proto.ModeBypass && starts[0]["cwd"] == cwd, "initial launch %+v", starts)

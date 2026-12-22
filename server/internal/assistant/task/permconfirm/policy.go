@@ -58,11 +58,11 @@ func IsNativeConfirmation(fresh assistantwire.TaskPermissionPreview) bool {
 // PermissionWorkspace pins the resolved destination workspace path for confirmation.
 // When a non-"none" workspace is requested without a resolved path on the target machine,
 // it returns empty so callers treat the destination as unverified.
-func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string, hasNonNoneWorkspace bool) string {
-	if resolvedPath != "" && resolvedMachine == taskMachine && proto.NodeAbs(resolvedPath) {
-		return resolvedPath
+func PermissionWorkspace(r *assistantwire.TaskWorkspaceResolved, machine, cwd string, ws *assistantwire.TaskWorkspace) string {
+	if r != nil && r.Machine == machine && proto.NodeAbs(r.Path) {
+		return r.Path
 	}
-	if hasNonNoneWorkspace {
+	if ws != nil && ws.Mode != assistantwire.WorkspaceModeNone {
 		return ""
 	}
 	return cwd

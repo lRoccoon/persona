@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
@@ -35,8 +34,7 @@ func (s *Service) startFailureText(ctx context.Context, machine, launcher string
 	if code == proto.CodeStartOutcomeUnknown || code == proto.CodeStartIdempotencyExpired {
 		return i18n.T(s.lang(ctx), "assistant-tasks.start_outcome_unknown")
 	}
-	var checkout taskCheckoutRefusal
-	if code == proto.CodeCheckoutDirty && errors.As(err, &checkout) {
+	if checkout := managedworkspace.CheckoutMessage(err); code == proto.CodeCheckoutDirty && checkout != nil {
 		return checkout.Text(s.lang(ctx))
 	}
 	if code == "" {

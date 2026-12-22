@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -133,10 +134,12 @@ func TestTaskDispatchPreparesWorkspaceOnNode(t *testing.T) {
 		plain        bool
 		boundCount   int
 		explicitName string
+		confirmed    bool
 	}{
 		{name: "prefer new", preferNew: true},
 		{name: "occupied cwd", occupied: true},
 		{name: "explicit new", explicit: true},
+		{name: "confirmed new", explicit: true, confirmed: true},
 		{name: "explicit branch", explicit: true, explicitName: "topic/requested"},
 		{name: "folder only", explicit: true, plain: true},
 		{name: "bound remote root", explicit: true, boundCount: 1},
@@ -250,21 +253,30 @@ func TestTaskDispatchPreparesWorkspaceOnNode(t *testing.T) {
 				}
 			}
 			resolved := plan.Tasks[0].WorkspaceResolved
-			if resolved == nil || resolved.Path != dir || resolved.Branch != branch || len(resolved.Repositories) != count ||
-				h.prepareCalls != 0 || h.startCalls != 0 {
-				t.Fatal("plan was not read-only or used the wrong path", resolved)
+			require(t, resolved != nil && resolved.Path == dir && resolved.Branch == branch && len(resolved.Repositories) == count &&
+				h.prepareCalls == 0 && h.startCalls == 0, "plan was not read-only or used the wrong path: %+v", resolved)
+			var opts planStartOptions
+			if tc.confirmed {
+				ctx = ownerStart(ctx)
+				rev, err := h.s.reviewPlanPermissions(ctx, plan, nil, opts)
+				mustDo(t, err)
+				opts.permissions = rev.Review().Permissions
+				require(t, len(opts.permissions) == 1 && opts.permissions[0].Workspace == dir && opts.permissions[0].Effective == proto.ModeBypass, "preview: %+v", opts.permissions)
+				// A changed source at the same destination must invalidate this card.
+				commit = strings.Repeat("b", 40)
+				_, err = h.s.startPlanWithOptions(ctx, plan.ID, nil, false, opts)
+				_, conflict := permconfirm.ConflictReview(err)
+				require(t, conflict && h.prepareCalls == 0 && h.startCalls == 0, "accepted a changed repository snapshot: %v", err)
+				commit = strings.Repeat("a", 40)
 			}
-			if _, err := h.s.startPlan(ctx, plan.ID, nil, false); err != nil {
-				t.Fatal(err)
-			}
+			_, err = h.s.startPlanWithOptions(ctx, plan.ID, nil, false, opts)
+			mustDo(t, err)
 			waitFor(t, "managed workspace launch", func() bool {
 				todo, ok := h.s.todoNow(id)
 				return ok && (len(todo.Agents) == 1 || todo.StartError != "")
 			})
 			todo, _ := h.s.todoNow(id)
-			if len(todo.Agents) != 1 || todo.Agents[0].Cwd != dir {
-				t.Fatal("dispatch failed", todo.StartError, todo.Agents)
-			}
+			require(t, len(todo.Agents) == 1 && todo.Agents[0].Cwd == dir, "dispatch failed: %s, %+v", todo.StartError, todo.Agents)
 			h.mu.Lock()
 			start, prepared, prepares, starts := h.lastStart, h.lastPrepare, h.prepareCalls, h.startCalls
 			h.mu.Unlock()

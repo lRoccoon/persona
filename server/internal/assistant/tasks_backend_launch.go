@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -247,6 +246,9 @@ func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, o
 			return taskworkspace.FailureReason("worktree_in_use", "admission", op, "", t.Cwd, errors.New(reason))
 		}
 		t.WorkspaceResolved.Created = true
+		if t.confirmedWorktree, err = t.confirmedWorktree.Admit(t.WorkspaceResolved, r.Plan.Source.Repositories.Digest); err != nil {
+			return err
+		}
 		s.resolveTaskRepo(ctx, t)
 	}
 	if err = workspace.ReleaseStoppedUses(ctx, r, use, true); err != nil {
@@ -257,6 +259,7 @@ func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, o
 	t.WorkspaceResolved.BackendWorkspaceID, t.WorkspaceResolved.OperationID = r.WorkspaceID, r.OperationID
 	if err = s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) {
 		pt.Cwd, pt.MachinePolicy, pt.WorkspaceResolved = t.Cwd, machineFixed, t.WorkspaceResolved
+		pt.confirmedWorktree = t.confirmedWorktree
 		pt.Repo = t.Repo
 	}); err != nil {
 		return err
@@ -296,8 +299,8 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 	if host := t.backendHost(); host != "" {
 		params["host"] = host
 	}
-	if p := t.PermissionConfirmation; p != nil && (params["permission_mode"] != p.Effective || params["cwd"] != p.Workspace) {
-		return permconfirm.ErrExecutionPermissionChanged
+	if err := t.checkReplacementParams(params); err != nil {
+		return err
 	}
 	models.EnsurePlanModelSource(params, t.TodoID, t.Schedule)
 	var result json.RawMessage

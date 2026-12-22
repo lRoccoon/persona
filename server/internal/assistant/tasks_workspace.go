@@ -747,6 +747,9 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			}
 			t.WorkspaceResolved = &TaskWorkspaceResolved{Machine: t.Machine, Path: proto.NodeClean(wt.Path),
 				Branch: firstNonEmpty(wt.Branch, t.WorkspaceResolved.Branch), WorkspaceID: string(wt.WorkspaceID), Created: !reused, Reused: reused}
+			if t.confirmedWorktree, err = t.confirmedWorktree.Admit(t.WorkspaceResolved, ""); err != nil {
+				return err
+			}
 			if reused && t.Workspace.Branch != "" {
 				t.WorkspaceResolved.Origin = repositorywire.WorkspaceOriginBorrowedLocal
 			}
@@ -784,6 +787,7 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	}
 	if t.planID != "" && keep {
 		return s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) {
+			pt.confirmedWorktree = t.confirmedWorktree
 			pt.Cwd, pt.Repo, pt.Workspace, pt.WorkspaceResolved = t.Cwd, t.Repo, t.Workspace, t.WorkspaceResolved
 			pt.WorkspaceInferred, pt.ReservedTodoID, pt.MachinePolicy = t.WorkspaceInferred, t.ReservedTodoID, t.MachinePolicy
 		})
@@ -809,26 +813,16 @@ func (s *Service) findTaskWorktree(ctx context.Context, t *PlanTask) (proto.Work
 	if branch != "" {
 		var prep proto.WorktreePrepare
 		err := s.prepareTaskWorktree(ctx, t, map[string]any{"cwd": t.Cwd, "branch": branch, "allow_untracked": own}, &prep)
-		switch at := prep.Existing; {
-		case err != nil && !own:
+		at, err := managedworkspace.ReusableCheckout(prep, err, branch, own)
+		if err != nil {
 			return proto.WorktreeCreateResult{}, false, err
-		case err != nil:
-			if refused := ownCheckoutRefusal(err); refused != nil {
-				return proto.WorktreeCreateResult{}, false, refused
-			}
-		case at != nil:
-			if !proto.NodeAbs(at.Path) || at.Branch != branch {
-				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.engine_checkout")
-			}
-			if own && !at.InCheckouts && !spacework.PathWithin(at.Path, prep.Path) {
-				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.own_checkout_elsewhere",
-					i18n.Args{"branch": branch, "path": at.Path})
-			}
+		}
+		if at != nil {
 			if owner, _ := s.taskWorkspaceOccupant(ctx, t.Machine, at.Path, t.TodoID, true); owner != nil {
 				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.busy",
 					i18n.Args{"id": owner.ID, "title": owner.Title, "machine": t.Machine, "path": at.Path})
 			}
-			return proto.WorktreeCreateResult{Path: at.Path, Branch: at.Branch}, true, nil
+			return *at, true, nil
 		}
 	}
 	return proto.WorktreeCreateResult{}, false, nil
@@ -841,48 +835,10 @@ func (s *Service) newTaskWorktree(ctx context.Context, t *PlanTask) (proto.Workt
 	kind := s.taskWorktreeKind(ctx, t)
 	wt, err := s.newWorktreeOn(ctx, t.Machine, t.Cwd, t.WorkspaceResolved.Branch, kind, s.taskCheckoutOnly(ctx, t, kind))
 	if t.Workspace.Branch == "" && err != nil {
-		if path, taken := taskworkspace.PathTaken(err); taken {
-			return wt, false, taskCheckoutRefusal{i18n.ErrEnglish("assistant-tasks_workspace.own_path_taken",
-				i18n.Args{"path": path}).(*i18n.Message), err}
-		}
+		err = managedworkspace.CreationError(err)
 	}
 	return wt, false, err
 }
-
-func ownCheckoutRefusal(err error) error {
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return nil
-	}
-	var data struct{ Branch, Path, Owner, Files string }
-	_ = json.Unmarshal(re.Data, &data)
-	args := i18n.Args{"branch": data.Branch, "path": data.Path, "owner": data.Owner}
-	var key string
-	switch re.Code {
-	case proto.CodeCheckoutDirty:
-		key = "own_checkout_dirty"
-		if data.Files != "" {
-			key = "own_checkout_dirty_files"
-			args["files"] = data.Files
-		}
-		message := i18n.ErrEnglish("assistant-tasks_workspace."+key, args).(*i18n.Message)
-		return fmt.Errorf("%w (%s)", taskCheckoutRefusal{message, err}, data.Path)
-	case proto.CodeCheckoutInUse:
-		key = "own_checkout_in_use"
-	case proto.CodeCheckoutChanged, proto.CodeCheckoutUnverified:
-		key = "own_checkout_unverified"
-	default:
-		return nil
-	}
-	return taskCheckoutRefusal{i18n.ErrEnglish("assistant-tasks_workspace."+key, args).(*i18n.Message), err}
-}
-
-type taskCheckoutRefusal struct {
-	*i18n.Message
-	node error
-}
-
-func (e taskCheckoutRefusal) Unwrap() []error { return []error{e.Message, e.node} }
 
 func (s *Service) releaseWorkspaceClaimsOnly(todoID string) []workspaceTarget {
 	if todoID == "" {
