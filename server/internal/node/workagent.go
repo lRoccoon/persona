@@ -774,6 +774,9 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 		defer unlock()
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
+		if err := opts.checkTerminalCompact(ctx); err != nil {
+			return nil, err, true
+		}
 		if a.Agent == agyAgent && opts.ApplySwitch {
 			_ = n.state.loaded(ctx)
 			if ps := n.pendingSwitch(id); ps != nil && ps.Agent != "" {

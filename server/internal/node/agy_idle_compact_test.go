@@ -55,32 +55,19 @@ func TestAgyIdleAutoCompactSweepTaskAgentAndAssistant(t *testing.T) {
 	waitFor(t, "both sessions receive /compact", func() bool {
 		return len(host.got("session.send")) == 2
 	})
-	var sawAssistant, sawTask bool
+	wantAssistant := map[string]bool{assistantID: true, taskID: false}
 	for _, raw := range host.got("session.send") {
-		var p map[string]any
-		if err := json.Unmarshal(raw, &p); err != nil {
-			t.Fatal(err)
+		p := rawMap(raw)
+		id := str(p["session_id"])
+		want, ok := wantAssistant[id]
+		assistant, present := p["assistant"]
+		if !ok || p["text"] != "/compact" || p["silent_compaction"] != true || present != want || (want && assistant != true) {
+			t.Fatalf("unexpected silent compaction %s, remaining sessions %v", raw, wantAssistant)
 		}
-		if p["text"] != "/compact" || p["silent_compaction"] != true {
-			t.Fatalf("expected silent /compact, got %v", p)
-		}
-		switch p["session_id"] {
-		case assistantID:
-			if p["assistant"] != true {
-				t.Fatalf("assistant session /compact missing assistant=true: %v", p)
-			}
-			sawAssistant = true
-		case taskID:
-			if _, ok := p["assistant"]; ok {
-				t.Fatalf("task Agent /compact should not set assistant flag: %v", p)
-			}
-			sawTask = true
-		default:
-			t.Fatalf("unexpected session_id: %v", p)
-		}
+		delete(wantAssistant, id)
 	}
-	if !sawAssistant || !sawTask {
-		t.Fatalf("missing compact call: assistant=%v task=%v", sawAssistant, sawTask)
+	if len(wantAssistant) != 0 {
+		t.Fatalf("missing compaction: %v", wantAssistant)
 	}
 
 	// While runtime reports working during silent compaction, Node preserves pre-compaction status.
@@ -154,10 +141,7 @@ func TestAgyIdleAutoCompactBeforeInputTaskAgentAndAssistant(t *testing.T) {
 		if method != "session.send" {
 			return map[string]any{"ok": true}, nil
 		}
-		var p struct {
-			SessionID string `json:"session_id"`
-			Text      string `json:"text"`
-		}
+		var p runtimeCallParams
 		_ = json.Unmarshal(params, &p)
 		orderMu.Lock()
 		order = append(order, p.SessionID+":"+p.Text)
@@ -540,8 +524,34 @@ func explicitAgyFixture(t *testing.T, tokens, window int32) (*Node, *fakeRuntime
 }
 
 func explicitAgySend(ctx context.Context, n *Node, id string) (any, error) {
-	raw, _ := json.Marshal(map[string]any{"session_id": id, "text": "next", "compact_if_full": true, "client_msg_id": "explicit-task"})
+	raw, _ := json.Marshal(map[string]any{"session_id": id, "text": "next", "compact_if_full": true, "require_idle_compact": true, "client_msg_id": "explicit-task"})
 	return n.handle(ctx, "session.send", raw)
+}
+
+func TestTerminalAgyCompactIfFull(t *testing.T) {
+	for _, route := range []string{"direct", "leased"} {
+		t.Run(route, func(t *testing.T) {
+			n, f, home := herdrNode(t)
+			agent := agyTestAgent(agyTestPane, home, "")
+			seedAgents(t, n, f, agent)
+			stubAgyNativePrompt(t, n, f, agyTestPane, agyTestID)
+			f.reply("agent.get", map[string]any{"agent": agent})
+			params := map[string]any{"session_id": agyTestRow, "text": "wake", "compact_if_full": true, "require_idle_compact": true}
+			if route == "leased" { // A terminal lease bypasses the direct work-agent handler.
+				params["route"] = proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: terminalRouteID(agyTestPane)}
+			}
+			_, err := request(t, n, "session.send", params)
+			requireAgyNotSent(t, err)
+
+			delete(params, "require_idle_compact")
+			if _, err := request(t, n, "session.send", params); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.trace("agent.prompt", "pane.send_text"); len(got) != 1 || !strings.Contains(got[0], "wake") {
+				t.Fatalf("delivered %q", got)
+			}
+		})
+	}
 }
 
 func TestAgyExplicitCompactBoundary(t *testing.T) {
@@ -596,6 +606,12 @@ func TestAgyExplicitCompactGuards(t *testing.T) {
 			requireAgyNotSent(t, err)
 			if got := host.got("session.send"); len(got) != 0 {
 				t.Fatalf("delivered %s", got)
+			}
+			// The same task still accepts an older manager's best-effort wake.
+			_, err = request(t, n, "session.send", map[string]any{"session_id": id, "text": "wake", "compact_if_full": true, "client_msg_id": "wait-until:x"})
+			got := host.got("session.send")
+			if err != nil || len(got) != 1 || rawMap(got[0])["text"] != "wake" || rawMap(got[0])["require_idle"] != nil {
+				t.Fatalf("legacy wake: %v, sends %s", err, got)
 			}
 		})
 	}
@@ -717,10 +733,7 @@ func TestAgyIdleAutoCompactMultiCompanionIsolationAndCleanup(t *testing.T) {
 	host1.mu.Lock()
 	host1.answer = func(method string, params json.RawMessage) (any, error) {
 		if method == "session.send" {
-			var p struct {
-				SessionID string `json:"session_id"`
-				Text      string `json:"text"`
-			}
+			var p runtimeCallParams
 			_ = json.Unmarshal(params, &p)
 			if p.SessionID == failedID && p.Text == "/compact" {
 				return nil, &rpc.Error{Code: "compact_failed", Message: "temporary failure"}
@@ -1479,9 +1492,7 @@ func TestAgyIdleAutoCompactSweepCapsConcurrency(t *testing.T) {
 	// Settle the first batch (drop tokens to 50k so they are no longer eligible) and verify the next sweep picks up 2 more.
 	started := map[string]bool{}
 	for _, raw := range host.got("session.send") {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
+		var p runtimeCallParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatal(err)
 		}
@@ -1946,14 +1957,7 @@ func TestAgyIdleAutoCompactMaxAgeBoundsAndEdgeCases(t *testing.T) {
 	if sends := host2.got("session.send"); len(sends) != 1 {
 		t.Fatalf("restarted node sent %d compactions, want 1: %s", len(sends), sends)
 	}
-	var sent struct {
-		SessionID string `json:"session_id"`
-		Text      string `json:"text"`
-	}
-	if err := json.Unmarshal(host2.got("session.send")[0], &sent); err != nil {
-		t.Fatal(err)
-	}
-	if sent.SessionID != freshID || sent.Text != "/compact" {
+	if sent := rawMap(host2.got("session.send")[0]); sent["session_id"] != freshID || sent["text"] != "/compact" {
 		t.Fatalf("unexpected sweep compaction after restart: %+v, want %s /compact", sent, freshID)
 	}
 
@@ -1965,10 +1969,7 @@ func TestAgyIdleAutoCompactMaxAgeBoundsAndEdgeCases(t *testing.T) {
 		if method != "session.send" {
 			return map[string]any{"ok": true}, nil
 		}
-		var p struct {
-			SessionID string `json:"session_id"`
-			Text      string `json:"text"`
-		}
+		var p runtimeCallParams
 		_ = json.Unmarshal(params, &p)
 		orderMu.Lock()
 		preInputOrder = append(preInputOrder, p.SessionID+":"+p.Text)
@@ -2201,10 +2202,7 @@ func TestAgyWarmCompactionBeforeInputGuardsAndBoundaries(t *testing.T) {
 		if method != "session.send" {
 			return map[string]any{"ok": true}, nil
 		}
-		var p struct {
-			SessionID string `json:"session_id"`
-			Text      string `json:"text"`
-		}
+		var p runtimeCallParams
 		_ = json.Unmarshal(params, &p)
 		if p.Text == "/compact" {
 			switch p.SessionID {

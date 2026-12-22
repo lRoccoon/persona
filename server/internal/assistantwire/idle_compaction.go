@@ -124,3 +124,12 @@ func (c AgyIdleCompaction) For(assistant bool) AgyIdleThresholds {
 	}
 	return AgyIdleThresholds{Enabled: c.Enabled, IdleMinutes: c.IdleMinutes, ContextTokens: c.ContextTokens}
 }
+
+// RequestCompactIfFull keeps the original hint for older nodes. Only an advertised
+// idle task can require the node to refuse input when compaction is unavailable.
+func RequestCompactIfFull(params map[string]any, requireIdle bool) {
+	params["compact_if_full"] = true
+	if requireIdle {
+		params["require_idle_compact"] = true
+	}
+}

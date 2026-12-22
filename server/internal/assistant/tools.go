@@ -1152,8 +1152,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				lctx = ctx
 			}
 			// Live-only support must not authorize stopped resumes or busy-turn holds.
-			if contextFull(c) && (compactable(c) || taskapp.IdleAgyCompact(c)) {
-				params["compact_if_full"] = true
+			if idle := taskapp.IdleAgyCompact(c); contextFull(c) && (compactable(c) || idle) {
+				assistantwire.RequestCompactIfFull(params, idle)
 				var ccancel context.CancelFunc
 				lctx, ccancel = context.WithTimeout(context.WithoutCancel(ctx), compactSendWait)
 				defer ccancel()

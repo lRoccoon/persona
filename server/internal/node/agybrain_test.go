@@ -160,7 +160,9 @@ func TestAgyTerminalWithoutLockTakesTheMessage(t *testing.T) {
 	n, row := agyTerminalNode(t)
 	calls := fakeAgyTerminal(t, "tok-1", http.StatusOK) // pid 4242 has agyTestID open, with a token
 	withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
-	if _, err := request(t, n, "session.send", map[string]any{"session_id": row, "text": "从手机来的", "client_msg_id": "c1"}); err != nil {
+	_, strictErr := request(t, n, "session.send", map[string]any{"session_id": row, "text": "strict", "compact_if_full": true, "require_idle_compact": true})
+	requireAgyNotSent(t, strictErr)
+	if _, err := request(t, n, "session.send", map[string]any{"session_id": row, "text": "从手机来的", "client_msg_id": "c1", "compact_if_full": true}); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	if got := calls(); len(got) != 1 || got[0].path != agyLSService+"SendUserCascadeMessage" {

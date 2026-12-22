@@ -66,18 +66,6 @@ func noteCompact(ctx context.Context, held, done bool) {
 	}
 }
 
-type compactPlan = compactliveness.Plan
-
-const (
-	compactNo       = compactliveness.PlanNo
-	compactThenSend = compactliveness.PlanThenSend
-	compactHold     = compactliveness.PlanHold
-)
-
-func planCompaction(asked, compactable, busy, full bool) compactPlan {
-	return compactliveness.DecidePlan(asked, compactable, busy, full)
-}
-
 // compactableRuntime says whether Persona can compact session id with the runtime's own command: Codex on its
 // app-server, and Claude Code or Codex in one of Persona's terminals. Otherwise why not, for the log and refusals.
 func (n *Node) compactableRuntime(id string) (bool, string) {
@@ -140,29 +128,38 @@ func (n *Node) contextUse(id string) (tokens, window int) {
 	return m.contextTokens, n.sessionContextWindow(id, "", nil, m)
 }
 
-// sendCompacting is session.send with CompactIfFull: compacted first when nearly full (planCompaction), else n.send.
-func (n *Node) sendCompacting(ctx context.Context, id, text string, images []proto.Image, opts sendOpts) error {
-	if a, ok := n.agent(id); ok && a.Agent == agyAgent {
+// A task can move to a terminal after advertising idle compaction. Direct pane
+// and outside-terminal sends bypass sendCompacting, so they check this too.
+func (o sendOpts) checkTerminalCompact(ctx context.Context) error {
+	if o.CompactIfFull && o.RequireIdleCompact {
 		return agyCompactFailed(ctx, "terminal sessions cannot compact before input")
+	}
+	return nil
+}
+
+// sendCompacting is session.send with CompactIfFull: compacted first when nearly full, else n.send.
+func (n *Node) sendCompacting(ctx context.Context, id, text string, images []proto.Image, opts sendOpts) error {
+	if err := opts.checkTerminalCompact(ctx); err != nil {
+		return err
 	}
 	compactable, why := n.compactableRuntime(id)
 	busy, _ := n.compactBusy(id)
 	tokens, window := n.contextUse(id)
 	full := proto.ContextNearlyFull(tokens, window)
-	switch planCompaction(true, compactable, busy, full) {
-	case compactHold:
+	switch compactliveness.DecidePlan(true, compactable, busy, full) {
+	case compactliveness.PlanHold:
 		n.logf("session %s: context %d of %d, mid-turn: the message waits for the turn, then a compaction", short(id), tokens, window)
 		markSendQueued(ctx)
 		noteCompact(ctx, true, false)
 		go n.sendAfterTurn(id, text, images, opts)
 		return nil
-	case compactThenSend:
+	case compactliveness.PlanThenSend:
 		unlock, err := n.inputTurn(ctx, id)
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		return n.compactThenSendLocked(ctx, id, text, images, opts)
+		return n.compactThenSend(ctx, id, text, images, opts, true)
 	}
 	if full && !compactable {
 		n.logf("session %s: context %d of %d, but %s: sent without compacting", short(id), tokens, window, why)
@@ -170,16 +167,7 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 	return n.send(ctx, id, text, images, opts)
 }
 
-// compactThenSendLocked compacts then sends with the input lock held; a turn collision hands off to sendAfterTurn.
-func (n *Node) compactThenSendLocked(ctx context.Context, id, text string, images []proto.Image, opts sendOpts) error {
-	return n.compactThenSend(ctx, id, text, images, opts, true)
-}
-
-// compactThenSendLockedOnce returns errCompactTurnActive so the held loop waits again instead of spawning a holder.
-func (n *Node) compactThenSendLockedOnce(ctx context.Context, id, text string, images []proto.Image, opts sendOpts) error {
-	return n.compactThenSend(ctx, id, text, images, opts, false)
-}
-
+// compactThenSend holds the input lock. Only the initial attempt may start a holder on a turn collision.
 func (n *Node) compactThenSend(ctx context.Context, id, text string, images []proto.Image, opts sendOpts, allowHold bool) error {
 	if tokens, window := n.contextUse(id); proto.ContextNearlyFull(tokens, window) {
 		if ok, _ := n.compactableRuntime(id); ok {
@@ -217,7 +205,7 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 	return n.sendLocked(ctx, id, text, images, opts)
 }
 
-// sendAfterTurn is a held message (compactHold): once the Agent's turn has ended, compacted if still nearly full, then
+// sendAfterTurn is a held message: once the Agent's turn has ended, compacted if still nearly full, then
 // sent. One that cannot go in leaves the session waiting for the user with why (lostFirst), as a first message that
 // did not go in does: nobody waits on this call any more.
 func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpts) {
@@ -239,7 +227,7 @@ func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpt
 			fail(err)
 			return
 		}
-		err = n.compactThenSendLockedOnce(ctx, id, text, images, opts)
+		err = n.compactThenSend(ctx, id, text, images, opts, false)
 		unlock()
 		if !errors.Is(err, errCompactTurnActive) {
 			if err != nil {

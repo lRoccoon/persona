@@ -189,6 +189,9 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 	}
 	var opts sendOpts
 	_ = json.Unmarshal(params, &opts)
+	if err := opts.checkTerminalCompact(ctx); err != nil {
+		return nil, err, true
+	}
 	send := func() error {
 		text := msg.Text
 		if len(msg.Images) > 0 {

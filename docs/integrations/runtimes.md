@@ -1649,8 +1649,11 @@ lets input reach the queue at once, before the checkpoint (#35565;
 see `docs/assistant/assistant.md`, "Antigravity idle compaction").
 
 For a task already loaded on a local Antigravity ACP worker, `capabilities.idle_compact_if_full` lets
-`agent_send` request `compact_if_full` while the task is idle. The companion confirms it has the worker and the
-node checks ownership and safe idle state. Older nodes or companions, remote agents, terminal panes, unmanaged
+`agent_send` and wait wakes request checked compaction with both `compact_if_full: true` and
+`require_idle_compact: true` on `session.send`. Without that announcement, managers send ordinary task input.
+Older managers send only `compact_if_full` on nearly full wakes. That flag alone remains best effort on Agy,
+including terminal panes and busy tasks. The companion confirms it has the worker and the node checks
+ownership and safe idle state. Older nodes or companions, remote agents, terminal panes, unmanaged
 sessions, tasks with a pending model change or a remapped rewind history, and busy or stopped tasks
 omit the capability. Ordinary sends keep their existing behavior.
 This capability grants neither a deferred send nor a resume.

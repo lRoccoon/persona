@@ -160,6 +160,9 @@ type sendOpts struct {
 	// CompactIfFull: the assistant's agent_send (#11137): a Claude Code or Codex Agent whose context is nearly full when
 	// the message would go in is compacted with its own /compact first (compact_before_send.go).
 	CompactIfFull bool `json:"compact_if_full"`
+	// Older managers set CompactIfFull on every nearly full wake. Only callers that saw
+	// idle_compact_if_full can require checked idle compaction before Agy task input.
+	RequireIdleCompact bool `json:"require_idle_compact,omitempty"`
 	// readBox: a screen that cannot be read refuses (unreadBoxRefusal) instead of passing for an empty box. After a
 	// command that may still sit in the box (ultracode.go), not knowing is not enough to type after it.
 	readBox       bool

@@ -90,14 +90,22 @@ func TestAgentWaitWakeAsksANearlyFullConversationToCompactFirst(t *testing.T) {
 	}{
 		{"nearly full", 190_000, 200_000, true},
 		{"unsupported agy", 190_000, 200_000, false},
+		{"idle agy", 190_000, 200_000, true},
+		{"assistant agy", 190_000, 200_000, true},
 		{"room left", 120_000, 200_000, false},
 		{"unknown window", 190_000, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := platformtest.NewBase(t)
 			target := proto.Session{MachineID: "box", SessionID: "worker", ContextTokens: tc.tokens, ContextWindow: tc.window}
-			if tc.name == "unsupported agy" {
+			switch tc.name {
+			case "unsupported agy":
 				target.Agent = "agy"
+			case "assistant agy":
+				target.Agent, target.Assistant = "agy", true
+			case "idle agy":
+				target.Agent, target.SourceKind, target.Status = "agy", proto.SourceRuntime, proto.StatusIdle
+				target.Capabilities = &proto.SessionCapabilities{Send: true, IdleCompactIfFull: true}
 			}
 			var sent map[string]any
 			var deadline time.Time
@@ -114,6 +122,9 @@ func TestAgentWaitWakeAsksANearlyFullConversationToCompactFirst(t *testing.T) {
 			}
 			if got, _ := sent["compact_if_full"].(bool); got != tc.want {
 				t.Fatalf("compact_if_full = %v, want %v: %v", got, tc.want, sent)
+			}
+			if (sent["require_idle_compact"] == true) != (tc.name == "idle agy") {
+				t.Fatalf("unexpected strict marker: %v", sent)
 			}
 			wait := time.Until(deadline)
 			if tc.want && wait < 10*time.Minute {
