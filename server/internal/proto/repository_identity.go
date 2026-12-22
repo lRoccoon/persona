@@ -10,6 +10,8 @@ type RepositoryIdentity struct {
 	Cwd             string `json:"cwd"`
 	Root            string `json:"root,omitempty"`
 	CommonDir       string `json:"common_dir,omitempty"`
+	// CommonDirFingerprintSupported stays true even if the node cannot read the file ID.
+	CommonDirFingerprintSupported bool `json:"common_dir_fingerprint_supported,omitempty"`
 	// CommonDirFingerprint identifies the physical Git directory even if another clone replaces it in place.
 	CommonDirFingerprint string `json:"common_dir_fingerprint,omitempty"`
 	HeadOID              string `json:"head_oid,omitempty"`

@@ -152,7 +152,7 @@ func (h *permTestHub) startedList() []map[string]any {
 	return out
 }
 
-func setupPermService(t *testing.T, hub *permTestHub) (*assistant.Service, *db.DB) {
+func setupPermService(t *testing.T, hub assistant.Hub) (*assistant.Service, *db.DB) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
 	if err := database.PutSetting(t.Context(), "assistant", map[string]any{
@@ -389,6 +389,26 @@ func TestBatchPermissionUnverifiedTargetPauses(t *testing.T) {
 	}
 }
 
+func waitFailedStartTodo(t *testing.T, svc *assistant.Service) string {
+	t.Helper()
+	var todoID string
+	waitWorkspaceCond(t, "failed start todo", func() bool {
+		body := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+		var list struct {
+			Todos []struct {
+				ID         string `json:"id"`
+				StartError string `json:"start_error"`
+			} `json:"todos"`
+		}
+		if json.Unmarshal(body, &list) == nil && len(list.Todos) == 1 && list.Todos[0].StartError != "" {
+			todoID = list.Todos[0].ID
+			return true
+		}
+		return false
+	})
+	return todoID
+}
+
 func TestRetryPermissionReverification(t *testing.T) {
 	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude", Source: "zshrc"}, proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"})
 	svc, _ := setupPermService(t, hub)
@@ -405,22 +425,7 @@ func TestRetryPermissionReverification(t *testing.T) {
 	hub.mu.Unlock()
 	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"permissions": review.Permissions}, "", http.StatusOK)
 
-	var todoID string
-	waitWorkspaceCond(t, "failed start todo", func() bool {
-		body := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
-		var list struct {
-			Todos []struct {
-				ID         string `json:"id"`
-				StartError string `json:"start_error"`
-			} `json:"todos"`
-		}
-		if json.Unmarshal(body, &list) == nil && len(list.Todos) == 1 && list.Todos[0].StartError != "" {
-			todoID = list.Todos[0].ID
-			return true
-		}
-		return false
-	})
-
+	todoID := waitFailedStartTodo(t, svc)
 	before := len(hub.startedList())
 	resp := permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/retry", map[string]any{"launcher": "codex"}, "", http.StatusConflict)
 	if !strings.Contains(string(resp), "execution_permission_changed") {
@@ -684,5 +689,94 @@ func TestAgentStartConfirmedPlanRetry(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type enginePermHub struct {
+	*permTestHub
+	legacy, reuse           bool
+	creates, checkoutProbes int
+}
+
+const engineCheckout = "/wt/app/topic"
+
+func (h *enginePermHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	switch p.Method {
+	case w.DeviceWorktreePrepare:
+		var in struct{ Branch string }
+		if err := json.Unmarshal(p.Params, &in); err != nil {
+			return nil, err
+		}
+		prep := map[string]any{"root": "/code/app", "repoName": "app", "branch": "main", "path": "/wt/app"}
+		if h.reuse && in.Branch == "fix/login" {
+			prep["existing"] = map[string]any{"branch": in.Branch, "path": engineCheckout}
+		}
+		return json.Marshal(prep)
+	case w.DeviceWorktreeCreate:
+		h.mu.Lock()
+		h.creates++
+		h.mu.Unlock()
+		return json.Marshal(proto.WorktreeCreateResult{Path: engineCheckout, Branch: "fix/login"})
+	case proto.MethodGitStatus:
+		var in proto.GitIdentityParams
+		if err := json.Unmarshal(p.Params, &in); err != nil || !in.IdentityOnly {
+			return nil, errors.New("expected identity probe")
+		}
+		id := proto.RepositoryIdentity{Version: 1, IsRepo: true, PathResolved: true, Cwd: in.Cwd, Root: in.Cwd,
+			CommonDir: "/code/app/.git", Origin: "file:/code/upstream.git"}
+		if !h.legacy {
+			id.CommonDirFingerprintSupported, id.CommonDirFingerprint = true, "physical-id"
+		}
+		// The same ../upstream.git resolves against each checkout's root.
+		if in.Cwd == engineCheckout {
+			h.mu.Lock()
+			h.checkoutProbes++
+			h.mu.Unlock()
+			id.Origin = "file:/wt/app/upstream.git"
+		}
+		return json.Marshal(id)
+	}
+	return h.permTestHub.DeviceCall(ctx, p)
+}
+
+func TestConfirmedEngineWorktreeRetry(t *testing.T) {
+	for _, node := range []string{"legacy", "fingerprint"} {
+		for action, wantCreates := range map[string]int{"create": 1, "reuse": 0} {
+			t.Run(node+"/"+action, func(t *testing.T) {
+				hub := &enginePermHub{permTestHub: newPermTestHub(), legacy: node == "legacy", reuse: action == "reuse"}
+				hub.failStart = errors.New("launcher failed")
+				svc, _ := setupPermService(t, hub)
+				id := createPlanID(t, svc, []map[string]any{{
+					"title": "Repair login", "prompt": "Repair login and test", "machine": "box", "launcher": "claude",
+					"cwd": "/code/app", "permission": proto.ModeBypass, "workspace": map[string]any{"new": map[string]string{"branch": "fix/login"}},
+				}})
+				endpoint := "/api/v1/task-plans/" + id + "/permission-"
+				var review w.PlanPermissionReview
+				raw := permHTTP(t, svc, http.MethodPost, endpoint+"preview", map[string]any{}, "", http.StatusOK)
+				if err := json.Unmarshal(raw, &review); err != nil || review.ReadyCount != 1 {
+					t.Fatalf("preview: %+v, %v", review, err)
+				}
+				permHTTP(t, svc, http.MethodPost, endpoint+"start", map[string]any{"permissions": review.Permissions}, "", http.StatusOK)
+				todo := waitFailedStartTodo(t, svc)
+				if starts := hub.startedList(); len(starts) != 1 || starts[0]["cwd"] != engineCheckout {
+					t.Fatalf("first launch: %+v", starts)
+				}
+				hub.mu.Lock()
+				before := hub.checkoutProbes
+				hub.failStart = nil
+				hub.mu.Unlock()
+				permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todo+"/retry", map[string]any{"launcher": "claude"}, "", http.StatusOK)
+				waitWorkspaceCond(t, "retried worker", func() bool {
+					v, ok := todoByID(t, svc, todo)
+					return ok && len(v.Agents) == 1 && v.Agents[0].Cwd == engineCheckout
+				})
+				hub.mu.Lock()
+				defer hub.mu.Unlock()
+				if len(hub.starts) != 2 || before == 0 || hub.checkoutProbes <= before || hub.creates != wantCreates ||
+					hub.starts[1]["cwd"] != engineCheckout || hub.starts[1]["permission_mode"] != proto.ModeBypass {
+					t.Fatalf("probes %d -> %d, creates %d, starts %+v", before, hub.checkoutProbes, hub.creates, hub.starts)
+				}
+			})
+		}
 	}
 }

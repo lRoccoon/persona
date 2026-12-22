@@ -56,3 +56,31 @@ func TestGitIdentitySourceReplacement(t *testing.T) {
 		t.Fatalf("retargeted link: %+v -> %+v", before, after)
 	}
 }
+
+func TestGitIdentityLinkedRelativeOrigin(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	checkout := filepath.Join(dir, "worktrees", "topic")
+	for _, args := range [][]string{
+		{"init", "-b", "main", source},
+		{"-C", source, "config", "remote.origin.url", "../upstream.git"},
+		{"-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"},
+		{"-C", source, "worktree", "add", "-b", "topic", checkout},
+	} {
+		if _, err := git(t.Context(), dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) proto.RepositoryIdentity {
+		t.Helper()
+		id, err := New(nil).GitIdentity(t.Context(), path)
+		if err != nil || !id.CommonDirFingerprintSupported || id.CommonDirFingerprint == "" || id.Origin == "" {
+			t.Fatalf("identity: %+v, %v", id, err)
+		}
+		return id
+	}
+	a, b := read(source), read(checkout)
+	if a.Origin == b.Origin || a.CommonDir != b.CommonDir || a.CommonDirFingerprint != b.CommonDirFingerprint {
+		t.Fatalf("linked identities: %+v, %+v", a, b)
+	}
+}

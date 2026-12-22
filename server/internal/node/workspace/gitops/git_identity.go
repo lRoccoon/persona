@@ -43,7 +43,8 @@ func (n *Service) GitIdentity(ctx context.Context, cwd string) (proto.Repository
 		common = filepath.Join(result.Root, common)
 	}
 	result.CommonDir, result.IsRepo = realPath(common), true
-	// Leave the ID absent on failure. Callers requiring physical identity must fail closed.
+	// Announce support independently of a successful read so a failure cannot look like an older node.
+	result.CommonDirFingerprintSupported = true
 	if id, err := localws.FileID(result.CommonDir); err == nil {
 		result.CommonDirFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
 	}

@@ -526,11 +526,60 @@ func TestEngineReviewNeedsPhysicalRepository(t *testing.T) {
 	review := func(id string) assistantwire.TaskPermissionPreview {
 		p := assistantwire.TaskPermissionPreview{Machine: "box", Workspace: r.Path, Revision: "card"}
 		permconfirm.ReviewWorktree(&p, "/repo", ws, r, "", func(dir string) proto.RepositoryIdentity {
-			return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: dir, Root: dir, CommonDir: "/repo/.git", CommonDirFingerprint: id}
+			return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: dir, Root: dir, CommonDir: "/repo/.git", CommonDirFingerprintSupported: true, CommonDirFingerprint: id}
 		})
 		return p
 	}
 	if review("").Reason != "unverified" || review("a").Revision == review("b").Revision {
 		t.Fatal("card not bound to verified physical directory")
+	}
+}
+
+func TestEngineIdentityProofCannotBeDowngraded(t *testing.T) {
+	ws := &assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNew}
+	for _, fingerprint := range []string{"", "physical-id"} {
+		r := &assistantwire.TaskWorkspaceResolved{Machine: "box", Path: "/planned", Branch: "topic"}
+		p := &assistantwire.TaskPermissionPreview{Machine: "box", Workspace: r.Path, Revision: "card"}
+		// Both generations of v1 nodes preceding the explicit capability.
+		read := func(dir string) proto.RepositoryIdentity {
+			return proto.RepositoryIdentity{Version: 1, IsRepo: true, PathResolved: true, Cwd: dir, Root: dir,
+				CommonDir: "/repo/.git", CommonDirFingerprint: fingerprint, Origin: "file:" + dir + "/local.git"}
+		}
+		w := permconfirm.ReviewWorktree(p, "/repo", ws, r, "", read)
+		if w == nil || p.Revision == "card" {
+			t.Fatalf("missing binding for fingerprint %q", fingerprint)
+		}
+		r.Path, r.Reused = "/linked", true
+		bound, err := w.AdmitEngine(r, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"/repo", "/linked"} {
+			for name, change := range map[string]func(*proto.RepositoryIdentity){
+				"missing proof": func(id *proto.RepositoryIdentity) {
+					id.CommonDirFingerprintSupported, id.CommonDirFingerprint = true, ""
+				},
+				"other directory": func(id *proto.RepositoryIdentity) { id.CommonDir = "/other/.git" },
+				"unresolved":      func(id *proto.RepositoryIdentity) { id.PathResolved = false },
+				"changed proof": func(id *proto.RepositoryIdentity) {
+					if fingerprint == "" {
+						id.CommonDirFingerprint = "new-id"
+					} else {
+						id.CommonDirFingerprint = ""
+					}
+				},
+			} {
+				_, err := bound.AdmitEngine(r, func(path string) proto.RepositoryIdentity {
+					id := read(path)
+					if path == dir {
+						change(&id)
+					}
+					return id
+				})
+				if !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+					t.Fatalf("fingerprint %q, %s at %s: %v", fingerprint, name, dir, err)
+				}
+			}
+		}
 	}
 }

@@ -33,24 +33,27 @@ func ReviewWorktree(p *assistantwire.TaskPermissionPreview, source string, ws *a
 	w := &Worktree{worktreeState{Source: source, Preview: p.Workspace, Branch: r.Branch, Snapshot: snapshot}}
 	if snapshot == "" {
 		id := read(source)
-		w.state.Repository = repositoryKey(id)
-		if w.state.Repository == "" {
+		if !verifiedRepository(id) {
 			p.Reason, p.UnverifiedCause, p.AllowedModes = "unverified", CauseTargetUnresolved, []string{}
 			return nil
 		}
+		w.state.Repository = sourceKey(id)
 		w.state.PhysicalSource = Revision([]string{id.Cwd, id.Root})
 	}
 	p.Revision = Revision([]any{p.Revision, w})
 	return w
 }
 
-// Linked checkouts share the Git common directory. A path, origin or commit
-// alone cannot distinguish two clones. HEAD may differ across branches.
-func repositoryKey(id proto.RepositoryIdentity) string {
-	if id.Version != 1 || !id.PathResolved || !id.IsRepo || !proto.NodeAbs(id.Cwd) || !proto.NodeAbs(id.Root) ||
-		!proto.NodeAbs(id.CommonDir) || id.CommonDirFingerprint == "" {
-		return ""
-	}
+// Older v1 nodes resolve the common directory but do not report file IDs.
+// A node that advertises the proof must supply it, even at preview time.
+func verifiedRepository(id proto.RepositoryIdentity) bool {
+	return id.Version == 1 && id.PathResolved && id.IsRepo && proto.NodeAbs(id.Cwd) && proto.NodeAbs(id.Root) &&
+		proto.NodeAbs(id.CommonDir) && (!id.CommonDirFingerprintSupported || id.CommonDirFingerprint != "")
+}
+
+// Preserve the stored source binding, including fingerprints from nodes that
+// already sent them before the capability flag existed.
+func sourceKey(id proto.RepositoryIdentity) string {
 	return Revision([]string{id.CommonDir, id.CommonDirFingerprint, id.Origin})
 }
 
@@ -59,15 +62,20 @@ func (w *Worktree) CheckEngineSource(source string, read func(string) proto.Repo
 	if w == nil {
 		return nil
 	}
+	_, err := w.checkedSource(source, read)
+	return err
+}
+
+func (w *Worktree) checkedSource(source string, read func(string) proto.RepositoryIdentity) (proto.RepositoryIdentity, error) {
 	s := w.state
 	if s.Snapshot != "" || s.Repository == "" || s.Source != source {
-		return ErrExecutionPermissionChanged
+		return proto.RepositoryIdentity{}, ErrExecutionPermissionChanged
 	}
 	id := read(source)
-	if repositoryKey(id) != s.Repository || Revision([]string{id.Cwd, id.Root}) != s.PhysicalSource {
-		return ErrExecutionPermissionChanged
+	if !verifiedRepository(id) || sourceKey(id) != s.Repository || Revision([]string{id.Cwd, id.Root}) != s.PhysicalSource {
+		return proto.RepositoryIdentity{}, ErrExecutionPermissionChanged
 	}
-	return nil
+	return id, nil
 }
 
 // AdmitEngine checks both ends after creation or lookup, including on retries.
@@ -75,7 +83,8 @@ func (w *Worktree) AdmitEngine(r *assistantwire.TaskWorkspaceResolved, read func
 	if w == nil {
 		return nil, nil
 	}
-	if err := w.CheckEngineSource(w.state.Source, read); err != nil {
+	source, err := w.checkedSource(w.state.Source, read)
+	if err != nil {
 		return w, err
 	}
 	bound, err := w.admit(r, "")
@@ -83,7 +92,10 @@ func (w *Worktree) AdmitEngine(r *assistantwire.TaskWorkspaceResolved, read func
 		return w, err
 	}
 	checkout := read(r.Path)
-	if repositoryKey(checkout) != w.state.Repository || checkout.Cwd != checkout.Root || Revision([]string{checkout.Cwd, checkout.Root}) == w.state.PhysicalSource {
+	// A relative origin resolves against each checkout root. Only the common
+	// directory and its file ID are shared across linked worktrees.
+	if !verifiedRepository(checkout) || checkout.CommonDir != source.CommonDir || checkout.CommonDirFingerprint != source.CommonDirFingerprint ||
+		checkout.Cwd != checkout.Root || checkout.Root == source.Root {
 		return w, ErrExecutionPermissionChanged
 	}
 	return bound, nil
