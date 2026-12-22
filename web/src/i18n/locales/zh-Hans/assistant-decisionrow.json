@@ -25,6 +25,7 @@
   "default_never": "你不回复，助手就不会替你选。",
   "cost": "暂缓的影响：{cost}",
   "separator": " · ",
+  "findings_to_drop": "将放弃的发现项",
   "leads_to": "：{leads}",
   "choose": "为「{title}」选择「{option}」",
   "choose_recommended": "为「{title}」选择推荐选项「{option}」",

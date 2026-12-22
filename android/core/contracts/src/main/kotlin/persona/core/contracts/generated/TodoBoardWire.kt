@@ -613,6 +613,11 @@ data class TodoDecisionOption(
      */
     @SerialName("drops_findings") val dropsFindings: List<String>? = null,
     /**
+     * Exact localized fallback prefixed to leads_to and appended to question for clients without structured scope
+     * rendering.
+     */
+    @SerialName("finding_drop_notice") val findingDropNotice: String? = null,
+    /**
      * The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
      * deployment proof for the delivery gate.
      */

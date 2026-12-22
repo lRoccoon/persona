@@ -232,7 +232,12 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 				a.Options = slices.Clone(a.Options)
 				for i, o := range a.Options {
 					if len(o.DropsFindings) > 0 {
-						a.Options[i].LeadsTo = findingDropNotice(l, i, o) + "\n" + o.LeadsTo
+						// Old rows read leads_to, text-only readers use question. Keep
+						// the exact notice so structured rows can omit only our copies.
+						notice := findingDropNotice(l, i, o)
+						a.Options[i].FindingDropNotice = notice
+						a.Options[i].LeadsTo = notice + "\n" + o.LeadsTo
+						a.Question += "\n\n" + notice
 					}
 				}
 			}

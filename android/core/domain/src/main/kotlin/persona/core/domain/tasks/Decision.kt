@@ -188,3 +188,15 @@ val TodoAsk.fallback: AskDefault?
 
 /** What is to be decided: the decision's own sentence, else its verdict line (an older hub's ask). */
 val TodoAsk.asked: String get() = question?.takeIf(String::isNotBlank) ?: verdict
+
+private val TodoDecisionOption.scopeNotice: String?
+    get() = findingDropNotice?.takeIf { it.isNotEmpty() && !dropsFindings.isNullOrEmpty() }
+
+val TodoDecisionOption.decisionEffect: String
+    get() = scopeNotice?.let { leadsTo.removePrefix("$it\n") } ?: leadsTo
+
+/** Keep the original fallback for plain text and second-opinion hashes. */
+val TodoAsk.structuredQuestion: String
+    get() = decisionOptions.foldRight(asked) { option, text ->
+        option.scopeNotice?.let { text.removeSuffix("\n\n$it") } ?: text
+    }

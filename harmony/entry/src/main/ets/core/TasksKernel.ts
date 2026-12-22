@@ -233,7 +233,28 @@ export interface TasksKernelLinkItem {
 export interface TasksKernelAskOption {
   readonly label: string;
   readonly leads_to: string;
+  readonly drops_findings?: string[];
+  readonly finding_drop_notice?: string;
   readonly execution_permission?: Record<string, Object>;
+}
+
+export function taskOptionEffect(option: TasksKernelAskOption): string {
+  const notice = option.finding_drop_notice;
+  if (!option.drops_findings?.length || !notice) return option.leads_to;
+  if (option.leads_to === notice) return ''; // The parser trims an empty effect's trailing newline.
+  const prefix = notice + '\n';
+  return option.leads_to.startsWith(prefix) ? option.leads_to.slice(prefix.length) : option.leads_to;
+}
+
+export function taskStructuredQuestion(ask: TasksKernelAskInfo): string {
+  let text = ask.question;
+  for (let i = ask.options.length - 1; i >= 0; i--) {
+    const opt = ask.options[i];
+    if (!opt.drops_findings?.length || !opt.finding_drop_notice) continue;
+    const suffix = '\n\n' + opt.finding_drop_notice;
+    if (text.endsWith(suffix)) text = text.slice(0, -suffix.length);
+  }
+  return text || ask.verdict || ask.summary;
 }
 
 export interface TasksKernelAskInfo {
@@ -1048,7 +1069,10 @@ export function parseCoreTaskDetailResponse(
     const label = asStr(optObj, 'label').trim();
     if (label) {
       const execRaw = asObj(optObj?.['execution_permission']);
+      const ids = optObj?.['drops_findings'];
       askOptions.push({
+        drops_findings: Array.isArray(ids) ? (ids as string[]).filter((id: string) => typeof id === 'string' && id.length > 0) : undefined,
+        finding_drop_notice: asStr(optObj, 'finding_drop_notice') || undefined,
         label,
         leads_to: asStr(optObj, 'leads_to').trim(),
         execution_permission: execRaw ? execRaw : undefined

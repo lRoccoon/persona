@@ -8,6 +8,7 @@
     { "name": "core_tasks_idle_computer_offline", "value": "コンピューターがオフライン" },
     { "name": "core_tasks_idle_since", "value": "{when}から" },
     { "name": "core_tasks_waiting_you", "value": "あなたの回答待ち" },
+    { "name": "core_tasks_findings_to_drop", "value": "取り下げる指摘" },
     { "name": "core_tasks_decisions_made", "value": "決定事項" },
     { "name": "core_tasks_hand_to_agent", "value": "エージェントに引き継ぐ" },
     { "name": "core_tasks_handoff_title", "value": "エージェントに引き継ぐ" },

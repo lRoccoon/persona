@@ -24,7 +24,6 @@ var (
 	appendDecisionDetail = decisionformat.AppendDetail
 	closeOpenMarkdown    = decisionformat.CloseOpenMarkdown
 	cleanDecisionText    = decisionformat.Clean
-	isTokenRune          = decisionformat.IsTokenRune
 )
 
 // decisionHeadlineAndDetail resolves a decision ask's concise first-screen headline (<= 120 runes) and

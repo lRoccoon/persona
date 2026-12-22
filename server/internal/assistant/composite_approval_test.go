@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/decisioncard"
 )
 
 type compositeDecisionStore struct {
@@ -218,38 +219,6 @@ func (e *compositeTestEnv) assertMessageSendPopsCard(t *testing.T, machine, sess
 	return card
 }
 
-func parseCollapsiblePanels(t *testing.T, rawCard string) (renderedCard, []string, string) {
-	t.Helper()
-	var card renderedCard
-	if err := json.Unmarshal([]byte(rawCard), &card); err != nil {
-		t.Fatalf("unmarshal card: %v", err)
-	}
-	var panelTitles []string
-	var panelBodies []string
-	for _, el := range card.Body.Elements {
-		if el["tag"] != "collapsible_panel" {
-			continue
-		}
-		if hdr, ok := el["header"].(map[string]any); ok {
-			if title, ok := hdr["title"].(map[string]any); ok {
-				if content, ok := title["content"].(string); ok {
-					panelTitles = append(panelTitles, content)
-				}
-			}
-		}
-		if children, ok := el["elements"].([]any); ok {
-			for _, ch := range children {
-				if m, ok := ch.(map[string]any); ok {
-					if content, ok := m["content"].(string); ok {
-						panelBodies = append(panelBodies, content)
-					}
-				}
-			}
-		}
-	}
-	return card, panelTitles, strings.Join(panelBodies, "\n")
-}
-
 // TestCompositeOneShotHappyPathCardPreviewAndSingleUse verifies the complete end-to-end
 // lifecycle across both recommended and non-recommended options:
 //  1. task_review(needs_user) with follow_up_message reorders recommend to index 0 in lockstep.
@@ -304,7 +273,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 			t.Fatal("expected a decision card to be posted")
 		}
 		cardJSON := cards[len(cards)-1]
-		card, panelTitles, panelBody := parseCollapsiblePanels(t, cardJSON)
+		card, panelTitles, panelBody := decisioncard.ParseCollapsiblePanels(t, cardJSON)
 		if len(panelTitles) == 0 {
 			t.Fatalf("expected collapsible preview panel on decision card: %s", cardJSON)
 		}
@@ -318,7 +287,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 			}
 		}
 		// Verify M3b preview collapsible panel carries visible border + chevron icon and valid overflow actions.
-		assertStyledDecisionPanelAndCardLimits(t, cardJSON, true)
+		decisioncard.AssertStyledDecisionPanelAndCardLimits(t, cardJSON, true)
 		// Pre-button markdown stays within the decoupled first-screen budget.
 		preButtonRunes := 0
 		for _, el := range card.Body.Elements {
@@ -327,7 +296,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 			}
 			if el["tag"] == "markdown" {
 				if content, ok := el["content"].(string); ok {
-					preButtonRunes += visibleCardMarkdownRunes(content)
+					preButtonRunes += decisioncard.VisibleCardMarkdownRunes(content)
 				}
 			}
 		}

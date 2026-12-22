@@ -144,6 +144,16 @@ describe("OverviewNeedsYouDecisions", () => {
       supervision: { supervisor: "dir-ops", state: "needs_user", reviews: [{ at, verdict: "needs_user", reason: "No chat card sent; confirm plan" }] },
     };
 
+    const scoped: Todo = {
+      ...irreversible, id: "todo_scope",
+      ask: { outcome: "decide", asked_at: at, verdict: "Review findings",
+        options: [{ label: "Stop", leads_to: "", drops_findings: ["logs"] }, { label: "Keep", leads_to: "" }] },
+    };
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[scoped]} />));
+    const scope = host.querySelector('[data-overview-decision="todo_scope"]')!;
+    expect(scope.textContent).not.toContain("Stop");
+    expect(scope.textContent).toContain(t("approval-impact.review"));
+
     act(() => root.render(<OverviewNeedsYouDecisions todos={[irreversible, reviewOnly]} />));
 
     const irrevCard = host.querySelector('[data-overview-decision="todo_irrev"]')!;

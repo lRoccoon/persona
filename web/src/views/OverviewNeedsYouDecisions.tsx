@@ -30,6 +30,7 @@ function requiresDetailReview(todo: Todo): boolean {
     openRisk ||
     // A writable continuation needs its scope and execution permission visible before selection.
     hasExecutionOffer(ask) ||
+    askOptions(ask).some((option) => option.drops_findings?.length) ||
     ask.why_owner === "irreversible" ||
     ask.why_owner === "visible_to_others" ||
     Boolean(ask.questions?.length) ||

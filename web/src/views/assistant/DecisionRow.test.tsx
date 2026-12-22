@@ -210,6 +210,28 @@ const repairDecision = (allowed_modes = ["default", "auto", "bypassPermissions"]
 });
 
 describe("a decision in the Needs you tray", () => {
+  it.each([false, true])("shows every drop ID once outside the menu, permission=%s", async (permission) => {
+    const ids = Array.from({ length: 30 }, (_, i) => "finding-" + String(i).padStart(40, "0"));
+    const notice = "Scope: " + ids.join(", ");
+    const label = "Long option ".repeat(20) + "Stop";
+    const option = repairDecision().options![0];
+    ask = {
+      ...decision, headline: undefined, question: "Choose\n\n" + notice,
+      options: [
+        ...Array.from({ length: 4 }, (_, i) => ({ label: "Keep " + i, leads_to: "" })),
+        { ...option, label, execution_permission: permission ? option.execution_permission : undefined,
+          drops_findings: ids, finding_drop_notice: notice, leads_to: notice + "\nStop work" },
+      ],
+    };
+    await mount();
+    const scope = row().querySelector("[data-finding-drop-scope]")!;
+    expect(scope.closest("button")?.textContent).toContain(label);
+    expect(scope.className).toContain("[overflow-wrap:anywhere]");
+    expect([...scope.querySelectorAll("span")].map((node) => node.textContent)).toEqual(ids);
+    expect(row().textContent).toContain("Stop work");
+    for (const id of ids) expect(row().textContent!.split(id)).toHaveLength(2);
+  });
+
   it("shows the scope and resolved permission before one press starts the repair", async () => {
     ask = repairDecision();
     await mount();

@@ -1,3 +1,4 @@
+import { structuredQuestion } from "./FindingDropScope";
 import { useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, credentialOwner, errorText } from "../../lib/api";
@@ -22,7 +23,7 @@ import { toast } from "../../ui/atoms";
 export function decisionDiscussionText(ask: TodoAsk): string {
   const options = askOptions(ask);
   return [
-    ask.question || ask.verdict,
+    structuredQuestion(ask.question || ask.verdict, options),
     "",
     ...options.map(({ label, leads_to }) => leads_to ? `- ${label}: ${leads_to}` : `- ${label}`),
     "",

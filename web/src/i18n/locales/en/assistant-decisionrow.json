@@ -25,6 +25,7 @@
   "default_never": "The assistant waits for your answer.",
   "cost": "If it waits: {cost}",
   "separator": " · ",
+  "findings_to_drop": "Findings to drop",
   "leads_to": ": {leads}",
   "choose": "Choose {option} for {title}",
   "choose_recommended": "Choose {option}, the recommended option, for {title}",

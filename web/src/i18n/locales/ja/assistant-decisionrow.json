@@ -25,6 +25,7 @@
   "default_never": "回答するまで、どの案も選ばれません。",
   "cost": "待つ場合の影響：{cost}",
   "separator": " · ",
+  "findings_to_drop": "取り下げる指摘",
   "leads_to": "：{leads}",
   "choose": "「{title}」で「{option}」を選ぶ",
   "choose_recommended": "「{title}」でおすすめの「{option}」を選ぶ",

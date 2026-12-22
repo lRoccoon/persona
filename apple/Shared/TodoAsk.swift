@@ -13,11 +13,21 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     nonisolated struct Option: Codable, Hashable, Sendable {
         var label: String
         var leadsTo: String?
+        var dropsFindings: [String]?
+        var findingDropNotice: String?
         var executionPermission: TodoExecutionPermission? = nil
+
+        var effect: String? {
+            guard let leadsTo, let notice = findingDropNotice, !notice.isEmpty,
+                  dropsFindings?.isEmpty == false, leadsTo.hasPrefix(notice + "\n") else { return leadsTo }
+            return String(leadsTo.dropFirst(notice.count + 1))
+        }
 
         enum CodingKeys: String, CodingKey {
             case label
             case leadsTo = "leads_to"
+            case dropsFindings = "drops_findings"
+            case findingDropNotice = "finding_drop_notice"
             case executionPermission = "execution_permission"
         }
 
@@ -31,6 +41,8 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
             leadsTo = try? c.decodeIfPresent(String.self, forKey: .leadsTo)
+            dropsFindings = try? c.decodeIfPresent([String].self, forKey: .dropsFindings)
+            findingDropNotice = try? c.decodeIfPresent(String.self, forKey: .findingDropNotice)
             executionPermission = try? c.decodeIfPresent(TodoExecutionPermission.self, forKey: .executionPermission)
         }
     }
@@ -263,6 +275,15 @@ nonisolated extension TodoAsk {
 
     /// A step that cannot be undone, or that other people will see: choosing an option takes two taps.
     var needsConfirmation: Bool { whyOwner == "irreversible" || whyOwner == "visible_to_others" }
+
+    /// Keep the raw question for plain text and second opinions.
+    var structuredQuestion: String {
+        decisionOptions.reversed().reduce(questionLine) { text, option in
+            guard let notice = option.findingDropNotice, !notice.isEmpty,
+                  option.dropsFindings?.isEmpty == false, text.hasSuffix("\n\n" + notice) else { return text }
+            return String(text.dropLast(notice.count + 2))
+        }
+    }
 
     /// What is to be decided: the question, else the verdict line of an older hub.
     var questionLine: String { [question, verdict].compactMap { $0 }.first { !$0.isEmpty } ?? "" }

@@ -1,5 +1,12 @@
 package persona.feature.chat
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -41,6 +48,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.generated.TodoDecisionOption
+import persona.core.contracts.generated.TodoExecutionPermission
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.ServerEvent
@@ -144,6 +152,38 @@ class TaskDecisionAnswersTest {
             say = {},
             onAskDecisionInChat = onAskDirection,
         )
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    @Test fun allFindingIdsWrapBeforeExpansionEvenWithExecutionPermission() {
+        val ids = List(30) { "finding-" + it.toString().padStart(40, '0') }
+        val notice = "Scope: " + ids.joinToString()
+        val (todo, ask) = todoWithAsk(options = listOf(
+            TodoDecisionOption(
+                label = "Long option ".repeat(15), leadsTo = "$notice\nStop",
+                dropsFindings = ids, findingDropNotice = notice,
+                executionPermission = TodoExecutionPermission(mode = "auto", source = "agent"),
+            ),
+            TodoDecisionOption(label = "Keep"),
+        ))
+        val host = hostFor(FakeTasksApi(listOf(todo)))
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                PersonaTheme(reduceMotion = true) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        TaskDecisionAnswers(todo, ask.copy(question = "Choose\n\n$notice"), host)
+                    }
+                }
+            }
+        }
+        rule.onNodeWithTag("decision-question").assertTextEquals("Choose")
+        val scope = rule.onNodeWithTag("decision-drops-0", useUnmergedTree = true)
+        scope.assertTextEquals(ids.joinToString("\n"))
+        val layouts = mutableListOf<TextLayoutResult>()
+        assertTrue(scope.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts))
+        assertFalse(layouts.single().hasVisualOverflow)
+        assertTrue(layouts.single().lineCount > ids.size)
     }
 
     @Test fun clickingFirstOptionRowSubmitsFirstOptionAndDisablesRowsAfterward() {

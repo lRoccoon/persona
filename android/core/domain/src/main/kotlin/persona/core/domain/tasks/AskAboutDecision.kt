@@ -23,7 +23,7 @@ fun TodoAsk.discussionQuoteText(
     discussionContext: String,
 ): String {
     val options = decisionOptions
-    val lines = mutableListOf(asked, "")
+    val lines = mutableListOf(structuredQuestion, "")
     options.forEach { option ->
         val leads = option.leadsTo.takeIf { it.isNotBlank() }
         lines += if (leads != null) "- ${option.label}: $leads" else "- ${option.label}"
