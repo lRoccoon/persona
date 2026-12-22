@@ -1463,6 +1463,11 @@ next call that finds it idle; it is never replaced under a running turn. Interac
 are still on the old account keep writing it back; that is the CLI's behavior, and Persona follows whatever the CLI is
 signed in with at the time.
 
+For enforced read-only, Assistant write-boundary, Inbox and Guest workers, the companion supplies its own
+`--settings` before `acp`. It removes inherited settings, mode and skip-permissions options from the worker arguments,
+including single-dash and inline forms. Other options such as `--sandbox` stay in place. Ordinary workers keep their
+original arguments. Enforced read-only still requires a separate worker with the node's OS sandbox.
+
 Idle sessions can switch model, thinking level and permission mode through ACP. Native configuration updates determine
 the displayed model and effort. Each accepted field is published even if another field fails, and failures reach the caller.
 `auto` keeps native safe-operation approval when agy accepts it. If agy applies `default` instead, the companion changes

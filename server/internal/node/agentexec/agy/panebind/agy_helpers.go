@@ -94,9 +94,9 @@ func AgyPlanArgvConflict(argv []string) bool {
 	for i := 0; i < len(argv); i++ {
 		flag, val, hasVal := strings.Cut(argv[i], "=")
 		switch flag {
-		case "--dangerously-skip-permissions", "--yolo", "--":
+		case "--dangerously-skip-permissions", "-dangerously-skip-permissions", "--yolo", "--":
 			return true
-		case "--mode":
+		case "--mode", "-mode":
 			if !hasVal && i+1 < len(argv) {
 				i++
 				val = argv[i]

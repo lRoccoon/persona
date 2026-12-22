@@ -105,27 +105,19 @@ as the owner decided (#8141, `docs/integrations/paseo.md` "Agents Persona starts
 `本任务只读：不改项目文件、不提交、不对外写入` after its own prompt, without changing the saved prompt or duplicating the
 constraint on retries. With the default `assistant.readonly_mode: sandbox`, Codex read-only tasks keep `permission: plan`
 and the hard read-only sandbox. TRAE CLI and omp take no permission mode or effort, so their tasks start with neither
-and a read-only one has only the first-message constraint (#7559); one the call names is refused. pi, cursor and agy
-start a writable task the same way, but one the call names is dropped rather than refused, as the node ignores it for
-them (#8151); a read-only task for them is refused (below). Planning, card edits,
+and a read-only one has only the first-message constraint (#7559); one the call names is refused. For Antigravity, a terminal permission mode and enforced read-only dispatch have separate checks (below). Planning, card edits,
 legacy plans, retries, and the final dispatch all resolve the launcher before applying this rule; a permission change is
 saved with the resolved launcher and model.
 
-An agy task the computer's Antigravity companion runs is the exception: a read-only agy task starts on the companion
-(`host: "agy"`, never a pane) with `permission: bypassPermissions` and the first-message read-only constraint, matching
-Claude Code, in both `sandbox` and `prompt` modes (agy's ACP `plan` mode prompts on every Bash command, including
-read-only inspection commands). It is refused, as below, when the companion does not run its launcher or the task names
-a terminal host. Active read-only tasks running in `plan` mode also auto-allow strictly read-only inspection Bash
-commands (`git show`/`diff`/`log`/`status`, `gh pr view`/`diff`/`list`/`checks`, `rg`/`grep`/`cat` within the workspace)
-while keeping all writes, redirects, substitutions, credential paths, and inbox-origin calls guarded.
+An Antigravity task can run with enforced read-only access when the local companion and the host OS support it.
+The resolver checks the launcher's `enforce_readonly` capability and requires the companion host. The node supplies
+the sandbox and the companion uses a separate worker with restricted settings and the default ACP mode.
+Selecting Plan on a new terminal session does not qualify that pane for enforced read-only tasks.
 
-A read-only task whose launcher starts pi, the Cursor CLI or the Antigravity CLI in a terminal is refused when it is
-planned (#8316, `assistant/tasks_placement.go` `readonlyLauncherRefusal`): these agents have no read-only mode, so
-`task_plan` answers `readonly_unsupported` with the launchers on that computer that do take a read-only task (Claude
-Code's and Codex's), and nothing is saved or started. The model may plan the task writable or on one of those; no other
-launcher is put in its place. The same check runs again before a start (a card edited to one of them, a plan saved
-before this). A launcher whose agent the computer's list does not say keeps the selected protection mode, as above, and the
-node refuses a plan-mode start it cannot hold read-only (below); a start an engine runtime runs is the runtime's to refuse.
+When the selected launcher and host cannot enforce the requested protection, `task_plan` returns
+`readonly_unsupported` with available alternatives before it saves or starts a task. Persona checks again at launch
+for edited cards and older plans. It does not silently start a writable task or substitute a launcher
+(`server/internal/assistant/models/launch_catalog.go`).
 
 Advanced users can choose **Settings > Assistant > Read-only task protection > Instructions only**, or use
 `persona_settings` with key `assistant.readonly_mode` and value `prompt`. Agent-initiated changes require the owner's
@@ -158,7 +150,8 @@ A Codex launcher with its own `-s` / `--sandbox`, `-a` / `--ask-for-approval`, `
 of guessing which permission wins. Managed launcher arguments are checked too. A launcher argument separator
 that would turn the added flags into prompt text is also refused. Non-plan launches retain their original arguments.
 An already running Codex cannot receive new CLI flags, so it cannot be adopted by a read-only start.
-pi, the Cursor CLI and the Antigravity CLI have no such mapping either: a read-only task for one of them is refused when it is planned (above), and the node refuses a plan-mode start of theirs that still reaches it, before a pane opens (`docs/integrations/launchers.md`, "Work agents").
+New Cursor and Antigravity terminal sessions can start with `--mode plan` under the node's launch checks.
+Neither accepts `enforce_readonly` in a pane (see `docs/integrations/launchers.md`, "Work agents").
 
 External runtime starts fail closed unless the runtime declares `caps.readonly` (`docs/integrations/runtimes.md`):
 without it a runtime may ignore the mode or fall back to a different provider at dispatch. The Paseo bridge declares it

@@ -1159,6 +1159,7 @@ func TestAgyPlanModeStartAndConflictGuards(t *testing.T) {
 	}{
 		{"opaque script", "#!/bin/sh\nexit 0\n"},
 		{"bypass wrapper", "#!/bin/sh\nexec /usr/local/bin/agy --dangerously-skip-permissions \"$@\"\n"},
+		{"single-dash bypass wrapper", "#!/bin/sh\nexec /usr/local/bin/agy -dangerously-skip-permissions=true \"$@\"\n"},
 		{"shebang-free shell text", "exec /usr/local/bin/agy --dangerously-skip-permissions \"$@\"\n"},
 	} {
 		if err := os.WriteFile(agyBinPath, []byte(tc.script), 0o700); err != nil {
@@ -1192,11 +1193,12 @@ func TestAgyPlanModeStartAndConflictGuards(t *testing.T) {
 		"launchers": []proto.ManagedLauncher{
 			{Name: "agy-yolo", Agent: "agy", Args: []string{"--dangerously-skip-permissions"}},
 			{Name: "agy-auto", Agent: "agy", Args: []string{"--mode", "auto"}},
+			{Name: "agy-edits", Agent: "agy", Args: []string{"-mode=accept-edits"}},
 		},
 	}, nil); err != nil {
 		t.Fatalf("launchers.managed: %v", err)
 	}
-	for _, name := range []string{"agy-yolo", "agy-auto"} {
+	for _, name := range []string{"agy-yolo", "agy-auto", "agy-edits"} {
 		err := call(nil, "session.start", map[string]any{
 			"cwd": dir, "launcher": name, "prompt": "inspect",
 			"permission_mode": proto.ModePlan, "workspace_id": "w1",

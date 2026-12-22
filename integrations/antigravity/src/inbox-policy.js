@@ -4,7 +4,28 @@ function inboxKnowledgeCanonicalRoots(personaDir,home){const roots=[];const add=
 function inboxKnowledgeScope(rawScope){if(!isPlainObject(rawScope))return null;const home=own(rawScope,"home"),personaDir=own(rawScope,"personaDir");if(home!=null&&typeof home!=="string")return null;if(personaDir!=null&&typeof personaDir!=="string")return null;if(!home&&!personaDir)return null;return{roots:inboxKnowledgeCanonicalRoots(personaDir,home)};}
 function inboxKnowledgeOpen(scope,paths){if(!scope||!Array.isArray(paths)||!paths.length)return null;for(const ep of paths){const candidates=originalAndResolved(ep);if(candidates.denied)return null;let ok=false;for(const cp of candidates.paths){const k=pathKey(cp);for(const root of scope.roots){if(k===root.key||k.startsWith(root.key+"/")){ok=true;break;}}if(ok)break;}if(!ok)return null;}return scope.roots.map(r=>r.key);}
 function isInboxKnowledgeReadAllowed(opts){return isScopedReadAllowed(opts,{scopeKey:"knowledge",toolRe:INBOX_KNOWLEDGE_READ_TOOL_RE,buildScope:inboxKnowledgeScope,openFn:inboxKnowledgeOpen,skipPatternFn:isContentSearchTool,allowReadRelDotDot:!0});}
-function buildInboxAgyArgs(baseArgs,inboxSettingsPath,geminiDir,isolate=true){const args=Array.isArray(baseArgs)?[...baseArgs]:["acp"],acpIdx=args.indexOf("acp"),extra=isolate?[...geminiDir?["--gemini-dir",geminiDir]:[],"--include-default-customizations=false"]:[];return acpIdx>=0?[...args.slice(0,acpIdx),"--settings",inboxSettingsPath,...args.slice(acpIdx),...extra]:["--settings",inboxSettingsPath,...args,...extra]}export{agySettingsDenyPaths,buildGuestSettings,buildInboxAgyArgs,buildInboxSettings,defaultAgyDenyPatterns,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_DIR_NAME,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxKnowledgeReadAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxSecretPathDenied,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings};
+// agy accepts both -flag and --flag. Only the worker policy may set these options.
+function buildInboxAgyArgs(baseArgs, inboxSettingsPath, geminiDir, isolate = true) {
+  const args = [];
+  const base = Array.isArray(baseArgs) ? baseArgs : ["acp"];
+  for (let i = 0; i < base.length; i++) {
+    const arg = base[i];
+    if (/^--?dangerously-skip-permissions(?:=|$)/.test(arg)) continue;
+    if (/^--?(?:settings|mode)(?:=|$)/.test(arg)) {
+      if (!arg.includes("=") && base[i + 1] !== "acp" && !base[i + 1]?.startsWith("-")) i++;
+      continue;
+    }
+    args.push(arg);
+  }
+  args.splice(Math.max(0, args.indexOf("acp")), 0, "--settings", inboxSettingsPath);
+  if (isolate) {
+    if (geminiDir) args.push("--gemini-dir", geminiDir);
+    args.push("--include-default-customizations=false");
+  }
+  return args;
+}
+
+export{agySettingsDenyPaths,buildGuestSettings,buildInboxAgyArgs,buildInboxSettings,defaultAgyDenyPatterns,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_DIR_NAME,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxKnowledgeReadAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxSecretPathDenied,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings};
 
 const assistantWriteTool = /^(?:write|edit|multiedit|notebookedit|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|notebook_edit|apply_patch)$/i;
 const assistantWriteRule = /^(?:[*(]|(?:command|bash|run_command|execute_command|shell|terminal|send_command_input|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|notebook_edit|apply_patch)(?:\(|$))/i;
@@ -50,8 +71,7 @@ function buildRestrictedAgyArgs(args, agyDir, home, { readonly = false } = {}) {
       deny,
     },
   };
-  const safeArgs = Array.isArray(args) ? args.filter((arg, i) => arg !== "--dangerously-skip-permissions" && arg !== "--settings" && !arg.startsWith("--settings=") && args[i - 1] !== "--settings") : void 0;
-  return buildInboxAgyArgs(safeArgs, JSON.stringify(settings), "", false);
+  return buildInboxAgyArgs(args, JSON.stringify(settings), "", false);
 }
 
 export function buildAssistantWriteArgs(args, agyDir, home) {
