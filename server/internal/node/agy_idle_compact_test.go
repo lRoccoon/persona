@@ -664,7 +664,12 @@ func TestAgyExplicitCompactGeneration(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := host.got("session.send")
-				if len(got) != 2 || !strings.Contains(string(got[1]), "next") {
+				var delivery struct {
+					RequireIdle bool   `json:"require_idle"`
+					Generation  string `json:"require_compaction_generation"`
+					Text        string
+				}
+				if len(got) != 2 || json.Unmarshal(got[1], &delivery) != nil || !delivery.RequireIdle || delivery.Generation != p.Generation || delivery.Text != "next" {
 					t.Fatalf("sends %s", got)
 				}
 				return

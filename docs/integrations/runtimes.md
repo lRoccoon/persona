@@ -1651,16 +1651,26 @@ see `docs/assistant/assistant.md`, "Antigravity idle compaction").
 For a task already loaded on a local Antigravity ACP worker, `capabilities.idle_compact_if_full` lets
 `agent_send` request `compact_if_full` while the task is idle. The companion confirms it has the worker and the
 node checks ownership and safe idle state. Older nodes or companions, remote agents, terminal panes, unmanaged
-sessions and busy or stopped tasks omit the capability. Ordinary sends keep their existing behavior.
+sessions, tasks with a pending model change or a remapped rewind history, and busy or stopped tasks
+omit the capability. Ordinary sends keep their existing behavior.
 This capability grants neither a deferred send nor a resume.
 
 Under the input lock the node checks usage again. Below 85% or without a known window it sends directly.
 At 85% or above, it shares the idle compaction quota, cooldown and concurrency limit but skips the idle timer.
 The silent maintenance prompt carries a fresh `compaction_generation`. Only its matching
 `session.compaction.settled` with `generation`, `checkpoint: true` and no error allows delivery.
-The companion must see a completed checkpoint beyond the prompt's initial export. A refreshed idle row
-or an earlier checkpoint cannot release the message. Refusal or failed compaction returns `compact_failed`
-with the message unsent. The final send requires an idle worker and uses the original client message ID.
+Before writing the prompt, the companion reads the native trajectory tail on the loaded worker with
+`disableRehydration`. It starts at the last exported step so it can count native steps still waiting for
+export. An empty or partial response fails closed. Polling and settlement both require a completed checkpoint
+on the same history branch, past both boundaries, with a creation time at or after the prompt write began.
+A missing or ambiguous timestamp cannot authorize delivery.
+
+Both requests pin the worker, child process and loaded session through the actual ACP write. The final
+`session.send` carries `require_idle: true`, the original client message ID and, after compaction,
+`require_compaction_generation`. Only the loaded session that proved that generation can consume it.
+Compaction invalidates the Persona tool receipt. The companion can renew it with `session/resume` on
+that same live process with unchanged settings. It cannot start a replacement, reload an evicted session
+or replay a rejected prompt. A refusal before the write returns `compact_failed` with `delivered: "none"`.
 
 The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
 background command running. Once exported work follows the checkpoint, the queued messages are steered into

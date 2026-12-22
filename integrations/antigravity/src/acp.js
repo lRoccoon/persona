@@ -261,6 +261,7 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
             throw this._mcpUnavailable(method, issue);
           }
         }
+        opts?.assertLoaded?.();
         const requestParams = opts?.prepareParams?.(params, child) ?? params;
         const result = await this._rawCall(method, requestParams, timeoutMs, opts?.keepPendingOnAbort ? undefined : signal, opts?.late, onSent);
         if (loaded && this.loadedSessions.get(params.sessionId) === loaded && this.proc === child) {
@@ -368,7 +369,13 @@ _restoreLaunchDir(paths, child) {
   this.log(JSON.stringify({ event: "agy_launch_dir", outcome: "recreated" }));
   return true;
 }
-nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params){(this.inbox||this.guest)&&this._assertInboxAttested(),await this.ensureStarted(),(this.inbox||this.guest)&&this._assertInboxAttested();const child=this.proc,state=this.nativeLogs.get(child),portOf=()=>this.nativePort(child);if(!portOf()){if(!state)throw new Error("Antigravity did not expose its native conversation service");await this.startNative(child)}if(child!==this.proc)throw new Error("Antigravity process changed during the conversation operation");const port=portOf();if(!port||port>65535)throw new Error("Antigravity did not expose its native conversation service");const body=JSON.stringify(params);return new Promise((resolve,reject)=>{const req=request({hostname:"127.0.0.1",port,path:`/exa.language_server_pb.LanguageServerService/${method}`,method:"POST",headers:{"Content-Type":"application/json","Connect-Protocol-Version":"1","Content-Length":Buffer.byteLength(body),...state?.csrfToken?{"X-Codeium-Csrf-Token":state.csrfToken}:{}}},res=>{const chunks=[];res.on("data",chunk=>chunks.push(chunk)),res.on("error",reject),res.on("end",()=>{if(child!==this.proc)return reject(new Error("Antigravity process changed during the conversation operation"));let value;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"))}catch(error){return reject(res.statusCode===404?nativeMethodMissing(this.agentVersion,method,404):res.statusCode===200?error:new Error(`Antigravity conversation service returned ${res.statusCode}`))}const obj=value&&typeof value=="object"&&!Array.isArray(value)?value:null;if(res.statusCode!==200)return reject(obj?.code==="unimplemented"?nativeMethodMissing(this.agentVersion,method,res.statusCode):Object.assign(new Error(obj?.message||`Antigravity conversation service returned ${res.statusCode}`),{code:obj?.code}));if(!obj)return reject(new Error("Antigravity conversation service returned a non-object JSON payload"));resolve(obj)})});req.setTimeout(15e3,()=>req.destroy(new Error("Antigravity conversation operation timed out"))),req.on("error",reject),req.end(body)})}_nativeLogOffset(child = this.proc) {
+nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc,opts){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4,opts).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params,opts){
+  if (this.inbox || this.guest) this._assertInboxAttested();
+  if (opts?.expectedProc) {
+    if (this.proc !== opts.expectedProc || this.closed || !this.ready) throw abortError();
+  } else await this.ensureStarted();
+  if (this.inbox || this.guest) this._assertInboxAttested();
+  const child=this.proc,state=this.nativeLogs.get(child),portOf=()=>this.nativePort(child);if(!portOf()){if(!state)throw new Error("Antigravity did not expose its native conversation service");await this.startNative(child,opts)}if(child!==this.proc)throw new Error("Antigravity process changed during the conversation operation");const port=portOf();if(!port||port>65535)throw new Error("Antigravity did not expose its native conversation service");const body=JSON.stringify(params);return new Promise((resolve,reject)=>{const req=request({hostname:"127.0.0.1",port,path:`/exa.language_server_pb.LanguageServerService/${method}`,method:"POST",headers:{"Content-Type":"application/json","Connect-Protocol-Version":"1","Content-Length":Buffer.byteLength(body),...state?.csrfToken?{"X-Codeium-Csrf-Token":state.csrfToken}:{}}},res=>{const chunks=[];res.on("data",chunk=>chunks.push(chunk)),res.on("error",reject),res.on("end",()=>{if(child!==this.proc)return reject(new Error("Antigravity process changed during the conversation operation"));let value;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"))}catch(error){return reject(res.statusCode===404?nativeMethodMissing(this.agentVersion,method,404):res.statusCode===200?error:new Error(`Antigravity conversation service returned ${res.statusCode}`))}const obj=value&&typeof value=="object"&&!Array.isArray(value)?value:null;if(res.statusCode!==200)return reject(obj?.code==="unimplemented"?nativeMethodMissing(this.agentVersion,method,res.statusCode):Object.assign(new Error(obj?.message||`Antigravity conversation service returned ${res.statusCode}`),{code:obj?.code}));if(!obj)return reject(new Error("Antigravity conversation service returned a non-object JSON payload"));resolve(obj)})});req.setTimeout(15e3,()=>req.destroy(new Error("Antigravity conversation operation timed out"))),req.on("error",reject),req.end(body)})}_nativeLogOffset(child = this.proc) {
   const file = this.nativeLogs.get(child)?.file;
   if (!file) return -1;
   try {
@@ -548,7 +555,7 @@ mcpPromptIssue(sessionId) {
   if (!this.guest) return mcpReceiptIssue(loaded.mcpReceipt);
   return undefined;
 }
-async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason, previousResult, budgetMs }) {
+async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason, previousResult, budgetMs, assertLoaded }) {
   const child = probe.child;
   const maxRetries = this.mcpPreloadRetryLimit;
   const recoveryBudgetMs = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : this.mcpPreloadRecoveryBudgetMs;
@@ -604,7 +611,7 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     let res;
     try {
       res = await this.call("session/resume", resumeParams, Math.min(timeoutMs || remainingMs, remainingMs), {
-        signal, opSeq: seq, expectedProc: child,
+        signal, opSeq: seq, expectedProc: child, assertLoaded,
         prepareParams: (p) => this._prepareMcp(p, child, probe),
       });
     } catch (err) {
@@ -871,7 +878,7 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
       // Only the genuine cold-start marker qualifies. Warm-reconnect and plugin-skipped markers share the same reason
       // string but already have their own idle-replacement recovery; recycling them inside this request would spend
       // another full round on a worker a fresh process cannot fix (ma-review P2 follow-up to #35225).
-      const replaceable = requestAttempt === 0 && opts?.inspectOnly !== true &&
+      const replaceable = !opts?.expectedProc && requestAttempt === 0 && opts?.inspectOnly !== true &&
         !this.inbox && !this.guest && this.verifyPersonaMcp === true &&
         error?.code === "agy_mcp_unavailable" && this.mcpStale === "discovery_unconfirmed" &&
         this.mcpStaleCause === "cold_discovery_unconfirmed" &&
@@ -920,7 +927,10 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
       lock = Promise.withResolvers();
       locks.set(sessionId, lock.promise);
     }
-    await this.ensureStarted(0, opts);
+    // A live send may renew tool discovery on this same loaded session. It
+    // must never start a process or load an evicted session to do so.
+    if (opts?.assertLoaded) opts.assertLoaded();
+    else await this.ensureStarted(0, opts);
     if (signal?.aborted) throw abortError(signal);
     if (this.inbox || this.guest) this._assertInboxAttested();
     const servers = Array.isArray(mcpServers) ? mcpServers : [];
@@ -929,11 +939,16 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
     const loaded = this.loadedSessions.get(sessionId);
     if (loaded?.loadedAt > 0 && (!loaded.inspectOnly || inspectOnly) && loaded.extraDirsKey === extraDirsKey &&
         (servers.length ? loaded.mcpKey === mcpKey && (!loaded.mcpReceipt || !mcpReceiptIssue(loaded.mcpReceipt)) : loaded.mcpKey)) return;
+    // Only the follow-up to a proven compact can need a fresh MCP receipt.
+    // A cache miss for a different configuration would be a new session load.
+    if (opts?.expectedProc && (!opts.renewMcp || !loaded?.mcpReceipt ||
+        loaded.mcpKey !== mcpKey || loaded.extraDirsKey !== extraDirsKey))
+      throw this._mcpUnavailable("session/resume", "session_changed");
     if (!this._sessionSeqValid(sessionId, this.proc, seq)) return;
     // A flagged worker must be replaced before a real load resumes it, including callers that do not go through the
     // runtime's busyCall wrapper. This runs only on a cache miss; inspect-only history reads never own a session and
     // must not recycle the worker. Busy/protected workers are kept by the runtime guard and the load keeps retrying.
-    if (!inspectOnly) await this.replaceStaleBeforeReuse(signal);
+    if (!inspectOnly && !opts?.expectedProc) await this.replaceStaleBeforeReuse(signal);
     if (signal?.aborted) throw abortError(signal);
     if (!this._sessionSeqValid(sessionId, this.proc, seq)) return;
     const started = Date.now(), sessionCwd = sessionPath(cwd, this.launchCwd);
@@ -954,16 +969,19 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
     if (servers.length && !this._sessionSeqValid(sessionId, probe.child, seq)) throw this._mcpUnavailable("session/resume", "session_changed");
     const reason = this._mcpPreloadIssue(probe);
     if (reason) {
-      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res, budgetMs: coldRetryBudgetMs });
+      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res, budgetMs: coldRetryBudgetMs, assertLoaded: opts?.assertLoaded });
     } else {
       this._clearMcpStale();
       this._resetColdStaleBudget(sessionId);
     }
+    opts?.assertLoaded?.();
     const optionsReset = { appliedModel: undefined, appliedMode: undefined, appliedEffort: undefined, appliedOrch: undefined };
-    if (this._recordLoadedSession(sessionId, probe.child, seq, started, {
+    const recorded = this._recordLoadedSession(sessionId, probe.child, seq, started, {
       mcpKey, extraDirsKey, mcpReceipt: probe.receipt, acpModel: acpModelId(res ?? {}), inspectOnly, ...optionsReset,
-    }) && res?.models?.availableModels) {
-      this.availableModels = res.models.availableModels;
+    });
+    if (recorded) {
+      if (res?.models?.availableModels) this.availableModels = res.models.availableModels;
+      opts?.onRefresh?.(this.loadedSessions.get(sessionId));
     }
     return res;
   } catch (error) {

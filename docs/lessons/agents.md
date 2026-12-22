@@ -1,5 +1,12 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## An agy prompt can finish before its checkpoint reaches disk (#38891)
+
+An export index can advance during the next prompt even if that prompt produced nothing. Use the
+loaded worker's native tail to include steps awaiting export when establishing the checkpoint boundary.
+The runtime socket also survives an ACP process exit. Pin the child and loaded record before asynchronous
+setup, and acknowledge a guarded send only when ACP has accepted the write.
+
 ## Codex starts MCP servers after `thread/start` returns (#38637)
 
 A `turn/start` sent right away runs with none of that server's tools. Wait with `mcpServerStatus/list`, which answers

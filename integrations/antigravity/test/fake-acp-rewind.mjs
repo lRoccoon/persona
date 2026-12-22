@@ -229,7 +229,7 @@ input.on('line', (line) => {
     return
   }
   if (req.method === 'session/resume' || req.method === 'session/load') {
-    if (snapshot.confirmFirstMcp && !loaded.has(req.params.sessionId)) {
+    if (snapshot.confirmEveryMcp || (snapshot.confirmFirstMcp && !loaded.has(req.params.sessionId))) {
       const args = req.params.mcpServers?.[0]?.args ?? []
       // Stand in for the initial proxy. Later resumes intentionally leave their receipt empty.
       if (args[1] === '--receipt') writeFileSync(join(process.env.PERSONA_AGY_RECEIPT_DIR, args[2]), `${process.pid}\n`)
@@ -323,6 +323,15 @@ input.on('line', (line) => {
         if (plan.toolOutput !== undefined) {
           append('GENERIC', { content: plan.toolOutput, status: plan.toolStatus || 'DONE' })
         }
+      }
+      if (snapshot.trackNative) {
+        const steps = readFileSync(transcript, 'utf8').trim().split('\n').map(JSON.parse)
+        snapshot.trajectory.steps = steps
+        writeFileSync(`${directory}/trajectory.json`, JSON.stringify(snapshot))
+        const db = new DatabaseSync(`${directory}/config/conversation_summaries.db`)
+        db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?')
+          .run(steps.length, now, sessionId)
+        db.close()
       }
     }
     if (plan.error && !plan.export) return send({ id: req.id, error: { code: -32000, message: plan.error } })

@@ -976,16 +976,16 @@ func (n *Node) eligibleAgyCompact(h *runtimeConn, row proto.Session) bool {
 
 // compactIdleAgyTask runs inside the delivery receipt and input lock. It owns
 // only the maintenance prompt. The original send still owns the user's input.
-func (n *Node) compactIdleAgyTask(ctx context.Context, h *runtimeConn, id string, gen, closeGen uint64) (bool, error) {
+func (n *Node) compactIdleAgyTask(ctx context.Context, h *runtimeConn, id string, gen, closeGen uint64) (string, error) {
 	row, ok := h.row(id)
 	live := func() bool {
 		return ctx.Err() == nil && h.closeGenOf(id) == closeGen && n.runtimes.ownerOf(id) == h && n.runtimes.ownsLiveAtGen(h, id, gen)
 	}
 	if !ok || !live() || !n.eligibleAgyCompact(h, row) {
-		return false, agyCompactFailed(ctx, "a running, idle local task is required")
+		return "", agyCompactFailed(ctx, "a running, idle local task is required")
 	}
 	if !agy.PreInputDue(int(row.ContextTokens), n.agyHardLimit(row)) {
-		return false, nil
+		return "", nil
 	}
 
 	// Explicit input replaces the automatic time and size thresholds only.
@@ -996,23 +996,23 @@ func (n *Node) compactIdleAgyTask(ctx context.Context, h *runtimeConn, id string
 
 // The automatic path admits input at a checkpoint. Explicit sends verify
 // ownership again after quota admission and wait for the matching final result.
-func (n *Node) compactAgyInput(ctx context.Context, h *runtimeConn, row proto.Session, limits agyIdleThresholds, live func() bool) (bool, error) {
+func (n *Node) compactAgyInput(ctx context.Context, h *runtimeConn, row proto.Session, limits agyIdleThresholds, live func() bool) (string, error) {
 	id, now := row.SessionID, n.agyNow()
 	match := n.agyIdleReady(h, row, limits, now, false)
 	match.explicit = live != nil
 	if match.threshold == 0 || !n.tryAcquireAgyIdleSlot() {
 		if match.explicit {
-			return false, agyCompactFailed(ctx, "the account or session is cooling down, already compacted or busy")
+			return "", agyCompactFailed(ctx, "the account or session is cooling down, already compacted or busy")
 		}
-		return false, nil
+		return "", nil
 	}
 	attempt, ok := n.beginAgyIdleAttempt(h, id, now, match)
 	if !ok {
 		n.releaseAgyIdleSlot()
 		if match.explicit {
-			return false, agyCompactFailed(ctx, "compaction quota is unavailable")
+			return "", agyCompactFailed(ctx, "compaction quota is unavailable")
 		}
-		return false, nil
+		return "", nil
 	}
 	finish := func(err error) error {
 		defer n.releaseAgyIdleSlot()
@@ -1022,7 +1022,7 @@ func (n *Node) compactAgyInput(ctx context.Context, h *runtimeConn, row proto.Se
 	if match.explicit {
 		current, ok := h.row(id)
 		if !ok || !live() || !n.eligibleAgyCompact(h, current) || current.Rev != row.Rev {
-			return false, finish(agyCompactFailed(ctx, "the session changed during admission"))
+			return "", finish(agyCompactFailed(ctx, "the session changed during admission"))
 		}
 	}
 	c, err := n.startRuntimeCompactionLocked(ctx, h, id, limits.assistant, true, match.explicit)
@@ -1037,13 +1037,13 @@ func (n *Node) compactAgyInput(ctx context.Context, h *runtimeConn, row proto.Se
 		err = compactbeforeinput.WaitInput(ctx, c.done, checkpoint, func() error { return finish(c.result()) })
 	}
 	if !match.explicit {
-		return false, err
+		return "", err
 	}
 	if err != nil {
-		return false, agyCompactFailed(ctx, err.Error())
+		return "", agyCompactFailed(ctx, err.Error())
 	}
 	if !live() || n.hasPendingInteraction(id) || n.activeAskTable().Active(id) {
-		return false, agyCompactFailed(ctx, "the session changed during compaction")
+		return "", agyCompactFailed(ctx, "the session changed during compaction")
 	}
-	return true, nil
+	return c.generation, nil
 }

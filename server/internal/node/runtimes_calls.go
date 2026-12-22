@@ -795,7 +795,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			}
 		}
 		explicit := opts.CompactIfFull && h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID)
-		var compacted bool
+		var compactGeneration string
 		var said json.RawMessage // what the runtime answered: it may say the message only queued behind the turn
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
 		sendCloseGen := h.closeGenOf(p.SessionID)
@@ -831,7 +831,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 				if explicit {
 					var err error
-					compacted, err = n.compactIdleAgyTask(ctx, h, p.SessionID, expectGen, sendCloseGen)
+					compactGeneration, err = n.compactIdleAgyTask(ctx, h, p.SessionID, expectGen, sendCloseGen)
 					if err != nil {
 						return err
 					}
@@ -904,6 +904,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 						return agyCompactFailed(ctx, "the session changed before delivery")
 					}
 					input["require_idle"] = true
+					if compactGeneration != "" {
+						input["require_compaction_generation"] = compactGeneration
+					}
 				}
 				sentAt := time.Now()
 				n.ttft.armOwned(scopeKey, h.serial, expectGen, sentAt, "")
@@ -959,7 +962,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			res, err := n.handOver(ctx, h, p.SessionID, params)
 			return res, err, true
 		}
-		if err == nil && compacted && !runtimeAnswerFlag(said, "queued") {
+		if err == nil && compactGeneration != "" && !runtimeAnswerFlag(said, "queued") {
 			return map[string]any{"ok": true, "compacted": true}, nil, true
 		}
 		return withFlag(okResult(err), said, "queued"), err, true
