@@ -40,6 +40,8 @@ android {
         }
     }
 
+    testOptions.unitTests.isIncludeAndroidResources = true
+
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -106,6 +108,9 @@ dependencies {
     implementation(libs.pico.spatial.ui.design)
 
     testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:${libs.versions.robolectric.get()}")
+    // Match the Compose runtime provided by the PICO Spatial BOM.
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.10.4")
     testImplementation(libs.coroutines.test)
 }
 

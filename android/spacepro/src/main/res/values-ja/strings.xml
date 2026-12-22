@@ -617,6 +617,9 @@
     <string name="spacepro_demo_ext_notes_desc">ローカルの Markdown ノートを Persona ナレッジベースにインデックスします。</string>
     <string name="spacepro_inbox_thread_loading">スレッドを読み込み中…</string>
     <string name="spacepro_inbox_reply_placeholder">インラインで返信…</string>
+    <string name="spacepro_todos_findings_to_drop">取り下げる指摘</string>
+    <string name="spacepro_todos_drop_findings">指摘を取り下げる</string>
+    <string name="spacepro_todos_confirm_drop">取り下げを確定</string>
     <string name="spacepro_todos_accept_delivery">成果物を承認</string>
     <string name="spacepro_todos_start_plan">計画を開始</string>
     <string name="spacepro_todos_dismiss_plan">計画を却下</string>

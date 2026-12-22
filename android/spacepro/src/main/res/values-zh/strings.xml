@@ -617,6 +617,9 @@
     <string name="spacepro_demo_ext_notes_desc">将本地 Markdown 笔记库索引至 Persona 知识库。</string>
     <string name="spacepro_inbox_thread_loading">正在加载对话…</string>
     <string name="spacepro_inbox_reply_placeholder">直接回复…</string>
+    <string name="spacepro_todos_findings_to_drop">将放弃的发现项</string>
+    <string name="spacepro_todos_drop_findings">放弃这些发现项</string>
+    <string name="spacepro_todos_confirm_drop">确认放弃</string>
     <string name="spacepro_todos_accept_delivery">接受交付</string>
     <string name="spacepro_todos_start_plan">开始计划</string>
     <string name="spacepro_todos_dismiss_plan">忽略计划</string>

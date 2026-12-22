@@ -189,6 +189,10 @@ val TodoAsk.fallback: AskDefault?
 /** What is to be decided: the decision's own sentence, else its verdict line (an older hub's ask). */
 val TodoAsk.asked: String get() = question?.takeIf(String::isNotBlank) ?: verdict
 
+/** A compact picker cannot show all the findings covered by each option. */
+val TodoAsk.hasFindingDrop: Boolean
+    get() = options.orEmpty().any { !it.dropsFindings.isNullOrEmpty() }
+
 private val TodoDecisionOption.scopeNotice: String?
     get() = findingDropNotice?.takeIf { it.isNotEmpty() && !dropsFindings.isNullOrEmpty() }
 

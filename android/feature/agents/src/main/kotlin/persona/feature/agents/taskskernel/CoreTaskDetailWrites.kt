@@ -58,12 +58,14 @@ import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.formatExecutionRuntimeLine
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.InlineTone
+import persona.core.designsystem.ReadingContent
 import persona.core.designsystem.RecordedAnswerDeliveryBanner
 import persona.core.domain.tasks.ASK_DELIVERY_BLOCKED
 import persona.core.domain.tasks.blockedChoice
 import persona.core.domain.tasks.isExecutionPermissionChanged
 import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.tasks.recordedDeliveryRefusalReason
+import persona.core.domain.tasks.structuredQuestion
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -362,6 +364,19 @@ internal fun CoreTaskRecordedDeliveryCard(
     }
 }
 
+@Composable
+private fun FindingDropScope(label: String, ids: List<String>) {
+    ReadingContent {
+        Text(label, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
+        Text(
+            stringResource(R.string.agents_tasks_kernel_findings_to_drop),
+            style = PersonaTheme.type.callout,
+            color = PersonaTheme.palette.ink,
+        )
+        Text(ids.joinToString("\n"), Modifier.fillMaxWidth(), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink)
+    }
+}
+
 /**
  * Interactive pending ask card supporting options, quick responses, free-text reply, explicit decline,
  * and decide-later dismissal.
@@ -390,8 +405,16 @@ internal fun CoreTaskAskCard(
     val blockedChoice = ask.blockedChoice ?: deliveryRecord?.takeIf { it.status == TodoAnswerDeliveryStatus.RecordedRefused }?.chosen
     val isBlockedOrRefused = blockedChoice != null || hasLocalRefusal || deliveryRecord?.status == TodoAnswerDeliveryStatus.RecordedRefused
     val isPendingOrSettled = deliveryRecord != null && deliveryRecord.status != TodoAnswerDeliveryStatus.RecordedRefused
+    val blockedOption = blockedChoice?.takeIf(String::isNotBlank)?.let { chosen ->
+        ask.options.orEmpty().firstOrNull { it.label == chosen }
+    }
+    val showsScope = when {
+        isPendingOrSettled -> false
+        isBlockedOrRefused -> !blockedOption?.dropsFindings.isNullOrEmpty()
+        else -> canWrite
+    }
     val prompt = ask.headline?.takeIf(String::isNotBlank)
-        ?: ask.question?.takeIf(String::isNotBlank)
+        ?: ask.question?.takeIf(String::isNotBlank)?.let { if (showsScope) ask.structuredQuestion else it }
         ?: ask.verdict.takeIf(String::isNotBlank)
         ?: ask.summary?.takeIf(String::isNotBlank)
         ?: stringResource(R.string.agents_tasks_kernel_waiting_on_you)
@@ -423,8 +446,9 @@ internal fun CoreTaskAskCard(
                 )
             } else if (isBlockedOrRefused) {
                 val chosenValue = blockedChoice.orEmpty()
-                val matchesOption = chosenValue.isNotBlank() &&
-                    ask.options.orEmpty().any { it.label == chosenValue }
+                blockedOption?.dropsFindings?.takeIf { it.isNotEmpty() }?.let { ids ->
+                    FindingDropScope(chosenValue, ids)
+                }
                 BlockedRoundSection(
                     chosen = chosenValue,
                     dialog = blockedDialog,
@@ -438,7 +462,7 @@ internal fun CoreTaskAskCard(
                             if (onResendRecorded != null) {
                                 onResendRecorded()
                             } else if (isDecisionAsk && decisionAskId != null && chosenValue.isNotBlank()) {
-                                val answer = if (matchesOption || ask.options.isNullOrEmpty()) {
+                                val answer = if (blockedOption != null || ask.options.isNullOrEmpty()) {
                                     TodoAskAnswer(option = chosenValue)
                                 } else {
                                     TodoAskAnswer(text = chosenValue)
@@ -497,34 +521,46 @@ internal fun CoreTaskAskCard(
                             val isRecommended = !ask.recommend.isNullOrBlank() && opt.label == ask.recommend
                             val primary = if (ask.recommend.isNullOrBlank()) idx == 0 else isRecommended
                             val exec = executionChoices.getOrNull(idx)
-                            JButton(
-                                text = opt.label,
-                                onClick = {
-                                    if (isDecisionAsk && decisionAskId != null) {
-                                        onAnswerAsk(
-                                            decisionAskId,
-                                            TodoAskAnswer(
-                                                option = opt.label,
-                                                executionMode = exec?.selectedMode,
-                                                executionRevision = exec?.revision,
-                                            ),
-                                        )
-                                    } else {
-                                        onAccept(
-                                            CoreTaskAccept(
-                                                askedAt = askedAt,
-                                                option = opt.id?.raw ?: opt.label,
-                                                executionMode = exec?.selectedMode,
-                                                executionRevision = exec?.revision,
-                                            ),
-                                        )
-                                    }
-                                },
-                                kind = if (primary) JButtonKind.Primary else JButtonKind.Secondary,
-                                size = JButtonSize.Small,
-                                enabled = !busy && !sendingReply && exec?.isBlocked != true,
-                                modifier = Modifier.testTag("core-detail-ask-option-$idx"),
-                            )
+                            val ids = opt.dropsFindings.orEmpty()
+                            val scoped = ids.isNotEmpty()
+                            Column(
+                                modifier = if (scoped) Modifier.fillMaxWidth() else Modifier,
+                                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                            ) {
+                                if (scoped) FindingDropScope(opt.label, ids)
+                                JButton(
+                                    text = if (scoped) stringResource(R.string.agents_tasks_kernel_drop_findings) else opt.label,
+                                    onClick = {
+                                        if (isDecisionAsk && decisionAskId != null) {
+                                            onAnswerAsk(
+                                                decisionAskId,
+                                                TodoAskAnswer(
+                                                    option = opt.label,
+                                                    executionMode = exec?.selectedMode,
+                                                    executionRevision = exec?.revision,
+                                                ),
+                                            )
+                                        } else {
+                                            onAccept(
+                                                CoreTaskAccept(
+                                                    askedAt = askedAt,
+                                                    option = opt.id?.raw ?: opt.label,
+                                                    executionMode = exec?.selectedMode,
+                                                    executionRevision = exec?.revision,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    kind = when {
+                                        scoped -> JButtonKind.Destructive
+                                        primary -> JButtonKind.Primary
+                                        else -> JButtonKind.Secondary
+                                    },
+                                    size = JButtonSize.Small,
+                                    enabled = !busy && !sendingReply && exec?.isBlocked != true,
+                                    modifier = Modifier.testTag("core-detail-ask-option-$idx"),
+                                )
+                            }
                         }
                     } else {
                         JButton(

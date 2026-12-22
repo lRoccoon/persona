@@ -94,6 +94,13 @@ class OverviewModelTest {
         assertFalse(decisions[0].canQuickPick)
         assertEquals("Database Cleanup", decisions[0].directionName)
         assertTrue(decisions[1].canQuickPick)
+        val scoped = quickTodo.copy(ask = quickTodo.ask!!.copy(
+            options = listOf(
+                TodoDecisionOption(label = "Keep"),
+                TodoDecisionOption(label = "Drop", dropsFindings = listOf("finding-1")),
+            ),
+        ))
+        assertFalse(overviewNeedsYouDecisions(listOf(scoped)).single().canQuickPick)
         assertEquals("Release Engineering", decisions[1].directionName)
         assertEquals("Canary", decisions[1].recommend)
         assertEquals(listOf("Canary", "Blue-green"), decisions[1].options.map { it.label })

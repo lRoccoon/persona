@@ -638,6 +638,9 @@
     <string name="spacepro_demo_ext_notes_desc">Indexes local markdown vaults into the Persona knowledge base.</string>
     <string name="spacepro_inbox_thread_loading">Loading thread…</string>
     <string name="spacepro_inbox_reply_placeholder">Reply inline…</string>
+    <string name="spacepro_todos_findings_to_drop">Findings to drop</string>
+    <string name="spacepro_todos_drop_findings">Drop findings</string>
+    <string name="spacepro_todos_confirm_drop">Confirm drop</string>
     <string name="spacepro_todos_accept_delivery">Accept delivery</string>
     <string name="spacepro_todos_start_plan">Start plan</string>
     <string name="spacepro_todos_dismiss_plan">Dismiss plan</string>
