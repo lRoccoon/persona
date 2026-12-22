@@ -28,9 +28,16 @@ var nodeGlobalsKeys = []string{"node_fields", "mutable_globals"}
 const nodeGlobalsBaseline = "node_globals.txt"
 
 func countNodeGlobals(files map[string][]byte) (map[string]int, []string) {
+	return countPackageRootGlobals(files, "Node", "node_fields", "mutable_globals")
+}
+
+// countPackageRootGlobals is the shared AST rule for the node and assistant/hub root ratchets: fields of the
+// one top-level structType declaration (skipped when structType is "") and mutable non-test package vars.
+// Build tags are deliberately ignored.
+func countPackageRootGlobals(files map[string][]byte, structType, fieldsKey, globalsKey string) (map[string]int, []string) {
 	counts := map[string]int{}
 	var problems []string
-	nodeTypes := 0
+	structs := 0
 	for name, src := range files {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
@@ -49,28 +56,28 @@ func countNodeGlobals(files map[string][]byte) (map[string]int, []string) {
 			case token.TYPE:
 				for _, spec := range gen.Specs {
 					typeSpec := spec.(*ast.TypeSpec)
-					if typeSpec.Name.Name != "Node" {
+					if structType == "" || typeSpec.Name.Name != structType {
 						continue
 					}
 					if st, ok := typeSpec.Type.(*ast.StructType); ok {
-						nodeTypes++
-						counts["node_fields"] += countNodeStructFields(st)
+						structs++
+						counts[fieldsKey] += countStructFieldNames(st)
 					}
 				}
 			case token.VAR:
 				for _, spec := range gen.Specs {
-					counts["mutable_globals"] += countMutableNodeGlobal(spec.(*ast.ValueSpec))
+					counts[globalsKey] += countMutablePackageGlobal(spec.(*ast.ValueSpec))
 				}
 			}
 		}
 	}
-	if nodeTypes != 1 {
-		problems = append(problems, fmt.Sprintf("found %d top-level Node struct declarations, want exactly one", nodeTypes))
+	if structType != "" && structs != 1 {
+		problems = append(problems, fmt.Sprintf("found %d top-level %s struct declarations, want exactly one", structs, structType))
 	}
 	return counts, problems
 }
 
-func countNodeStructFields(st *ast.StructType) int {
+func countStructFieldNames(st *ast.StructType) int {
 	total := 0
 	for _, field := range st.Fields.List {
 		if len(field.Names) == 0 {
@@ -82,11 +89,11 @@ func countNodeStructFields(st *ast.StructType) int {
 	return total
 }
 
-func countMutableNodeGlobal(spec *ast.ValueSpec) int {
+func countMutablePackageGlobal(spec *ast.ValueSpec) int {
 	if len(spec.Names) == 1 && spec.Names[0].Name == "_" {
 		return 0
 	}
-	if isReadOnlyNodeGlobal(spec) {
+	if isReadOnlyPackageGlobal(spec) {
 		return 0
 	}
 	total := 0
@@ -98,7 +105,7 @@ func countMutableNodeGlobal(spec *ast.ValueSpec) int {
 	return total
 }
 
-func isReadOnlyNodeGlobal(spec *ast.ValueSpec) bool {
+func isReadOnlyPackageGlobal(spec *ast.ValueSpec) bool {
 	if len(spec.Names) != 1 {
 		return false
 	}

@@ -102,3 +102,22 @@ func TestConvergeSendResult(t *testing.T) {
 		})
 	}
 }
+
+func TestSentSession(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusOK, `{"ok":true,"session":{"session_id":"thread-1","agent":"codex"}}` + "\n", "thread-1"}, // a waiting Codex's thread
+		{http.StatusOK, `{"ok":true}`, ""},                          // no thread named (two began with the message)
+		{http.StatusOK, `{"ok":true,"session":{}}`, ""},             // none named
+		{http.StatusOK, `not json`, ""},                             // unreadable
+		{http.StatusConflict, `{"session":{"session_id":"x"}}`, ""}, // not delivered
+	} {
+		got, ok := SentSession(c.status, []byte(c.body))
+		if ok != (c.want != "") || got.SessionID != c.want {
+			t.Errorf("SentSession(%d, %s) = %q %v, want %q", c.status, c.body, got.SessionID, ok, c.want)
+		}
+	}
+}

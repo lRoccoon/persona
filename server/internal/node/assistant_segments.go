@@ -9,8 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 const segmentInputReceiptCap = assistant.ReceiptCap

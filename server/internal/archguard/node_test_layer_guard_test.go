@@ -56,7 +56,7 @@ func scanNodeTestLayer(tree fs.FS) ([]string, error) {
 				if err != nil {
 					return nil, err
 				}
-				if declaresNodeTestkitLayer(src) {
+				if declaresTestkitLayer(src) {
 					declaresTestkit = true
 				}
 			}
@@ -87,7 +87,7 @@ func scanNodeTestLayer(tree fs.FS) ([]string, error) {
 	return findings, nil
 }
 
-func declaresNodeTestkitLayer(src []byte) bool {
+func declaresTestkitLayer(src []byte) bool {
 	for _, line := range strings.Split(string(src), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "//persona:layer testkit" || line == "// persona:layer testkit" {
@@ -97,17 +97,17 @@ func declaresNodeTestkitLayer(src []byte) bool {
 	return false
 }
 
-// nodeTestLayerExceptionsAtBase measures the historical fixture set at mergeBase rather than trusting the current
-// allowlist. A new name added to the map therefore cannot evade the rule merely by editing the allowlist.
-func nodeTestLayerExceptionsAtBase(t *testing.T, mergeBase string) map[string]bool {
+// flatTestLayerExceptionsAtBase measures the historical fixture set under root at mergeBase rather than trusting
+// the current allowlist. A new name added to a map therefore cannot evade the rule merely by editing the allowlist.
+func flatTestLayerExceptionsAtBase(t *testing.T, mergeBase, root string) map[string]bool {
 	t.Helper()
-	out := domainGit(t, "ls-tree", "-r", "--name-only", "-z", mergeBase, "--", ":(top)server/"+nodeTestLayerRoot)
+	out := domainGit(t, "ls-tree", "-r", "--name-only", "-z", mergeBase, "--", ":(top)server/"+root)
 	candidates := map[string][]string{}
 	var blobsPaths []string
 	for _, p := range strings.Split(out, "\x00") {
-		rel, ok := strings.CutPrefix(p, nodeTestLayerRoot+"/")
+		rel, ok := strings.CutPrefix(p, root+"/")
 		if !ok {
-			rel, ok = strings.CutPrefix(p, "server/"+nodeTestLayerRoot+"/")
+			rel, ok = strings.CutPrefix(p, "server/"+root+"/")
 		}
 		if !ok {
 			continue
@@ -136,7 +136,7 @@ func nodeTestLayerExceptionsAtBase(t *testing.T, mergeBase string) map[string]bo
 			continue
 		}
 		for _, p := range paths {
-			if declaresNodeTestkitLayer([]byte(blobs[p])) {
+			if declaresTestkitLayer([]byte(blobs[p])) {
 				exceptions[child] = true
 				break
 			}
@@ -145,7 +145,7 @@ func nodeTestLayerExceptionsAtBase(t *testing.T, mergeBase string) map[string]bo
 	return exceptions
 }
 
-func nodeTestLayerAllowlistFindings(allowed map[string]string, base map[string]bool, hasBase bool) []string {
+func addedTestLayerExceptions(allowed map[string]string, base map[string]bool, hasBase bool) []string {
 	if !hasBase {
 		return nil
 	}
@@ -155,10 +155,15 @@ func nodeTestLayerAllowlistFindings(allowed map[string]string, base map[string]b
 			added = append(added, name)
 		}
 	}
+	slices.Sort(added)
+	return added
+}
+
+func nodeTestLayerAllowlistFindings(allowed map[string]string, base map[string]bool, hasBase bool) []string {
+	added := addedTestLayerExceptions(allowed, base, hasBase)
 	if len(added) == 0 {
 		return nil
 	}
-	slices.Sort(added)
 	return []string{fmt.Sprintf(
 		"RULE node-test-layer-allowlist-growth %s was added to the flat node fixture allowlist, but was not a historical "+
 			"fixture at the merge base; the allowlist may only shrink. WHY exceptions are temporary and must not become a "+
@@ -177,7 +182,7 @@ func TestNodeTestLayerGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if mergeBase := domainMergeBase(t); mergeBase != "" {
-		base := nodeTestLayerExceptionsAtBase(t, mergeBase)
+		base := flatTestLayerExceptionsAtBase(t, mergeBase, nodeTestLayerRoot)
 		t.Logf("flat node fixture exceptions at merge base %s: %v", mergeBase[:12], slices.Sorted(maps.Keys(base)))
 		findings = append(findings, nodeTestLayerAllowlistFindings(allowedFlatNodeProductionFixturePackages, base, true)...)
 	}
@@ -265,7 +270,7 @@ func TestNodeTestLayerGuardPlanted(t *testing.T) {
 // package. Cross-package diagnostics belong in a production read-only nodeproto snapshot instead.
 const nodeExportTestLineLimit = 150
 
-func isNodeExportTestFile(name string) bool {
+func isRootExportTestFile(name string) bool {
 	if name == "export_test.go" {
 		return true
 	}
@@ -273,18 +278,18 @@ func isNodeExportTestFile(name string) bool {
 	return err == nil && matched
 }
 
-func scanNodeExportTestLines(tree fs.FS) (int, []string, error) {
-	entries, err := fs.ReadDir(tree, nodeTestLayerRoot)
+func scanExportTestLines(tree fs.FS, root string) (int, []string, error) {
+	entries, err := fs.ReadDir(tree, root)
 	if err != nil {
 		return 0, nil, err
 	}
 	total := 0
 	var names []string
 	for _, entry := range entries {
-		if entry.IsDir() || !isNodeExportTestFile(entry.Name()) {
+		if entry.IsDir() || !isRootExportTestFile(entry.Name()) {
 			continue
 		}
-		src, err := fs.ReadFile(tree, path.Join(nodeTestLayerRoot, entry.Name()))
+		src, err := fs.ReadFile(tree, path.Join(root, entry.Name()))
 		if err != nil {
 			return 0, nil, err
 		}
@@ -311,7 +316,7 @@ func nodeExportTestFinding(total int, names []string) string {
 
 func TestNodeExportTestLineLimit(t *testing.T) {
 	tree := os.DirFS(serverDir)
-	total, names, err := scanNodeExportTestLines(tree)
+	total, names, err := scanExportTestLines(tree, nodeTestLayerRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +334,7 @@ func TestNodeExportTestLineLimitPlanted(t *testing.T) {
 		"internal/node/export_helper.go":     {Data: lines(1000)}, // production file, not a test export
 		"internal/node/child/export_test.go": {Data: lines(1000)}, // nested package, not the root
 	}
-	total, names, err := scanNodeExportTestLines(tree)
+	total, names, err := scanExportTestLines(tree, nodeTestLayerRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +346,7 @@ func TestNodeExportTestLineLimitPlanted(t *testing.T) {
 	}
 
 	tree["internal/node/export_agy_test.go"] = &fstest.MapFile{Data: lines(51)}
-	total, names, err = scanNodeExportTestLines(tree)
+	total, names, err = scanExportTestLines(tree, nodeTestLayerRoot)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -127,7 +127,7 @@ var startOptOuts = map[string]string{
 	"forkSession":        "the owner's branch or side chat of a session in the app, or its promotion: their own, carrying one the manager says may be carried (forks)",
 	"clearSession":       "the owner's Clear of their own Agent in the app: a fresh session in its place, carrying none of its conversation, once the manager says it may (forks)",
 	"sessionModes":       "the owner's launcher switch of their own Agent in the app: its conversation goes on, in the other engine's session once a message carries it out",
-	"sendMessageOnce":    "the owner's message carrying out the launcher switch they picked for their own Agent: its conversation goes on, in the other engine's session",
+	"sendMessageOnce":    "the owner's message carrying out the launcher switch they picked for their own Agent: its conversation goes on, in the other engine's session; or the owner's first message to the Codex they opened without one: its thread is that Agent",
 }
 
 // supervisionCalls make or keep a ledger.

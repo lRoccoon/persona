@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/nodeproto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // Methods is a connection's RPC table. Assemble it before serving. The zero value is empty.

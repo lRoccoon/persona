@@ -9,7 +9,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
 type Sessions struct {

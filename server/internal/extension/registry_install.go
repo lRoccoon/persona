@@ -90,6 +90,9 @@ func (r *Registry) RollbackTargetFor(p *Extension) (version string, builtin bool
 	if prev == "" || prev == p.Record.Version || p.Record.Remote != nil {
 		return "", false, false
 	}
+	if p.Record.PreviousPackageDigest == "" && previousPackageOfficial(p.Record) {
+		return "", false, false // verifyPreviousPackage refuses this missing fingerprint
+	}
 	return prev, false, true
 }
 
@@ -103,10 +106,19 @@ func (r *Registry) yieldedSnapshot(id string) *Extension {
 // ErrNoRollback means there is no earlier package or built-in to restore.
 var ErrNoRollback = i18n.Err("extension-identity.no_rollback")
 
+// officialMarketID is the market id production records for the official market.
+func officialMarketID() string {
+	spec, err := ParseMarket(Official.Spec)
+	if err != nil {
+		return ""
+	}
+	return MarketID(spec)
+}
+
 // previousPackageOfficial reports whether the version a rollback would restore came from the official market.
 // A missing fingerprint for one of these rows fails closed instead of trusting an unverified directory.
 func previousPackageOfficial(row Record) bool {
-	if FromMarket(row.PreviousOrigin) == "official" {
+	if id := FromMarket(row.PreviousOrigin); id != "" && id == officialMarketID() {
 		return true
 	}
 	return row.PreviousMarketKey != "" && (row.PreviousMarketKey == Official.SigningKey ||

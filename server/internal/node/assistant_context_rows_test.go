@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // The words a block tells a section's rows with (prompts/assistant/turn_context.md), as a reader of the block meets them.

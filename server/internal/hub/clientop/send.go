@@ -81,6 +81,18 @@ func SendWait(p map[string]any, s proto.Session) time.Duration {
 	return 90 * time.Second
 }
 
+// SentSession is the session a delivered send's answer (status, body) names besides the one it went to: the thread a
+// waiting Codex's first message began (node/codex_waiting_shim.go), which carries that row on from then on.
+func SentSession(status int, body []byte) (proto.Session, bool) {
+	var reply struct {
+		Session *proto.Session `json:"session"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Session == nil || reply.Session.SessionID == "" {
+		return proto.Session{}, false
+	}
+	return *reply.Session, true
+}
+
 // ConvergeSendResult classifies a buffered send response into its message send state,
 // ensures timeout/unconfirmed failures carry delivered:"unknown", and reports whether
 // the in-memory dedupe key can safely be forgotten (only when confirmed unreached).

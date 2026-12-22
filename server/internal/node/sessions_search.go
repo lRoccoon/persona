@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
 // sessions.search's bounds live with the decision core in sessionexec; these

@@ -16,11 +16,11 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
-	"github.com/nwverse/persona/server/internal/sessionexec"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Typing into someone's terminal is the riskiest thing Persona does. Before a message goes into a running agent's

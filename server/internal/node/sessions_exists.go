@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
 // sessionProbeInventoryMaxAge bounds how long a completed node inventory can

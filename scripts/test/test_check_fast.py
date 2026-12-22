@@ -343,6 +343,16 @@ class CheckFastTableTests(unittest.TestCase):
                 self.assertIn("go-package:internal/node", checks(path))
                 self.assertIn("go-guards", checks(path))
 
+    def test_hub_root_and_component_paths_share_the_hub_go_group(self):
+        # check-fast's hub component rule sees every hub path through this one group; the narrowing decides whether
+        # that group's root package tests and its named guard tests run (#34788).
+        checks = self.table.checks
+        for path in ("server/internal/hub/hub.go", "server/internal/hub/pushburst/push.go",
+                     "server/internal/hub/pushburst/testdata/case.json"):
+            with self.subTest(path=path):
+                self.assertIn("go-package:internal/hub", checks(path))
+                self.assertIn("go-guards", checks(path))
+
     def test_check_fast_and_the_table_name_the_same_checks(self):
         text = (ROOT / "scripts/test/check-fast.sh").read_text()
         block = text[text.index('case "$_c" in'):]

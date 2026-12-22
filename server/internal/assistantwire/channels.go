@@ -62,8 +62,9 @@ const (
 	// EventSessionItems / EventSessionDelta until DeviceSessionUnfollow, or until the assistant disconnects.
 	DeviceSessionFollow   = "session.follow"
 	DeviceSessionUnfollow = "session.unfollow"
-	// DeviceSessionSendOnce: the node's session.send params (with client_msg_id) → {}: sent under the apps' once-only
-	// guard — a message id already delivered is not sent again, one whose send was cut off is refused.
+	// DeviceSessionSendOnce: the node's session.send params (with client_msg_id) → its node's answer, or
+	// {"sent_before":true}: sent under the apps' once-only guard — a message id already delivered is not sent again,
+	// one whose send was cut off is refused.
 	DeviceSessionSendOnce = "session.send_once"
 	// DeviceChannelStart is a node-scoped once-only guard for a plugin channel's
 	// first turn. An empty request opens a replay window before the manager pins it.

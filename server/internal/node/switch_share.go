@@ -8,10 +8,10 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // What a node keeps of launcher switches (launcher_switch.go) outside a session's state record, in one place a

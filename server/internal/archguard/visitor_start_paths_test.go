@@ -76,7 +76,7 @@ var visitorRefusals = map[string][2]string{
 	"clearSession":      {"hub.carry", "carrying"},                 // the hub's Clear of a session: a fresh one in its place
 	"continueInNewChat": {"hub.forks", "AgentForksMethod"},         // the hub's Continue in new chat of a session
 	"sessionModes":      {"hub.forks", "AgentForksMethod"},         // the hub's launcher switch of a session (the next message carries it out)
-	"sendMessageOnce":   {"hub.carrying", "forks"},                 // the hub's message carrying out a launcher switch (apply_switch)
+	"sendMessageOnce":   {"hub.carrying", "forks"},                 // the hub's message carrying out a launcher switch (apply_switch); a waiting Codex's first message is named, never refused
 }
 
 // visitorDecisions are what a deciding function names.

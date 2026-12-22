@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -36,17 +37,7 @@ func pushedTo(t *testing.T, f *fakeAPNs, skip, n int) []string {
 	return out
 }
 
-func same(a []string, b ...string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+func same(a []string, b ...string) bool { return slices.Equal(a, b) }
 
 // While the Mac app is open it posts the agents' notifications itself (MacAttentionWatcher), so the hub does not
 // push those to it as well; what was asked for explicitly still goes; once it closes, the hub pushes it everything.

@@ -36,13 +36,7 @@ final class PersonaCoreCrashSafetyTests: XCTestCase {
     func testConcurrentDispatchDrainAndCloseDoesNotCrashOrDeadlock() async throws {
         // Race concurrent writers, drainers, and mid-flight close across multiple fresh cores.
         for round in 0..<8 {
-            let wakeCount = Mutex<Int>(0)
-            let client = try PersonaCoreClient(config: Config(), callbacks: PersonaCoreCallbacks(
-                changedChat: { _, _ in
-                    wakeCount.withLock { $0 += 1 }
-                },
-                run: { _ in }
-            ))
+            let client = try PersonaCoreClient(config: Config(), callbacks: PersonaCoreCallbacks(run: { _ in }))
             let chat = "race-\(round)"
             try client.dispatch(.openChat(chat: chat, snapshot: ChatSnapshot(
                 itemsJson: "[]", history: "h\(round)", covered: 0, hasMore: false, loadedOnce: true
@@ -77,7 +71,6 @@ final class PersonaCoreCrashSafetyTests: XCTestCase {
                 }
             }
             client.close()
-            XCTAssertGreaterThanOrEqual(wakeCount.withLock { $0 }, 0)
         }
     }
 

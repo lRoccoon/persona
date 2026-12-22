@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var errLost = errors.New("the answer was lost")
@@ -503,6 +504,66 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	}
 	if err := visitor("after-the-fork"); err != nil {
 		t.Errorf("an answer once the fork was reported: %v", err)
+	}
+	// A waiting row's first message, the hub's (agents.forks, first_message) or the manager's own (FirstMessage), is under
+	// way until its answer names the thread it began; after that the row's next message begins none, whoever sends it,
+	// even while its computer still lists it waiting. One its hub answers sent_before (its message id went in before) made
+	// none either. A clear or a switch's message from the row makes a session of its own: it is noted, begun row or not,
+	// and its end marks no row begun.
+	waiting := func(string, string) (proto.Session, bool) { return proto.Session{AwaitingFirstMessage: true}, true }
+	from := func(row string, start assistantwire.StartKey, first bool) {
+		s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: row}, Start: start,
+			FirstMessage: first}, true)
+	}
+	reported := func(start assistantwire.StartKey, id string) {
+		s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: start, Result: &assistantwire.AgentStartResult{SessionID: wireids.SessionID(id)}})
+	}
+	if from("c0de-fresh", "clear-0", false); len(s.starts.Owners) != 1 || s.starts.Owners[s.starts.Next].Row != "" {
+		t.Errorf("a clear of a waiting row, through the hub: under way %v", s.starts.Owners)
+	}
+	if reported("clear-0", "cleared-0"); s.starts.begun(s.host, "mac", "c0de-fresh") || len(s.starts.Owners) != 0 {
+		t.Errorf("a clear's end marked its waiting row begun, or left it under way: %v", s.starts.Owners)
+	}
+	if from("c0de-row", "first", true); len(s.starts.Owners) != 1 || s.starts.Owners[s.starts.Next].Row != "c0de-row" {
+		t.Errorf("a waiting row's first message, through the hub: under way %v", s.starts.Owners)
+	}
+	reported("first", "row-thread")
+	for _, start := range []assistantwire.StartKey{"clear-1", "switch-1"} {
+		if from("c0de-row", start, false); len(s.starts.Owners) != 1 {
+			t.Errorf("%s from a begun waiting row was not noted: under way %v", start, s.starts.Owners)
+		}
+		reported(start, "made-"+string(start))
+	}
+	from("c0de-row", "second", true)
+	sent := 0
+	send := func(row, answer string) {
+		_, _ = s.FirstMessage("mac", assistantwire.DeviceSessionSendOnce, map[string]any{"session_id": row}, waiting, func() (json.RawMessage, error) {
+			sent++
+			return json.RawMessage(answer), nil
+		})
+	}
+	send("c0de-row", `{"ok":true}`)
+	if send("c0de-other", `{"sent_before":true}`); len(s.starts.Owners) != 0 || sent != 2 || !s.starts.begun(s.host, "mac", "c0de-row") {
+		t.Errorf("messages after a waiting row's thread was begun, and one sent before: under way %v, sent %d", s.starts.Owners, sent)
+	}
+	if send("c0de-other", `{"ok":true}`); len(s.starts.Owners) != 1 || s.starts.begun(s.host, "mac", "c0de-other") {
+		t.Errorf("a first message answered with no thread: under way %v", s.starts.Owners)
+	}
+	s.starts.Owners = nil
+	// An A2A delivery to a waiting row (session.a2a.send, which its node sends as session.send) is its first message too;
+	// a wake (session.a2a.wake) begins none.
+	a2a := func(method, row string) (under int) {
+		_, _ = s.FirstMessage("mac", method, map[string]any{"session_id": row}, waiting, func() (json.RawMessage, error) {
+			under = len(s.starts.Owners)
+			return json.RawMessage(`{"ok":true,"session":{"session_id":"` + row + `-thread"}}`), nil
+		})
+		return under
+	}
+	if under := a2a("session.a2a.send", "c0de-a2a"); under != 1 || len(s.starts.Owners) != 0 || !s.starts.begun(s.host, "mac", "c0de-a2a") {
+		t.Errorf("an A2A delivery to a waiting row: under way while sent %d, after %v, begun %v", under, s.starts.Owners, s.starts.begun(s.host, "mac", "c0de-a2a"))
+	}
+	if gave, _ := s.starts.gave(s.host, "c0de-a2a-thread"); !gave || a2a("session.a2a.wake", "c0de-woken") != 0 {
+		t.Errorf("an A2A delivery's thread named %v; a wake noted as a start", gave)
 	}
 	// A conversation's next segment (assistant.segment.prepare, a call KeepStart does not read) is a start under way
 	// until it answers, under the id it answers; another call is none.

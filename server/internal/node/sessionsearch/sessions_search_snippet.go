@@ -1,8 +1,8 @@
 package sessionsearch
 
 import (
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // ItemText is the node-package name for the sessionexec hit-text rule; the

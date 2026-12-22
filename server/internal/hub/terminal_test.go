@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,25 +46,13 @@ func TestTerminalReplay(t *testing.T) {
 		{"e0", 6, []int{4, 5, 6, 7}}, // another stream
 		{"", 0, []int{4, 5, 6, 7}},   // first subscribe
 	} {
-		if got := seqs(r.replay(tc.epoch, tc.after)); !equalInts(got, tc.want) {
+		if got := seqs(r.replay(tc.epoch, tc.after)); !slices.Equal(got, tc.want) {
 			t.Errorf("replay(%q, %d) = %v, want %v", tc.epoch, tc.after, got, tc.want)
 		}
 	}
 	if (&termRelay{}).replay("", 0) != nil {
 		t.Error("an empty relay replays nothing")
 	}
-}
-
-func equalInts(a, b []int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // TestTerminalPushEncodesAsItsMap: the typed frame push is byte for byte what the map[string]any it replaced was, so

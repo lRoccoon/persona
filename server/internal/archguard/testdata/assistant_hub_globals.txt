@@ -1,0 +1,5 @@
+# Assistant and Hub root-package structural budgets. Lower only; see assistant_hub_globals_ratchet_test.go for the exact AST rules.
+hub_fields 147                    # fields declared in type Hub
+hub_mutable_globals 198           # mutable non-test package vars in internal/hub
+assistant_mutable_globals 688     # mutable non-test package vars in internal/assistant; Service fields are in assistant_root.txt
+assistant_testkit_lines 28443     # raw lines of helper-only testkit_*_test.go files in internal/assistant

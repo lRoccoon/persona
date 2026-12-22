@@ -65,8 +65,8 @@ func TestUpgradeKeepsPreviousProvenance(t *testing.T) {
 		t.Fatalf("previous fingerprint %q, want %q", cur.PreviousPackageDigest, oldDigest)
 	}
 	r = rewriteRow(t, r, store, func(row *Record) {
-		row.Origin, row.MarketKey = "market:official/example-notes", "ed25519:new"
-		row.PreviousOrigin, row.PreviousMarketKey = "market:official/example-notes", "ed25519:old"
+		row.Origin, row.MarketKey = "market:example-market/example-notes", "ed25519:new"
+		row.PreviousOrigin, row.PreviousMarketKey = "market:example-market/example-notes", "ed25519:old"
 	})
 	p, err := r.Rollback(context.Background(), "example-notes", "cli")
 	if err != nil {
@@ -90,7 +90,7 @@ func TestUpgradeKeepsPreviousProvenance(t *testing.T) {
 func TestRollbackWithoutProvenanceSnapshotClearsMarketKey(t *testing.T) {
 	r, store := upgradedNotes(t)
 	r = rewriteRow(t, r, store, func(row *Record) {
-		row.Origin, row.MarketKey = "market:official/example-notes", "ed25519:new"
+		row.Origin, row.MarketKey = "market:example-market/example-notes", "ed25519:new"
 		row.PreviousOrigin, row.PreviousMarketKey, row.PreviousPackageDigest = "", "", ""
 	})
 	var logs []string
@@ -102,7 +102,7 @@ func TestRollbackWithoutProvenanceSnapshotClearsMarketKey(t *testing.T) {
 	if p.Record.Version != "1.2.0" || p.Record.MarketKey != "" {
 		t.Fatalf("rollback kept the newer version's verified key: %+v", p.Record)
 	}
-	if p.Record.Origin != "market:official/example-notes" {
+	if p.Record.Origin != "market:example-market/example-notes" {
 		t.Fatalf("an unknown previous origin changed the origin: %q", p.Record.Origin)
 	}
 	if !strings.Contains(strings.Join(logs, "\n"), "no saved fingerprint") {
@@ -243,7 +243,7 @@ func TestRollbackRejectsTamperedPreviousPackage(t *testing.T) {
 func TestRollbackRefusesMissingOfficialPreviousDigest(t *testing.T) {
 	r, store := upgradedNotes(t)
 	r = rewriteRow(t, r, store, func(row *Record) {
-		row.PreviousOrigin, row.PreviousMarketKey = "market:official/example-notes", Official.SigningKey
+		row.PreviousOrigin, row.PreviousMarketKey = MarketOrigin(officialMarketID(), "example-notes"), Official.SigningKey
 		row.PreviousPackageDigest = ""
 	})
 	before := r.Get("example-notes").Record
@@ -254,5 +254,43 @@ func TestRollbackRefusesMissingOfficialPreviousDigest(t *testing.T) {
 	after := r.Get("example-notes").Record
 	if after.Version != before.Version || after.PackageDigest != before.PackageDigest {
 		t.Fatalf("refused rollback changed the active row: before=%+v after=%+v", before, after)
+	}
+}
+
+// An official previous package is recognized by production's market id even without a saved market key or
+// fingerprint; rollback refuses it and the detail affordance does not offer it.
+func TestRollbackRefusesOfficialMarketOriginWithoutDigest(t *testing.T) {
+	r, store := upgradedNotes(t)
+	r = rewriteRow(t, r, store, func(row *Record) {
+		row.PreviousOrigin, row.PreviousMarketKey, row.PreviousPackageDigest = MarketOrigin(officialMarketID(), "example-notes"), "", ""
+	})
+	if version, builtin, ok := r.RollbackTargetFor(r.Get("example-notes")); ok || version != "" || builtin {
+		t.Fatalf("affordance for missing official fingerprint = version %q builtin=%v ok=%v, want unavailable", version, builtin, ok)
+	}
+	if _, err := r.Rollback(t.Context(), "example-notes", "cli"); messageKey(err) != "extension-identity.rollback_digest_missing" {
+		t.Fatalf("missing official market fingerprint error = %v", err)
+	}
+}
+
+// A saved previous fingerprint still permits rollback from the official market and for legacy non-official rows.
+func TestRollbackTargetForKeepsVerifiedAndLegacyPrevious(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Record)
+	}{
+		{name: "official digest", edit: func(row *Record) {
+			row.PreviousOrigin, row.PreviousMarketKey = MarketOrigin(officialMarketID(), "example-notes"), ""
+		}},
+		{name: "legacy non-official", edit: func(row *Record) {
+			row.PreviousOrigin, row.PreviousMarketKey, row.PreviousPackageDigest = MarketOrigin("example-market", "example-notes"), "", ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, store := upgradedNotes(t)
+			r = rewriteRow(t, r, store, tc.edit)
+			if version, builtin, ok := r.RollbackTargetFor(r.Get("example-notes")); !ok || builtin || version != "1.2.0" {
+				t.Fatalf("affordance = version %q builtin=%v ok=%v, want previous package 1.2.0", version, builtin, ok)
+			}
+		})
 	}
 }

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compaction"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // assistantCompaction is what a conversation's launcher declares about compaction (#3066). Persona sets no target of

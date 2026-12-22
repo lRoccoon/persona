@@ -346,13 +346,10 @@ func broadcastsTo(t *testing.T, c *client, f *guardManager, raws ...string) []ma
 
 // marked: one of got carries mark.
 func marked(got []map[string]json.RawMessage, mark string) bool {
-	for _, m := range got {
+	return slices.ContainsFunc(got, func(m map[string]json.RawMessage) bool {
 		b, _ := json.Marshal(m)
-		if bytes.Contains(b, []byte(mark)) {
-			return true
-		}
-	}
-	return false
+		return bytes.Contains(b, []byte(mark))
+	})
 }
 
 // Each manager may publish only its own events and references.

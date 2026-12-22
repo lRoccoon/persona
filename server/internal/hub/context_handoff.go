@@ -33,7 +33,7 @@ func (h *Hub) continueInNewChat(w http.ResponseWriter, r *http.Request, m *Machi
 	if !available(&source) {
 		writeErr(w, http.StatusConflict, i18n.Err("hub-context_handoff.unavailable"))
 		return
-	} else if !h.forks(w, r, m, "") { // its conversation goes into the new chat (session_side.go), which starts it
+	} else if !h.forks(w, r, m, "", false) { // its conversation goes into the new chat (session_side.go), which starts it
 		return
 	}
 	if !source.Assistant && (source.Cwd == "" || source.Launcher == "") {

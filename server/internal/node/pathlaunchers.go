@@ -289,7 +289,7 @@ func fixedAgyArgs(args []string, script bool) bool {
 	remote, project := false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--dangerously-skip-permissions" || script && isScriptArgs(arg) {
+		if arg == "--sandbox" || arg == "--dangerously-skip-permissions" || script && isScriptArgs(arg) {
 			continue
 		}
 		if arg == agyRemoteAgentFlag {

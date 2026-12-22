@@ -24,6 +24,9 @@
 #   scripts/check-fast.sh --assistant-root-tests
 #                                         # run the assistant root package's tests for a change that only touches its
 #                                         # component packages too (as CHECK_FAST_ASSISTANT_ROOT_TESTS=1 does; #22548)
+#   scripts/check-fast.sh --hub-root-tests
+#                                         # run the hub root package's tests for a change that only touches its
+#                                         # component packages too (as CHECK_FAST_HUB_ROOT_TESTS=1 does; #34788)
 #   scripts/check-fast.sh -h|--help
 #
 # Path mapping (diff mode): the table in scripts/ci/check_fast_map.py maps each changed path to its checks, and a new
@@ -67,6 +70,15 @@
 #                              ./internal/node/... subtree. A file of the root package (its testdata and directories
 #                              without Go files included), another server/ or sdk/go/ path, or a root test reading a
 #                              changed input keeps the whole subtree. An INFO line names the rule that applied.
+#   server/internal/hub/<component>/**, with no root-package file and no other server/ or sdk/go/ path
+#                              the hub component rule (hub_plan, #34788), the same mechanism: go test on each changed
+#                              component's subtree and on the packages under internal/hub that link it, then go build
+#                              ./internal/hub, instead of the whole ./internal/hub/... subtree. The hub root package's
+#                              named guard tests in the repo-wide guard job are left out too; the lightweight
+#                              internal/hub/storeguard package still runs whole. A file of the root package (its
+#                              testdata and directories without Go files included), another server/ or sdk/go/ path,
+#                              a root test reading a changed input, or CHECK_FAST_HUB_ROOT_TESTS=1 / --hub-root-tests
+#                              keeps the whole subtree. An INFO line names the rule that applied.
 #   server/**/*_test.go, sdk/go/**/*_test.go, scripts/ci/sleep_ratchet.py, scripts/ci/sleep_baseline.json
 #                              python3 scripts/ci/sleep_ratchet.py (each Go test file's time.Sleep count may stay or
 #                              fall, never rise; comments, strings and a // sleep-ok: reason line do not count; a new
@@ -161,8 +173,9 @@ DRY_RUN=0
 CHANGED_FROM=""
 EACH=0
 NO_SERVER_GO=0
-# The assistant component rule (#22548) is off when this is set to anything but 0 or empty, or with --assistant-root-tests.
+# The component rules are off when their opt-out is set to anything but 0 or empty, or with their --*-root-tests flag.
 case "${CHECK_FAST_ASSISTANT_ROOT_TESTS:-0}" in 0|"") ASSISTANT_ROOT_TESTS=0 ;; *) ASSISTANT_ROOT_TESTS=1 ;; esac
+case "${CHECK_FAST_HUB_ROOT_TESTS:-0}" in 0|"") HUB_ROOT_TESTS=0 ;; *) HUB_ROOT_TESTS=1 ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     --all) ALL=1 ;;
@@ -183,6 +196,7 @@ while [ $# -gt 0 ]; do
     --each) EACH=1 ;;
     --no-server-go) NO_SERVER_GO=1 ;;
     --assistant-root-tests) ASSISTANT_ROOT_TESTS=1 ;;
+    --hub-root-tests) HUB_ROOT_TESTS=1 ;;
     --compare-main) [ "$COMPARE" -eq 2 ] || COMPARE=1 ;;
     --compare-tip) COMPARE=2 ;;
     -h|--help) usage; exit 0 ;;
@@ -243,9 +257,10 @@ HEAVY_SLOT="$PWD/scripts/heavy_slot.py"
 # The per-path table: the checks each changed path selects (plan_changes reads it once a run).
 CHECK_FAST_MAP=scripts/ci/check_fast_map.py
 # The root packages whose tests a change in their component packages only leaves to CI (assistant_plan, #22548;
-# node_plan, #33387).
+# node_plan, #33387; hub_plan, #34788).
 ASSISTANT_ROOT=internal/assistant
 NODE_ROOT=internal/node
+HUB_ROOT=internal/hub
 # What a failed step's rerun line is, and --compare-main's reruns at the merge base (#12733).
 COMPARE_HELPER=scripts/ci/check_fast_compare.py
 
@@ -613,9 +628,10 @@ GO_GUARD_TESTS='^(TestHubAnswersOnlyItsOwnRoutes|TestHubDoesNotImportTheManager|
 # In diff mode the first runs with CI_BASE_SHA set to the merge-base check-fast resolved, so archguard's
 # TestDomainLayers holds each domain count to the lower of its baseline and its count there, as the sleep ratchet's
 # --base does; --all is a full-tree run, held to the baseline only.
-# Under the assistant component rule (assistant_plan, #22548) the second command leaves out the assistant root package:
-# its guard tests are root package tests, and compiling them is the cost the rule saves. node_plan needs no exclusion:
-# the node root package is not in this list.
+# Under a component rule the second command leaves out that root package: its guard tests are root package tests, and
+# compiling them is the cost the rule saves (assistant_plan, #22548; hub_plan, #34788). node_plan needs no exclusion:
+# the node root package is not in this list. internal/hub/storeguard is a different, lightweight package in
+# GO_GUARD_PKGS and still runs whole.
 job_go_guards() {
   [ "$HAVE_GO" -eq 1 ] || skip "go not found"
   JOB_SLOT=go
@@ -624,8 +640,7 @@ job_go_guards() {
   [ "$_inner" -lt 5 ] && _inner=5
   [ "$ALL" -eq 1 ] || _base=$MB
   for _p in "${GO_GUARD_TEST_PKGS[@]}"; do
-    if [ "$COMPONENT_RULE" = components ] && [ "$COMPONENT_ROOT" = "$ASSISTANT_ROOT" ] &&
-       [ "$_p" = "./$ASSISTANT_ROOT" ]; then continue; fi
+    if [ "$COMPONENT_RULE" = components ] && [ "$_p" = "./$COMPONENT_ROOT" ]; then continue; fi
     _pkgs+=("$_p")
   done
   in_dir server step "$TIMEOUT_GO_TEST" "CI_BASE_SHA=$_base go test ${GO_GUARD_PKGS[*]}" \
@@ -895,6 +910,7 @@ plan_reset() {
   CORE_MISSING=(); INFO=()
   ASSISTANT_PATHS=(); ASSISTANT_ROOT_READER=0; ASSISTANT_OTHER=""
   NODE_PATHS=(); NODE_ROOT_READER=0; NODE_OTHER=""
+  HUB_PATHS=(); HUB_ROOT_READER=0; HUB_OTHER=""
   COMPONENT_RULE=""; COMPONENT_ROOT=""
   JOB_NAME=(); JOB_FN=(); JOB_ARG=(); JOB_LOG=(); JOB_STATUS=()
 }
@@ -1058,16 +1074,19 @@ else
           # A diff includes the old path of a moved or deleted package. --changed-from also plans hypothetical paths.
           if [ -d "server/$_g" ] || [ -n "$CHANGED_FROM" ]; then
             arr_has "$_g" "${GO_GROUPS[@]:-}" || GO_GROUPS+=("$_g")
-            # The component rules (assistant_plan, #22548; node_plan, #33387) look at which package each file is in.
+            # The component rules (assistant_plan, #22548; node_plan, #33387; hub_plan, #34788) look at which package
+            # each file is in.
             if [ "$_g" = "$ASSISTANT_ROOT" ]; then ASSISTANT_PATHS+=("$f"); fi
             if [ "$_g" = "$NODE_ROOT" ]; then NODE_PATHS+=("$f"); fi
+            if [ "$_g" = "$HUB_ROOT" ]; then HUB_PATHS+=("$f"); fi
           fi ;;
         server-build) SERVER_BUILD=1 ;;
         go-guards)
           GO_GUARDS=1
-          # A server/ or sdk/go/ path outside either root keeps that root's package tests (the component rules).
+          # A server/ or sdk/go/ path outside a root keeps that root's package tests (the component rules).
           if [ -z "$ASSISTANT_OTHER" ] && [ "${f#server/"$ASSISTANT_ROOT"/}" = "$f" ]; then ASSISTANT_OTHER=$f; fi
-          if [ -z "$NODE_OTHER" ] && [ "${f#server/"$NODE_ROOT"/}" = "$f" ]; then NODE_OTHER=$f; fi ;;
+          if [ -z "$NODE_OTHER" ] && [ "${f#server/"$NODE_ROOT"/}" = "$f" ]; then NODE_OTHER=$f; fi
+          if [ -z "$HUB_OTHER" ] && [ "${f#server/"$HUB_ROOT"/}" = "$f" ]; then HUB_OTHER=$f; fi ;;
         go-vet:*) _g=${_c#go-vet:}; arr_has "$_g" "${GO_VET_GROUPS[@]:-}" || GO_VET_GROUPS+=("$_g") ;;
         go-fmt) GO_FMT_FILES+=("$f") ;;
         sdk-go) SDKGO=1 ;;
@@ -1163,11 +1182,12 @@ client_named() {
 }
 
 # go_reader_add adds the package directory of a server test that reads a changed input to the Go groups. One in
-# either root package keeps that root's tests in the plan (the component rules below).
+# any component root keeps that root's tests in the plan (the component rules below).
 go_reader_add() {
   [ -n "$1" ] || return 0
   [ "$1" = "$ASSISTANT_ROOT" ] && ASSISTANT_ROOT_READER=1
   [ "$1" = "$NODE_ROOT" ] && NODE_ROOT_READER=1
+  [ "$1" = "$HUB_ROOT" ] && HUB_ROOT_READER=1
   arr_has "$1" "${GO_GROUPS[@]:-}" || GO_GROUPS+=("$1")
 }
 
@@ -1276,18 +1296,20 @@ if [ "$ALL" -eq 0 ] && [ "$DENO_ADAPTER" -eq 1 ]; then
   fi
 fi
 
-# The component rules (assistant_plan, #22548; node_plan, #33387). Each of ./internal/assistant/... and
-# ./internal/node/... holds a root package, whose test binary is expensive to compile, and component packages the
-# root imports. A diff whose server/ and sdk/go/ paths are all in one root's component packages runs, in place of that
-# subtree, go test on each changed component's subtree and on the packages under the root whose tests link one of them
-# (they import it directly or through other packages of the module, inside the root or not; never through the root
-# package), then go build ./<root>, so the root package still has to compile. The root package's tests, its guard tests
-# included, are left to the PR gate (scripts/ci/affected.sh: its Go packages are every importer of a changed one, the
-# root package among them) and to CI on main; the repo-wide guard job still runs. The whole subtree runs as before when
-# a changed path is in the root package, when a server/ or sdk/go/ path outside that root changes too (the root's
-# tests can depend on it), when a root test reads a changed input (go_reader_add), or when the module path cannot be
-# read. The assistant rule also has its opt-out (CHECK_FAST_ASSISTANT_ROOT_TESTS=1, --assistant-root-tests). An INFO
-# line names the rule that applied.
+# The component rules (assistant_plan, #22548; node_plan, #33387; hub_plan, #34788). Each of
+# ./internal/assistant/..., ./internal/node/... and ./internal/hub/... holds a root package, whose test binary is
+# expensive to compile, and component packages the root imports. A diff whose server/ and sdk/go/ paths are all in one
+# root's component packages runs, in place of that subtree, go test on each changed component's subtree and on the
+# packages under the root whose tests link one of them (they import it directly or through other packages of the
+# module, inside the root or not; never through the root package), then go build ./<root>, so the root package still
+# has to compile. The root package's tests, its guard tests included, are left to the PR gate
+# (scripts/ci/affected.sh: its Go packages are every importer of a changed one, the root package among them) and to CI
+# on main; the repo-wide guard job still runs, except that a root package whose named guard tests are in
+# GO_GUARD_TEST_PKGS is left out of that command too (job_go_guards). The whole subtree runs as before when a changed
+# path is in the root package, when a server/ or sdk/go/ path outside that root changes too (the root's tests can
+# depend on it), when a root test reads a changed input (go_reader_add), or when the module path cannot be read. The
+# assistant and hub rules also have an opt-out (CHECK_FAST_ASSISTANT_ROOT_TESTS=1 / --assistant-root-tests and
+# CHECK_FAST_HUB_ROOT_TESTS=1 / --hub-root-tests). An INFO line names the rule that applied.
 
 # component_package prints the package directory (relative to server/) a path under server/<root>/ counts for: its
 # directory, cut at the first testdata, .* or _* directory (go leaves those out), then the nearest one with a .go file
@@ -1438,6 +1460,12 @@ node_plan() {
     "and the root package's tests can depend on it" "${NODE_PATHS[@]}"
 }
 
+hub_plan() {
+  component_plan hub "$HUB_ROOT" "#34788" "$HUB_OTHER" "$HUB_ROOT_READER" \
+    "$HUB_ROOT_TESTS" "CHECK_FAST_HUB_ROOT_TESTS=1 or --hub-root-tests" \
+    "and the root package's guard and contract tests check it" "${HUB_PATHS[@]}"
+}
+
 if [ "$ALL" -eq 0 ] && [ "$NO_SERVER_GO" -eq 0 ] && [ "${#ASSISTANT_PATHS[@]}" -gt 0 ] &&
   arr_has "$ASSISTANT_ROOT" "${GO_GROUPS[@]:-}"; then
   assistant_plan
@@ -1445,6 +1473,10 @@ fi
 if [ "$ALL" -eq 0 ] && [ "$NO_SERVER_GO" -eq 0 ] && [ "${#NODE_PATHS[@]}" -gt 0 ] &&
   arr_has "$NODE_ROOT" "${GO_GROUPS[@]:-}"; then
   node_plan
+fi
+if [ "$ALL" -eq 0 ] && [ "$NO_SERVER_GO" -eq 0 ] && [ "${#HUB_PATHS[@]}" -gt 0 ] &&
+  arr_has "$HUB_ROOT" "${GO_GROUPS[@]:-}"; then
+  hub_plan
 fi
 
 # script_test_add adds a scripts/<dir>/test_*.py that exists (a deleted one is not run); for one a dedicated job runs

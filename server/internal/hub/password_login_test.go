@@ -110,9 +110,7 @@ func passwordTestHub(t *testing.T) (*Hub, *passwordMemStore, *adminClient, *admi
 func passwordCall(t *testing.T, c *adminClient, method, path string, in any, want int) map[string]any {
 	t.Helper()
 	b, err := json.Marshal(in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	status, out, _ := c.do(method, path, string(b))
 	if status != want {
 		t.Fatalf("%s %s: got %d, want %d: %+v", method, path, status, want, out)
@@ -124,19 +122,13 @@ func registerClientPassword(t *testing.T, admin *adminClient, password, previous
 	t.Helper()
 	c, _ := passwordpake.Configuration().Client()
 	request, err := c.RegistrationInit([]byte(password))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	start := passwordCall(t, admin, "POST", "/api/v1/admin/password-login/register/start", map[string]any{"message": request.Serialize(), "revision": previous}, 200)
 	m, _ := base64.StdEncoding.DecodeString(start["message"].(string))
 	response, err := c.Deserialize.RegistrationResponse(m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	record, _, err := c.RegistrationFinalize(response, passwordpake.ClientIdentity, []byte(start["identity"].(string)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	passwordCall(t, admin, "POST", "/api/v1/admin/password-login/register/finish", map[string]any{"session": start["session"], "message": record.Serialize(), "revoke_devices": revoke}, 200)
 }
 
@@ -144,15 +136,11 @@ func passwordProof(t *testing.T, client *adminClient, password, challenge string
 	t.Helper()
 	c, _ := passwordpake.Configuration().Client()
 	ke1, err := c.GenerateKE1([]byte(password))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	start := passwordCall(t, client, "POST", "/api/v1/auth/password/start", map[string]any{"message": ke1.Serialize(), "name": "测试设备", "kind": "phone", "challenge": challenge}, 200)
 	m, _ := base64.StdEncoding.DecodeString(start["message"].(string))
 	ke2, err := c.Deserialize.KE2(m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ke3, _, _, err := c.GenerateKE3(ke2, passwordpake.ClientIdentity, []byte(start["identity"].(string)))
 	if err != nil {
 		return start["session"].(string), nil, err
@@ -188,9 +176,7 @@ func TestPasswordLoginRegistrationAndDevice(t *testing.T) {
 	registerClientPassword(t, admin, password, "", false)
 	p, _ := store.ClientPassword(context.Background())
 	server, err := passwordpake.Server(p.ServerKeys)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if _, err := server.Deserialize.RegistrationRecord(p.Record); err != nil {
 		t.Fatal(err)
 	}
@@ -202,9 +188,7 @@ func TestPasswordLoginRegistrationAndDevice(t *testing.T) {
 		t.Fatal(state)
 	}
 	session, proof, err := passwordProof(t, client, password, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	result := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": session, "message": proof}, 200)
 	token := result["token"].(string)
 	if !strings.HasPrefix(token, "jd_") {
@@ -236,9 +220,7 @@ func TestPasswordLoginPKCEAndChanges(t *testing.T) {
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	grant := func() string {
 		session, proof, err := passwordProof(t, client, "client password", challenge)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		out := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": session, "message": proof}, 200)
 		if _, ok := out["token"]; ok {
 			t.Fatal("device token leaked into browser callback")
@@ -276,9 +258,7 @@ func TestPasswordLoginGatesExpiryAndConcurrency(t *testing.T) {
 	cross.header = http.Header{"Origin": []string{"https://attacker.example"}}
 	passwordCall(t, &cross, "POST", "/api/v1/auth/password/start", map[string]any{}, 403)
 	session, proof, err := passwordProof(t, client, "client password", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	h.passwordLogin.mu.Lock()
 	f := h.passwordLogin.flows[session]
 	f.until = time.Now().Add(-time.Second)
@@ -286,9 +266,7 @@ func TestPasswordLoginGatesExpiryAndConcurrency(t *testing.T) {
 	h.passwordLogin.mu.Unlock()
 	passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": session, "message": proof}, 401)
 	session, proof, err = passwordProof(t, client, "client password", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var wg sync.WaitGroup
 	statuses := make(chan int, 2)
 	body, _ := json.Marshal(map[string]any{"session": session, "message": proof})
@@ -351,9 +329,7 @@ func TestPasswordLoginProxyTLS(t *testing.T) {
 	client.remote, client.tls = "[fd00::20]:1234", false
 	client.header = http.Header{"X-Forwarded-Proto": {"https"}}
 	session, proof, err := passwordProof(t, client, "client password", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	result := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": session, "message": proof}, 200)
 	principal, ok := h.authenticate(context.Background(), result["token"].(string))
 	if !ok || principal.Role != roleFull {
@@ -372,9 +348,7 @@ func TestPasswordLoginReplacesSameKindToken(t *testing.T) {
 		t.Helper()
 		c, _ := passwordpake.Configuration().Client()
 		ke1, err := c.GenerateKE1([]byte(password))
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		req := map[string]any{"message": ke1.Serialize(), "name": name, "kind": kind}
 		if replaces != "" {
 			req["replaces"] = replaces
@@ -382,13 +356,9 @@ func TestPasswordLoginReplacesSameKindToken(t *testing.T) {
 		start := passwordCall(t, client, "POST", "/api/v1/auth/password/start", req, 200)
 		m, _ := base64.StdEncoding.DecodeString(start["message"].(string))
 		ke2, err := c.Deserialize.KE2(m)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		ke3, _, _, err := c.GenerateKE3(ke2, passwordpake.ClientIdentity, []byte(start["identity"].(string)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		return passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": start["session"], "message": ke3.Serialize()}, 200)
 	}
 
@@ -429,14 +399,10 @@ func TestPasswordLoginBlockedDuringDRQuarantine(t *testing.T) {
 
 	// Prepare an in-flight finish proof and an issued PKCE exchange code before quarantine activates.
 	session, proof, err := passwordProof(t, client, password, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	verifier := strings.Repeat("a", 43)
 	pkceSession, pkceProof, err := passwordProof(t, client, password, httpauth.PKCEChallenge(verifier))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	exchange := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": pkceSession, "message": pkceProof}, 200)
 	exchangeCode, _ := exchange["code"].(string)
 	if exchangeCode == "" {
@@ -444,13 +410,9 @@ func TestPasswordLoginBlockedDuringDRQuarantine(t *testing.T) {
 	}
 
 	c, err := passwordpake.Configuration().Client()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ke1, err := c.GenerateKE1([]byte(password))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 
 	for _, tc := range []struct {
 		name     string

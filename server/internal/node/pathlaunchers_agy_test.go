@@ -38,6 +38,9 @@ export AGY_ACCOUNT=c; exec agy "$@"
 		{"models", `exec agy models "$@"`},
 		{"print", `exec agy -p 'prompt' "$@"`},
 		{"prompt", `exec agy --dangerously-skip-permissions 'prompt' "$@"`},
+		{"sandbox-value", `exec agy --sandbox=read-only "$@"`},
+		{"sandbox-operand", `exec agy --sandbox read-only "$@"`},
+		{"sandbox-print", `exec agy --sandbox -p "$@"`},
 		{"missing-value", `exec agy --model "$@"`},
 		{"end-of-options", `exec agy -- "$@"`},
 		{"missing-forward", `export AGY_ACCOUNT=b; exec agy`},
@@ -75,12 +78,13 @@ func TestAgyAliasLaunchers(t *testing.T) {
 	const defs = `
 _claude_launchers() { printf '%-26s%-40s%s\n' taken https://example.com helper-model; }
 alias agy-a='AGY_ACCOUNT=a agy --dangerously-skip-permissions'
-alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model=example-b --settings "{}"'
+alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --sandbox --model=example-b --settings "{}"'
 alias agy-c='noglob exec env AGY_ACCOUNT=c /usr/local/bin/agy --mode auto --model "example c"'
 alias agy-d='export AGY_ACCOUNT=d; exec /usr/bin/env /usr/local/bin/agy'
 alias agy='agy --model local-override'
 alias taken='agy --model other'
 alias codex-alt='codex --model codex-model'
+alias agy-invalid='agy --sandbox=false'
 alias agy-acp='agy acp'
 alias agy-models='agy models'
 alias agy-print='agy -p "prompt"'
@@ -98,7 +102,7 @@ alias agy-prefix='export AGY_ACCOUNT=a && agy'
 					t.Errorf("%s = %+v, want agy alias with model %q", name, l, model)
 				}
 			}
-			for _, name := range []string{"agy-acp", "agy-models", "agy-print", "agy-pipe", "agy-trailing", "agy-prefix"} {
+			for _, name := range []string{"agy-invalid", "agy-acp", "agy-models", "agy-print", "agy-pipe", "agy-trailing", "agy-prefix"} {
 				if _, ok := rows[name]; ok {
 					t.Errorf("non-launcher %q was listed", name)
 				}
@@ -126,7 +130,8 @@ func TestAgyWrapperModelsAndWorkAgentCommand(t *testing.T) {
 	writeScript(t, filepath.Join(bin, "agy"), `#!/bin/sh
 case "$AGY_ACCOUNT:$*" in
   'a:--dangerously-skip-permissions models') printf 'account-a-model\tAccount A Model\n' ;;
-  'b:--model fixed-model models') printf 'account-b-model\tAccount B Model\n' ;;
+  'b:--sandbox --model fixed-model models') printf 'account-b-model\tAccount B Model\n' ;;
+  'c:--sandbox models') printf 'account-c-model\tAccount C Model\n' ;;
   ':models') printf 'default-model\tDefault Model\n' ;;
   ':--remote-agent --project research-1 models') printf 'remote-model\tRemote Model\n' ;;
   :--remote-agent*-p*) echo 'Error: --remote-agent does not support --print yet' >&2; exit 1 ;;
@@ -136,24 +141,20 @@ esac
 	writeScript(t, filepath.Join(bin, "agy-a"), `#!/bin/sh
 AGY_ACCOUNT=a exec "$HOME/.local/bin/agy" --dangerously-skip-permissions "$@"
 `, 0o755)
+	fakeexe.WriteMode(t, filepath.Join(bin, "agy-c"), `#!/bin/sh
+AGY_ACCOUNT=c exec "$HOME/.local/bin/agy" --sandbox "$@"
+`, 0o755)
 	writeScript(t, filepath.Join(bin, "agy-research"), `#!/bin/sh
 exec "$HOME/.local/bin/agy" --remote-agent --project research-1 "$@"
 `, 0o755)
 	writeScript(t, filepath.Join(bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
 	for _, rc := range []string{".bashrc", ".bash_profile", ".zshrc"} {
 		writeFile(t, filepath.Join(home, rc), `export PATH="$HOME/.local/bin"
-alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model fixed-model'
+alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --sandbox --model fixed-model'
 `)
 	}
+	saveAndRestoreNodeLauncherState(t)
 	withShellLaunchers(t)
-	launcherCache.Lock()
-	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = oldCodex, oldAliases, oldSettings, oldScripts
-		launcherCache.Unlock()
-	})
 	ctx := t.Context()
 	list, err := n.launchers(ctx, true)
 	if err != nil {
@@ -176,6 +177,7 @@ alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model fixed-
 	for _, tc := range []struct{ name, source, model string }{
 		{"agy-a", "path", "account-a-model"},
 		{"agy-b", "zshrc", "account-b-model"},
+		{"agy-c", "path", "account-c-model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := rows[tc.name]
@@ -185,6 +187,11 @@ alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model fixed-
 			if n.agentKindOf(tc.name, "") != agyAgent || n.launcherModelsAgent(ctx, tc.name, "") != agyAgent ||
 				n.startAgentType(tc.name, "") != agyAgent || !n.usesAgyPane(ctx, tc.name, "") {
 				t.Fatalf("%s was not recognized as an Antigravity pane launcher", tc.name)
+			}
+			if tc.name == "agy-b" || tc.name == "agy-c" {
+				if l.EnforceReadonly || hasDiscoveredAgyWrapperEnv(tc.name) || n.agyPlanStartAllowed(ctx, tc.name, nil) {
+					t.Fatal("native --sandbox must not grant read-only, companion routing or plan eligibility")
+				}
 			}
 			if runtime, _ := n.startRuntimeIn(ctx, tc.name); runtime != nil {
 				t.Fatalf("%s routed to runtime %s", tc.name, runtime.id())
@@ -274,15 +281,8 @@ exit 0
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", strings.Join([]string{bin, "/usr/bin", "/bin"}, string(os.PathListSeparator))) // agy.exe on Windows
+	saveAndRestoreNodeLauncherState(t)
 	withShellLaunchers(t)
-	launcherCache.Lock()
-	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = oldCodex, oldAliases, oldSettings, oldScripts
-		launcherCache.Unlock()
-	})
 	if _, err := n.launchers(ctx, true); err != nil {
 		t.Fatal(err)
 	}

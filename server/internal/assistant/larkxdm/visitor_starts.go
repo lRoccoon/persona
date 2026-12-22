@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -39,24 +40,27 @@ type visitorStarts struct {
 }
 
 // ownerBook is what this manager knows of starts besides the visitors' book: the ids given to starts or answered by
-// them (Given), the owner's starts sent and not answered yet (Owners, keyed up to Next), and the sessions stopped as a
-// visitor's start's answer while an owner's start was under way (Stopped).
+// them (Given), the owner's starts sent and not answered yet (Owners, keyed up to Next), the sessions stopped as a
+// visitor's start's answer while an owner's start was under way (Stopped), and the waiting rows whose first message's
+// answer named the thread it began (Began, by machine/row: a message after it begins none, FirstMessage).
 type ownerBook struct {
 	Given   map[string]time.Time `json:"given,omitempty"`
 	Owners  map[int]ownerStart   `json:"owners,omitempty"`
 	Next    int                  `json:"next,omitempty"`
 	Stopped map[string]time.Time `json:"stopped,omitempty"`
+	Began   map[string]time.Time `json:"began,omitempty"`
 }
 
 // ownerStart is an owner's start sent to Machine at At: one the hub sends for an app (Hub, under the key it names it by:
 // Ref, none from an older hub), else the manager's own; Lost, one whose answer was lost: under way until
-// ownerStartingFor, as it may be.
+// ownerStartingFor, as it may be; Row, the waiting row whose first message it is (FirstMessage).
 type ownerStart struct {
 	Machine string                 `json:"machine"`
 	At      time.Time              `json:"at"`
 	Hub     bool                   `json:"hub,omitempty"`
 	Ref     assistantwire.StartKey `json:"ref,omitempty"`
 	Lost    bool                   `json:"lost,omitempty"`
+	Row     string                 `json:"row,omitempty"`
 }
 
 // ownerLost is what an owner's start whose answer was lost answers (KeepStart's func): it stays under way.
@@ -87,7 +91,7 @@ func (b *visitorStarts) readOwners(h Host) error {
 		}
 		made(&b.Owners)[k] = o
 	}
-	for _, m := range [][2]*map[string]time.Time{{&b.Given, &saved.Given}, {&b.Stopped, &saved.Stopped}} {
+	for _, m := range [][2]*map[string]time.Time{{&b.Given, &saved.Given}, {&b.Stopped, &saved.Stopped}, {&b.Began, &saved.Began}} {
 		for id, at := range *m[1] {
 			if at.After(made(m[0])[id]) {
 				(*m[0])[id] = at
@@ -139,15 +143,25 @@ func (b *visitorStarts) gave(h Host, id string) (bool, error) {
 	return ok && time.Since(at) <= givenFor, err
 }
 
-// ownerStarting notes an owner's start sent to machine now (hub: by the hub for an app, named ref), and answers its key.
-func (b *visitorStarts) ownerStarting(h Host, machine string, hub bool, ref assistantwire.StartKey) (key int) {
+// ownerStarting notes o, an owner's start sent now, and answers its key.
+func (b *visitorStarts) ownerStarting(h Host, o ownerStart) (key int) {
 	b.owners(h, func(now time.Time) bool {
 		b.prune(now)
 		b.Next++
-		key, b.Owners[b.Next] = b.Next, ownerStart{Machine: machine, At: now, Hub: hub, Ref: ref}
+		o.At = now
+		key, b.Owners[b.Next] = b.Next, o
 		return true
 	})
 	return key
+}
+
+// begun says whether machine's waiting row began its thread within givenFor (Began); not while the book cannot be read.
+func (b *visitorStarts) begun(h Host, machine, row string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err := b.readOwners(h)
+	at, ok := b.Began[machine+"/"+row]
+	return err == nil && ok && time.Since(at) <= givenFor
 }
 
 // prune drops the owner's starts past ownerStartingFor, which are under way no more, and says whether there were any.
@@ -171,8 +185,12 @@ func (b *visitorStarts) ownerAnswered(h Host, which func(now time.Time) int, id 
 			}
 			return ok || pruned
 		}
-		_, ended := b.Owners[key]
+		o, ended := b.Owners[key]
 		delete(b.Owners, key)
+		maps.DeleteFunc(made(&b.Began), func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
+		if ended && o.Row != "" && id != "" {
+			b.Began[o.Machine+"/"+o.Row] = now // the row's thread: a message after it begins none
+		}
 		stopped = id != "" && !b.Stopped[id].IsZero() && now.Sub(b.Stopped[id]) <= givenFor
 		return id != "" && b.noteGiven(now, id) || ended || pruned
 	})
@@ -242,7 +260,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	if resume, _ := p["resume_session_id"].(string); resume != "" || p["guest"] != nil {
 		return "", nil, nil
 	} else if root == "" { // the owner's: under way on machine until it answers (KeepAnswer), or is not sent ("")
-		k := s.starts.ownerStarting(s.host, machine, false, "")
+		k := s.starts.ownerStarting(s.host, ownerStart{Machine: machine})
 		which := func(time.Time) int { return k }
 		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, which, id), nil }, nil
 	} else if p == nil || root == Unsure && from == "" {
@@ -393,23 +411,72 @@ func (s *Service) Starting(machine, method string) func(res *json.RawMessage, er
 	}
 }
 
+// firstMessageMethods are the manager's node calls that send a session a message its node types in: session.send,
+// session.send_once (the hub's once-only guard on it), and an A2A delivery (session.a2a.send, a2ahop: its node sends it
+// as session.send once the session is idle, as a waiting row is). session.a2a.wake resumes a session stopped idle or
+// for a restart, which a waiting row is not (its node refuses it), and begins no thread.
+var firstMessageMethods = map[string]bool{assistantwire.DeviceSessionSend: true, assistantwire.DeviceSessionSendOnce: true, "session.a2a.send": true}
+
+// FirstMessage is call(), the manager's own send of method on machine (params, read as StartRequest reads a start; a
+// message: firstMessageMethods). One to a waiting row (listed: the row its computer lists under that id;
+// proto.Session.AwaitingFirstMessage, a Codex opened with no first message) begins a thread under an id its node picks,
+// so it is an owner's start under way there, as KeepStart notes the manager's own, whoever's conversation sends it (an
+// A2A delivery too): until its answer names that thread, which names the start from then on (and the row's next message
+// begins none: begun), or says nothing went in (sent_before: one sent before under its message id,
+// hub/assistant_channels.go). Else (no thread named, an answer lost, or one that does not say nothing went in) the
+// thread may come still, and it stays under way until ownerStartingFor. A thread named that was stopped as a visitor's
+// start's answer meanwhile is logged: the message went in, so its caller keeps the answer.
+func (s *Service) FirstMessage(machine, method string, params any, listed func(machine, id string) (proto.Session, bool),
+	call func() (json.RawMessage, error)) (json.RawMessage, error) {
+	id := ""
+	if firstMessageMethods[method] {
+		id, _ = s.StartRequest(params, true)["session_id"].(string)
+	}
+	if id == "" {
+		return call()
+	} else if row, ok := listed(machine, id); !ok || !row.AwaitingFirstMessage || s.starts.begun(s.host, machine, id) {
+		return call()
+	}
+	k := s.starts.ownerStarting(s.host, ownerStart{Machine: machine, Row: id})
+	res, err := call()
+	var a struct {
+		SentBefore bool `json:"sent_before"`
+		Session    struct {
+			ID string `json:"session_id"`
+		} `json:"session"`
+	}
+	thread := ownerLost
+	if err != nil && callerror.A2ANoDelivery(err) {
+		thread = ""
+	} else if err == nil && json.Unmarshal(res, &a) == nil && (a.Session.ID != "" || a.SentBefore) {
+		thread = a.Session.ID
+	}
+	if s.starts.ownerAnswered(s.host, func(time.Time) int { return k }, thread) && s.host != nil {
+		s.host.Logf("larkx dm: a waiting Codex's first message began %s on %s, a visitor's start's answer stopped as theirs; start it again", thread, machine)
+	}
+	return res, err
+}
+
 // OwnerStarting notes p, a start the hub is about to send for an app (its params asked of this manager, under the key
 // p.Start names it by; a resume makes no session), as an owner's start under way on its machine until the hub reports
 // that start's end (OwnerStartEnded, OwnerLinked), or for ownerStartingFor when it does not (a background start's), as
 // KeepStart notes the manager's own.
 func (s *Service) OwnerStarting(p assistantwire.AgentStartParams) {
 	if resume, _ := p.Params["resume_session_id"].(string); resume == "" && (p.Plan == nil || p.Plan.ResumeSessionID == "") {
-		s.starts.ownerStarting(s.host, p.MachineID, true, p.Start)
+		s.starts.ownerStarting(s.host, ownerStart{Machine: p.MachineID, Hub: true, Ref: p.Start})
 	}
 }
 
 // OwnerForks is forks, this manager's answer to the hub's agents.forks of p: whether a new session may carry p's
-// session's conversation. One it lets the hub make (p.Start: a branch, a side chat, a cleared session) is an owner's
-// start under way on its machine until the hub reports that start's end (OwnerStartEnded), as OwnerStarting notes an
-// app's.
+// session's conversation. One it lets the hub make (p.Start: a branch, a side chat, a cleared session, a switch's
+// message, a plain message to a waiting row) is an owner's start under way on its machine until the hub reports that
+// start's end (OwnerStartEnded), as OwnerStarting notes an app's. Only a waiting row's message (p.FirstMessage, as the
+// hub says: none from an older hub) marks the row begun once its end names the thread, and only such a message to a
+// row begun already is no start (it goes on to that thread). Any other start from the row, a clear or a switch's
+// message to it included, makes a session of its own: it is noted, and marks nothing, whatever the row's first did.
 func (s *Service) OwnerForks(p assistantwire.AgentForksParams, forks bool) bool {
-	if forks && p.Start != "" {
-		s.starts.ownerStarting(s.host, p.MachineID, true, p.Start)
+	if forks && p.Start != "" && !(p.FirstMessage && s.starts.begun(s.host, p.MachineID, p.SessionID)) {
+		s.starts.ownerStarting(s.host, ownerStart{Machine: p.MachineID, Hub: true, Ref: p.Start, Row: map[bool]string{true: p.SessionID}[p.FirstMessage]})
 	}
 	return forks
 }

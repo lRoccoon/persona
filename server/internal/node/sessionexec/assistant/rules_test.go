@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/archguard/domainrules"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 // The domain rules for this package and the code that imports it (docs/server/architecture.md "Domain model").

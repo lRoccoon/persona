@@ -984,6 +984,10 @@ go server/internal/node/secgate core
 go server/internal/node/secgate/cmdrules core
 go server/internal/node/secgate/inboxpolicy core
 go server/internal/node/secgate/readonlyreport core
+go server/internal/node/sessionexec core
+go server/internal/node/sessionexec/assistant core
+go server/internal/node/sessionexec/goalpause core
+go server/internal/node/sessionexec/transcripttail core
 go server/internal/node/sessionsearch core
 go server/internal/node/startreceipt core
 go server/internal/node/steerrest core
@@ -1058,10 +1062,6 @@ go server/internal/scriptnotify core
 go server/internal/secretkey core
 go server/internal/secretref core
 go server/internal/selfprofile core
-go server/internal/sessionexec core
-go server/internal/sessionexec/assistant core
-go server/internal/sessionexec/goalpause core
-go server/internal/sessionexec/transcripttail core
 go server/internal/sessionhandoff core
 go server/internal/sessionhistory core
 go server/internal/sessionhistory/historyread core

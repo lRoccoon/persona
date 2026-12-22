@@ -536,15 +536,22 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 		}
 	}
 	deliver := h.deliverOnce
-	if apply, _ := p["apply_switch"].(bool); apply { // a switch to the other engine makes a session under an id its node picks
-		end, asked := h.carrying(w, r, m, true) // an owner's start (#33523): its answer names none, so under way unless refused
-		if !asked {
+	// A switch to the other engine, or a waiting Codex's first message (to-do or none), makes a session under an id its node picks: an
+	// owner's start (#33523), under way until refused with nothing typed or its answer names the thread, else for ownerStartingFor.
+	if apply, _ := p["apply_switch"].(bool); apply || row.AwaitingFirstMessage {
+		end, asked := h.carrying(map[bool]http.ResponseWriter{true: w}[apply], r, m, true, !apply) // a first message: never refused (no visitor's tree has a waiting row)
+		if apply && !asked {
 			return
 		}
+		sent := false // none to its node (a retry its receipt answers, or one none could be claimed for): this one made none
+		defer func() { _ = sent || end(false, "", nil) }()
 		deliver = func(ctx context.Context, m *Machine, p map[string]any) (int, []byte, string) {
+			sent = true
 			status, body, outcome := h.deliverOnce(ctx, m, p)
 			if state, _, _ := clientop.ConvergeSendResult(status, body); state == proto.MessageSendFailed { // nothing typed: none made
 				end(false, "", nil)
+			} else if made, ok := clientop.SentSession(status, body); ok && !apply { // the thread it began
+				end(true, wireids.SessionID(made.SessionID), nil)
 			}
 			return status, body, outcome
 		}
@@ -664,13 +671,9 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 // linkSentTodo links a todo to the session its message went to: a Codex that waited for its first message answers
 // with the thread that message began (node/codex_waiting.go), and that thread is the todo's from now on.
 func (h *Hub) linkSentTodo(ctx context.Context, m *Machine, todoID, sid string, body []byte) {
-	var reply struct {
-		Session *proto.Session `json:"session"`
-	}
 	var title, cwd, agent string
-	if json.Unmarshal(body, &reply) == nil && reply.Session != nil && reply.Session.SessionID != "" {
-		sid = reply.Session.SessionID
-		title, cwd, agent = reply.Session.Title, reply.Session.Cwd, reply.Session.Agent
+	if made, ok := clientop.SentSession(http.StatusOK, body); ok {
+		sid, title, cwd, agent = made.SessionID, made.Title, made.Cwd, made.Agent
 	}
 	if s, ok := m.session(sid); ok {
 		title, cwd, agent = s.Title, s.Cwd, s.Agent

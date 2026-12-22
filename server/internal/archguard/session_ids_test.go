@@ -61,6 +61,82 @@ func TestHubAsksTheManagerBeforeAnyNewSession(t *testing.T) {
 	}
 }
 
+// waitingRowSenders are the functions sending a message that may be a waiting row's first message (a Codex opened with
+// no first message, proto.Session.AwaitingFirstMessage, whose first message begins its thread under an id its node
+// picks), with what each names to note that message as the owner's start under way until its answer names the thread
+// (the visitor's start answered under that thread meanwhile is then someone else's): the hub's send route reads the
+// row and asks carrying (agents.forks naming the start, then its start_ended), the manager's own node call passes
+// through larkxdm's FirstMessage.
+var waitingRowSenders = map[string][]string{
+	"hub.sendMessageOnce": {"AwaitingFirstMessage", "carrying"},
+	"assistant.call":      {"FirstMessage"},
+}
+
+// TestAWaitingRowsFirstMessageIsAnOwnersStart: see waitingRowSenders.
+func TestAWaitingRowsFirstMessageIsAnOwnersStart(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(waitingRowSenders)) {
+		dir, fn, _ := strings.Cut(name, ".")
+		f, ok := parsePackageFuncs(t, filepath.Join("..", dir))[fn]
+		if ok && !slices.ContainsFunc(waitingRowSenders[name], func(n string) bool { return !f.mentions(n) }) {
+			continue
+		}
+		t.Errorf("%s no longer notes a waiting row's first message as the owner's start: it must name %v (larkxdm/visitor_starts.go "+
+			"FirstMessage; hub/send.go)", name, waitingRowSenders[name])
+	}
+}
+
+// firstMessageMarks are the only hub functions that may tell agents.forks a start is a waiting row's first message
+// (AgentForksParams.FirstMessage), each with what it passes: the send route's plain message to a waiting row (not one
+// carrying out a switch), and carrying handing that on. The manager marks a row begun by such a start's end and notes no
+// start for a begun row's next message (larkxdm/visitor_starts.go OwnerForks), so every other start from a session (a
+// clear, a branch or side chat, a pane's Agent, a switch's message: each makes a session of its own) passes false. One
+// passed as a first message would go unnoted while a visitor's start answered under its session.
+var firstMessageMarks = map[string]string{"sendMessageOnce": "!apply", "carrying": "first"}
+
+// TestOnlyAWaitingRowsMessageIsAFirstMessage: see firstMessageMarks.
+func TestOnlyAWaitingRowsMessageIsAFirstMessage(t *testing.T) {
+	fset, marked := token.NewFileSet(), map[string]bool{}
+	for _, path := range nonTestGoFiles(t, filepath.Join("..", "hub")) {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "carrying" && sel.Sel.Name != "forks" {
+					return true
+				}
+				last := call.Args[len(call.Args)-1]
+				passed := string(src[fset.Position(last.Pos()).Offset:fset.Position(last.End()).Offset])
+				if passed != "false" && passed != firstMessageMarks[fn.Name.Name] {
+					t.Errorf("%s: %s passes %s as whether its start is a waiting row's first message; only %v may say so, every other "+
+						"start passes false (a session of its own: noted as the owner's start, marking no row begun)", fset.Position(call.Pos()),
+						fn.Name.Name, passed, firstMessageMarks)
+				}
+				marked[fn.Name.Name] = marked[fn.Name.Name] || passed == firstMessageMarks[fn.Name.Name]
+				return true
+			})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(firstMessageMarks)) {
+		if !marked[name] {
+			t.Errorf("%s no longer passes %s as a waiting row's first message (hub/send.go, hub/session_routes.go)", name, firstMessageMarks[name])
+		}
+	}
+}
+
 // hubSessionSends are the functions of the hub package in dir that name a node method making a session as one they
 // send (a string or a constant of nodeStartMethods' value, outside a comparison or a case), and the package-level
 // tables naming one.

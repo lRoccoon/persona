@@ -3,7 +3,7 @@ package node
 import (
 	"runtime"
 
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 // Kept replaceable so launch-boundary tests exercise the Windows file lifecycle on any host.

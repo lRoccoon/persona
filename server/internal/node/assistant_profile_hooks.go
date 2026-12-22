@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 // assistantBypassHookTags are the stable ownership markers written by

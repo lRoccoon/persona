@@ -173,6 +173,13 @@ test('hello advertises enforce_readonly only for local companion and start valid
     (err) => err?.code === 'readonly_unsupported',
   )
 
+  // A native terminal restriction cannot stand in for the node's write sandbox.
+  await assert.rejects(
+    local.n.peer.call('session.start', { cwd: local.work, enforce_readonly: true, readonly_sandbox: ['--sandbox'] }),
+    (err) => err?.code === 'readonly_unsupported',
+  )
+  assert.equal(received(local.record).some((m) => m.started), false)
+
   // Non-default permission_mode refuses
   await assert.rejects(
     local.n.peer.call('session.start', { cwd: local.work, enforce_readonly: true, readonly_sandbox: local.effectiveSandbox, permission_mode: 'bypassPermissions' }),

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -189,12 +190,7 @@ func TestRuntimeCLIIsNotAnAgentTool(t *testing.T) {
 }
 
 func hasTool(tools []proto.Tool, name string) bool {
-	for _, t := range tools {
-		if t.Name == name {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(tools, func(t proto.Tool) bool { return t.Name == name })
 }
 
 // No phone, or a phone without the runtime CLI (a Release build, or the switch off): 503 phone_offline.

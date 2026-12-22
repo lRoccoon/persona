@@ -355,10 +355,13 @@ var AgentForksMethod = buswire.Method[AgentForksParams, AgentForksResult]{Name: 
 
 // AgentForksParams is the session asked of, and the start the hub makes from it once it may (Start: a branch, a side
 // chat, a cleared session; none for a check alone), which the manager notes as the owner's start under way on its
-// computer until the hub's start_ended of that start names the session it made.
+// computer until the hub's start_ended of that start names the session it made. FirstMessage: that start is a plain
+// message to a row its computer lists as awaiting_first_message, which begins that row's thread (not a clear, a switch's
+// message or any other start from it; false from an older hub).
 type AgentForksParams struct {
 	SessionRef
-	Start StartKey `json:"start,omitempty"`
+	Start        StartKey `json:"start,omitempty"`
+	FirstMessage bool     `json:"first_message,omitempty"`
 }
 
 // StartKey names one start the hub makes for an app, from agents.start_params (or agents.forks) to its
