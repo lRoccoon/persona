@@ -5,6 +5,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/update"
 
 	"encoding/json"
@@ -404,7 +405,7 @@ func copyExecutable(src, dst string) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, dst)
+		err = nodeupdate.ReplaceProgram(tmp, dst)
 	}
 	if err != nil {
 		os.Remove(tmp)
