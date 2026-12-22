@@ -272,6 +272,13 @@ func ContextFull(c proto.Session) bool {
 	return proto.ContextNearlyFull(int(c.ContextTokens), int(c.ContextWindow))
 }
 
+// IdleAgyCompact is a live send capability only. It never grants permission to resume.
+func IdleAgyCompact(c proto.Session) bool {
+	return c.Agent == "agy" && c.SourceKind == proto.SourceRuntime && c.PaneID == "" && !c.Assistant &&
+		!c.Archived && !c.IsSubagent && !c.Starting && (c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
+		c.Capabilities != nil && c.Capabilities.Send && c.Capabilities.IdleCompactIfFull
+}
+
 // Compactable reports whether c runs on a runtime whose own compaction the node can invoke before a message.
 func Compactable(c proto.Session, codexAppSpace string, stopped bool) bool {
 	switch c.Agent {

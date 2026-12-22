@@ -564,3 +564,14 @@ func TestReadAgyDesktopHubPIDsIDEAndEnvDir(t *testing.T) {
 		}
 	})
 }
+
+func (n *Node) persistedAgyIdleCompacted(id string) (time.Time, bool) {
+	if n.state == nil || id == "" {
+		return time.Time{}, false
+	}
+	st, ok := n.state.get(id)
+	if !ok || st.AgyIdleCompacted == nil {
+		return time.Time{}, false
+	}
+	return st.AgyIdleCompacted.RowUpdatedAt, true
+}
