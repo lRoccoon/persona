@@ -144,48 +144,5 @@ class CatalogTests(CatalogFixture, unittest.TestCase):
                 catalog.validate_payload(self.body)
 
 
-    def test_generation_accepts_source_and_legacy_distribution_identities(self):
-        generation = {
-            "repository": catalog.SOURCE_REPOSITORY,
-            "repository_id": catalog.SOURCE_REPOSITORY_ID,
-            "base_catalog_hash": "sha256:" + "1" * 64,
-            "source_commit": "1" * 40,
-            "source_inventory_hash": "sha256:" + "2" * 64,
-            "mode": "versions",
-        }
-        for repository, repository_id in catalog.CATALOG_REPOSITORIES:
-            candidate = dict(generation, repository=repository, repository_id=repository_id)
-            self.assertEqual(catalog.validate_generation(candidate), candidate)
-        for repository, repository_id in (
-            (catalog.SOURCE_REPOSITORY, catalog.DISTRIBUTION_REPOSITORY_ID),
-            (catalog.DISTRIBUTION_REPOSITORY, catalog.SOURCE_REPOSITORY_ID),
-            ("nwverse/persona-extensions-next", catalog.DISTRIBUTION_REPOSITORY_ID),
-        ):
-            with self.subTest(repository=repository, repository_id=repository_id):
-                with self.assertRaisesRegex(ValueError, "repository identity"):
-                    catalog.validate_generation(dict(generation, repository=repository,
-                                                      repository_id=repository_id))
-
-    def test_icon_urls_accept_source_and_legacy_distribution_commits(self):
-        self.entry["icon"] = "assets/icon.png"
-        for repository, _ in catalog.CATALOG_REPOSITORIES:
-            with self.subTest(repository=repository):
-                self.entry["icon_url"] = catalog.icon_url(
-                    "demo", "assets/icon.png", "1" * 40, repository=repository)
-                catalog.validate_payload(self.body)
-        self.assertEqual(
-            catalog.icon_url("demo", "assets/icon.png", "1" * 40),
-            f"https://raw.githubusercontent.com/{catalog.SOURCE_REPOSITORY}/{'1' * 40}/"
-            "extensions/demo/assets/icon.png")
-        self.entry["icon_url"] = catalog.icon_url(
-            "demo", "assets/other.png", "1" * 40)
-        with self.assertRaisesRegex(ValueError, "icon_url"):
-            catalog.validate_payload(self.body)
-        self.entry["icon_url"] = ("https://raw.githubusercontent.com/nwverse/persona-extensions-next/"
-                                  + "1" * 40 + "/extensions/demo/assets/icon.png")
-        with self.assertRaisesRegex(ValueError, "official HTTPS URL"):
-            catalog.validate_payload(self.body)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -227,6 +228,19 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			}
 			a.ForBriefing = w.ask.ForBriefing
 			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, fullDecisionOptions(&w.ask), fullCostOfWaiting(&w.ask)
+			if hasFindingDropOption(a.Options) {
+				a.Options = slices.Clone(a.Options)
+				for i, o := range a.Options {
+					if len(o.DropsFindings) > 0 {
+						// Old rows read leads_to, text-only readers use question. Keep
+						// the exact notice so structured rows can omit only our copies.
+						notice := findingDropNotice(l, i, o)
+						a.Options[i].FindingDropNotice = notice
+						a.Options[i].LeadsTo = notice + "\n" + o.LeadsTo
+						a.Question += "\n\n" + notice
+					}
+				}
+			}
 			if w.ask.Answer == nil {
 				a.Options = permconfirm.RefreshAskOptionOffers(a.Options, func() *assistantwire.TodoExecutionPermission {
 					task, _ := s.todoNow(w.todo)
@@ -241,7 +255,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 				a.Suggestion = boardview.DecisionSuggestion(*suggestion)
 			}
 			switch {
-			case !w.ask.Deadline.IsZero() && w.ask.Reversible && w.ask.DueAt.IsZero() && a.Recommend != "" && !w.ask.manualTerminalRecommendation(agents) && !answerBlocked(&w.ask):
+			case !findingDropCard(w.ask.Reason, w.ask.Options) && !w.ask.Deadline.IsZero() && w.ask.Reversible && w.ask.DueAt.IsZero() && a.Recommend != "" && !w.ask.manualTerminalRecommendation(agents) && !answerBlocked(&w.ask):
 				a.Deadline, a.Default = w.ask.Deadline, defaultTaken
 			case w.ask.WhyOwner != "" || !w.ask.Deadline.IsZero():
 				// Never taken: it cannot be undone, others will see it, the owner asked for the background first, its
@@ -268,7 +282,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 // cannotUndo uses the raw deadline, including after the list stops showing it. The list's ask carries it and the view's decision reads it from there (todo/projection), so whatever answers a
 // decision, a row or a push about it, can keep this one rule.
 func askRisk(a *acceptAsk, agents []TodoAgent) string {
-	if a.manualTerminalRecommendation(agents) || a.OutsideID != "" && !a.Reversible || cannotUndo(a.WhyOwner, a.Deadline, a.Reversible) || hasOptionFollowUps(a) || a.VisualEvidence.HasAny() {
+	if findingDropCard(a.Reason, a.Options) || a.manualTerminalRecommendation(agents) || a.OutsideID != "" && !a.Reversible || cannotUndo(a.WhyOwner, a.Deadline, a.Reversible) || hasOptionFollowUps(a) || a.VisualEvidence.HasAny() {
 		return assistantwire.OwnerAskRiskOpen
 	}
 	return assistantwire.OwnerAskRiskSafe

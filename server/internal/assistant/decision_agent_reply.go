@@ -204,7 +204,7 @@ func (s *Service) decisionReplyTurnEnded(ctx context.Context, t Todo, last proto
 	if !ok || acceptAskStale(&a, t) {
 		return false
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+	if findingDropCard(a.Reason, a.Options) {
 		return false
 	}
 	reply := decisionTranscriptReply(items, a.AskedAt)
@@ -362,7 +362,7 @@ func (s *Service) agentDecisionSpoke(ctx context.Context, r SessionRef, at time.
 		b.mu.Unlock()
 		return
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+	if findingDropCard(a.Reason, a.Options) {
 		b.mu.Unlock()
 		return
 	}

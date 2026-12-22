@@ -797,7 +797,7 @@ State = not_needed | pending | preparing | waiting | draining | switching | conf
 **Privacy.**
 
 - The WebSocket `hub_update` event carries a redacted projection: codes and counts only, no `refs`. That is how
-  `busy[]` is redacted today in `server/internal/hub/selfupdate_status.go`.
+  `busy[]` is redacted today in `server/internal/hub/updateprogram/status.go`.
 - `refs` with titles come only from the authorized `GET /api/v1/hub/update/layers/{id}`.
 - History keeps the last 20 switches per item.
 

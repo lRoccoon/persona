@@ -103,6 +103,17 @@ async function run(browser, size, theme, language) {
   const session = { machine_id: "demo", session_id: sid, title: "Example conversation", assistant: true, state: "idle", status: "idle", updated_at: AT };
   const lead = { ...session, session_id: direction, title: "Example direction" };
   let list = todos();
+  const scopeIds = Array.from({ length: 30 }, (_, i) => "finding-" + String(i).padStart(40, "0"));
+  if (size === "scope") {
+    const notice = "Scope: " + scopeIds.join(", ");
+    const ask = list[0].ask;
+    ask.question += "\n\n" + notice;
+    ask.options[0] = {
+      label: "Stop investigating ".repeat(12).trim(), drops_findings: scopeIds,
+      finding_drop_notice: notice, leads_to: notice + "\nStop work",
+      execution_permission: { mode: "auto", source: "agent", allowed_modes: ["auto"] },
+    };
+  }
   list[0] = { ...list[0], quiet: true, supervision: { ...list[0].supervision, supervisor: direction },
     view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 } };
   const agents = list.map((t) => ({ machine_id: "demo", session_id: `${t.id}-worker`, title: `${t.title} Agent`, todo: { id: t.id, title: t.title }, state: "idle", status: "idle", updated_at: AT, state_since: AT, ...(t.id === "demo-legacy" ? { turn_error: "Synthetic transient runtime error", turn_error_kind: "transient" } : {}) }));
@@ -118,6 +129,7 @@ async function run(browser, size, theme, language) {
       await route.fulfill({ contentType: "application/json", body: "{}" });
       return;
     }
+    if (request.method() === "PUT" && path === "/assistant") return route.fulfill({ json: {} });
     if (request.method() !== "GET") {
       const body = request.postDataJSON();
       writes.push({ path, method: request.method(), body });
@@ -179,12 +191,31 @@ async function run(browser, size, theme, language) {
   page.setDefaultTimeout(12_000);
   const name = (step) => join(shots, `decision-${size}-${theme}-${language}-${step}${textSize === "large" ? "-large" : ""}.png`);
   try {
+    if (size === "scope") await page.setViewportSize({ width: 320, height: 700 });
     await page.goto(`${base}/`);
     await page.locator('[data-tray-entry="needs"]').click();
     await page.locator('button[data-needs-row]').first().waitFor();
     await openFolded(page);
     const rows = page.locator("[data-decision-row]");
     await rows.first().waitFor();
+    if (size === "scope") {
+      const scope = page.locator("[data-finding-drop-scope]").first();
+      await scope.waitFor();
+      await scope.evaluate((el) => { el.style.fontSize = "200%"; el.style.lineHeight = "normal"; });
+      const ids = scope.locator("span");
+      assert.deepEqual(await ids.allTextContents(), scopeIds);
+      assert(await ids.evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth &&
+        el.scrollHeight <= el.clientHeight + 1 && el.clientHeight > 0)));
+      for (const [namePart, item] of [["first", ids.first()], ["last", ids.last()]]) {
+        await item.scrollIntoViewIfNeeded();
+        assert(await item.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+        }));
+        await page.screenshot({ path: name(namePart) });
+      }
+      return;
+    }
     assert.equal(await rows.count(), 3);
     const rollout = page.locator('[data-needs-row="task:demo-rollout"]');
     const cleanup = page.locator('[data-needs-row="task:demo-cleanup"]');
@@ -418,6 +449,7 @@ let browser;
 try {
   browser = await chromium.launch({ executablePath: flag("--chromium") || "/usr/bin/google-chrome", headless: true });
   for (const theme of ["light", "dark"]) {
+    await run(browser, "scope", theme, "en");
     await run(browser, "wide", theme, "en");
     await run(browser, "narrow", theme, "en");
     await run(browser, "wide", theme, "zh-Hans");

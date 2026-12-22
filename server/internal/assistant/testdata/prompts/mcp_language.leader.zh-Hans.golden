@@ -299,7 +299,7 @@
                   },
                   "owner_drop_decision_id": {
                     "type": "string",
-                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' or 'Drop investigation findings \u003cid\u003e, \u003cid\u003e?' decision with reason."
+                    "description": "Verified owner decision covering this ID via drops_findings or a legacy Drop card."
                   }
                 }
               }
@@ -353,6 +353,39 @@
         "reason": {
           "type": "string",
           "description": "needs_user: one sentence on what is to be decided"
+        },
+        "headline": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "description": "Propose options to the supervisor. Only the owner's card press can drop the listed current findings.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "leads_to"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "leads_to": {
+                "type": "string"
+              },
+              "drops_findings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "uniqueItems": true
+              }
+            }
+          }
         },
         "recommend": {
           "type": "string",

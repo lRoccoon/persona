@@ -94,3 +94,25 @@ func TestFeishuMirrorKeyIsPerTurn(t *testing.T) {
 		t.Fatalf("keys %q", keys)
 	}
 }
+
+func TestFeishuMirrorKeySurvivesCompaction(t *testing.T) {
+	needsLarkLayer(t)
+	w := mirrorRetryHub(t, func(int) error { return nil })
+	items := []proto.Item{
+		{ID: "u1", Role: "user", Kind: proto.KindText, Text: "What changed?"},
+		{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "The checks passed."},
+	}
+	w.f.setItems(items...)
+	w.s.feishuMirror(t.Context(), "server", "m1")
+	retry := w.s.larkMirror("server", "m1", "", true, items[1].Text, items[1].ID, nil).StillDue
+	w.f.setItems(append(items,
+		proto.Item{ID: "n1", Role: "system", Kind: proto.KindNotice, Text: "Context compacted"},
+		proto.Item{ID: "n2", Role: "system", Kind: proto.KindNotice, Text: "Resumed from compacted context"})...)
+	if !retry(t.Context(), false) {
+		t.Fatal("compaction made a retry of the original answer stale")
+	}
+	w.s.feishuMirror(t.Context(), "server", "m1")
+	if keys := w.tried(); len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Fatalf("mirror UUID changed after compaction: %q", keys)
+	}
+}

@@ -101,6 +101,8 @@
     <string name="agents_tasks_kernel_done_check_undelivered">未交付</string>
     <string name="agents_tasks_kernel_retry_action">重试</string>
     <string name="agents_tasks_kernel_waiting_on_you">等待你的确认</string>
+    <string name="agents_tasks_kernel_findings_to_drop">将放弃的发现项</string>
+    <string name="agents_tasks_kernel_drop_findings">放弃这些发现项</string>
     <string name="agents_tasks_kernel_accept_action">通过</string>
     <string name="agents_tasks_kernel_accept_decide_yourself">你来决定</string>
     <string name="agents_tasks_kernel_accept_explain_first">先解释一下</string>

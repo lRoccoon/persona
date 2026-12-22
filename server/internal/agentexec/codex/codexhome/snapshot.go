@@ -61,7 +61,7 @@ func ClassifySnapshotFailure(f SnapshotFacts) string {
 		return ReasonProbeRunning
 	}
 	if !f.hasRun {
-		if !f.now.Before(f.freshUntil) {
+		if !verificationUsable(f) {
 			return ReasonSnapshotExpired
 		}
 		return ""
@@ -70,6 +70,25 @@ func ClassifySnapshotFailure(f SnapshotFacts) string {
 		return ReasonStall
 	}
 	return ""
+}
+
+// VerifyStaleGraces is how many refresh graces past its freshness deadline the
+// index's last clean verification still vouches for a home while a rollout
+// refresh that began inside its own grace is running. The deadline is only the
+// ~1s reuse window of a scan result; a list that lands just after it must not
+// flag a home unavailable (and force a full session-table resend) merely because
+// the refresh, not the index, is the one touching the filesystem. A zero deadline
+// is an explicit invalidation and is never tolerated, and a refresh past its grace,
+// a failed or absent scan and a running probe are all classified before this check.
+const VerifyStaleGraces = 4
+
+// verificationUsable reports whether the index's last clean verification can still
+// back the previous rollout snapshot for a refresh already inside its grace.
+func verificationUsable(f SnapshotFacts) bool {
+	if f.freshUntil.IsZero() {
+		return false
+	}
+	return f.now.Before(f.freshUntil.Add(VerifyStaleGraces * f.grace))
 }
 
 // VerifiedHome reports whether the index scan has a completed, present home

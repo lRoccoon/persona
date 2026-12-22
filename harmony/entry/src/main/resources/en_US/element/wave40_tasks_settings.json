@@ -8,6 +8,7 @@
     { "name": "core_tasks_idle_computer_offline", "value": "Computer offline" },
     { "name": "core_tasks_idle_since", "value": "Since {when}" },
     { "name": "core_tasks_waiting_you", "value": "Waiting on you for" },
+    { "name": "core_tasks_findings_to_drop", "value": "Findings to drop" },
     { "name": "core_tasks_decisions_made", "value": "Decisions made" },
     { "name": "core_tasks_hand_to_agent", "value": "Hand task to an Agent" },
     { "name": "core_tasks_handoff_title", "value": "Hand to Agent" },

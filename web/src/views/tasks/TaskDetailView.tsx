@@ -45,6 +45,7 @@ import { stateName } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import { HandoverDialog } from "../../features/tasks/lazy-task-dialog";
 import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
+import { FindingDropScope } from "../assistant/FindingDropScope";
 import { ExecutionPermission, primaryExecutionOption, useExecutionChoice } from "../assistant/ExecutionPermission";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
 import { Button, cx, Dialog, IconButton, Loading, Menu, Pill, toast, useMenu } from "../../ui/atoms";
@@ -2511,11 +2512,20 @@ export function TaskDetailView({
                               {isRec ? ` · ${t("tasks-core.ask_recommended")}` : ""}
                             </Button>
                           );
-                          if (!permission) return action;
+                          const option = opt.drops_findings?.length ? (
+                            <div key={opt.label} className="flex min-w-0 basis-full flex-col gap-2">
+                              <div className="min-w-0 [overflow-wrap:anywhere]">
+                                <strong>{opt.label}</strong>
+                                <FindingDropScope ids={opt.drops_findings} />
+                              </div>
+                              {action}
+                            </div>
+                          ) : action;
+                          if (!permission) return option;
                           return (
                             <div key={permission.key} className="flex min-w-0 basis-full flex-col gap-2">
                               <ExecutionPermission choice={permission} disabled={!canWrite || Boolean(busyAction)} />
-                              {action}
+                              {option}
                             </div>
                           );
                         })}

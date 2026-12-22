@@ -216,6 +216,7 @@
   "decision_chosen_supervisor": "選択：{option}。ToDo の決定に記録し、監督役に渡しました",
   "finding_drop_for_supervisor": "タスクの監督役向けに記録しました。ワーカーには送っていません",
   "finding_drop_owner_required": "この経路では選択を確認できません。Persona で決定を開いて選択してください。カードは引き続き回答できます。",
+  "finding_drop_option": "選択肢 {n}（{label}）で破棄する調査結果：{ids}",
   "finding_drop_to_supervisor": "オーナーが調査結果 {finding} の破棄判断 {decision} に回答しました：{option}。監督役向けに記録し、ワーカーには送っていません。task_review の verdict=findings で処理を記録してください。",
   "delivery_verification_unavailable": "タスク {task} はまだ受理できません：{pr} の配信状態を一時的に確認できません（{reason}）。作業が未完了という意味ではありません。現在の状態を維持し、検証が復旧したら再確認してください。検証不能だけを理由に再マージ、再デプロイ、保留、キャンセルを求めないでください。",
   "delivery_host_unavailable": "タスク {task} は未承認です。{pr} を確認できません（{reason}）。{guidance}対応は所有者の判断に任せてください。確認できないことだけを理由に、再マージや再デプロイを求めたり、タスクを保留またはキャンセルしたりしないでください。",

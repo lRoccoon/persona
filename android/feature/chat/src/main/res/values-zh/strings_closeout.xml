@@ -21,6 +21,7 @@
     <string name="chat_closeout_found_merged_no">Persona 服务器查到没有合并</string>
     <string name="chat_closeout_found_deployed_yes">Persona 服务器查到已部署</string>
     <string name="chat_closeout_found_deployed_no">Persona 服务器查到没有部署</string>
+    <string name="chat_decision_findings_to_drop">将放弃的发现项</string>
     <string name="chat_decision_recommended">推荐</string>
     <string name="chat_decision_default_at">%1$s 未回复将默认采用推荐</string>
     <string name="chat_decision_default_never">不会自动执行，等待你的回复</string>

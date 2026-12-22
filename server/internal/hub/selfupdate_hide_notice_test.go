@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,7 +109,7 @@ func TestHubUpdateHideNoticeAvailableAcrossChannels(t *testing.T) {
 			if !v.HideUpdateNotice {
 				t.Fatalf("%s view dropped HideUpdateNotice", tc.name)
 			}
-			pub := publicUpdateView(v, i18n.En)
+			pub := updateprogram.PublicUpdateView(v, i18n.En)
 			if !pub.HideUpdateNotice {
 				t.Fatalf("%s publicUpdateView dropped HideUpdateNotice", tc.name)
 			}

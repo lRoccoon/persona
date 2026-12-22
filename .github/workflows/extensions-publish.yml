@@ -1,17 +1,11 @@
 name: Extensions Publish
 
-# Unified official extension publication from nwverse/persona. Source commits and icon URLs point at
-# this monorepo; OCI artifacts and the signed index stay under ghcr.io/nwverse/persona-extensions and
-# nwverse/persona-extensions so installed Hubs keep their existing trust and upgrade paths.
+# Controlled OCI package publication and signed catalog mirroring from the monorepo.
+# Source lives in nwverse/persona (extensions/, pluginkit/, catalog/, scripts/extensions/).
+# Published OCI artifacts stay under ghcr.io/nwverse/persona-extensions/<id>, and the
+# signed persona-extensions.json index is mirrored to the read-only distribution repo
+# nwverse/persona-extensions so existing Hubs upgrade with zero breaking changes.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'extensions/**'
-      - 'pluginkit/**'
-      - 'catalog/l10n.json'
-      - 'scripts/extensions/**'
-      - '.github/workflows/extensions-publish.yml'
   workflow_dispatch:
     inputs:
       phase:
@@ -35,11 +29,11 @@ on:
         default: false
       confirm_cutover:
         type: boolean
-        description: Explicit operator confirmation required for manual OCI publication and catalog signing
+        description: Explicit operator confirmation required for OCI publication and catalog signing
         default: false
       mirror_to_distribution_repo:
         type: boolean
-        description: Push a changed signed catalog to nwverse/persona-extensions on manual runs
+        description: Push signed persona-extensions.json to a catalog-update branch on nwverse/persona-extensions (requires EXTENSION_INDEX_DEPLOY_KEY)
         default: false
 
 permissions:
@@ -51,48 +45,28 @@ concurrency:
 
 jobs:
   gate:
-    name: Validate source identity and release inputs
+    name: Validate release inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require the monorepo main branch and manual confirmation
+      - name: Require explicit cutover confirmation on default branch
         env:
           CONFIRM: ${{ inputs.confirm_cutover }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          if [ "$GITHUB_REPOSITORY" != "nwverse/persona" ] || [ "$GITHUB_REPOSITORY_ID" != "1448423533" ]; then
-            echo "Publication must run from nwverse/persona (1448423533)." >&2
+          if [ "$CONFIRM" != "true" ]; then
+            echo "Publication requires confirm_cutover=true." >&2
             exit 1
           fi
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Publication must run from refs/heads/main, got $GITHUB_REF." >&2
-            exit 1
-          fi
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$CONFIRM" != "true" ]; then
-            echo "Manual publication requires confirm_cutover=true." >&2
-            exit 1
-          fi
-      - name: Require the checked-out commit to be the current main tip
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          main_sha="$(gh api repos/nwverse/persona/git/ref/heads/main --jq .object.sha)"
-          if ! printf '%s\n' "$main_sha" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "Unexpected refs/heads/main tip SHA: '$main_sha'." >&2
-            exit 1
-          fi
-          if [ "$GITHUB_SHA" != "$main_sha" ]; then
-            echo "Publication must run from the current refs/heads/main tip ($main_sha), got $GITHUB_SHA." >&2
+          if [ "$REF_NAME" != "main" ]; then
+            echo "Publication must run from main, got $REF_NAME." >&2
             exit 1
           fi
 
   packages:
     name: Build and push OCI packages
     needs: [gate]
-    if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'workflow_dispatch' && inputs.phase == 'packages')
+    if: inputs.phase == 'packages'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -101,7 +75,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
@@ -126,8 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GHCR_TOKEN: ${{ github.token }}
-          GITHUB_ACTOR: ${{ github.actor }}
-          MODE: ${{ inputs.mode || 'versions' }}
+          MODE: ${{ inputs.mode }}
         run: |
           python3 -I scripts/extensions/publish-oci.py push \
             --confirm-cutover \
@@ -149,23 +121,16 @@ jobs:
     needs: [gate, packages]
     if: >-
       !cancelled() &&
-      needs.gate.result == 'success' &&
-      ((github.event_name == 'push' && needs.packages.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.phase == 'packages' &&
-        needs.packages.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.phase == 'catalog' &&
-        needs.packages.result == 'skipped'))
+      ((inputs.phase == 'packages' && needs.packages.result == 'success') ||
+      (inputs.phase == 'catalog' && needs.packages.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     steps:
-      # source_commit equals GITHUB_SHA, so a depth-one checkout can prove self-ancestry and read
-      # every extensions/<id>/persona-extension.json tree entry needed by index.check_source.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
           persist-credentials: false
       - name: Fetch current signed catalog from distribution repo
         run: |
@@ -174,12 +139,11 @@ jobs:
       - name: Resolve package plan run id
         id: package-run
         env:
-          EVENT_NAME: ${{ github.event_name }}
           PHASE: ${{ inputs.phase }}
           CURRENT_RUN_ID: ${{ github.run_id }}
           INPUT_RUN_ID: ${{ inputs.package_run_id }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] || [ "$PHASE" = "packages" ]; then
+          if [ "$PHASE" = "packages" ]; then
             echo "run_id=$CURRENT_RUN_ID" >> "$GITHUB_OUTPUT"
           else
             if [ -z "$INPUT_RUN_ID" ]; then
@@ -188,14 +152,6 @@ jobs:
             fi
             echo "run_id=$INPUT_RUN_ID" >> "$GITHUB_OUTPUT"
           fi
-      - name: Validate package run provenance and successful packages job
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ steps.package-run.outputs.run_id }}
-        run: |
-          python3 -I scripts/extensions/publish-oci.py validate-run \
-            --confirm-cutover \
-            --run-id "$RUN_ID"
       - name: Prepare empty artifact directory
         run: mkdir "$RUNNER_TEMP/package-plan"
       - uses: actions/download-artifact@v4
@@ -207,7 +163,7 @@ jobs:
       - name: Anonymous public gate and unsigned payload generation
         env:
           GH_TOKEN: ${{ github.token }}
-          REFRESH_METADATA: ${{ inputs.refresh_metadata || false }}
+          REFRESH_METADATA: ${{ inputs.refresh_metadata }}
         run: |
           args=()
           if [ "$REFRESH_METADATA" = "true" ]; then args+=(--refresh-metadata); fi
@@ -216,27 +172,14 @@ jobs:
             --plan "$RUNNER_TEMP/package-plan/plan.json" \
             --output "$RUNNER_TEMP/unsigned" \
             "${args[@]}"
-      - name: Check whether a new signature is required
+      - name: Check whether signed catalog changed
         id: payload
-        env:
-          PLAN_PATH: ${{ runner.temp }}/package-plan/plan.json
-          REFRESH_METADATA: ${{ inputs.refresh_metadata || false }}
         run: |
-          update_required=$(python3 -I -c \
-            'import json, sys; print(str(json.load(open(sys.argv[1]))["catalog_update_required"]).lower())' \
-            "$PLAN_PATH")
-          echo "catalog_update_required=$update_required" >> "$GITHUB_OUTPUT"
-          if [ "$update_required" = "false" ] && [ "$REFRESH_METADATA" != "true" ] && \
-             cmp -s persona-extensions.json "$RUNNER_TEMP/unsigned/catalog.json"; then
-            echo "Catalog content is unchanged; signature and distribution sync are not needed."
+          if cmp -s persona-extensions.json "$RUNNER_TEMP/unsigned/catalog.json"; then
+            echo "Signed catalog is already current; no signing needed."
           else
             echo "path=$RUNNER_TEMP/unsigned/payload.json" >> "$GITHUB_OUTPUT"
           fi
-      - name: Skip signing and mirroring for an unchanged catalog
-        if: steps.payload.outputs.path == ''
-        run: |
-          echo "catalog_update_required=${{ steps.payload.outputs.catalog_update_required }}; \
-          reusing the verified signed envelope and exiting cleanly."
       - uses: actions/upload-artifact@v4
         if: steps.payload.outputs.path != ''
         with:
@@ -257,8 +200,7 @@ jobs:
           python3 -I scripts/extensions/sign-index.py sign \
             --payload "$RUNNER_TEMP/unsigned/payload.json" \
             --output "$RUNNER_TEMP/signed/persona-extensions.json" \
-            --source-commit "$GITHUB_SHA" \
-            --base-catalog persona-extensions.json
+            --source-commit "$GITHUB_SHA"
           python3 -I scripts/extensions/sign-index.py verify \
             --catalog "$RUNNER_TEMP/signed/persona-extensions.json"
       - uses: actions/upload-artifact@v4
@@ -269,10 +211,8 @@ jobs:
           path: ${{ runner.temp }}/signed/
           if-no-files-found: error
           retention-days: 30
-      - name: Mirror signed catalog to the distribution repository
-        if: >-
-          steps.payload.outputs.path != '' &&
-          (github.event_name == 'push' || inputs.mirror_to_distribution_repo == true)
+      - name: Mirror signed catalog to distribution repo branch
+        if: steps.payload.outputs.path != '' && inputs.mirror_to_distribution_repo == true
         env:
           EXTENSION_INDEX_DEPLOY_KEY: ${{ secrets.EXTENSION_INDEX_DEPLOY_KEY }}
         run: |
@@ -282,48 +222,19 @@ jobs:
             exit 1
           fi
           key_file="$RUNNER_TEMP/deploy_key"
-          cleanup() { rm -f "$key_file"; }
-          trap cleanup EXIT
           printf '%s\n' "$EXTENSION_INDEX_DEPLOY_KEY" > "$key_file"
           chmod 600 "$key_file"
-          export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          git clone --depth 1 "ssh://git@github.com/nwverse/persona-extensions.git" "$RUNNER_TEMP/dist-repo"
-          if [ ! -f "$RUNNER_TEMP/dist-repo/persona-extensions.json" ]; then
-            echo "Distribution repository has no persona-extensions.json; refusing to overwrite." >&2
-            exit 1
-          fi
-          if ! cmp -s "$GITHUB_WORKSPACE/persona-extensions.json" "$RUNNER_TEMP/dist-repo/persona-extensions.json"; then
-            echo "Distribution repository catalog changed since signing; refusing to overwrite a concurrent update." >&2
-            exit 1
-          fi
+          export GIT_SSH_COMMAND="ssh -i $key_file -o StrictHostKeyChecking=accept-new"
+          gh_host="github.com"
+          git clone --depth 1 "ssh://git@${gh_host}/nwverse/persona-extensions.git" "$RUNNER_TEMP/dist-repo"
           cd "$RUNNER_TEMP/dist-repo"
+          branch="catalog/sync-${GITHUB_SHA:0:10}-${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
           cp "$RUNNER_TEMP/signed/persona-extensions.json" persona-extensions.json
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bot_domain="users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@${bot_domain}"
           git add persona-extensions.json
           git commit -m "chore(catalog): sync signed index from nwverse/persona@${GITHUB_SHA:0:10}"
-
-          # A ruleset bypass for the deploy key makes this a direct fast-forward. Otherwise only a
-          # recognized protected-branch/ruleset rejection falls back to a reviewable sync branch;
-          # SSH authentication, DNS and other failures remain fatal.
-          set +e
-          git push origin "HEAD:main" >"$RUNNER_TEMP/dist-push.log" 2>&1
-          push_status=$?
-          set -e
-          if [ "$push_status" -eq 0 ]; then
-            echo "Signed catalog pushed directly to nwverse/persona-extensions main."
-            exit 0
-          fi
-          if grep -Eiq '(protected branch|repository rule|ruleset|required pull request|required review|changes must be made through a pull request|push declined|GH006|GH013)' \
-               "$RUNNER_TEMP/dist-push.log"; then
-            branch="catalog/sync-${GITHUB_SHA:0:10}-${GITHUB_RUN_ID}"
-            git checkout -b "$branch"
-            git push origin "$branch"
-            echo "Distribution main requires a pull request; pushed $branch instead."
-            echo "Compare and create the catalog PR:"
-            echo "https://github.com/nwverse/persona-extensions/compare/main...${branch}?expand=1"
-            exit 0
-          fi
-          echo "Direct distribution push failed for a non-ruleset reason:" >&2
-          cat "$RUNNER_TEMP/dist-push.log" >&2
-          exit "$push_status"
+          git push origin "$branch"
+          rm -f "$key_file"

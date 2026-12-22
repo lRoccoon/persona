@@ -1139,7 +1139,7 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 	language := answerLanguage(hello.Locale)
 	b.mu.Lock()
 	input := prompts.RenderInboxJudgeInput(prompts.InboxJudgeInput{Language: language, Summary: it.Summary, Item: b.promptItemIn(it, language), Tasks: tasks})
-	eventText := foldSpace(strings.Join([]string{it.Title, it.Preview, it.Context}, "\n"))
+	eventText := taskapp.FoldSpace(strings.Join([]string{it.Title, it.Preview, it.Context}, "\n"))
 	b.mu.Unlock()
 	system := prompts.RenderInboxJudge(prompts.InboxJudge{Language: language, Owner: inboxPromptOwner(hello),
 		Rules: s.inboxConfig(ctx).AgentRules, Routing: routing})
@@ -1158,8 +1158,8 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 		return "", "", false, err
 	}
 	id, conf, high, err := inboxreconcile.MatchJudgedTask(tasks, func(t prompts.InboxTask) string { return t.ID },
-		out.TaskID, out.Evidence, out.Confidence, foldSpace(out.EventEvidence), eventText, prs, routing, judgeEvidenceMin,
-		judgeEvidence,
+		out.TaskID, out.Evidence, out.Confidence, taskapp.FoldSpace(out.EventEvidence), eventText, prs, routing, judgeEvidenceMin,
+		taskapp.JudgeEvidence,
 		func(taskID, prKey string) bool { return s.inboxTaskDeliversPR(ctx, taskID, prKey) },
 		func(string) { s.logf("inbox: judge evidence rejected") })
 	j.Finish(err, "judged", strings.TrimSpace(out.TaskID) != "" && (id == "" || routing && conf == "high" && !high))

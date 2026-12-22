@@ -137,7 +137,7 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.server = fake_oci.FakeRegistry()
         self.candidate["packages"] = [self.registry_package(self.candidate["manifest"])]
         raw, _ = catalog.verified(self.catalog_path)
-        self.plan = {"repository_id": publisher.SOURCE_REPOSITORY_ID, "head_sha": SHA, "mode": "versions",
+        self.plan = {"repository_id": publisher.CLEANED_REPOSITORY_ID, "head_sha": SHA, "mode": "versions",
                      "base_payload_sha256": oci.digest(raw), "entries": [self.candidate], "release_receipts": [],
                      "removed_ids": [], "catalog_update_required": True}
 
@@ -151,16 +151,13 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         return {"url": oci.package_url(extension_id, ref), "sha256": oci.digest(data)[7:], "size": len(data)}
 
     def args(self, **changes):
-        values = dict(repository=publisher.SOURCE_REPOSITORY, repository_id=publisher.SOURCE_REPOSITORY_ID,
+        values = dict(repository=publisher.FINAL_REPOSITORY, repository_id=publisher.CLEANED_REPOSITORY_ID,
                       ref="refs/heads/main", head_sha=SHA, confirm_cutover=True, run_id="123")
         values.update(changes)
         return argparse.Namespace(**values)
 
     def test_cutover_identity_gate_before_api_or_credentials(self):
-        for args in (self.args(repository="nwverse/persona-extensions-next"),
-                     self.args(repository=publisher.DISTRIBUTION_REPOSITORY,
-                               repository_id=publisher.DISTRIBUTION_REPOSITORY_ID),
-                     self.args(repository_id=123),
+        for args in (self.args(repository="nwverse/persona-extensions-next"), self.args(repository_id=123),
                      self.args(ref="untrusted"), self.args(ref="main"), self.args(ref="refs/tags/main"),
                      self.args(confirm_cutover=False)):
             with mock.patch.object(publisher, "gh") as gh:
@@ -169,11 +166,11 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
                 gh.assert_not_called()
 
     def test_cutover_gate_requires_actual_remote_id(self):
-        with mock.patch.object(publisher, "gh", return_value=catalog.encode({"full_name": publisher.SOURCE_REPOSITORY, "id": 123})):
+        with mock.patch.object(publisher, "gh", return_value=catalog.encode({"full_name": publisher.FINAL_REPOSITORY, "id": 123})):
             with self.assertRaisesRegex(ValueError, "cutover"):
                 publisher.cutover_gate(self.args())
         for ref in publisher.TRUSTED_BRANCHES:
-            publisher.identity(publisher.SOURCE_REPOSITORY, publisher.SOURCE_REPOSITORY_ID, "refs/heads/" + ref)
+            publisher.identity(publisher.FINAL_REPOSITORY, publisher.CLEANED_REPOSITORY_ID, "refs/heads/" + ref)
 
     def test_cleaned_release_checksum_mismatch_fails(self):
         package = {"sha256": oci.digest(b"cleaned")[7:], "size": 7}
@@ -485,7 +482,7 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertFalse(any(c[0] in ("POST", "PUT", "DELETE") for c in self.server.calls))
 
     def test_actual_remote_gate_rejects_wrong_checkout_before_credentials(self):
-        remote = {"full_name": publisher.SOURCE_REPOSITORY, "id": publisher.SOURCE_REPOSITORY_ID}
+        remote = {"full_name": publisher.FINAL_REPOSITORY, "id": publisher.CLEANED_REPOSITORY_ID}
         with mock.patch.object(publisher, "gh", return_value=catalog.encode(remote)), \
              mock.patch.object(publisher.index, "git", return_value=("2" * 40).encode()):
             with self.assertRaisesRegex(ValueError, "checkout"):
@@ -575,17 +572,14 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             publisher.desired_entries(body, "bootstrap")
 
     def test_artifact_run_provenance_fail_closed(self):
-        run = {"repository": {"id": publisher.SOURCE_REPOSITORY_ID}, "head_sha": SHA, "head_branch": "main",
-               "conclusion": None, "status": "in_progress", "path": publisher.PUBLISH_WORKFLOW, "event": "push"}
-        jobs = {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME,
-                                             "status": "completed", "conclusion": "success"}]}
+        run = {"repository": {"id": publisher.CLEANED_REPOSITORY_ID}, "head_sha": SHA, "head_branch": "main",
+               "conclusion": None, "status": "in_progress", "path": ".github/workflows/ci.yml", "event": "push"}
+        jobs = {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "success"}]}
         with mock.patch.object(publisher, "cutover_gate"):
             with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(run), catalog.encode(jobs)]):
                 publisher.validate_run(self.args())
             for change in ({"event": "pull_request"}, {"head_branch": "untrusted"},
-                           {"head_sha": "2" * 40}, {"repository": {"id": 123}},
-                           {"repository": {"id": publisher.DISTRIBUTION_REPOSITORY_ID}},
-                           {"path": "other.yml"}):
+                           {"head_sha": "2" * 40}, {"repository": {"id": 123}}, {"path": "other.yml"}):
                 with mock.patch.object(publisher, "gh", return_value=catalog.encode(dict(run, **change))):
                     with self.assertRaises(ValueError):
                         publisher.validate_run(self.args())
@@ -594,36 +588,35 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(manual), catalog.encode(jobs)]):
                 publisher.validate_run(self.args())
             for bad_jobs in ({"total_count": 0, "jobs": []},
-                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "success"}]},
-                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "completed", "conclusion": "failure"}]},
-                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "completed", "conclusion": "skipped"}]},
-                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "in_progress", "conclusion": None}]},
+                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "failure"}]},
+                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "skipped"}]},
                              {"total_count": 101, "jobs": [jobs["jobs"][0]]}):
                 with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(manual), catalog.encode(bad_jobs)]):
                     with self.assertRaises(ValueError):
                         publisher.validate_run(self.args())
 
-    def test_publisher_never_mutates_releases_or_git_history(self):
+    def test_workflow_and_ci_never_mutate_releases_or_default_branch(self):
         root = pathlib.Path(__file__).resolve().parent.parent.parent
-        publisher = "\n".join((root / p).read_text() for p in (
+        scripts = "\n".join((root / p).read_text() for p in (
             "scripts/extensions/release.sh",
             "scripts/extensions/publish-oci.py",
             "scripts/extensions/index.py",
             "scripts/extensions/sign-index.py",
         ))
-        for prohibited in ("gh release create", "gh release delete", "git tag ", "git push",
-                           "git rebase", "::warning::no EXTENSION_MARKET_SIGNING_KEY"):
-            self.assertNotIn(prohibited, publisher)
-        self.assertNotIn("PERSONA_OCI_CUTOVER_READY", publisher)
-
+        for prohibited in ("gh release create", "gh release delete", "git tag ", "git push", "git rebase",
+                           "::warning::no EXTENSION_MARKET_SIGNING_KEY"):
+            self.assertNotIn(prohibited, scripts)
+        self.assertNotIn("PERSONA_OCI_CUTOVER_READY", scripts)
         workflow = (root / ".github/workflows/extensions-publish.yml").read_text()
         for prohibited in ("gh release create", "gh release delete", "git tag ", "git rebase",
                            "PERSONA_OCI_CUTOVER_READY"):
             self.assertNotIn(prohibited, workflow)
-        # The only push target is the separate signed-index distribution repository.
+        self.assertIn("on:\n  workflow_dispatch:\n", workflow)
+        # Manual mirroring only pushes a catalog/sync-* branch to the distribution repository.
         self.assertIn("nwverse/persona-extensions.git", workflow)
-        self.assertIn('git push origin "HEAD:main"', workflow)
         self.assertIn('branch="catalog/sync-', workflow)
+        self.assertIn('git push origin "$branch"', workflow)
+        self.assertNotIn("HEAD:main", workflow)
         self.assertIn("verified-unsigned-payload", workflow)
         self.assertIn("signed-oci-catalog", workflow)
 

@@ -21,6 +21,7 @@
     <string name="chat_closeout_found_merged_no">Persona server found it isn\'t merged</string>
     <string name="chat_closeout_found_deployed_yes">Persona server found it deployed</string>
     <string name="chat_closeout_found_deployed_no">Persona server found it isn\'t deployed</string>
+    <string name="chat_decision_findings_to_drop">Findings to drop</string>
     <string name="chat_decision_recommended">Recommended</string>
     <string name="chat_decision_default_at">Taken by default at %1$s</string>
     <string name="chat_decision_default_never">Never taken by default</string>

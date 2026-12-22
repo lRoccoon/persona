@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/procinfo"
 )
 
@@ -26,7 +27,7 @@ echo $$ >"$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
 	if err := os.WriteFile(prev, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := startWatchdog(prev, filepath.Join(dir, "pending.json")); err != nil {
+	if err := updateprogram.StartWatchdog(prev, filepath.Join(dir, "pending.json")); err != nil {
 		t.Fatal(err)
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)

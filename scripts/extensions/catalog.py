@@ -17,20 +17,8 @@ CATALOG = ROOT / "persona-extensions.json"
 APPROVED_PUBLIC_KEY = "ed25519:+J+9FsfWHflg/wLLB3FYK32UGGNBUDPwSb64LtprtZ4="
 APPROVED_KEY_ID = "3cce0f471911a1cf"
 SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-# Source and distribution identities are intentionally different: source commits and icon URLs
-# belong to the monorepo, while the signed index, Releases and OCI namespace remain on the
-# distribution repository so installed Hubs keep working.
-SOURCE_REPOSITORY = "nwverse/persona"
-SOURCE_REPOSITORY_ID = 1448423533
-DISTRIBUTION_REPOSITORY = "nwverse/persona-extensions"
-DISTRIBUTION_REPOSITORY_ID = 1449704212
-# Names retained for reading historical catalogs and older callers.
-FINAL_REPOSITORY = DISTRIBUTION_REPOSITORY
-CLEANED_REPOSITORY_ID = DISTRIBUTION_REPOSITORY_ID
-CATALOG_REPOSITORIES = (
-    (SOURCE_REPOSITORY, SOURCE_REPOSITORY_ID),
-    (DISTRIBUTION_REPOSITORY, DISTRIBUTION_REPOSITORY_ID),
-)
+FINAL_REPOSITORY = "nwverse/persona-extensions"
+CLEANED_REPOSITORY_ID = 1449704212
 BOOTSTRAP_ENTRY_COUNT = 14
 VERSION_MOST = 96
 PACKAGE_MOST = 200 * 1024 * 1024
@@ -196,16 +184,10 @@ def valid_icon_path(value):
         r"assets/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|svg)", value) is not None
 
 
-def icon_url(extension_id, icon, commit, repository=SOURCE_REPOSITORY):
-    if repository not in (SOURCE_REPOSITORY, DISTRIBUTION_REPOSITORY):
-        raise ValueError("unknown icon source repository")
+def icon_url(extension_id, icon, commit):
     if not valid_extension_id(extension_id) or not valid_icon_path(icon) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("unsafe immutable icon URL input")
-    return f"https://raw.githubusercontent.com/{repository}/{commit}/extensions/{extension_id}/{icon}"
-
-
-def known_repository_id(repository_id):
-    return any(str(repository_id) == str(accepted) for _, accepted in CATALOG_REPOSITORIES)
+    return f"https://raw.githubusercontent.com/{FINAL_REPOSITORY}/{commit}/extensions/{extension_id}/{icon}"
 
 
 def validate_downloads_timestamp(value):
@@ -254,9 +236,7 @@ def validate_generation(generation):
     fields = {"repository", "repository_id", "base_catalog_hash", "source_commit", "source_inventory_hash", "mode"}
     if not isinstance(generation, dict) or set(generation) != fields:
         raise ValueError("new catalog requires signed generation provenance")
-    if not any(generation["repository"] == repository and
-               generation["repository_id"] == repository_id
-               for repository, repository_id in CATALOG_REPOSITORIES):
+    if generation["repository"] != FINAL_REPOSITORY or generation["repository_id"] != CLEANED_REPOSITORY_ID:
         raise ValueError("generation repository identity mismatch")
     if not isinstance(generation["source_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", generation["source_commit"]):
         raise ValueError("generation source_commit must be a full SHA")
@@ -345,19 +325,13 @@ def validate_payload(payload):
         if "icon" in entry and not valid_icon_path(entry["icon"]):
             raise ValueError("invalid extension icon path")
         if "icon_url" in entry:
+            prefix = f"https://raw.githubusercontent.com/{FINAL_REPOSITORY}/"
             value = entry["icon_url"]
-            for repository, _ in CATALOG_REPOSITORIES:
-                prefix = f"https://raw.githubusercontent.com/{repository}/"
-                if not isinstance(value, str) or not value.startswith(prefix):
-                    continue
-                parts = value[len(prefix):].split("/", 3)
-                if (len(parts) != 4 or parts[1] != "extensions" or
-                        value != icon_url(entry["manifest"]["id"], entry.get("icon"), parts[0],
-                                         repository=repository)):
-                    raise ValueError("icon_url must match the extension icon at a full commit SHA")
-                break
-            else:
+            if not isinstance(value, str) or not value.startswith(prefix):
                 raise ValueError("icon_url must be an immutable official HTTPS URL")
+            parts = value[len(prefix):].split("/", 3)
+            if len(parts) != 4 or parts[1] != "extensions" or value != icon_url(entry["manifest"]["id"], entry.get("icon"), parts[0]):
+                raise ValueError("icon_url must match the extension icon at a full commit SHA")
         if ranked or "downloads" in entry:
             if type(entry.get("downloads")) is not int or entry["downloads"] < 0:
                 raise ValueError("downloads must be a nonnegative integer")

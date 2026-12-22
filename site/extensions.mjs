@@ -17,12 +17,10 @@
 // fetched, only image types come back, and the response cannot run anything on this origin.
 
 // The page shows the public official market and nothing else: the catalog must say it was generated from the
-// monorepo (current) or the distribution repository (legacy), while source links point into the monorepo's
-// extensions/ directory.
+// distribution repository, while source links point into the monorepo's extensions/ directory.
 export const MARKET_REPO = "nwverse/persona-extensions";
 export const SOURCE_REPO = "nwverse/persona";
 export const CATALOG_URL = `https://raw.githubusercontent.com/${MARKET_REPO}/main/persona-extensions.json`;
-const OFFICIAL_REPOSITORIES = new Set([SOURCE_REPO, MARKET_REPO]);
 const MARKET_SOURCE_ROOT = `https://github.com/${MARKET_REPO}/`;
 const SOURCE_ROOT = `https://github.com/${SOURCE_REPO}/`;
 // Bump when the slim shape or canonical source URLs change, so no edge keeps serving stale links.
@@ -51,9 +49,7 @@ export function slim(index) {
   let payload = index?.payload;
   if (typeof payload === "string") payload = JSON.parse(payload);
   if (!payload || !Array.isArray(payload.extensions)) throw new Error("catalog without extensions");
-  if (!OFFICIAL_REPOSITORIES.has(payload.generation?.repository)) {
-    throw new Error("catalog not generated from an official repository");
-  }
+  if (payload.generation?.repository !== MARKET_REPO) throw new Error("catalog not generated from " + MARKET_REPO);
   const extensions = [];
   const seen = new Set();
   for (const entry of payload.extensions) {

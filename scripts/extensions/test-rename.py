@@ -88,7 +88,7 @@ class RenamePublicationTests(CatalogFixture, unittest.TestCase):
         self.server.manifests[oci.digest(encoded)] = encoded
         self.new["packages"] = [{"url": oci.package_url("renamed", oci.digest(encoded)),
                                   "sha256": oci.digest(data)[7:], "size": len(data)}]
-        self.plan = {"repository_id": publisher.SOURCE_REPOSITORY_ID, "head_sha": "1" * 40,
+        self.plan = {"repository_id": catalog.CLEANED_REPOSITORY_ID, "head_sha": "1" * 40,
                      "mode": "versions", "base_payload_sha256": oci.digest(self.original),
                      "entries": [self.new], "removed_ids": ["demo"], "release_receipts": [],
                      "catalog_update_required": True}
@@ -123,7 +123,7 @@ class RenamePublicationTests(CatalogFixture, unittest.TestCase):
 
     def test_predecessor_is_inside_the_signed_payload(self):
         body = dict(copy.deepcopy(self.body), extensions=[copy.deepcopy(self.new)])
-        body["generation"] = {"repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
+        body["generation"] = {"repository": catalog.FINAL_REPOSITORY, "repository_id": catalog.CLEANED_REPOSITORY_ID,
                               "base_catalog_hash": oci.digest(self.original), "source_commit": "1" * 40,
                               "source_inventory_hash": catalog.inventory_hash([catalog.entry_inventory(self.new)]),
                               "mode": "versions"}
@@ -147,31 +147,20 @@ class RenamePublicationTests(CatalogFixture, unittest.TestCase):
         self.assertFalse(self.server.calls)
 
 
-class CiSeparationAndManualCatalogTests(unittest.TestCase):
-    def test_ci_does_not_publish_and_manual_catalog_reuses_a_package_run(self):
+class CheckOnlyDispatchTests(unittest.TestCase):
+    def test_check_ci_has_no_publication_and_publish_is_explicit(self):
         checks = (catalog.ROOT / ".github/workflows/extensions-ci.yml").read_text()
         publication = (catalog.ROOT / ".github/workflows/extensions-publish.yml").read_text()
         self.assertIn("pull_request:", checks)
-        self.assertNotIn("scripts/extensions/publish-oci.py push", checks)
+        self.assertNotIn("publish-oci.py", checks)
         self.assertNotIn("--confirm-cutover", checks)
         self.assertNotIn("GHCR_TOKEN", checks)
         self.assertNotIn("EXTENSION_MARKET_SIGNING_KEY", checks)
-
         self.assertIn("options: [packages, catalog]", publication)
         self.assertIn("default: packages", publication)
         self.assertIn("confirm_cutover:", publication)
-        self.assertIn('[ "$CONFIRM" != "true" ]', publication)
-        self.assertIn("\n  push:\n", publication)
-
-        packages = publication.split("\n  packages:\n", 1)[1].split("\n  anonymous:\n", 1)[0]
-        self.assertIn("inputs.phase == 'packages'", packages)
-        self.assertNotIn("inputs.phase == 'catalog'", packages)
-        anonymous = publication.split("\n  anonymous:\n", 1)[1]
-        self.assertIn("inputs.phase == 'catalog'", anonymous)
-        self.assertIn("needs.packages.result == 'skipped'", anonymous)
-        self.assertIn("publish-oci.py validate-run", anonymous)
-        self.assertIn("run-id: ${{ steps.package-run.outputs.run_id }}", anonymous)
-        self.assertNotIn("GHCR_TOKEN", anonymous.split("Sign raw payload", 1)[0])
+        self.assertIn('if [ "$CONFIRM" != "true" ]; then', publication)
+        self.assertNotIn("\n  push:\n", publication)
 
 
 if __name__ == "__main__":

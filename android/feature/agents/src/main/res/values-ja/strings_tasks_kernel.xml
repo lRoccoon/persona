@@ -101,6 +101,8 @@
     <string name="agents_tasks_kernel_done_check_undelivered">未反映</string>
     <string name="agents_tasks_kernel_retry_action">再試行</string>
     <string name="agents_tasks_kernel_waiting_on_you">確認待ち</string>
+    <string name="agents_tasks_kernel_findings_to_drop">取り下げる指摘</string>
+    <string name="agents_tasks_kernel_drop_findings">指摘を取り下げる</string>
     <string name="agents_tasks_kernel_accept_action">承認する</string>
     <string name="agents_tasks_kernel_accept_decide_yourself">任せる</string>
     <string name="agents_tasks_kernel_accept_explain_first">まず説明して</string>

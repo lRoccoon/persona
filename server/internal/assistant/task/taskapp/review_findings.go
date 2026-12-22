@@ -194,18 +194,26 @@ func FindingDropIDs(question string) ([]string, bool) {
 		return nil, false
 	}
 	parts := strings.Split(strings.TrimSuffix(rest, "?"), ",")
-	if len(parts) > maxFindingDropIDs {
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	if !ValidFindingDropIDs(parts) {
 		return nil, false
 	}
-	ids := make([]string, 0, len(parts))
-	for _, part := range parts {
-		id := strings.TrimSpace(part)
-		if !ValidInvestigationFindingID(id) || slices.Contains(ids, id) {
-			return nil, false
-		}
-		ids = append(ids, id)
+	return parts, true
+}
+
+// ValidFindingDropIDs checks an exact, non-empty option scope without normalizing IDs.
+func ValidFindingDropIDs(ids []string) bool {
+	if len(ids) == 0 || len(ids) > maxFindingDropIDs {
+		return false
 	}
-	return ids, true
+	for i, id := range ids {
+		if !ValidInvestigationFindingID(id) || slices.Contains(ids[:i], id) {
+			return false
+		}
+	}
+	return true
 }
 
 // FindingDropNames recognizes a finding-drop question and names its findings for display.
@@ -215,13 +223,19 @@ func FindingDropNames(question string) (string, bool) {
 }
 
 // OwnerFindingDrop reports whether d is decision dropID, still in force, in which a verified
-// owner chose Drop with a reason for a question naming finding after it was reported at
-// reportedAt. One owner answer on a list covers each finding it names and no other.
+// owner dropped this finding after it was reported. Only legacy rows use the question
+// and English label. Never widen a stored scope by parsing the display text.
 func OwnerFindingDrop(d db.TodoDecisionRow, dropID, finding string, reportedAt time.Time) bool {
-	ids, ok := FindingDropIDs(d.Question)
-	return ok && slices.Contains(ids, finding) && d.ID == dropID && d.SupersededBy == "" &&
+	ids := d.DropsFindings
+	if ids == nil {
+		if d.Choice != "Drop" {
+			return false
+		}
+		ids, _ = FindingDropIDs(d.Question)
+	}
+	return ValidFindingDropIDs(ids) && slices.Contains(ids, finding) && d.ID == dropID && d.SupersededBy == "" &&
 		d.Source == db.DecisionManual && d.SourceMessage == FindingOwnerDecisionPrefix+d.ID &&
-		d.SourceMachine == "" && d.SourceSession == "" && d.Choice == "Drop" &&
+		d.SourceMachine == "" && d.SourceSession == "" && strings.TrimSpace(d.Choice) != "" &&
 		strings.TrimSpace(d.Reason) != "" && !d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond))
 }
 

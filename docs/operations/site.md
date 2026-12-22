@@ -147,12 +147,9 @@ releases pages; English uses the system serif described above.
   before claiming which cache layer caused the delay. Test successful replacements with
   `node --test site/worker.test.mjs`; its expiry regression verifies removal, version and logo changes without
   restarting the Worker.
-- **Only the public market** (#4816): the Worker accepts a catalog whose `generation.repository` is
-  `nwverse/persona` (monorepo publication) or `nwverse/persona-extensions` (legacy distribution repository), and
-  rejects anything else. Each extension's source link points into the monorepo's `extensions/` tree: its `homepage`
-  when that points into `nwverse/persona`, a legacy `nwverse/persona-extensions` `tree`/`blob` link under
-  `main/extensions/` mapped there, otherwise `tree/main/extensions/<id>` in `nwverse/persona` (many manifests
-  declare no homepage).
+- **Only the public market** (#4816): the Worker rejects a catalog whose `generation.repository` is not
+  `nwverse/persona-extensions`, and each extension's source link is its `homepage` only when that points into the
+  repository, otherwise `tree/main/extensions/<id>` there (many manifests declare no homepage).
 - **Optional fields**: `icon_url` (absolute https) and `downloads` (an integer), on an extension or its manifest,
   `category` / `categories`, and `downloads_updated_at` at the top of the payload. Without counts the page hides its
   sort control and lists by name; without an icon it draws the name's first character on a tint; without categories

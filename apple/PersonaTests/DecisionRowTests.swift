@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -43,6 +44,33 @@ import PersonaWire
     }
 
     // MARK: What the hub sends
+
+    @Test func findingScopeIsNotClampedBeforeExpansion() throws {
+        let ids = (0..<30).map { String(format: "finding%041d", $0) }
+        let label = String(repeating: "Long label ", count: 15)
+        let notice = "Scope: " + ids.joined(separator: ", ")
+        let json = #"""
+        {"outcome":"decide","asked_at":"\#(asked)","question":"Choose\n\n\#(notice)",
+         "options":[{"label":"\#(label)","leads_to":"\#(notice)\nStop","finding_drop_notice":"\#(notice)",
+         "drops_findings":\#(String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)),
+         "execution_permission":{"mode":"auto","source":"agent","allowed_modes":[]}},{"label":"Keep"}]}
+        """#
+        let ask = try #require(try todo(json).openAsk)
+        let option = try #require(ask.decisionOptions.first)
+        #expect(option.label == label)
+        #expect(option.dropsFindings == ids)
+        #expect(option.executionPermission != nil)
+        #expect(option.effect == "Stop")
+        #expect(ask.structuredQuestion == "Choose")
+
+        func height(_ count: Int) -> CGFloat {
+            var options = ask.decisionOptions
+            options[0].dropsFindings = Array(ids.prefix(count))
+            let row = DecisionRowTextBody(ask: ask, options: options).dynamicTypeSize(.xxxLarge)
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 240, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        #expect(height(30) > height(29))
+    }
 
     @Test func decodesTheDecisionsOwnFields() throws {
         let ask = try #require(try todo(decision()).openAsk)

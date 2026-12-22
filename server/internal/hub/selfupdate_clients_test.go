@@ -5,6 +5,7 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,16 +31,16 @@ func TestUpgradeRiskGatesActionAndUnconfirmedInstallation(t *testing.T) {
 	}
 	client := proto.HubUpgradeCheck{Category: proto.HubUpgradeCategoryClient, Code: proto.HubUpgradeCodeClientIncompatible,
 		Severity: proto.HubUpgradeSeverityWarning, Affected: []proto.HubUpgradeAffected{proto.HubUpgradeAffectedOfflineClients}, NextStep: proto.HubUpgradeNextStepUpdateClient}
-	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client}))
+	updater.setPreflightLocked(candidate, updateprogram.NewPreflightResult([]proto.HubUpgradeCheck{client}))
 	if view := updater.view(); !view.CanUpdate || updater.wantsAuto() || !preflightBlocked(view.Upgrade.Checks) || view.Error != "" {
 		t.Fatalf("offline warning must allow the action but not the install: %+v", view)
 	}
-	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client, topologyFinding("upgrade_database")}))
+	updater.setPreflightLocked(candidate, updateprogram.NewPreflightResult([]proto.HubUpgradeCheck{client, updateprogram.TopologyFinding("upgrade_database")}))
 	if view := updater.view(); view.CanUpdate || updater.wantsAuto() || view.Upgrade.Risk != proto.HubUpgradeRiskHardBlock || view.Error == "" {
 		t.Fatalf("mixed risk allowed an update: %+v", view)
 	}
 	server.build.Channel = update.Dev
-	updater.setPreflightLocked(candidate, newPreflightResult([]proto.HubUpgradeCheck{client}))
+	updater.setPreflightLocked(candidate, updateprogram.NewPreflightResult([]proto.HubUpgradeCheck{client}))
 	if updater.view().CanUpdate {
 		t.Fatal("a warning enabled self-update on an unsupported channel")
 	}
@@ -165,7 +166,7 @@ func TestHubUpgradeHTTPWireFixture(t *testing.T) {
 	if !view.CanUpdate || status == nil || !status.Risk.Valid() || len(status.AffectedClients) != 2 {
 		t.Fatalf("lost HTTP upgrade information: %+v", view)
 	}
-	public := publicUpgradeStatus(status)
+	public := updateprogram.PublicUpgradeStatus(status)
 	if public.Risk != proto.HubUpgradeRiskClientCompatWarning || public.NewlyIncompatibleCount != 1 || public.PreviouslyIncompatibleCount != 1 ||
 		len(public.AffectedClients) != 0 || len(public.Checks) != 1 || public.Checks[0].NextStep != proto.HubUpgradeNextStepUpdateClient {
 		t.Fatalf("wrong public projection: %+v", public)

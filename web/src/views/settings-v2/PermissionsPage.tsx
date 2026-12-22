@@ -14,7 +14,8 @@ import { PageBoundary } from "../PageBoundary";
 import { LocalApprovalSettings } from "../settings/LocalApprovalSettings";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { SafetyApprovalsSettings } from "../settings/SafetyApprovalsSettings";
-import { Group, Row, settingsFieldClass, Switch } from "../settings/SettingsParts";
+import { Group, Pill, Row, settingsFieldClass, Switch } from "../settings/SettingsParts";
+import { SETTINGS_TOC_REVEAL_EVENT } from "../settings/SettingsToc";
 import { AgentApprovalRouting, type AgentRoutingProfile } from "./AgentApprovalRouting";
 
 const OutboundMessages = lazyPage(() => import("../settings/OutboundMessages").then((m) => m.OutboundMessages));
@@ -33,6 +34,12 @@ interface PermissionsProfile extends AgentRoutingProfile {
 
 export interface PermissionsPageProps {
   manager?: string;
+}
+
+function revealOwnerApprovalGroup() {
+  // An event also reopens an already-enabled group after a manual fold or consecutive failed writes.
+  document.querySelector<HTMLElement>('[data-settings-group="owner-reply-approval"]')
+    ?.dispatchEvent(new Event(SETTINGS_TOC_REVEAL_EVENT));
 }
 
 export function PermissionsPage({ manager }: PermissionsPageProps) {
@@ -167,6 +174,7 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       setInfo((cur) => (cur ? { ...cur, [field]: r[field] } : cur));
     } catch (e) {
       setInfo((cur) => (cur && before ? { ...cur, [field]: before[field] } : cur));
+      revealOwnerApprovalGroup();
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setOwnerApprovalBusy(false);
@@ -185,6 +193,7 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       }
       setInfo((cur) => (cur ? { ...cur, owner_reply_approval_phrases: r.owner_reply_approval_phrases } : cur));
     } catch (e) {
+      revealOwnerApprovalGroup();
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
       throw e;
     } finally {
@@ -331,6 +340,16 @@ function PermissionsPageInner({ manager }: { manager: string }) {
             anchor="owner-reply-approval"
             title={t("settings-assistantsettings.owner_approval_title")}
             footer={t("settings-assistantsettings.owner_approval_footer")}
+            collapsible
+            reveal={info.owner_reply_approval || info.persistent_owner_action_cards}
+            right={
+              <Pill
+                tone={info.owner_reply_approval ? "accent" : undefined}
+                data-owner-approval-summary={info.owner_reply_approval ? "on" : "off"}
+              >
+                {t(info.owner_reply_approval ? "settings-v2.copy_value_on" : "settings-v2.copy_value_off")}
+              </Pill>
+            }
           >
             <Row
               label={t("settings-assistantsettings.owner_approval_switch")}

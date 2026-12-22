@@ -285,7 +285,10 @@ describe.each([false, true])("Settings v2 reply search (narrow screen: %s)", (ph
     const target = host.querySelector<HTMLElement>(`[data-settings-row="${anchor}"], [data-settings-group="${anchor}"]`);
     expect(target).not.toBeNull();
     expect(scrolled).toContainEqual({ element: target, block: target?.hasAttribute("data-settings-row") ? "center" : "start" });
-    expect((target?.querySelector<HTMLElement>(":scope > .rounded-card") ?? target)?.style.boxShadow).toContain("var(--accent)");
+    const highlighted = target?.hasAttribute("data-settings-advanced")
+      ? target.querySelector<HTMLElement>(":scope > div")
+      : target?.querySelector<HTMLElement>(":scope > .rounded-card") ?? target;
+    expect(highlighted?.style.boxShadow).toContain("var(--accent)");
   });
 });
 

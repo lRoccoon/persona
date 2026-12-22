@@ -2776,5 +2776,25 @@
       "name": "リリース台帳デプロイ検証",
       "description": "ローカルの JSON リリース台帳ファイルを読み取り、デプロイ済みコミットを確認する、読み取り専用の参照用デプロイ検証ツールです。"
     }
+  },
+  "essentials-pack": {
+    "en": {
+      "name": "Essentials Pack",
+      "description": "Installs six everyday official extensions together: Starter Kit, Spaces, Weather, Currency & Unit Converter, Wikipedia Daily Reading and Wikimedia Commons Search.",
+      "tags": [
+        "Essentials",
+        "Pack",
+        "Official"
+      ]
+    },
+    "ja": {
+      "name": "定番パック",
+      "description": "日常使いの公式拡張6個（スターターキット、スペース、天気、通貨・単位換算、Wikipedia 今日の記事、Wikimedia Commons 画像検索）をまとめてインストールします。",
+      "tags": [
+        "定番",
+        "パック",
+        "公式"
+      ]
+    }
   }
 }

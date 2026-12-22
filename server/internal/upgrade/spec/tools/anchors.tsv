@@ -16,7 +16,7 @@ watch-unclaim-b2	internal/update/watch.go	func Unclaim	watch -> pending restore 
 watch-rolled-back	internal/update/watch.go	RolledBackPath	rollback history marker
 identity-b3	internal/update/restore_identity.go	func VerifyRestoredGroup	SHA-256 restored-group identity proof
 reconcile-b3	internal/upgrade/retired_rollback.go	func ReconcileNoAttemptPending	strict retired-rollback evidence gate
-hub-boot-b2	internal/hub/selfupdate.go	update\.Unclaim\(update\.PendingPath	B2 Unclaim ordered ahead of committed branch
+hub-boot-b2	internal/hub/updateprogram/boot.go	update\.Unclaim\(update\.PendingPath	B2 Unclaim ordered ahead of committed branch
 hub-boot-test	internal/hub/selfupdate.go	func BootRecoveryForTest	real boot recovery entry used by drills
 hub-prepare	internal/hub/selfupdate_cutover.go	func \(u \*updater\) prepareControlled	BeginCutover save callback wiring
 hubcli-claim-b1	internal/hubcli/updatewatch.go	func claimWatchRollback	watchdog atomic claim before rename

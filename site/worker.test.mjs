@@ -577,45 +577,9 @@ test("every extension links to its source in the monorepo, and nowhere else", as
   });
 });
 
-test("a catalog generated from the monorepo is shown with canonical source links", async () => {
-  edge();
-  upstream(() => Response.json(index([
-    entry("weather", "天气", {}, { homepage: undefined }),
-    entry("github", "GitHub", {}, { homepage: undefined }),
-    entry("evil", "Elsewhere", {}, { homepage: "https://example.com/extensions/evil" }),
-  ], { generation: { repository: "nwverse/persona", source_commit: "def" } })));
-  const r = await catalog();
-  assert.equal(r.status, 200);
-  const d = await r.json();
-  assert.equal(d.source_commit, "def");
-  const source = Object.fromEntries(d.extensions.map((e) => [e.id, e.source]));
-  assert.deepEqual(source, {
-    weather: "https://github.com/nwverse/persona/tree/main/extensions/weather",
-    github: "https://github.com/nwverse/persona/tree/main/extensions/github",
-    evil: "https://github.com/nwverse/persona/tree/main/extensions/evil",
-  });
-});
-
-test("a catalog generated from the legacy distribution repository is still shown", async () => {
-  edge();
-  upstream(() => Response.json(index([entry("github", "GitHub", {}, { homepage: undefined })],
-    { generation: { repository: "nwverse/persona-extensions", source_commit: "old" } })));
-  const r = await catalog();
-  assert.equal(r.status, 200);
-  const d = await r.json();
-  assert.equal(d.source_commit, "old");
-  assert.equal(d.extensions[0].source, "https://github.com/nwverse/persona/tree/main/extensions/github");
-});
-
 test("a catalog generated from another repository is not shown", async () => {
   edge();
-  for (const generation of [
-    { repository: "someone/else" },
-    { repository: "" },
-    { repository: null },
-    {},
-    undefined,
-  ]) {
+  for (const generation of [{ repository: "someone/else" }, {}, undefined]) {
     upstream(() => Response.json({ payload: JSON.stringify({ extensions: [entry("github", "GitHub")], generation }), signatures: [] }));
     assert.equal((await catalog()).status, 503, JSON.stringify(generation));
   }

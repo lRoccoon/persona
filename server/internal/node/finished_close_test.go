@@ -293,50 +293,50 @@ func TestFinishedTerminalGraceOff(t *testing.T) {
 		t.Fatal(got)
 	}
 	closesNothing(t, f)
-
 }
 
 // After its terminal is closed, the user's Resume brings the Agent back with its conversation in a new tab, which
 // starts marked as an Agent's terminal.
 func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
-	n, f, cwd := keptAgent(t)
-	n.bootAt = time.Now().Add(-time.Hour)
-	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: n.bootAt.Add(-time.Hour)})
-	n.state.confirmPaneRun(sidA, "w1:p1", n.bootAt)
-	f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
-		if c.Method == "tab.close" || c.Method == "pane.close" {
-			f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
-		}
-	})
-	if got := rounds(t, n, time.Now(), 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
-		t.Fatalf("closed %q", got)
-	}
-	if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != proto.StopUnknown {
-		t.Fatal("reclaimed pane would look interrupted after restart")
-	}
-	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
-	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
-	var created []herdrCall
-	for _, c := range f.calls() {
-		if c.Method == "tab.create" || c.Method == "workspace.create" {
-			created = append(created, c)
-		}
-	}
-	if len(created) == 0 {
-		t.Fatalf("no new tab: %q", f.trace())
-	}
-	env, _ := created[0].Params["env"].(map[string]any)
-	if env["PERSONA_AGENT"] != "1" {
-		t.Errorf("the new tab's shell has no PERSONA_AGENT: %v", created[0].Params)
-	}
-	var typed string
-	for _, c := range f.calls() {
-		if c.Method == "pane.send_input" {
-			typed += str(c.Params["text"])
-		}
-	}
-	if !strings.Contains(typed, "--resume "+sidA) || !strings.Contains(typed, agentMarkEnv+" ") {
-		t.Errorf("typed %q", typed)
+	for name, cause := range map[string]proto.StopCause{"finished": proto.StopUnknown, "idle": proto.StopIdle} {
+		t.Run(name, func(t *testing.T) {
+			n, f, cwd := keptAgent(t)
+			n.bootAt = time.Now().Add(-time.Hour)
+			n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: n.bootAt.Add(-time.Hour)})
+			n.state.confirmPaneRun(sidA, "w1:p1", n.bootAt)
+			rev := n.state.stopped(sidA, cause)
+			f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
+				if c.Method == "tab.close" || c.Method == "pane.close" {
+					f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
+				}
+			})
+			if got := rounds(t, n, time.Now(), 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
+				t.Fatalf("closed %q", got)
+			}
+			if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != cause || st.StopCauseAt != rev {
+				t.Fatal("lost stop revision or retained a reclaimed pane")
+			}
+			n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
+			_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
+			calls := f.calls()
+			created := slices.IndexFunc(calls, func(c herdrCall) bool { return c.Method == "tab.create" || c.Method == "workspace.create" })
+			if created < 0 {
+				t.Fatalf("no new tab: %q", f.trace())
+			}
+			env, _ := calls[created].Params["env"].(map[string]any)
+			if env["PERSONA_AGENT"] != "1" {
+				t.Errorf("the new tab's shell has no PERSONA_AGENT: %v", calls[created].Params)
+			}
+			var typed string
+			for _, c := range f.calls() {
+				if c.Method == "pane.send_input" {
+					typed += str(c.Params["text"])
+				}
+			}
+			if !strings.Contains(typed, "--resume "+sidA) || !strings.Contains(typed, agentMarkEnv+" ") {
+				t.Errorf("typed %q", typed)
+			}
+		})
 	}
 }
 

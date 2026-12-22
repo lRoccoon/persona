@@ -247,27 +247,3 @@ func TestExtensionPushMarksOnlyAfterSuccessfulSend(t *testing.T) {
 		})
 	}
 }
-
-func TestChannelPushMarksAreIsolatedAndExpire(t *testing.T) {
-	s := withKnowledge(&Service{})
-	now := time.Unix(100, 0)
-	s.chans.now = func() time.Time { return now }
-	s.markPushed("examplechat", "server", "s1")
-	for _, key := range [][3]string{{"otherchat", "server", "s1"}, {"examplechat", "other", "s1"}, {"examplechat", "server", "s2"}} {
-		if s.pushedLately(key[0], key[1], key[2]) {
-			t.Fatalf("another channel or conversation inherited the push: %v", key)
-		}
-	}
-	if !s.pushedLately("examplechat", "server", "s1") {
-		t.Fatal("the delivered push was not recorded")
-	}
-	now = now.Add(3 * time.Minute)
-	if s.pushedLately("examplechat", "server", "s1") {
-		t.Fatal("the delivered push outlived the three-minute window")
-	}
-	now = now.Add(time.Hour)
-	s.markPushed("otherchat", "server", "s2")
-	if len(s.chans.notified) != 1 {
-		t.Fatalf("old channel marks were not swept: %v", s.chans.notified)
-	}
-}

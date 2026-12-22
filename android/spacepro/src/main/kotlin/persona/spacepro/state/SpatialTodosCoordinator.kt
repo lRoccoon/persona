@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoDecision
 import persona.core.contracts.TodoDecisionBatchItem
 import persona.core.contracts.TodoDecisionBatchResult
@@ -20,6 +21,7 @@ import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.TaskWatchUnsupportedException
 import persona.core.contracts.api.TasksApi
 import persona.core.contracts.api.TodoHistoryCursor
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.generated.TodoWaitWatch
 import persona.core.contracts.generated.TodoWaitWatchObservation
 import persona.core.contracts.generated.TodoWaitWatchResult
@@ -29,6 +31,7 @@ import persona.core.domain.tasks.BulkDuePresets
 import persona.core.domain.tasks.PendingDecisionItem
 import persona.core.domain.tasks.bulkDuePresets
 import persona.core.domain.tasks.dueForDay
+import persona.core.domain.tasks.hasFindingDrop
 import persona.core.domain.tasks.pendingDecisionItems
 import persona.core.hub.HubFailure
 import persona.core.hub.OkHttpHubConnection
@@ -108,15 +111,24 @@ object SpatialTodosModel {
         return result
     }
 
+    /** A blocked round can only resend its recorded answer, including a custom reply. */
+    fun answerOptions(ask: TodoAsk): List<TodoDecisionOption> {
+        val options = ask.options.orEmpty().filter { it.label.isNotBlank() }
+        if (!ask.delivery.equals("blocked", ignoreCase = true)) return options
+        val chosen = ask.chosen?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
+        return listOf(options.firstOrNull { it.label.trim() == chosen } ?: TodoDecisionOption(label = chosen))
+    }
+
     /**
      * Batch-answerable pending decisions strictly excluding blocked rounds, irreversible/visible-to-others
-     * confirmation asks, and execution-permission offers so high-impact decisions always stay individual.
+     * confirmation asks, finding drops and execution-permission offers so high-impact decisions always stay individual.
      */
     fun batchableDecisions(todos: List<Todo>): List<PendingDecisionItem> =
         pendingDecisionItems(todos).filter { item ->
             !item.isBlocked &&
                 !item.requiresConfirmation &&
                 !item.ask.hasExecutionOffer &&
+                !item.ask.hasFindingDrop &&
                 item.options.isNotEmpty()
         }
 

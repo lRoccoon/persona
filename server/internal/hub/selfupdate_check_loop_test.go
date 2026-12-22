@@ -5,6 +5,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"io"
 	"net/http"
 	"strings"
@@ -48,7 +49,7 @@ func TestUpdateCheckLoopPreservesInstall(t *testing.T) {
 						synctest.Wait()
 					}
 					before := u.view()
-					publicBefore := publicUpdateView(before, h.userLang())
+					publicBefore := updateprogram.PublicUpdateView(before, h.userLang())
 					app := appClient(h)
 					manifest := update.Manifest{Version: "v2-202611021700", Build: 202611021700, Commit: h.build.Commit,
 						Edition: update.ThisEdition.Marker(),

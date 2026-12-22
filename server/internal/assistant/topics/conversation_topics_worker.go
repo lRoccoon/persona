@@ -528,6 +528,14 @@ func (c *Component) runConversationTopicJob(job conversationTopicJob) {
 		b.Mu.Unlock()
 		if runCtx := c.host.RunCtx(); runCtx.Err() != nil || !c.generationJobAllowed(manual) {
 			b.Mu.Lock()
+			if runCtx.Err() == nil && b.manual[key] {
+				delete(b.Dirty, key)
+				force = b.Force[key]
+				delete(b.Force, key)
+				continuations = 0
+				b.Mu.Unlock()
+				continue
+			}
 			delete(b.Running, key)
 			delete(b.Dirty, key)
 			delete(b.Force, key)

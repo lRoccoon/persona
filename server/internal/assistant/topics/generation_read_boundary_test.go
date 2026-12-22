@@ -106,6 +106,96 @@ func TestAutomaticGenerationOffStopsBeforeJobsAndWrites(t *testing.T) {
 	t.Fatalf("board read route was not registered while automatic generation was off: %v", h.patterns)
 }
 
+type manualRefreshBeforeDisabledCleanupHost struct {
+	*phase3Host
+	beforeAutomaticCheck func()
+	historyCalls         int
+}
+
+func (h *manualRefreshBeforeDisabledCleanupHost) AutoOn(ctx context.Context) bool {
+	if h.beforeAutomaticCheck != nil {
+		h.beforeAutomaticCheck()
+	}
+	return h.auto
+}
+
+func (h *manualRefreshBeforeDisabledCleanupHost) LogicalConversationSpace(context.Context, *db.LogicalConversation) (string, bool) {
+	return "", true
+}
+
+func (h *manualRefreshBeforeDisabledCleanupHost) LogicalHistoryPage(context.Context, LogicalStore, *db.LogicalConversation,
+	durablehistory.Params) (durablehistory.Page, error) {
+	h.historyCalls++
+	return durablehistory.Page{}, db.ErrConversationDeleted
+}
+
+type manualRefreshBeforeDisabledCleanupStore struct {
+	platform.Store
+	conversationTopicStore
+	logical *db.LogicalConversation
+}
+
+func (s *manualRefreshBeforeDisabledCleanupStore) LogicalConversation(context.Context, string, string) (*db.LogicalConversation, error) {
+	return s.logical, nil
+}
+
+func (s *manualRefreshBeforeDisabledCleanupStore) AssistantConversationTopics(context.Context,
+	db.AssistantConversationTopicKey) (*db.AssistantConversationTopicSnapshot, error) {
+	return nil, nil
+}
+
+func TestManualRefreshMergedBeforeDisabledCleanupRuns(t *testing.T) {
+	logical := &db.LogicalConversation{MachineID: "m", SessionID: "logical-1"}
+	store := &manualRefreshBeforeDisabledCleanupStore{logical: logical}
+	base := newPhase3Host(t, store, false)
+	h := &manualRefreshBeforeDisabledCleanupHost{phase3Host: base}
+	c := New(h)
+	key := db.AssistantConversationTopicKey{MachineID: "m", LogicalConversationID: "logical-1"}
+	resolved := ConversationTopicResolved{Key: key, Logical: logical, Store: store}
+	jobKey := conversationTopicJobKey(key)
+	b := &c.conversationTopicWorkers
+	b.Running = map[string]bool{jobKey: true}
+	b.Dirty = map[string]bool{}
+	b.Force = map[string]bool{}
+	b.manual = map[string]bool{jobKey: false}
+
+	var mergedManual, mergedDirty, mergedForce bool
+	h.beforeAutomaticCheck = func() {
+		refreshed := make(chan struct{})
+		go func() {
+			defer close(refreshed)
+			c.refreshConversationTopics(resolved)
+		}()
+		<-refreshed
+
+		// The active transient retry makes the second organization pass depend on the merged Force flag.
+		b.Mu.Lock()
+		mergedManual = b.manual[jobKey]
+		mergedDirty = b.Dirty[jobKey]
+		mergedForce = b.Force[jobKey]
+		b.Backoff = map[string]ConversationTopicBackoff{jobKey: {
+			Signature: conversationTopicFailureSignature(resolved, nil), Failures: 1,
+			Until: time.Now().Add(time.Hour), Transient: true,
+		}}
+		b.Mu.Unlock()
+	}
+
+	c.runConversationTopicJob(conversationTopicJob{machine: key.MachineID, id: key.LogicalConversationID})
+
+	if !mergedManual || !mergedDirty || !mergedForce {
+		t.Fatalf("refresh did not merge into the running job: manual=%v dirty=%v force=%v", mergedManual, mergedDirty, mergedForce)
+	}
+	if h.historyCalls != 1 {
+		t.Fatalf("manual refresh was dropped during disabled cleanup: history reads = %d, want 1", h.historyCalls)
+	}
+	b.Mu.Lock()
+	running, dirty, force, manual := b.Running[jobKey], b.Dirty[jobKey], b.Force[jobKey], b.manual[jobKey]
+	b.Mu.Unlock()
+	if running || dirty || force || manual {
+		t.Fatalf("completed refresh left worker state: running=%v dirty=%v force=%v manual=%v", running, dirty, force, manual)
+	}
+}
+
 func TestAutomaticRetryWakeupDoesNotStartAGenerationJobWhileOff(t *testing.T) {
 	h := newPhase3Host(t, nil, true)
 	c := New(h)

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/update"
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
@@ -107,7 +108,7 @@ func TestCommittedReleaseResumesConfirmationOnRestart(t *testing.T) {
 				synctest.Wait()
 				status, err = installState(dir).Inspect()
 				id, _ := installupgrade.ParseAttemptID(p.ControlledAttempt)
-				if err != nil || !status.Resolved(id) || !u.view().Confirmed || adoptionUnresolved(dir) || update.HasPendingRecovery(dir) {
+				if err != nil || !status.Resolved(id) || !u.view().Confirmed || updateprogram.AdoptionUnresolved(dir) || update.HasPendingRecovery(dir) {
 					t.Fatalf("confirmation failed after the Manager handshake: %v, %v", status.Phase(), err)
 				}
 			})

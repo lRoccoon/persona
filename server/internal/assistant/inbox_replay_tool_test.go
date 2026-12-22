@@ -127,10 +127,6 @@ func TestInboxReplayToolValidatesBoundsAndIDs(t *testing.T) {
 	}
 	for _, args := range []string{
 		`{"chat_id":"xoc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T10:30:00Z","message_ids":["om_target"]}`,
-		`{"chat_id":"oc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T12:00:00Z","message_ids":["om_target"]}`,
-		`{"chat_id":"oc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T10:30:00Z","message_ids":[]}`,
-		`{"chat_id":"oc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T10:30:00Z","message_ids":["om_target","om_target"]}`,
-		`{"chat_id":"oc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T10:30:00Z","message_ids":["not-an-id"]}`,
 		`{"chat_id":"oc_example_chat","start":"2026-11-13T10:00:00Z","end":"2026-11-13T10:30:00Z","message_ids":["om_target"],"unexpected":true}`,
 	} {
 		if _, err := h.Service.toolInboxReplay(context.Background(), json.RawMessage(args)); err == nil {

@@ -737,7 +737,7 @@ func TestCodexRolloutSnapshotRequiresHealthyHomeIndex(t *testing.T) {
 				case "absent":
 					scan.absent = true
 				case "expired":
-					scan.fresh = now
+					scan.fresh = now.Add(-5 * time.Minute)
 				case "stalled scan":
 					scan.fresh, scan.run = time.Time{}, &codexHomeRun{started: now.Add(-codexHomeScanWait)}
 				case "probe in progress":

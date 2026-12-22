@@ -110,7 +110,7 @@ func watchedAnchor(items []proto.Item) (anchor []proto.Item, truncated bool) {
 			return nil, truncated
 		}
 		group := items[start:end]
-		if slices.ContainsFunc(group, isSupervisionTurnStart) || !slices.ContainsFunc(group, isContinuationTurnStart) {
+		if slices.ContainsFunc(group, isSupervisionTurnStart) || !slices.ContainsFunc(group, IsContinuationTurnStart) {
 			return group, false
 		}
 		items, truncated = items[:start], true

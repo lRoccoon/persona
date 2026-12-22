@@ -790,18 +790,20 @@ func (s *Service) leaderTaskReview(ctx context.Context, machine, session string,
 // and no other task is reachable: it is the leader's direct worker (its ledger names this leader) or nothing.
 func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.RawMessage) (string, error) {
 	var a struct {
-		TodoID        string         `json:"todo_id"`
-		Verdict       string         `json:"verdict"`
-		ReworkKind    string         `json:"rework_kind"`
-		QualityDefect bool           `json:"quality_defect"`
-		Checks        []ReviewCheck  `json:"checks"`
-		Note          string         `json:"note"`
-		Reason        string         `json:"reason"`
-		Recommend     string         `json:"recommend"`
-		Findings      *findingReview `json:"findings_review"`
+		TodoID        string           `json:"todo_id"`
+		Verdict       string           `json:"verdict"`
+		ReworkKind    string           `json:"rework_kind"`
+		QualityDefect bool             `json:"quality_defect"`
+		Checks        []ReviewCheck    `json:"checks"`
+		Note          string           `json:"note"`
+		Reason        string           `json:"reason"`
+		Headline      string           `json:"headline"`
+		Options       []DecisionOption `json:"options"`
+		Recommend     string           `json:"recommend"`
+		Findings      *findingReview   `json:"findings_review"`
 	}
 	if err := reqbody.DecodeTaskArgsWithAlias(args, &a, "todo_id", "id", ""); err != nil {
-		return "", reqbody.FormatTaskArgsError("a task leader's task_review takes only the fields its schema lists", err, "todo_id*, verdict*, rework_kind, quality_defect, checks, note, reason, recommend, findings_review")
+		return "", reqbody.FormatTaskArgsError("a task leader's task_review takes only the fields its schema lists", err, "todo_id*, verdict*, rework_kind, quality_defect, checks, note, headline, reason, recommend, options, findings_review")
 	}
 	a.Note = strings.TrimSpace(a.Note)
 	a.ReworkKind = strings.TrimSpace(a.ReworkKind)
@@ -822,6 +824,16 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	if cur, supervised, reachable := s.leaderSupervisor(t); !supervised || !reachable || cur.MachineID != lead.MachineID || cur.SessionID != lead.SessionID {
 		return "", fmt.Errorf("task %s is not one of your workers: you review the workers you handed out with task_plan, nothing else", t.ID)
+	}
+	if len(a.Options) > 0 {
+		if a.Verdict != reviewNeedsUser {
+			return "", errors.New("options require needs_user")
+		}
+		if hasFindingDropOption(a.Options) {
+			if err := validateFindingDropOptions(t, a.Options, time.Time{}); err != nil {
+				return "", err
+			}
+		}
 	}
 	for i := range a.Checks {
 		artifacts, err := cleanCriterionArtifacts(t, lead.MachineID, a.Checks[i].Artifacts)
@@ -1058,7 +1070,15 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		return fmt.Sprintf("Worker task %s is accepted and closed; its agent is stopped once it stays still (its terminal stays).", t.ID) +
 			deliveryverify.UncheckedNotice(s.lang(ctx), reviewEvidence), nil
 	case reviewNeedsUser:
-		why := cmp.Or(clip(oneLine(a.Reason), 200), clip(oneLine(note), 200))
+		why := cmp.Or(clip(oneLine(a.Headline), 200), clip(oneLine(a.Reason), 200), clip(oneLine(note), 200))
+		if len(a.Options) > 0 {
+			// Leaders propose options to their supervisor. Only an owner card can authorize them.
+			options, err := json.Marshal(a.Options)
+			if err != nil {
+				return "", err
+			}
+			why += "\nProposed needs_user options: " + string(options)
+		}
 		n := cmp.Or(overCount, reworkCap)
 		if over && a.Reason == "" {
 			why = fmt.Sprintf("sent back %d times already, still short: %s", n, clip(oneLine(note), 160))

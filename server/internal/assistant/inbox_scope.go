@@ -9,8 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -120,30 +120,6 @@ func (s *Service) inboxScopeOf(ctx context.Context, id modapi.InboxScopeID) (inb
 	return answer, nil
 }
 
-// inboxScopeMatch says whether the scope covers an item: an entry of the item's source that names its channel, or
-// names none (the whole source).
-func inboxScopeMatch(channels []modapi.InboxScopeChannel) func(*InboxItem) bool {
-	type key struct {
-		source string
-		id     connectorwire.ThingChannelID
-	}
-	whole := map[string]bool{}
-	named := map[key]bool{}
-	for _, c := range channels {
-		if c.ID == "" {
-			whole[c.Source] = true
-		} else {
-			named[key{c.Source, c.ID}] = true
-		}
-	}
-	return func(it *InboxItem) bool {
-		if whole[it.Source] {
-			return true
-		}
-		return it.Connector != nil && it.Connector.Channel != nil && named[key{it.Source, it.Connector.Channel.ID}]
-	}
-}
-
 // inboxScopedResponse is GET /api/v1/inbox?scope's answer: the list's, with the scope it was narrowed to.
 type inboxScopedResponse struct {
 	AsOf          time.Time                         `json:"as_of"`
@@ -171,9 +147,13 @@ func (s *Service) writeInboxScoped(w http.ResponseWriter, r *http.Request, all b
 	if stored, known := s.inboxStoredSources(r.Context()); known {
 		presence = &stored
 	}
-	matchScope := inboxScopeMatch(scope.Channels)
+	matchScope := inboxread.NewScopeMatcher(scope.Channels)
 	items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
-		if !matchScope(it) || !filter.Matches(it.Source, it.SourceLabel) {
+		channelID := ""
+		if it.Connector != nil && it.Connector.Channel != nil {
+			channelID = string(it.Connector.Channel.ID)
+		}
+		if !matchScope.Matches(it.Source, channelID) || !filter.Matches(it.Source, it.SourceLabel) {
 			return false
 		}
 		return !aiVisible || inboxVisibilityAllowedLocked(&s.inbox, it, visCfg, providerAllowed)

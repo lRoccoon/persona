@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/decisioncard"
 )
 
 func visualTestPNG(t *testing.T) []byte {
@@ -73,82 +74,6 @@ func (u *uploadGateHub) appCall(ctx context.Context, p AppCall) (json.RawMessage
 		return json.Marshal(map[string]any{"image_key": "img_v3_race_safe_001"})
 	}
 	return u.Hub.AppCall(ctx, p)
-}
-
-func inspectVisualDecisionCard(t *testing.T, raw string) (
-	card renderedCard,
-	preButtonRunes int,
-	preButtonBlocks []string,
-	btnIdx int,
-	panelIdx int,
-	panelTitle string,
-	panelImgKeys []string,
-	panelMetricRows []map[string]any,
-	panelMarkdown string,
-) {
-	t.Helper()
-	assertStyledDecisionPanelAndCardLimits(t, raw, true)
-	if err := botcard.ValidateCardNesting(raw); err != nil {
-		t.Fatalf("card violated Feishu Card JSON 2.0 nesting invariant: %v\n%s", err, raw)
-	}
-	if err := json.Unmarshal([]byte(raw), &card); err != nil {
-		t.Fatalf("unmarshal card JSON: %v\n%s", err, raw)
-	}
-	btnIdx, panelIdx = -1, -1
-	for i, el := range card.Body.Elements {
-		tag, _ := el["tag"].(string)
-		switch tag {
-		case "markdown":
-			content, _ := el["content"].(string)
-			if btnIdx < 0 {
-				preButtonRunes += visibleCardMarkdownRunes(content)
-				preButtonBlocks = append(preButtonBlocks, content)
-			}
-		case "img", "table":
-			if btnIdx < 0 {
-				t.Errorf("rich visual element %q appeared before action buttons on first screen", tag)
-			}
-		case "column_set":
-			if btnIdx < 0 {
-				btnIdx = i
-			}
-		case "collapsible_panel":
-			panelIdx = i
-			if hdr, ok := el["header"].(map[string]any); ok {
-				if titleObj, ok := hdr["title"].(map[string]any); ok {
-					panelTitle, _ = titleObj["content"].(string)
-				}
-			}
-			panelEls, _ := el["elements"].([]any)
-			for _, rawPE := range panelEls {
-				pe, ok := rawPE.(map[string]any)
-				if !ok {
-					continue
-				}
-				switch pe["tag"] {
-				case "table":
-					t.Errorf("Feishu Card JSON 2.0 forbids tag=table inside collapsible_panel:\n%s", raw)
-				case "img":
-					if k, _ := pe["img_key"].(string); k != "" {
-						panelImgKeys = append(panelImgKeys, k)
-					}
-				case "column_set":
-					panelMetricRows = append(panelMetricRows, pe)
-				case "markdown":
-					if c, _ := pe["content"].(string); c != "" {
-						panelMarkdown += c + "\n"
-					}
-				}
-			}
-		}
-	}
-	if btnIdx < 0 {
-		t.Fatalf("decision card missing action button row:\n%s", raw)
-	}
-	if panelIdx < 0 || panelIdx <= btnIdx {
-		t.Fatalf("collapsible_panel (idx=%d) must appear after action buttons (idx=%d):\n%s", panelIdx, btnIdx, raw)
-	}
-	return
 }
 
 func TestDecisionScratchScreenshotHTTP(t *testing.T) {
@@ -354,7 +279,7 @@ func TestVisualEvidenceDecisionCardEndToEndAllLocales(t *testing.T) {
 				t.Fatalf("got %d posted cards, want 1 (upload failure must never block card send)", len(after))
 			}
 
-			_, preRunes, preBlocks, _, _, panelTitle, imgKeys, metricRows, panelMD := inspectVisualDecisionCard(t, after[0])
+			_, preRunes, preBlocks, _, _, panelTitle, imgKeys, metricRows, panelMD := decisioncard.InspectVisualDecisionCard(t, after[0])
 			if preRunes > decisionCardFirstScreenMaxRunes {
 				t.Fatalf("pre-button runes = %d, exceeds %d", preRunes, decisionCardFirstScreenMaxRunes)
 			}
@@ -362,9 +287,9 @@ func TestVisualEvidenceDecisionCardEndToEndAllLocales(t *testing.T) {
 			if len(preBlocks) < 2 {
 				t.Fatalf("expected headline + options blocks before buttons, got %v", preBlocks)
 			}
-			headlinePlusMeta := visibleCardMarkdownRunes(preBlocks[0])
+			headlinePlusMeta := decisioncard.VisibleCardMarkdownRunes(preBlocks[0])
 			if len(preBlocks) >= 3 {
-				headlinePlusMeta += visibleCardMarkdownRunes(preBlocks[2])
+				headlinePlusMeta += decisioncard.VisibleCardMarkdownRunes(preBlocks[2])
 			}
 			if headlinePlusMeta > 200 {
 				t.Errorf("headline + meta = %d runes, want <= 200:\n%v", headlinePlusMeta, preBlocks)
@@ -1104,7 +1029,7 @@ func TestVisualEvidenceValidationAndSecurityNegativeCases(t *testing.T) {
 			t.Fatal("expected decision card to be posted")
 		}
 		cardJSON := posts()[len(posts())-1]
-		_, _, _, _, _, _, imgKeys, _, panelMD := inspectVisualDecisionCard(t, cardJSON)
+		_, _, _, _, _, _, imgKeys, _, panelMD := decisioncard.InspectVisualDecisionCard(t, cardJSON)
 		if len(imgKeys) != 0 {
 			t.Fatalf("expected 0 embedded images for blocked screenshots, got %v", imgKeys)
 		}
@@ -1185,7 +1110,7 @@ func TestVisualEvidenceValidationAndSecurityNegativeCases(t *testing.T) {
 			t.Fatalf("persisted screenshot = %+v, want upload_error=timeout", persisted)
 		}
 		cardJSON := posts()[len(posts())-1]
-		_, _, _, _, _, _, imgKeys, _, panelMD := inspectVisualDecisionCard(t, cardJSON)
+		_, _, _, _, _, _, imgKeys, _, panelMD := decisioncard.InspectVisualDecisionCard(t, cardJSON)
 		if len(imgKeys) != 0 || !strings.Contains(panelMD, "https://preview.example.com/slow") {
 			t.Fatalf("timed-out upload did not degrade cleanly: imgKeys=%v panelMD=%s", imgKeys, panelMD)
 		}
@@ -1234,7 +1159,7 @@ func TestVisualEvidenceValidationAndSecurityNegativeCases(t *testing.T) {
 		if len(after) != 1 {
 			t.Fatalf("posted cards = %d, want 1", len(after))
 		}
-		_, _, _, _, _, _, _, metricRows, panelMD := inspectVisualDecisionCard(t, after[0])
+		_, _, _, _, _, _, _, metricRows, panelMD := decisioncard.InspectVisualDecisionCard(t, after[0])
 		if strings.Contains(panelMD, "[spoof](https://evil.test)") || strings.Contains(panelMD, "[evil](https://evil.test)") {
 			t.Fatalf("unescaped spoofed Markdown link in panel:\n%s", panelMD)
 		}
@@ -1316,7 +1241,7 @@ func TestVisualEvidenceCardComponentAndByteCapStress(t *testing.T) {
 	}
 
 	cardJSON := s.decisionConclusionCard(context.Background(), todoNow(s, todo.ID), a).JSON()
-	_, preRunes, _, _, _, _, imgKeys, _, _ := inspectVisualDecisionCard(t, cardJSON)
+	_, preRunes, _, _, _, _, imgKeys, _, _ := decisioncard.InspectVisualDecisionCard(t, cardJSON)
 	if preRunes > decisionCardFirstScreenMaxRunes {
 		t.Fatalf("stress pre-button runes = %d, exceeds %d", preRunes, decisionCardFirstScreenMaxRunes)
 	}
@@ -1411,7 +1336,7 @@ func TestVisualEvidenceExtremeChineseAndLongLinkFitsMaxBytes(t *testing.T) {
 	}
 	body, _ := root["body"].(map[string]any)
 	els, _ := body["elements"].([]any)
-	if total := countFeishuCardComponents(els); total > botcard.MaxFeishuCardComponents {
+	if total := decisioncard.CountFeishuCardComponents(els); total > botcard.MaxFeishuCardComponents {
 		t.Fatalf("component count = %d, exceeds %d", total, botcard.MaxFeishuCardComponents)
 	}
 }
@@ -1486,7 +1411,7 @@ func TestVisualEvidenceM2bBatchCompatibilityAndLegacyIdentity(t *testing.T) {
 	// Legacy card keeps exact legacy panel title and omits visual_evidence from todoAsks JSON.
 	legacyAsk.EvidenceDetail = "Plain text evidence without visual artifacts."
 	legacyJSON := s.decisionConclusionCard(ctx, todos[0], *legacyAsk).JSON()
-	_, _, _, _, _, legacyPanelTitle, legacyImgs, legacyMetricRows, _ := inspectVisualDecisionCard(t, legacyJSON)
+	_, _, _, _, _, legacyPanelTitle, legacyImgs, legacyMetricRows, _ := decisioncard.InspectVisualDecisionCard(t, legacyJSON)
 	wantLegacyTitle := i18n.T(s.botLang(ctx), "assistant-reports.decision_details_title")
 	if html.UnescapeString(legacyPanelTitle) != wantLegacyTitle {
 		t.Fatalf("legacy panel title = %q, want %q", legacyPanelTitle, wantLegacyTitle)
@@ -1656,7 +1581,7 @@ func TestDecisionTodoImagesUploadAndRender(t *testing.T) {
 	if !openImageGroup {
 		t.Fatalf("to-do screenshots are not in an open group below the action row:\n%s", card)
 	}
-	assertStyledDecisionPanelAndCardLimits(t, card, true)
+	decisioncard.AssertStyledDecisionPanelAndCardLimits(t, card, true)
 }
 
 func TestDecisionTodoImageUploadFailureStillPostsCard(t *testing.T) {

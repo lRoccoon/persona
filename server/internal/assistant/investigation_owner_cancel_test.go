@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestInvestigationOwnerCancellationRecordsSourceAndClosesFollowUp(t *testing
 	}
 	source := todoNow(s, parent.ID).Supervision.Investigation
 	f := source.Items[0]
-	if f.OwnerAbandonments[receiver.ID] != d || f.Disposition.FollowUp != receiver.ID || f.Disposition.Done != "" {
+	if !reflect.DeepEqual(f.OwnerAbandonments[receiver.ID], d) || f.Disposition.FollowUp != receiver.ID || f.Disposition.Done != "" {
 		t.Fatalf("source lost binding or fabricated completion: %+v", f)
 	}
 	if findingActionMet(got.Supervision, f.Next) {
@@ -75,7 +76,7 @@ func TestInvestigationOwnerCancellationRecordsSourceAndClosesFollowUp(t *testing
 			}
 		}
 	}
-	if len(persisted.Items) != 1 || persisted.Items[0].OwnerAbandonments[receiver.ID] != d {
+	if len(persisted.Items) != 1 || !reflect.DeepEqual(persisted.Items[0].OwnerAbandonments[receiver.ID], d) {
 		t.Fatalf("source abandonment not durable: %+v", persisted)
 	}
 	raw, _ := json.Marshal(map[string]any{"id": receiver.ID})

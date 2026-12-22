@@ -184,15 +184,15 @@ func (s *Service) ownAskOf(row, id string) (ownAsk, error) {
 
 // expectedDecisionRound pins a batch item to the current decision while its action lock is held.
 // Older callers leave both expectations empty. If both are supplied, both must match.
-func (s *Service) expectedDecisionRound(ctx context.Context, todo, askID, askedAt string) (string, error) {
+func (s *Service) expectedDecisionRound(ctx context.Context, todo, askID, askedAt string) (*acceptAsk, error) {
 	ask, err := s.askRound(ctx, todo, askedAt)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if ask == nil || askID != "" && askID != projection.DecisionAskID(ask.AskedAt) {
-		return "", errAskStale
+		return nil, errAskStale
 	}
-	return ask.AskedAt.UTC().Format(timeKeyLayout), nil
+	return ask, nil
 }
 
 // answerDecision answers a decision ask (a decision, or a conclusion that says the work cannot be done) with in,

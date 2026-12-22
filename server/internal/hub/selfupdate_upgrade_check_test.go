@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hub/upgradetest"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -52,7 +53,7 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	check := func(declaration string, hub, manager int64, want upgradeVerdict) error {
+	check := func(declaration string, hub, manager int64, want updateprogram.Verdict) error {
 		t.Helper()
 		rules := func() (json.RawMessage, error) { return json.RawMessage(declaration), nil }
 		compatibility := func(track db.MigrationTrack) db.CompatibilityPolicy {
@@ -67,23 +68,23 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 			}
 			return policy
 		}
-		got, err := inspectUpgrade(ctx, home, rules, compatibility)
-		if got != want || (err == nil) != (want == directStart) {
+		got, err := updateprogram.InspectUpgrade(ctx, home, rules, compatibility, decodeHubJSON)
+		if got != want || (err == nil) != (want == updateprogram.DirectStart) {
 			t.Fatalf("%s with Hub=%d Manager=%d: %s, %v, want %s", declaration, hub, manager, got.Code, err, want.Code)
 		}
 		return err
 	}
 	const managerCutover = `{"format":1,"manager_from_generation":1}`
-	check(`{}`, 1, 1, directStart)
-	check(`{"format":1}`, 1, 2, incompatibleStart) // an unselected generation-one Manager must pass
-	check(managerCutover, 1, 2, controlledUpdate)
-	check(managerCutover, 1, 1, incompatibleStart) // supports the live Manager generation but misses the target
-	check(managerCutover, 2, 2, incompatibleStart) // selected Manager fits, unselected Hub does not
-	check(`{"format":1,"hub_from_generation":1,"manager_from_generation":1}`, 2, 2, controlledUpdate)
+	check(`{}`, 1, 1, updateprogram.DirectStart)
+	check(`{"format":1}`, 1, 2, updateprogram.IncompatibleStart) // an unselected generation-one Manager must pass
+	check(managerCutover, 1, 2, updateprogram.ControlledUpdate)
+	check(managerCutover, 1, 1, updateprogram.IncompatibleStart) // supports the live Manager generation but misses the target
+	check(managerCutover, 2, 2, updateprogram.IncompatibleStart) // selected Manager fits, unselected Hub does not
+	check(`{"format":1,"hub_from_generation":1,"manager_from_generation":1}`, 2, 2, updateprogram.ControlledUpdate)
 	requiredTrack = db.ManagerMigrationTrack()
-	check(managerCutover, 1, 2, incompatibleStart)
+	check(managerCutover, 1, 2, updateprogram.IncompatibleStart)
 	requiredTrack = db.HubMigrationTrack()
-	check(managerCutover, 1, 2, incompatibleStart)
+	check(managerCutover, 1, 2, updateprogram.IncompatibleStart)
 	requiredTrack = db.MigrationTrack{}
 
 	manager, err := db.Attach(t.Context(), managerURL, db.ManagerSet)
@@ -101,8 +102,8 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	check(managerCutover, 1, 2, directStart)
-	check(managerCutover, 1, 1, incompatibleStart)
+	check(managerCutover, 1, 2, updateprogram.DirectStart)
+	check(managerCutover, 1, 1, updateprogram.IncompatibleStart)
 	if got, err := os.Stat(path); err != nil || got.Mode().Perm() != before.Mode().Perm() {
 		t.Fatalf("inspection changed the config permissions: %v, %v", got, err)
 	}
@@ -119,7 +120,7 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	var reason *i18n.Message
-	if err := check(managerCutover, 1, 2, unknownStart); !errors.As(err, &reason) || reason.Key != "upgrade-recovery.check_manager_database" {
+	if err := check(managerCutover, 1, 2, updateprogram.UnknownStart); !errors.As(err, &reason) || reason.Key != "upgrade-recovery.check_manager_database" {
 		t.Fatalf("an unreachable Manager database: %v, want the reason upgrade-recovery.check_manager_database", err)
 	}
 }
@@ -132,7 +133,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 	adoption := update.DevelopmentAdoptionPath(dir)
 	var out bytes.Buffer
 	ok, err := UpgradeCheck(t.Context(), &out, false)
-	if err != nil || !ok || strings.TrimSpace(out.String()) != directStart.Code {
+	if err != nil || !ok || strings.TrimSpace(out.String()) != updateprogram.DirectStart.Code {
 		t.Fatalf("empty installation check = %q, %t, %v", &out, ok, err)
 	}
 	receipt := update.Pending{ToBuild: 2, InstallComplete: true, Development: &update.DevelopmentCandidate{}}
@@ -145,7 +146,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 	}
 	out.Reset()
 	ok, err = UpgradeCheck(t.Context(), &out, false)
-	if err != nil || ok || !strings.HasPrefix(out.String(), blockedRecovery.Code) || !strings.Contains(out.String(), adoption) {
+	if err != nil || ok || !strings.HasPrefix(out.String(), updateprogram.BlockedRecovery.Code) || !strings.Contains(out.String(), adoption) {
 		t.Fatalf("deploy candidate check = %q, %t, %v", &out, ok, err)
 	}
 	binary := filepath.Join(home, "candidate")
@@ -153,7 +154,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 		AdmitDirectSwitch(t.Context(), binary, false),
 		admitEdgeSwitch(t.Context(), dir, hubedge.Msg{Kind: hubedge.KindDeploy, Binary: binary}),
 	} {
-		if err == nil || !strings.HasPrefix(err.Error(), blockedRecovery.Code) || !strings.Contains(err.Error(), adoption) {
+		if err == nil || !strings.HasPrefix(err.Error(), updateprogram.BlockedRecovery.Code) || !strings.Contains(err.Error(), adoption) {
 			t.Fatalf("switch attempted to run a candidate while adoption was unfinished: %v", err)
 		}
 	}
@@ -184,8 +185,8 @@ func TestUpgradeCheckLeavesFreshDatabaseEmpty(t *testing.T) {
 		window := db.GenerationRange{Min: 2, Max: 2}
 		return db.CompatibilityPolicy{Track: track, Read: window, Write: window}
 	}
-	verdict, err := inspectUpgrade(t.Context(), t.TempDir(), declaration, compatibility)
-	if err != nil || verdict != directStart {
+	verdict, err := updateprogram.InspectUpgrade(t.Context(), t.TempDir(), declaration, compatibility, decodeHubJSON)
+	if err != nil || verdict != updateprogram.DirectStart {
 		t.Fatalf("first use of an empty database: %s, %v", verdict.Code, err)
 	}
 	hub, err := db.Attach(t.Context(), url, db.HubSet)
@@ -240,9 +241,9 @@ func TestUpgradeCheckBlocksContractMigrationDDL(t *testing.T) {
 			Detail:    "ALTER TABLE todos DROP COLUMN old breaks N-1 queries",
 		}}, nil
 	}
-	verdict, err := inspectUpgradeWithContract(t.Context(), t.TempDir(), declaration, db.CurrentCompatibility, contractCheck)
+	verdict, err := updateprogram.InspectUpgradeWithContract(t.Context(), t.TempDir(), declaration, db.CurrentCompatibility, contractCheck, decodeHubJSON)
 	var msg *i18n.Message
-	if verdict != incompatibleStart || !errors.As(err, &msg) || msg.Key != "upgrade-recovery.check_contract_ddl" {
+	if verdict != updateprogram.IncompatibleStart || !errors.As(err, &msg) || msg.Key != "upgrade-recovery.check_contract_ddl" {
 		t.Fatalf("contract DDL verdict = %s (%v), want incompatible with upgrade-recovery.check_contract_ddl", verdict.Code, err)
 	}
 }

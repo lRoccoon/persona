@@ -14,6 +14,15 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
+type externalTarget = w.ExternalInboxTarget
+type externalDelivery = w.ExternalInboxDelivery
+type externalSelection = taskapp.ExternalSelection
+type externalCandidateBrief = w.ExternalCandidateBrief
+type externalTriageInput = w.ExternalTriageInput
+type externalVerdict = w.ExternalVerdict
+
+type externalInboxTriager func(context.Context, externalTriageInput) ([]externalVerdict, error)
+
 func (s *Service) externalInboxLoop(ctx context.Context) {
 	s.inbox.init()
 	taskapp.RunExternalInbox(ctx, s.inbox.externalWake, s.sweepExternalInbox, s.pruneSystemEventPayloads, s.logf)

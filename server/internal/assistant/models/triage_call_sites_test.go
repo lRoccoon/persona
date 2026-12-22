@@ -22,8 +22,8 @@ var triageCallSites = []struct{ file, fn, purpose string }{
 	{"../inbox_triage.go", "triageModelIn", assistantwire.PurposeInboxTriageItem},
 	{"../inbox_group.go", "askGroup", assistantwire.PurposeInboxTriageGroup},
 	{"../inbox_settle.go", "askSettledVerdict", assistantwire.PurposeInboxTriageRecheck},
-	{"../inbox_owner_promise.go", "classifyOwnerPromise", assistantwire.PurposeInboxTriagePromise},
-	{"../inbox_merge_title.go", "rewriteMergedTitle", assistantwire.PurposeInboxTriageTitle},
+	{"../inbox_owner_response.go", "classifyOwnerPromise", assistantwire.PurposeInboxTriagePromise},
+	{"../inbox_merge.go", "rewriteMergedTitle", assistantwire.PurposeInboxTriageTitle},
 	{"../inbox_external_worker.go", "askExternalInboxTriage", assistantwire.PurposeInboxTriageRoute},
 	{"../agentnaming/agent_naming.go", "NameFromDialogue", assistantwire.PurposeAgentNaming},
 }

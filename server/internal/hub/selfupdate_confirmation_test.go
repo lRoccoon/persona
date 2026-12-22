@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,7 +158,7 @@ func TestClientCompatibilityConfirmationScope(t *testing.T) {
 	updater.release = &other
 	updater.setPreflightLocked(&other, updater.candidatePreflight(t.Context(), &other, ""))
 	stale()
-	updater.setPreflightLocked(&other, newPreflightResult(append(updater.upgradeStatus.Checks, topologyFinding("upgrade_database"))))
+	updater.setPreflightLocked(&other, updateprogram.NewPreflightResult(append(updater.upgradeStatus.Checks, updateprogram.TopologyFinding("upgrade_database"))))
 	view := postCompatibility(t, updater, fmt.Sprintf(`{"confirm_client_compat":%q}`, token), http.StatusConflict)
 	if view.CanUpdate || view.Upgrade.Risk != proto.HubUpgradeRiskHardBlock || view.ConfirmClientCompat != "" {
 		t.Fatal("hard block was confirmable")

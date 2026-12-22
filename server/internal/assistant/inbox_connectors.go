@@ -5,16 +5,22 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // The inbox items of connectors (GitHub…): their things become items with one generic block the apps draw without
@@ -616,4 +622,188 @@ func (b *inboxBook) correlateReleases(changed []*InboxItem, now time.Time) []*In
 		}
 	}
 	return changed
+}
+
+// The blocks of inbox items a connector moving out of the hub hands over in its things' extra (connector.MigratableConnectors,
+// docs/protocol/connector-protocol.md "Connectors migrated out of hub"): the apps draw a document item's rows and a feed post's notices from
+// them, and a document item's status changes go back to the connector (inbox.reply's changes, through the hub).
+
+type InboxDoc = assistantwire.InboxDoc
+
+type DocRow = assistantwire.DocRow
+
+type DocField = assistantwire.DocField
+
+type DocStatus = assistantwire.DocStatus
+
+type DocOption = assistantwire.DocOption
+
+type DocReply = assistantwire.DocReply
+
+type DocChange = assistantwire.DocChange
+
+// KindMoment is the kind of a company-feed item (someone commented on, replied to or @ed the user there).
+const KindMoment = "moment"
+
+type InboxMoment = assistantwire.InboxMoment
+
+// KindDoc is the kind of a document item (someone @ed or commented on the user in a document).
+const KindDoc = "doc"
+
+// docOffers: the change moves a row the item lists to one of its status column's values.
+func docOffers(d InboxDoc, ch DocChange) bool {
+	for _, r := range d.Rows {
+		for _, st := range r.Status {
+			if r.Ref == ch.Ref && st.Field == ch.Field {
+				for _, o := range st.Options {
+					if o.Name == ch.Value {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+var errNoDocRow = i18n.ErrEnglish("inbox-errors.no_doc_row")
+
+// setDocStatus moves one row's status of a document item (the user's tap): the item's connector does it
+// (inbox.reply's changes, through the hub) and reads the document again.
+func (s *Service) setDocStatus(ctx context.Context, id string, ch DocChange) (InboxItem, error) {
+	b := &s.inbox
+	b.mu.Lock()
+	it, ok := b.items[id]
+	var d InboxDoc
+	if ok && it.Doc != nil {
+		d = *it.Doc
+	}
+	b.mu.Unlock()
+	if !ok || d.NoticeID == "" {
+		return InboxItem{}, errNoInboxItem
+	}
+	if it.Connector != nil || migratedThread(it) == "" {
+		return InboxItem{}, errCannotReply
+	}
+	if !docOffers(d, ch) {
+		return InboxItem{}, errNoDocRow
+	}
+	return s.migratedDocStatus(ctx, it, ch)
+}
+
+func inboxSourceFilter(q url.Values) (db.InboxSourceFilter, error) {
+	filter := db.InboxSourceFilter{Source: strings.TrimSpace(q.Get("source")), SourceLabel: strings.TrimSpace(q.Get("source_label"))}
+	return filter, assistantwire.CheckInboxSourceLabel(filter.SourceLabel)
+}
+
+func (s *Service) inboxSourceRoutes() {
+	s.handle("GET /api/v1/inbox/sources", func(w http.ResponseWriter, r *http.Request) {
+		if !s.inboxUp(w, r) {
+			return
+		}
+		options, err := s.inboxSourceOptions(r.Context(), s.requestLang(r))
+		if err != nil {
+			s.logf("inbox: source options: %v", err)
+			apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
+			return
+		}
+		apierr.WriteJSON(w, assistantwire.InboxSourceOptions{SourceOptions: options})
+	})
+}
+
+func (s *Service) inboxSourceOptions(ctx context.Context, lang i18n.Lang) ([]assistantwire.InboxSourceChoice, error) {
+	seen := make(map[db.InboxSourceLabel]assistantwire.InboxSourceChoice)
+	add := func(source, label string) {
+		if source == "" {
+			return
+		}
+		key := db.InboxSourceLabel{Source: source, Label: label}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		option := assistantwire.InboxSourceChoice{Source: source, SourceLabel: label}
+		switch {
+		case label != "":
+			option.Name = i18n.InboxSourceLabelName(lang, label)
+		case source == inboxPostSource:
+			option.Name = i18n.T(lang, "assistant-inbox_post.label")
+		}
+		seen[key] = option
+	}
+	cfg := s.inboxConfig(ctx)
+	for _, option := range cfg.SourceOptions {
+		seen[db.InboxSourceLabel{Source: option.Source}] = option
+	}
+	for _, source := range []string{inboxPostSource, "lark", "mail"} {
+		add(source, "")
+	}
+	for _, source := range cfg.Extensions {
+		add(source, "")
+	}
+	add(inboxPostSource, i18n.InboxScheduledSourceLabel)
+	s.inbox.mu.Lock()
+	for _, it := range s.inbox.items {
+		add(it.Source, "")
+		add(it.Source, it.SourceLabel)
+	}
+	s.inbox.mu.Unlock()
+	if st := s.inboxDB(); st != nil {
+		sources, err := st.StoredInboxSources(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, source := range sources {
+			add(source, "")
+		}
+		labels, err := st.StoredInboxSourceLabels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, label := range labels {
+			add(label.Source, label.Label)
+		}
+	}
+	sc, err := s.schedule().LockedSchedule(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, task := range sc.Tasks {
+		add(inboxPostSource, task.InboxSource)
+	}
+	sc.Mu.Unlock()
+	return slices.SortedFunc(maps.Values(seen), assistantwire.CompareInboxSourceOptions), nil
+}
+
+func (s *Service) inboxPresence(r *http.Request) *assistantwire.InboxStoredSources {
+	stored, known := s.inboxStoredSources(r.Context())
+	if !known {
+		return nil
+	}
+	return &stored
+}
+
+// inboxStoredSources reports every built-in source the manager retains, not only the sources in the bounded list.
+// Memory covers changes not saved yet; the store also covers completed history memory no longer holds. A failed store
+// read makes the answer unknown, never an empty archive, so clients keep their previous source entries visible.
+func (s *Service) inboxStoredSources(ctx context.Context) (assistantwire.InboxStoredSources, bool) {
+	b := &s.inbox
+	b.mu.Lock()
+	out, cached := b.listMemo.current.Sources(len(b.items))
+	if !cached {
+		for _, it := range b.items {
+			inboxview.IncludeSource(&out, it.Source)
+		}
+	}
+	b.mu.Unlock()
+	if st := s.inboxDB(); st != nil {
+		sources, err := st.StoredInboxSources(ctx)
+		if err != nil {
+			s.logf("inbox: stored sources: %v", err)
+			return assistantwire.InboxStoredSources{}, false
+		}
+		for _, source := range sources {
+			inboxview.IncludeSource(&out, source)
+		}
+	}
+	return out, true
 }

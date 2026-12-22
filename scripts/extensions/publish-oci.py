@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Two-phase OCI publication: push packages, then anonymously verify a saved plan for signing.
 
-The read-only audit reads the distribution repository. Publication commands require the monorepo
-source identity; OCI and Release distribution remain on nwverse/persona-extensions.
+The read-only audit can run before cutover. All publication commands require the final repository identity.
 """
 import argparse
 import copy
@@ -27,17 +26,9 @@ import index
 import manifest as manifests
 import oci
 
-SOURCE_REPOSITORY = catalog.SOURCE_REPOSITORY
-SOURCE_REPOSITORY_ID = catalog.SOURCE_REPOSITORY_ID
-DISTRIBUTION_REPOSITORY = catalog.DISTRIBUTION_REPOSITORY
-DISTRIBUTION_REPOSITORY_ID = catalog.DISTRIBUTION_REPOSITORY_ID
-# Historical alias for the OCI/Release distribution identity.
-FINAL_REPOSITORY = DISTRIBUTION_REPOSITORY
-CLEANED_REPOSITORY_ID = DISTRIBUTION_REPOSITORY_ID
+FINAL_REPOSITORY = catalog.FINAL_REPOSITORY
+CLEANED_REPOSITORY_ID = catalog.CLEANED_REPOSITORY_ID
 TRUSTED_BRANCHES = {"main"}
-PUBLISH_WORKFLOW = ".github/workflows/extensions-publish.yml"
-# The Actions REST jobs API returns the job's display name, not its YAML key.
-PACKAGES_JOB_NAME = "Build and push OCI packages"
 
 
 def gh(*args):
@@ -48,10 +39,9 @@ def gh(*args):
 
 
 def identity(repository, repository_id, ref):
-    # The source checkout is the monorepo. Name alone is insufficient: a fork or the former
-    # distribution repository must never publish with this trusted provenance.
-    if repository != SOURCE_REPOSITORY or str(repository_id) != str(SOURCE_REPOSITORY_ID):
-        raise ValueError("publication cutover requires the nwverse/persona monorepo identity")
+    # Name alone is insufficient: the former repository must never publish to the new package namespace.
+    if repository != FINAL_REPOSITORY or str(repository_id) != str(CLEANED_REPOSITORY_ID):
+        raise ValueError("publication blocked until cleaned repository cutover is complete")
     # A tag named main has the same short name: only the full branch ref is trusted.
     if not ref.startswith("refs/heads/") or ref[len("refs/heads/"):] not in TRUSTED_BRANCHES:
         raise ValueError("publication requires trusted main")
@@ -66,7 +56,7 @@ def cutover_gate(args):
     identity(remote["full_name"], remote["id"], args.ref)
     if index.git("rev-parse", "HEAD").decode().strip() != index.full_sha(args.head_sha):
         raise ValueError("checkout differs from trusted Actions SHA")
-    index.git("diff", "--exit-code", "HEAD", "--", "extensions", "catalog/l10n.json")
+    index.git("diff", "--exit-code", "HEAD", "--", "extensions", "persona-extensions.json")
     inventory = source_inventory()
     if inventory != index.tree_inventory(args.head_sha):
         raise ValueError("checkout inventory differs from trusted source commit")
@@ -301,22 +291,19 @@ def cleaned_archive(repository, entry, package, destination):
 
 
 def audit(args):
-    repository = args.repository
-    if repository == SOURCE_REPOSITORY:
-        repository = getattr(args, "distribution_repository", DISTRIBUTION_REPOSITORY)
-    remote = catalog.loads(gh("api", "repos/" + repository))
-    if remote["full_name"] != DISTRIBUTION_REPOSITORY or remote["id"] != DISTRIBUTION_REPOSITORY_ID:
-        raise ValueError("audit source is not the approved distribution repository")
+    remote = catalog.loads(gh("api", "repos/" + args.repository))
+    if remote["id"] != CLEANED_REPOSITORY_ID:
+        raise ValueError("audit source is not the approved cleaned repository")
     _, body = catalog.verified(args.catalog)
     destination = pathlib.Path(args.output)
     destination.mkdir(parents=True, exist_ok=False)
-    release_lines = gh("api", "--paginate", f"repos/{repository}/releases?per_page=100", "--jq",
+    release_lines = gh("api", "--paginate", f"repos/{args.repository}/releases?per_page=100", "--jq",
                        '.[] | {id, tag_name, assets: [.assets[] | {id, name, size, digest}]}')
     releases = [catalog.loads(line) for line in release_lines.splitlines()]
     results = []
     for entry in body["extensions"]:
         for package in entry["packages"]:
-            _, receipt = cleaned_archive(repository, entry, package, destination)
+            _, receipt = cleaned_archive(remote["full_name"], entry, package, destination)
             receipt["id"] = entry["manifest"]["id"]
             receipt["platform"] = catalog.package_platform(package)
             results.append(receipt)
@@ -407,7 +394,7 @@ def push(args):
     # A catalog-l10n.json-only copy change has no version entries, but it still must regenerate and
     # re-sign the catalog; the same drift recomputation in validate_plan keeps the plan signal honest.
     l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
-    plan = {"repository_id": SOURCE_REPOSITORY_ID, "head_sha": args.head_sha, "mode": args.mode,
+    plan = {"repository_id": CLEANED_REPOSITORY_ID, "head_sha": args.head_sha, "mode": args.mode,
             "base_payload_sha256": oci.digest(original), "entries": [], "release_receipts": [],
             "removed_ids": removed,
             "catalog_update_required": bool(entries or removed or l10n_changed)}
@@ -417,9 +404,7 @@ def push(args):
         if args.mode == "bootstrap":
             packages = []
             for package in entry["packages"]:
-                archive, receipt = cleaned_archive(
-                    getattr(args, "distribution_repository", None) or args.repository,
-                    entry, package, output)
+                archive, receipt = cleaned_archive(args.repository, entry, package, output)
                 ref = registry.push_once(m["id"], m["version"], archive, catalog.package_platform(package))
                 packages.append(dict(package, url=oci.package_url(m["id"], ref)))
                 plan["release_receipts"].append(receipt)
@@ -450,7 +435,7 @@ def push(args):
 
 
 def validate_plan(plan, original, body, head_sha):
-    if plan.get("repository_id") != SOURCE_REPOSITORY_ID or plan.get("head_sha") != head_sha:
+    if plan.get("repository_id") != CLEANED_REPOSITORY_ID or plan.get("head_sha") != head_sha:
         raise ValueError("plan source identity or checkout SHA mismatch")
     if plan.get("base_payload_sha256") != oci.digest(original):
         raise ValueError("catalog moved since packages were published; generate a new plan")
@@ -558,7 +543,7 @@ def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry
         if any("downloads" not in entry for entry in body["extensions"]):
             raise ValueError("new package requires a fresh downloads snapshot")
         body["extensions"].sort(key=lambda e: (-e["downloads"], e["manifest"]["id"]))
-    body["generation"] = {"repository": SOURCE_REPOSITORY, "repository_id": SOURCE_REPOSITORY_ID,
+    body["generation"] = {"repository": FINAL_REPOSITORY, "repository_id": CLEANED_REPOSITORY_ID,
                           "base_catalog_hash": oci.digest(original), "source_commit": head_sha,
                           "source_inventory_hash": catalog.inventory_hash(inventory), "mode": plan["mode"]}
     # Source-owned marketplace translations (catalog-l10n.json) embed into the current release slot;
@@ -614,8 +599,8 @@ def validate_run(args):
     if not re.fullmatch(r"[0-9]+", args.run_id):
         raise ValueError("invalid package run id")
     run = catalog.loads(gh("api", f"repos/{args.repository}/actions/runs/{args.run_id}"))
-    if (run.get("repository", {}).get("id") != SOURCE_REPOSITORY_ID or run.get("head_sha") != args.head_sha or
-            run.get("head_branch") not in TRUSTED_BRANCHES or run.get("path") != PUBLISH_WORKFLOW or
+    if (run.get("repository", {}).get("id") != CLEANED_REPOSITORY_ID or run.get("head_sha") != args.head_sha or
+            run.get("head_branch") not in TRUSTED_BRANCHES or run.get("path") != ".github/workflows/ci.yml" or
             run.get("event") not in ("push", "workflow_dispatch")):
         raise ValueError("package artifact must come from an approved trusted same-SHA publication run")
     # A push consumes its current run while anonymous/sign are still pending. Its overall conclusion
@@ -624,7 +609,7 @@ def validate_run(args):
     jobs = catalog.loads(gh("api", f"repos/{args.repository}/actions/runs/{args.run_id}/jobs?per_page=100"))
     if jobs.get("total_count") != len(jobs.get("jobs", [])) or jobs["total_count"] > 100:
         raise ValueError("package run job inventory is incomplete")
-    packages = [job for job in jobs["jobs"] if job.get("name") == PACKAGES_JOB_NAME]
+    packages = [job for job in jobs["jobs"] if job.get("name") == "packages"]
     if len(packages) != 1 or packages[0].get("status") != "completed" or packages[0].get("conclusion") != "success":
         raise ValueError("package artifact requires a completed successful packages job")
     print("package run: approved provenance and successful packages job")
@@ -633,10 +618,8 @@ def validate_run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["audit", "push", "catalog", "validate-run", "gate"])
-    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", SOURCE_REPOSITORY))
+    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", "nwverse/persona-extensions-next"))
     parser.add_argument("--repository-id", default=os.environ.get("GITHUB_REPOSITORY_ID", ""))
-    parser.add_argument("--distribution-repository", default=DISTRIBUTION_REPOSITORY,
-                        help="Legacy Release/index repository used by audit and bootstrap")
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
     parser.add_argument("--head-sha", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--confirm-cutover", action="store_true")

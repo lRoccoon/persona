@@ -5,6 +5,7 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,7 +212,7 @@ func TestDockerUpdateProjectionValidatesImageReference(t *testing.T) {
 	for _, name := range []string{"example/persona", "registry.example:5000/team/persona", "[2001:db8::1]:5000/team/persona"} {
 		view := pinnedDockerUpdateFixture()
 		view.Image.Name = name
-		if got := publicUpdateView(view, i18n.En).Image; got == nil || *got != *view.Image {
+		if got := updateprogram.PublicUpdateView(view, i18n.En).Image; got == nil || *got != *view.Image {
 			t.Errorf("custom image %q was lost or changed: %+v", name, got)
 		}
 	}
@@ -223,7 +224,7 @@ func TestDockerUpdateProjectionValidatesImageReference(t *testing.T) {
 	} {
 		view := pinnedDockerUpdateFixture()
 		view.Image = &image
-		if got := publicUpdateView(view, i18n.En).Image; got != nil {
+		if got := updateprogram.PublicUpdateView(view, i18n.En).Image; got != nil {
 			t.Errorf("accepted a non-image reference: %+v", got)
 		}
 	}

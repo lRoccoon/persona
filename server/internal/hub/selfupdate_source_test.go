@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -107,7 +108,7 @@ func TestUpdateSourceRefusesABadURL(t *testing.T) {
 		"http://localhost/persona/dl":     "http://localhost/persona/dl",
 		" https://mirror.example.com/dl ": "https://mirror.example.com/dl",
 	} {
-		if got, err := parseUpdateURL(strings.TrimSpace(raw)); err != nil || got != want {
+		if got, err := updateprogram.ParseUpdateURL(strings.TrimSpace(raw)); err != nil || got != want {
 			t.Errorf("%q: %q, %v", raw, got, err)
 		}
 	}

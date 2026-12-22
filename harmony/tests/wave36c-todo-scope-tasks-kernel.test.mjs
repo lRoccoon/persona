@@ -48,6 +48,8 @@ import {
   isTerminalCoreTaskPhase,
   mergeCoreTaskPages,
   parseCoreTaskDetailResponse,
+  taskOptionEffect,
+  taskStructuredQuestion,
   parseCoreTasksListResponse,
   resolveTasksCapability,
   shouldContinueCoreTaskPaging,
@@ -837,4 +839,24 @@ test('TodoWorkspacePage.phoneListControls uses wrapping Flex without flexShrink 
   assert.doesNotMatch(listControls, /Row\(\{\s*space:\s*Tokens\.gap\s*\}\)/);
   assert.doesNotMatch(listControls, /\}\)\.layoutWeight\(1\)/);
   assert.match(listControls, /\.maxLines\(1\)\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/);
+});
+
+test('decision keeps all drop IDs alongside execution permission and removes only exact fallbacks', () => {
+  const ids = Array.from({ length: 30 }, (_, i) => 'finding-' + String(i).padStart(40, '0'));
+  const label = 'Very long label '.repeat(20).trim();
+  const notice = 'Scope: ' + ids.join(', ');
+  const option = { label, drops_findings: ids, execution_permission: { mode: 'auto' },
+    leads_to: notice + '\nStop', finding_drop_notice: notice };
+  const detail = parseCoreTaskDetailResponse({ task: { id: 't1', title: 'Review',
+    ask: { question: 'Choose\n\n' + notice, options: [option, { label: 'Keep' }] } } });
+  const ask = detail.task.ask;
+  assert.deepEqual(ask.options[0].drops_findings, ids);
+  assert.equal(ask.options[0].label, label);
+  assert.equal(ask.options[0].execution_permission.mode, 'auto');
+  assert.equal(taskOptionEffect(ask.options[0]), 'Stop');
+  assert.equal(taskStructuredQuestion(ask), 'Choose');
+  assert.equal(taskOptionEffect({ ...option, leads_to: 'Different' }), 'Different');
+  assert.equal(taskOptionEffect({ ...option, leads_to: notice }), '');
+  const next = { label: 'Other', drops_findings: ['other'], finding_drop_notice: 'Other scope' };
+  assert.equal(taskStructuredQuestion({ ...ask, question: ask.question + '\n\nOther scope', options: [...ask.options, next] }), 'Choose');
 });

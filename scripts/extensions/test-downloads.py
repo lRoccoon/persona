@@ -140,7 +140,7 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(catalog.entry_inventory(entry)["icon"], "assets/icon.png")
         self.assertEqual(source["icon"], "assets/icon.png")
         self.assertEqual(catalog.icon_url("demo", entry["icon"], "1" * 40),
-                         "https://raw.githubusercontent.com/nwverse/persona/" + "1" * 40 + "/extensions/demo/assets/icon.png")
+                         "https://raw.githubusercontent.com/nwverse/persona-extensions/" + "1" * 40 + "/extensions/demo/assets/icon.png")
         for path in ("../icon.png", "assets/../icon.png", "/icon.svg", "assets/icon.ico", "assets/a\\b.png"):
             with self.assertRaises(ValueError):
                 catalog.source_entry(dict(source, icon=path))

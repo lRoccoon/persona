@@ -64,23 +64,17 @@ def tree_inventory(ref):
     return sorted(inventory, key=lambda e: e["manifest"]["id"])
 
 
-def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload=None):
+def check_source(generation, base_ref, body):
     full_sha(base_ref)
     source = generation["source_commit"]
     # Commit and repository identity are not taken from a PR/artifact sidecar. The signed source must
-    # be in the real base history and carry exactly its current inventory.
+    # be in the real base history and carry exactly its current inventory and predecessor catalog.
     git("merge-base", "--is-ancestor", source, base_ref)
     source_inventory, base_inventory = tree_inventory(source), tree_inventory(base_ref)
     inventory_hash = generation["source_inventory_hash"]
     if catalog.inventory_hash(source_inventory) != inventory_hash or catalog.inventory_hash(base_inventory) != inventory_hash:
         raise ValueError("signed source inventory is stale or does not match trusted PR base")
-    if prior_payload is None:
-        if base_catalog is not None:
-            # In the monorepo the signed index is an untracked download from the distribution repo.
-            prior_payload, _ = catalog.verified(base_catalog)
-        else:
-            # Legacy standalone-repo continuity: persona-extensions.json exists in git history.
-            prior_payload, _ = tree_catalog(source)
+    prior_payload, _ = tree_catalog(source)
     if catalog.payload_hash(prior_payload) != generation["base_catalog_hash"]:
         raise ValueError("signed source catalog does not match generation base")
     prior = {entry["manifest"]["id"]: entry for entry in catalog.loads(prior_payload)["extensions"]}
@@ -118,8 +112,8 @@ def check(path=None, *, base_catalog=None, base_signature=None, repository_id=No
         payload, body = catalog.verified(path or NEW)
         if base_catalog is None and base_ref is None:
             return True  # Offline signature check is not a PR continuity verdict.
-        if not catalog.known_repository_id(repository_id):
-            raise ValueError("PR repository is not an approved source or distribution repository")
+        if str(repository_id) != str(catalog.CLEANED_REPOSITORY_ID):
+            raise ValueError("PR repository is not the cleaned repository")
         if base_catalog is not None:
             prior, signatures = base_payload(pathlib.Path(base_catalog).read_bytes(), base_signature)
         else:
@@ -130,7 +124,7 @@ def check(path=None, *, base_catalog=None, base_signature=None, repository_id=No
         generation = catalog.validate_generation(body.get("generation"))
         if generation["base_catalog_hash"] != catalog.payload_hash(prior):
             raise ValueError("signed catalog is stale: predecessor differs from actual PR base catalog")
-        check_source(generation, base_ref, body, prior_payload=prior)
+        check_source(generation, base_ref, body)
         return True
     except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print("catalog: " + str(error), file=sys.stderr)

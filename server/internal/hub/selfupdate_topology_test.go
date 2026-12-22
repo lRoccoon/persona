@@ -62,7 +62,7 @@ func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testi
 	}
 	defer active.Close()
 	inspect := func() (installupgrade.CutoverPlan, string) {
-		databases, err := inspectHubDatabases(t.Context(), h.cfg, active, policy)
+		databases, err := updateprogram.InspectHubDatabases(t.Context(), databaseConfig(h.cfg), active, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,13 +154,13 @@ func TestControlledTopologyRefusesServiceSharingHubProgram(t *testing.T) {
 		if err := os.WriteFile(unit, fmt.Appendf(nil, "[Service]\nExecStart=%q %s\n", test.program, test.command), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got := exclusiveHubProgram(t.Context(), find, target); got != test.exclusive {
+		if got := updateprogram.ExclusiveHubProgram(t.Context(), find, target); got != test.exclusive {
 			t.Fatalf("%s %s, exclusive = %t", test.program, test.command, got)
 		}
 	}
 	writeService(t, root, "node.plist", fmt.Sprintf(`<plist><dict><key>ProgramArguments</key><array>
 		<string>%s</string><string>node</string><string>--attach</string></array></dict></plist>`, target))
-	if exclusiveHubProgram(t.Context(), updateprogram.NewFinder(root, nil, []string{root}), target) {
+	if updateprogram.ExclusiveHubProgram(t.Context(), updateprogram.NewFinder(root, nil, []string{root}), target) {
 		t.Fatal("launchd node shares the Hub program")
 	}
 }
@@ -224,7 +224,7 @@ func main() {
 			if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "ready\n" {
 				t.Fatalf("node readiness: %q, %v", line, err)
 			}
-			if got := exclusiveHubProgram(ctx, serviceFinder{}, target); got != test.exclusive {
+			if got := updateprogram.ExclusiveHubProgram(ctx, serviceFinder{}, target); got != test.exclusive {
 				t.Fatalf("exclusive = %t, want %t", got, test.exclusive)
 			}
 		})

@@ -99867,6 +99867,29 @@
       },
       "extractionState": "manual"
     },
+    "Findings to drop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Findings to drop"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取り下げる指摘"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将放弃的发现项"
+          }
+        }
+      }
+    },
     "Finish Review": {
       "localizations": {
         "en": {

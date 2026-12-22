@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/decisioncard"
 )
 
 // A supervised research task that ends with "cannot be done" is one card: that verdict, the reason, the link; its
@@ -170,7 +171,7 @@ func TestDecisionCarriesTheRecommendationAndOKTakesIt(t *testing.T) {
 		}
 	}
 	// Any collapsible details panel rendered on a decision card must use the bordered chevron Panel style.
-	assertStyledDecisionPanelAndCardLimits(t, cards[0], false)
+	decisioncard.AssertStyledDecisionPanelAndCardLimits(t, cards[0], false)
 	mid := askOf(s, todo.ID).MessageID
 	sent := len(sentToAgent(f))
 	if !s.acceptReply(context.Background(), "om_ok", "OK", false, mid) {

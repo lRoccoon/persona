@@ -177,9 +177,9 @@ func TestClassifySnapshotFailureOrder(t *testing.T) {
 	if got := ClassifySnapshotFailure(f); got != ReasonProbeRunning {
 		t.Fatalf("probe = %q", got)
 	}
-	// No run and expired fresh window.
+	// No run and a verification far past its fresh window.
 	f = NewSnapshotFacts(now, now, 15*time.Second, 100*time.Millisecond,
-		true, true, false, now.Add(-time.Second), false, false, time.Time{}, false)
+		true, true, false, now.Add(-5*time.Minute), false, false, time.Time{}, false)
 	if got := ClassifySnapshotFailure(f); got != ReasonSnapshotExpired {
 		t.Fatalf("expired = %q", got)
 	}

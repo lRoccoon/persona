@@ -3,6 +3,8 @@ package channelpace
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +128,7 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 	if p.TransientRetryTurn(ctx, sess) {
 		return
 	}
-	asked, answer, _, ok := p.LastTurn(ctx, machine, session)
+	asked, answer, turn, ok := p.LastTurn(ctx, machine, session)
 	if !ok {
 		return
 	}
@@ -154,8 +156,17 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 	} else if asked != "" {
 		head += i18n.T(l, "assistant-channels_plugin.asked_elsewhere", i18n.Args{"asked": textfmt.Clip(textfmt.OneLine(ClipContext(asked)), 80)})
 	}
+	text := head + "\n\n" + answer
 	FanOut(parent, ids, func(ctx context.Context, id string) {
-		_ = p.Tell(ctx, id, "", head+"\n\n"+answer, channel.OutPush)
+		if turn == "" {
+			_ = p.Tell(ctx, id, "", text, channel.OutPush)
+			return
+		}
+		// An answer can grow in place after an early trigger, keeping its last item ID.
+		sum := sha256.Sum256([]byte(id + "\x00" + machine + "\x00" + session + "\x00" + turn + "\x00" + answer))
+		if err := p.Send(ctx, id, "mirror:"+hex.EncodeToString(sum[:16]), text, channel.OutPush, ""); err != nil {
+			p.Logf("channels: %s: send: %v", id, err)
+		}
 	})
 }
 

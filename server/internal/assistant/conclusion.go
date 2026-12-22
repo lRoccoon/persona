@@ -274,11 +274,18 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		}
 	}
 
+	// Never fit consent scope into the truncated option preview or folded evidence.
+	for i, o := range a.Options {
+		if len(o.DropsFindings) > 0 {
+			c.Markdown(botcard.EscapeMarkdown(findingDropNotice(l, i, o)))
+		}
+	}
+
 	var deadlineLine string
 	if a.AcceptedAt.IsZero() {
 		if d := a.deadlineText(l, loc, time.Now(), t.Agents); d != "" && a.AgentReply == nil {
 			deadlineLine = d
-		} else if (neverDefault(a.WhyOwner) || optionFollowUpMessage(&a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
+		} else if (findingDropCard(a.Reason, a.Options) || neverDefault(a.WhyOwner) || optionFollowUpMessage(&a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
 			deadlineLine = i18n.T(l, "assistant-reports.decision_never_default")
 		}
 	}

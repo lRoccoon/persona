@@ -107,7 +107,7 @@ pattern is the durable anchor.
 | `RestoreAll` | `update/install.go:171` |
 | Watch driver / rename target / history marker | `server/internal/update/watch.go:31 / 98 / 81` |
 | **B2** `Unclaim` (`.watch` → pending) | `update/watch.go:104` |
-| **B2** boot calls `Unclaim` before the phase branch | `server/internal/hub/selfupdate.go:358` |
+| **B2** boot calls `Unclaim` before the phase branch | `server/internal/hub/updateprogram/boot.go:43` |
 | Real boot recovery entry for drills | `hub/selfupdate.go:470` (`BootRecoveryForTest`) |
 | Begin-cutover save callback wiring | `server/internal/hub/selfupdate_cutover.go:49` |
 | Watchdog atomic claim before rename | `server/internal/hubcli/updatewatch.go:58` |

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,7 +108,7 @@ func TestPreflightRequestersNowByLockedConcurrentRace(t *testing.T) {
 	ctx := context.WithValue(context.WithValue(t.Context(), principalKey{}, principal{ID: "phone"}), requestClientKey{}, requestClient{Platform: "android"})
 	var gotID string
 	var requesting bool
-	u.visitUpgradeClients(ctx, map[string]assistantwire.ClientApp{}, func(id string, _ assistantwire.ClientApp, _, req bool) { gotID, requesting = id, req })
+	updateprogram.VisitUpgradeClients(ctx, updateprogram.PreflightDeps{Inventory: u.h, Requesters: u.preflightRequesters}, map[string]assistantwire.ClientApp{}, func(id string, _ assistantwire.ClientApp, _, req bool) { gotID, requesting = id, req })
 	if gotID != "phone" || !requesting {
 		t.Fatalf("no-job context requester missing: id=%q requesting=%v", gotID, requesting)
 	}
@@ -122,7 +123,7 @@ func TestPreflightRequestersNowByLockedConcurrentRace(t *testing.T) {
 	}()
 	for range 100 {
 		_ = u.preflightRequesters(ctx)
-		u.visitUpgradeClients(ctx, nil, func(string, assistantwire.ClientApp, bool, bool) {})
+		updateprogram.VisitUpgradeClients(ctx, updateprogram.PreflightDeps{Inventory: u.h, Requesters: u.preflightRequesters}, nil, func(string, assistantwire.ClientApp, bool, bool) {})
 	}
 	<-done
 }
@@ -384,7 +385,7 @@ func TestOptInReleaseRejectsInvalidCandidateProcessOutput(t *testing.T) {
 		view.Why != su(i18n.En, "upgrade_check_unavailable") || view.Error != view.Why {
 		t.Fatalf("preflight failure lost its candidate or reason: %+v", view)
 	}
-	public := publicUpdateView(view, i18n.En)
+	public := updateprogram.PublicUpdateView(view, i18n.En)
 	if public.CanUpdate || public.Why != su(i18n.En, "upgrade_checks_blocked") || public.Error != public.Why {
 		t.Fatalf("redacted status lost the candidate block: %+v", public)
 	}
@@ -402,7 +403,7 @@ func TestCandidateBlockIsDistinctFromMissingUpdateSource(t *testing.T) {
 	if v := u.viewIn(i18n.En); !v.CanUpdate || v.Why != "" {
 		t.Fatalf("normal candidate cannot be installed: %+v", v)
 	}
-	u.setPreflightLocked(r, newPreflightResult([]proto.HubUpgradeCheck{{
+	u.setPreflightLocked(r, updateprogram.NewPreflightResult([]proto.HubUpgradeCheck{{
 		Category: proto.HubUpgradeCategoryDb, Severity: proto.HubUpgradeSeverityBlocking,
 		Code: proto.HubUpgradeCodeDatabaseIncompatible, NextStep: proto.HubUpgradeNextStepReviewUpdate,
 	}}))

@@ -57,7 +57,7 @@ Review your direct task_plan workers. accepted requires one met check with evide
               "needs_user_todo_id":{"type":"string","description":"Child to-do whose needs_user card reason is the exact next action."},
               "wait_target":{"type":"string","description":"May match one park evidence target."},
               "done_evidence":{"type":"string","description":"Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."},
-              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' or 'Drop investigation findings <id>, <id>?' decision with reason."}
+              "owner_drop_decision_id":{"type":"string","description":"Verified owner decision covering this ID via drops_findings or a legacy Drop card."}
             }
           }
         }
@@ -94,6 +94,13 @@ Review your direct task_plan workers. accepted requires one met check with evide
     "reason": {
       "type": "string",
       "description": "needs_user: one sentence on what is to be decided"
+    },
+    "headline": {"type":"string"},
+    "options": {
+      "type":"array", "minItems":2, "maxItems":4,
+      "description":"Propose options to the supervisor. Only the owner's card press can drop the listed current findings.",
+      "items":{"type":"object","required":["label","leads_to"],"additionalProperties":false,
+        "properties":{"label":{"type":"string"},"leads_to":{"type":"string"},"drops_findings":{"type":"array","items":{"type":"string"},"maxItems":30,"uniqueItems":true}}}
     },
     "recommend": {
       "type": "string",

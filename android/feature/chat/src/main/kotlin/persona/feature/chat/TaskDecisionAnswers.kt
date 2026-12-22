@@ -42,6 +42,8 @@ import persona.core.domain.tasks.blockedChoice
 import persona.core.domain.tasks.blockedDecisionChoice
 import persona.core.domain.tasks.blockedDecisionTerminal
 import persona.core.domain.tasks.confirmsOptions
+import persona.core.domain.tasks.decisionEffect
+import persona.core.domain.tasks.structuredQuestion
 import persona.core.domain.tasks.decisionOptions
 import persona.core.domain.tasks.fallback
 import persona.core.domain.tasks.fixedResponses
@@ -348,7 +350,10 @@ internal fun TaskDecisionAnswers(
         ) {
             if (onOpen != null) Text(todo.title, style = type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                cardLinkAnnotatedString(ask.asked, inlineCodeStyle = true),
+                cardLinkAnnotatedString(
+                    if (isBlockedOrRefused) ask.asked else ask.structuredQuestion,
+                    inlineCodeStyle = true,
+                ),
                 Modifier.testTag("decision-question"),
                 style = type.bodyStrong,
                 color = palette.ink,
@@ -397,14 +402,14 @@ internal fun TaskDecisionAnswers(
                                         Modifier.weight(1f, fill = false),
                                         style = type.callout,
                                         color = palette.ink,
-                                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                        maxLines = if (expanded || !option.dropsFindings.isNullOrEmpty()) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis,
                                         onTextLayout = { result -> if (!expanded) optionOverflow[index * 2] = result.hasVisualOverflow },
                                     )
                                 }
                                 if (index == 0) JTag(stringResource(R.string.chat_decision_recommended))
                             }
-                            option.leadsTo?.takeIf { it.isNotBlank() && option.executionPermission == null }?.let {
+                            option.decisionEffect.takeIf { it.isNotBlank() && option.executionPermission == null }?.let {
                                 ExactLinkTouchBounds {
                                     Text(
                                         cardLinkAnnotatedString(it),
@@ -415,6 +420,15 @@ internal fun TaskDecisionAnswers(
                                         onTextLayout = { result -> if (!expanded) optionOverflow[index * 2 + 1] = result.hasVisualOverflow },
                                     )
                                 }
+                            }
+                            option.dropsFindings?.takeIf { it.isNotEmpty() }?.let { ids ->
+                                Text(stringResource(R.string.chat_decision_findings_to_drop), style = type.callout, color = palette.ink)
+                                Text(
+                                    ids.joinToString("\n"),
+                                    Modifier.fillMaxWidth().testTag("decision-drops-$index"),
+                                    style = type.caption,
+                                    color = palette.ink,
+                                )
                             }
                             executionChoiceFor(index)?.let { execChoice ->
                                 ExecutionPermissionBox(
@@ -513,7 +527,7 @@ internal fun TaskDecisionAnswers(
                                 val exec = executionChoiceFor(index)
                                 JAction(
                                     if (armed == index) stringResource(R.string.chat_decision_confirm, option.label) else option.label,
-                                    subtitle = if (option.executionPermission == null) option.leadsTo?.takeIf(String::isNotBlank) else null,
+                                    subtitle = if (option.executionPermission == null) option.decisionEffect.takeIf(String::isNotBlank) else null,
                                     enabled = enabled && exec?.isBlocked != true,
                                 ) { choose(index) }
                             },

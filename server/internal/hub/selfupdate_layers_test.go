@@ -5,6 +5,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,7 +48,7 @@ func TestHubLayersWireViewIsRedacted(t *testing.T) {
 	if hub["state"] != "waiting" {
 		t.Fatalf("hub state = %v, want waiting", hub["state"])
 	}
-	if b, _ := json.Marshal(publicUpdateView(v, i18n.En)); strings.Contains(string(b), "PRIVATE-TITLE") || strings.Contains(string(b), "sess-7") {
+	if b, _ := json.Marshal(updateprogram.PublicUpdateView(v, i18n.En)); strings.Contains(string(b), "PRIVATE-TITLE") || strings.Contains(string(b), "sess-7") {
 		t.Fatalf("the broadcast leaks a title or ref: %s", b)
 	}
 }

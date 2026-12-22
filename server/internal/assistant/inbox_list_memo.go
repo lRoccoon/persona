@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/telemetry"
@@ -297,4 +299,165 @@ func verifyListed(it *InboxItem, kept, keptLean []byte) {
 	}
 	inboxMemoStale.Check(it.ID, kept, &c)
 	inboxMemoStale.Check(it.ID, keptLean, lean)
+}
+
+type larkMentionKey struct {
+	chat, sender, body string
+	minute             time.Time
+}
+
+type inboxLarkDuplicates struct {
+	hidden  map[string]bool
+	related map[string]InboxRelated
+}
+
+// larkDuplicates projects a single Inbox row for an unambiguous latest mention.
+// The stored rows and their source-specific actions keep their original identity.
+// Called under b.mu with the same visibility rules as the list.
+func (b *inboxBook) larkDuplicates(cutoff time.Time, cut inboxDoneCut, all bool) inboxLarkDuplicates {
+	var duplicates inboxLarkDuplicates
+	if !all {
+		return duplicates
+	}
+	type candidates struct {
+		cli, other *InboxItem
+		ambiguous  bool
+	}
+	var matches map[larkMentionKey]candidates
+	for _, it := range b.items {
+		if (it.Source != "larkcli" && it.Source != "larkx") || !inboxShows(it, cutoff, cut, all) {
+			continue
+		}
+		key, ok := larkMentionMatchKey(it)
+		if !ok {
+			continue
+		}
+		if matches == nil {
+			matches = make(map[larkMentionKey]candidates)
+		}
+		match := matches[key]
+		if it.Source == "larkcli" {
+			match.ambiguous = match.ambiguous || match.cli != nil
+			match.cli = it
+		} else {
+			match.ambiguous = match.ambiguous || match.other != nil
+			match.other = it
+		}
+		matches[key] = match
+	}
+	for _, match := range matches {
+		cli, other := match.cli, match.other
+		if match.ambiguous || cli == nil || other == nil {
+			continue
+		}
+		// Keep a known working reply route and any separately managed work visible.
+		if (cli.Connector.CanReply && !other.Connector.CanReply) ||
+			(cli.status() == StatusAction && other.DoneAt == nil && other.status() != StatusAction) ||
+			cli.Follow != nil ||
+			cli.Handling != nil || cli.Agent != nil || cli.Suggestion != nil || cli.Parent != nil ||
+			len(cli.Handoffs) != 0 || len(cli.MergedFrom) != 0 || cli.FolderBy == FolderByUser || cli.TitleBy == TitleByUser {
+			continue
+		}
+		if duplicates.hidden == nil {
+			duplicates.hidden = make(map[string]bool)
+			duplicates.related = make(map[string]InboxRelated)
+		}
+		duplicates.hidden[cli.ID] = true
+		duplicates.related[other.ID] = InboxRelated{ID: cli.ID, Title: cli.Title, Source: cli.Source}
+	}
+	return duplicates
+}
+
+func (d inboxLarkDuplicates) link(it *InboxItem) {
+	ref, ok := d.related[it.ID]
+	if ok && !slices.ContainsFunc(it.Related, func(r InboxRelated) bool { return r.ID == ref.ID }) {
+		it.Related = append(it.Related, ref)
+	}
+}
+
+const (
+	larkCurrentMessages = inboxread.LarkCurrentMessages
+	larkBackground      = inboxread.LarkBackground
+)
+
+var larkContextMessageLine = inboxread.LarkContextMessageLine
+
+func larkMentionMatchKey(it *InboxItem) (larkMentionKey, bool) {
+	if it.Connector == nil {
+		return larkMentionKey{}, false
+	}
+	tags := make([][3]string, 0, len(it.Connector.Tags))
+	for _, tag := range it.Connector.Tags {
+		tags = append(tags, [3]string{tag.Key, tag.Name, tag.Value})
+	}
+	matched, ok := inboxread.MatchLarkMention(it.Source, it.Kind, it.Title, it.Sender, it.Last, it.Preview,
+		it.Context, it.UpdatedAt, tags)
+	if !ok {
+		return larkMentionKey{}, false
+	}
+	parts := strings.SplitN(matched, "\x00", 4)
+	minute, _ := time.Parse(time.RFC3339, parts[2])
+	return larkMentionKey{chat: parts[0], sender: parts[1], minute: minute, body: parts[3]}, true
+}
+
+// GET /api/v1/inbox lists every open item and the newest inboxListDone of the items done within inboxKeepDone. It
+// used to list every item done within inboxKeepDone: after a few thousand were marked done at once, a hub listed
+// about 10,000 items (21 MB, 0.8 s), every app downloaded and decoded all of them on every inbox push, and Android's
+// bounded reader (4 MiB, 100,000 structural tokens) turned the list down altogether. The done items it no longer
+// carries are where they were: GET /api/v1/inbox/done pages every done item from the newest (inbox_history.go),
+// GET /api/v1/inbox/{id} reads any of them, and the day counts count them all.
+//
+// The newest are by done_at, not by updated_at: an old item marked done just now is listed, so a client that marked it
+// finds it in the next list (its Undo, its Done row). Ties are by id, so the same items give the same list (the
+// merged answer's validator, #4739).
+
+// inboxDoneCut is the oldest done item a list still carries (by done_at, then id): a done item older than it is left
+// out. The zero value leaves none out (the window holds at most inboxListDone).
+type inboxDoneCut struct {
+	at time.Time
+	id string
+}
+
+// listedDoneCut is where a list of all (connectors' items too) or not cuts the done items within cutoff. Under b.mu.
+func (b *inboxBook) listedDoneCut(cutoff time.Time, all bool) inboxDoneCut {
+	n := 0
+	for _, it := range b.items {
+		if doneWithin(it, cutoff, all) {
+			n++
+		}
+	}
+	if n <= inboxListDone {
+		return inboxDoneCut{}
+	}
+	done := make([]*InboxItem, 0, n)
+	for _, it := range b.items {
+		if doneWithin(it, cutoff, all) {
+			done = append(done, it)
+		}
+	}
+	slices.SortFunc(done, func(x, y *InboxItem) int { return inboxview.DoneOrder(x.DoneAt, x.ID, y.DoneAt, y.ID) })
+	last := done[inboxListDone-1]
+	return inboxDoneCut{at: *last.DoneAt, id: last.ID}
+}
+
+// doneWithin: a done item within cutoff that a list of all (or not) would show.
+func doneWithin(it *InboxItem, cutoff time.Time, all bool) bool {
+	return it.DoneAt != nil && !it.DoneAt.Before(cutoff) && (all || it.Connector == nil)
+}
+
+// inboxShows says whether a list of all (or not) made with cutoff and cut shows the item.
+func inboxShows(it *InboxItem, cutoff time.Time, cut inboxDoneCut, all bool) bool {
+	if it.MergedInto != "" { // a member of a merged row: its survivor shows
+		return false
+	}
+	if !all && it.Connector != nil {
+		return false
+	}
+	if it.DoneAt == nil {
+		return true
+	}
+	if it.DoneAt.Before(cutoff) {
+		return false
+	}
+	return cut.at.IsZero() || inboxview.DoneOrder(it.DoneAt, it.ID, &cut.at, cut.id) <= 0
 }

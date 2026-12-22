@@ -1,3 +1,4 @@
+import { optionEffect } from "./FindingDropScope";
 import { useId, useState, type MouseEvent } from "react";
 import { t } from "../../i18n";
 import { agentApprovalModeTitle, codingAgentPermissionHref, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
@@ -61,7 +62,7 @@ export function useExecutionChoice(task: string, options: TodoDecisionOption[], 
       id: `${id}-execution-${index}`,
       key: `${scope}-${index}`,
       manager,
-      leadsTo: option.leads_to,
+      leadsTo: optionEffect(option),
       offer,
       fallback,
       mode,

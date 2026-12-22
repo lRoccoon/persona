@@ -20,7 +20,7 @@ spec.loader.exec_module(sign_index)
 class SigningTests(CatalogFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.body["generation"] = {"repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
+        self.body["generation"] = {"repository": catalog.FINAL_REPOSITORY, "repository_id": catalog.CLEANED_REPOSITORY_ID,
                                    "base_catalog_hash": "sha256:" + "1" * 64, "source_commit": "1" * 40,
                                    "source_inventory_hash": "sha256:" + "2" * 64, "mode": "versions"}
         self.write_signed(self.body)
@@ -139,86 +139,6 @@ class SigningTests(CatalogFixture, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "compatibility release differs"):
                 sign_index.sign(self.payload_path, output, sha)
             self.assertEqual(catalog.verified(output)[0], payload)
-
-    def monorepo_candidate(self, base_path):
-        prior_payload, _ = catalog.verified(base_path)
-        inventory = [catalog.entry_inventory(self.entry)]
-        self.body["generation"].update(
-            base_catalog_hash=catalog.payload_hash(prior_payload),
-            source_inventory_hash=catalog.inventory_hash(inventory),
-        )
-        self.payload_path.write_bytes(catalog.encode(self.body))
-        return inventory
-
-    def signing_environment(self):
-        return mock.patch.dict(
-            os.environ,
-            isolated_environ(EXTENSION_MARKET_SIGNING_KEY=self.key.read_text()),
-            clear=True,
-        )
-
-    def test_monorepo_base_catalog_verifies_without_a_tracked_catalog(self):
-        base = self.directory / "distribution.json"
-        base.write_bytes(self.catalog_path.read_bytes())
-        inventory = self.monorepo_candidate(base)
-        output = self.directory / "monorepo-signed.json"
-        with mock.patch.object(sign_index.index, "git") as git, \
-             mock.patch.object(sign_index.index, "tree_inventory", return_value=inventory), \
-             self.signing_environment():
-            sign_index.sign(self.payload_path, output, "1" * 40, base_catalog=base)
-        git.assert_called_once_with("merge-base", "--is-ancestor", "1" * 40, "1" * 40)
-        self.assertEqual(catalog.verified(output)[0], self.payload_path.read_bytes())
-
-    def test_unsigned_base_catalog_fails_closed(self):
-        base = self.directory / "distribution.json"
-        base.write_bytes(self.catalog_path.read_bytes())
-        self.monorepo_candidate(base)
-        base.write_bytes(catalog.verified(self.catalog_path)[0])
-        with mock.patch.object(sign_index.index, "git"), \
-             mock.patch.object(sign_index.index, "tree_inventory",
-                               return_value=[catalog.entry_inventory(self.entry)]), \
-             self.signing_environment():
-            with self.assertRaisesRegex(ValueError, "single signed envelope"):
-                sign_index.sign(self.payload_path, self.directory / "bad.json", "1" * 40,
-                                base_catalog=base)
-
-    def test_tampered_base_catalog_hash_fails_closed(self):
-        base = self.directory / "distribution.json"
-        base.write_bytes(self.catalog_path.read_bytes())
-        self.monorepo_candidate(base)
-        self.body["generation"]["base_catalog_hash"] = "sha256:" + "3" * 64
-        self.payload_path.write_bytes(catalog.encode(self.body))
-        with mock.patch.object(sign_index.index, "git"), \
-             mock.patch.object(sign_index.index, "tree_inventory",
-                               return_value=[catalog.entry_inventory(self.entry)]), \
-             self.signing_environment():
-            with self.assertRaisesRegex(ValueError, "does not match generation base"):
-                sign_index.sign(self.payload_path, self.directory / "bad.json", "1" * 40,
-                                base_catalog=base)
-
-    def test_stale_source_inventory_fails_closed_with_base_catalog(self):
-        base = self.directory / "distribution.json"
-        base.write_bytes(self.catalog_path.read_bytes())
-        self.monorepo_candidate(base)
-        with mock.patch.object(sign_index.index, "git"), \
-             mock.patch.object(sign_index.index, "tree_inventory", return_value=[]), \
-             self.signing_environment():
-            with self.assertRaisesRegex(ValueError, "inventory is stale"):
-                sign_index.sign(self.payload_path, self.directory / "bad.json", "1" * 40,
-                                base_catalog=base)
-
-    def test_base_catalog_does_not_relax_icon_commit_binding(self):
-        self.entry["icon"] = "assets/icon.png"
-        self.entry["icon_url"] = catalog.icon_url("demo", "assets/icon.png", "2" * 40)
-        base = self.directory / "distribution.json"
-        base.write_bytes(self.catalog_path.read_bytes())
-        inventory = self.monorepo_candidate(base)
-        with mock.patch.object(sign_index.index, "git"), \
-             mock.patch.object(sign_index.index, "tree_inventory", return_value=inventory), \
-             self.signing_environment():
-            with self.assertRaisesRegex(ValueError, "icon_url differs"):
-                sign_index.sign(self.payload_path, self.directory / "bad.json", "1" * 40,
-                                base_catalog=base)
 
     def test_actions_empty_secret_fails_closed(self):
         output = self.directory / "actions.json"

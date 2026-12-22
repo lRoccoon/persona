@@ -76,6 +76,20 @@ async function render(ask?: TaskDetailsResponse["task"]["ask"]) {
 const card = () => host.querySelector<HTMLElement>('[data-testid="task-ask-card"]')!;
 const button = (label: string) => [...card().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
 
+it("shows every scoped finding before answering from task detail", async () => {
+  const ids = Array.from({ length: 30 }, (_, i) => "finding-" + i);
+  const label = "End investigation ".repeat(10).trim();
+  await render({
+    outcome: "decide", verdict: "Keep investigating?", asked_at: asked,
+    options: [{ label, leads_to: "", drops_findings: ids }, { label: "Keep", leads_to: "" }],
+  });
+  const scope = card().querySelector("[data-finding-drop-scope]")!;
+  expect([...scope.querySelectorAll("span")].map((el) => el.textContent)).toEqual(ids);
+  expect(scope.parentElement?.textContent).toContain(label);
+  expect(button(label)).toBeDefined();
+  expect(posts).toEqual([]);
+});
+
 it("sends the execution permission shown on a pending task with the specific ask answer", async () => {
   await render({
     outcome: "decide", verdict: "Begin fixes?", asked_at: asked,

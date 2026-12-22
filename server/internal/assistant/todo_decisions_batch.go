@@ -195,22 +195,19 @@ func (s *Service) answerBatchDecision(ctx context.Context, item batchDecisionIte
 	if t.DoneAt != nil {
 		return db.ErrTodoCompleted
 	}
-	round, err := s.expectedDecisionRound(ctx, id, item.ExpectedAskID, item.ExpectedAskedAt)
+	ask, err := s.expectedDecisionRound(ctx, id, item.ExpectedAskID, item.ExpectedAskedAt)
 	if err != nil {
 		return err
 	}
+	if hasFindingDropOption(ask.Options) {
+		return errBatchDecisionIneligible
+	}
 	if guard != nil {
-		ask, err := s.askRound(ctx, id, round)
-		if err != nil {
-			return err
-		}
-		if ask == nil {
-			return errAskStale
-		}
 		if err := guard(ctx, t, ask, item); err != nil {
 			return err
 		}
 	}
+	round := ask.AskedAt.UTC().Format(timeKeyLayout)
 	var result acceptResult
 	if item.Option != "" {
 		// Batch approval does not individually inspect each follow-up message preview; fail closed.
