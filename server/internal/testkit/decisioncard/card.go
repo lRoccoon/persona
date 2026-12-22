@@ -6,7 +6,6 @@ package decisioncard
 import (
 	"encoding/json"
 	"html"
-	"regexp"
 	"strings"
 	"testing"
 	"unicode"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // RenderedCard represents the CardKit 2.0 JSON sent to Feishu.
@@ -37,7 +37,7 @@ type RenderedCard struct {
 	} `json:"body"`
 }
 
-var cardFontTagRe = regexp.MustCompile(`</?font[^>]*>`)
+var cardFontTagRe = lazyre.New(`</?font[^>]*>`)
 
 func VisibleCardMarkdownRunes(raw string) int {
 	plain := cardFontTagRe.ReplaceAllString(raw, "")
