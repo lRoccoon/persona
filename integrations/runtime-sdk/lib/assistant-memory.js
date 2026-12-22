@@ -1,7 +1,7 @@
 // Local Assistant runtimes rebuild this layer independently of transcript history.
 // Never follow a note symlink, wait for a FIFO, or read an unbounded index.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 export function memoryDirectory(dir) {
   if (typeof dir !== 'string' || !isAbsolute(dir) || resolve(dir) !== dir || dirname(dir) === dir || /[\0\r\n]/.test(dir)) return ''
@@ -14,6 +14,19 @@ export function memoryDirectory(dir) {
     }
     return dir
   } catch { return '' }
+}
+
+// Match the exact tool path. Normalizing it first can hide traversal through a symlink.
+export function isMemoryNote(dir, path) {
+  if (typeof path !== 'string' || !memoryDirectory(dir)) return false
+  const name = basename(path)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.md$/.test(name) || path !== join(dir, name)) return false
+  try {
+    const note = lstatSync(path, { throwIfNoEntry: false })
+    // The first write may create both the note and its directory. memoryDirectory
+    // already checked every existing ancestor, including the directory itself.
+    return !note || (note.isFile() && note.nlink === 1 && realpathSync(path) === join(realpathSync(dir), name))
+  } catch { return false }
 }
 
 function readIndex(dir, budget) {

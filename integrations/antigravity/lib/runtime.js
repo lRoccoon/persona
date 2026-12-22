@@ -1,4 +1,4 @@
-import { memoryDirectory, memoryPrompt } from "../../runtime-sdk/lib/assistant-memory.js";
+import { isMemoryNote, memoryPrompt } from "../../runtime-sdk/lib/assistant-memory.js";
 import { AGY_RULE_MAX_BYTES } from "./policy.js";
 import { execFile } from "node:child_process";
 import { createQueuedInputs, queueNotice } from "./queued-inputs.js";
@@ -638,7 +638,7 @@ async function askPermissionAnswer(rawId, live, interaction, signal) {
 // Accept one unambiguous native Markdown target only. A title or a mapped tool
 // name alone is not authority, and a missing note is valid for the first write.
 function memoryFileAllowed(dir, tc) {
-  if (!memoryDirectory(dir) || tc.kind === "execute" || tc._meta?.mcpServerName) return false;
+  if (!dir || tc.kind === "execute" || tc._meta?.mcpServerName) return false;
   const name = tc._meta?.toolName || tc.name;
   if (!/^(view_file|read_file|write_to_file|replace_file_content|multi_replace_file_content)$/.test(name) ||
       (tc.name && tc.name !== name)) return false;
@@ -652,12 +652,7 @@ function memoryFileAllowed(dir, tc) {
   if (tc.locations && !Array.isArray(tc.locations)) return false;
   for (const location of tc.locations || []) targets.add(location?.path);
   const [path] = targets;
-  if (targets.size !== 1 || typeof path !== "string" || path !== join(dir, basename(path)) ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.md$/.test(basename(path))) return false;
-  try {
-    const note = lstatSync(path, { throwIfNoEntry: false });
-    return !note || (note.isFile() && note.nlink === 1);
-  } catch { return false }
+  return targets.size === 1 && isMemoryNote(dir, path);
 }
 async function handlePermissionRequest(acp,params){const proc=acp.proc,rawId=params?.sessionId,pid=toPersonaId(rawId),turn=promptTurns.get(pid);turn&&(turn.toolActivity=!0);const isAsst=acp.isAsst||isAssistant(rawId),isInbox=!!(acp.inbox||isInboxSession(rawId)),isGuest=!!(acp.guest||isGuestSession(rawId)),writeProfile=isAsst&&!isInbox&&!isGuest&&(assistantWriteProfiles.has(rawId)?assistantWriteProfiles.get(rawId).profile:acp.writeProfile),isRestricted=isAsst||isInbox||isGuest,tc=params?.toolCall||{},{toolName,toolInput,isPlan,plan}=mapPermissionToolCall(tc),isBash=/^bash$/i.test(toolName),rawToolName=String(tc?._meta?.toolName||tc?.name||"").trim(),rawCmd=rawPermissionCommand(tc,toolInput?.command),isCommandTool=isBash||!!(isInbox||isGuest||writeProfile)&&(/^(?:bash|run_command|execute_command|shell|send_command_input|terminal)$/i.test(rawToolName)||(isInbox||isGuest)&&(!!rawCmd||tc?.kind==="execute"&&!(isInbox&&isInboxPersonaMcpEnvelope(tc)))),opts=Array.isArray(params?.options)?params.options.filter(o=>o&&typeof o.optionId=="string"&&o.optionId.trim()):[],nativeAllowAlways=opts.find(o=>o.kind==="allow_always"),allowOnceOpt=opts.find(o=>o.kind==="allow_once"),bypassOpt=isRestricted?allowOnceOpt:nativeAllowAlways||allowOnceOpt,rejectOpt=opts.find(o=>o.kind==="reject_once")||opts.find(o=>o.kind==="reject_always"),allowAlways=isRestricted?void 0:nativeAllowAlways,alwaysLabel=allowAlways?typeof allowAlways.name=="string"&&snippet(allowAlways.name)||"Always allow":"",detached=()=>!!(turn?.pendingDetach||autonomousTurns.get(pid)?.pendingDetach);if(stopped||!proc||turn?.cancelled||detached()||cancelling.has(rawId)||archived.has(rawId))return{outcome:{outcome:"cancelled"}};const fallback=autoFallbacks.get(rawId);if(fallback)try{await fallback}catch{}if(stopped||acp.proc!==proc||turn?.cancelled||detached()||cancelling.has(rawId)||archived.has(rawId))return{outcome:{outcome:"cancelled"}};const launchCwd=acp.nativeLogs?.get(proc)?.workspace?.path||acp.nativeLogs?.get(proc)?.directory||"";if(isGuest){if(!isAttestedGuestAcp(acp))return{outcome:{outcome:"cancelled"}};const allowed=acp.guestTools||guestSessions.get(rawId)?.policy?.tools,baseCwd=sessionCwds.get(rawId)||home;return(isGuestToolAllowed({toolName,rawToolCall:tc,allowedTools:allowed})||!isCommandTool&&isIsolatedPersonaMcpSchemaReadAllowed({toolName,toolInput,rawToolCall:tc,baseCwd,launchCwd,home,scope:{policyDir:acp.inboxPolicyDir,mode:"guest",allowedTools:allowed}}))&&allowOnceOpt?{outcome:{outcome:"selected",optionId:allowOnceOpt.optionId}}:rejectOpt?{outcome:{outcome:"selected",optionId:rejectOpt.optionId}}:{outcome:{outcome:"cancelled"}}}if(isInbox){if(!isAttestedInboxAcp(acp))return{outcome:{outcome:"cancelled"}};const denyPatterns=inboxDenyPatternsFor(acp,rawId),baseCwd=sessionCwds.get(rawId)||home,ownSteps={policyDir:acp.inboxPolicyDir,conversation:rawId},mcpSchema={policyDir:acp.inboxPolicyDir,mode:"inbox"};if(isInboxToolPermissionDenied({toolName,toolInput,rawToolCall:tc,baseCwd,launchCwd,home,denyPatterns,ownSteps,mcpSchema}))return rejectOpt?{outcome:{outcome:"selected",optionId:rejectOpt.optionId}}:{outcome:{outcome:"cancelled"}};if(isInboxPersonaMcpAllowed({toolName,rawToolCall:tc})||!isCommandTool&&(isInboxKnowledgeReadAllowed({toolName,toolInput,rawToolCall:tc,baseCwd,launchCwd,home,knowledge:{personaDir:join(home,".persona"),home}})||isInboxOwnStepsReadAllowed({toolName,toolInput,rawToolCall:tc,baseCwd,launchCwd,home,ownSteps})||isIsolatedPersonaMcpSchemaReadAllowed({toolName,toolInput,rawToolCall:tc,baseCwd,launchCwd,home,scope:mcpSchema})))return allowOnceOpt?{outcome:{outcome:"selected",optionId:allowOnceOpt.optionId}}:{outcome:{outcome:"cancelled"}}}
   const enforceRo=!!(acp.enforceReadonly||isReadonlySession(rawId));

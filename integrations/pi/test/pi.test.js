@@ -1,11 +1,12 @@
 import { wirePackageName } from '../../runtime-sdk/lib/compat.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdtempSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { currentHash, installCurrent, packageHash } from '../../runtime-sdk/lib/package.js'
+import { recordAssistant } from '../lib/assistant.js'
 import { createPiHost, herdrPaneOf, piWebOf } from '../lib/pi.js'
 
 /** A pi session manager over entries (file order); the branch runs from the leaf back through parentId. */
@@ -502,6 +503,89 @@ test('an assistant start pi-web has not written yet is refused as delivered noth
   await assert.rejects(n.peer.call('session.start', { cwd: '/w/new', assistant: true, permission_mode: 'default' }),
     (error) => error.code === 'assistant_supervision_runtime' && error.data?.delivered === 'none')
   assert.deepEqual(posts.at(-1).body, { cwd: '/w/new', type: 'ensure_session' }, 'no prompt went to pi-web')
+})
+
+async function memorySession(t) {
+  const tools = ['read', 'write', 'edit']
+  const { n, host } = await setup(t, { approve: tools, answerFirst: 'phone' })
+  const root = mkdtempSync(join(tmpdir(), 'pi-approval-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'memory')
+  mkdirSync(dir)
+  const index = join(dir, 'MEMORY.md')
+  writeFileSync(index, 'index')
+  const a = piSession('notes', root)
+  a.pi.getAllTools = () => tools.map(name => ({ name, sourceInfo: { source: 'builtin' } }))
+  host.register(a.pi)
+  await a.fire('session_start')
+  await n.ready
+  n.resolve = () => ({ allow: false })
+  let id = 0
+  const call = (toolName, path = index, extra = {}) =>
+    a.fire('tool_call', { toolName, toolCallId: String(++id), input: { path }, ...extra })
+  const configure = (params = {}) => recordAssistant(a.sm, { assistant: true, memory_dir: dir, ...params })
+  return { a, n, root, dir, index, tools, call, configure }
+}
+
+test('default Assistant grants only native file calls on direct memory notes without asking', async (t) => {
+  const { a, n, root, dir, index, tools, call, configure } = await memorySession(t)
+  assert.equal(configure().mode, 'default')
+  const results = []
+  for (const tool of tools) results.push(await call(tool))
+  assert.equal(n.asked.length, 0)
+  assert.deepEqual(results, [undefined, undefined, undefined])
+  assert.equal(await call('write', join(dir, 'new-note.md')), undefined)
+  assert.equal(a.ui.confirms.length, 0)
+  assert.equal(n.asked.length, 0)
+
+  const outside = join(root, 'outside.md')
+  const paths = [outside, join(dir, 'nested', 'note.md'), join(dir, 'note.txt'), 'MEMORY.md',
+    join(dir, 'note.md') + '/../MEMORY.md', join(dir, 'folder.md'), join(dir, 'linked.md')]
+  mkdirSync(join(dir, 'folder.md'))
+  writeFileSync(outside, 'private')
+  linkSync(outside, join(dir, 'linked.md'))
+  if (process.platform !== 'win32') {
+    symlinkSync(outside, join(dir, 'escape.md'))
+    symlinkSync(join(root, 'missing.md'), join(dir, 'dangling.md'))
+    paths.push(join(dir, 'escape.md'), join(dir, 'dangling.md'))
+  }
+  for (const path of paths) {
+    for (const tool of tools) assert.equal((await call(tool, path)).block, true, path)
+  }
+  assert.equal(n.asked.length, tools.length * paths.length)
+  assert.equal((await call('grep')).block, true)
+  assert.equal((await call('write', index, { args: { path: outside } })).block, true)
+  assert.equal((await call('read', index, { name: 'other' })).block, true)
+  a.pi.getAllTools = undefined
+  assert.equal((await call('read')).block, true)
+  a.pi.getAllTools = () => [{ name: 'write', sourceInfo: { source: 'extension' } }]
+  assert.equal((await call('write')).block, true)
+})
+
+test('memory approval follows the current session, isolation, revocation and retirement', async (t) => {
+  const { n, root, dir, tools, call, configure } = await memorySession(t)
+  configure({ assistant: false })
+  for (const tool of tools) assert.equal((await call(tool)).block, true)
+  for (const params of [{ memory_dir: '' }, { guest_policy: { kind: 'meeting' } }, { guest_token: 'guest' },
+    { origin: 'inbox' }, { inbox_policy: {} }, { assistant: false }]) {
+    configure()
+    assert.equal(await call('read'), undefined)
+    configure(params)
+    for (const tool of tools) assert.equal((await call(tool)).block, true)
+  }
+  if (process.platform !== 'win32') {
+    const alias = join(root, 'alias')
+    symlinkSync(dir, alias)
+    configure({ memory_dir: alias })
+    assert.equal((await call('write', join(alias, 'new.md'))).block, true)
+  }
+  const rewritten = join(root, 'my\u00a0notes')
+  configure({ memory_dir: rewritten })
+  assert.equal((await call('write', join(rewritten, 'new.md'))).block, true)
+  configure({ closed: true })
+  const asked = n.asked.length
+  for (const tool of tools) assert.match((await call(tool)).reason, /retired/)
+  assert.equal(n.asked.length, asked)
 })
 
 test('approvals of configured tools go to the phone when it drives the session; pi\'s dialog otherwise; no answer blocks', async (t) => {
