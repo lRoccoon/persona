@@ -965,6 +965,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "more",
       },
       {
+        id: "core/conversation.group",
+        titleKey: "settings-ui-layout.item_header_group",
+        descKey: "settings-ui-layout.item_header_group_desc",
+        icon: "tag",
+        defaultVisibility: "hidden",
+      },
+      {
         id: "core/conversation.mute",
         titleKey: "settings-ui-layout.item_header_mute",
         descKey: "settings-ui-layout.item_header_mute_desc",

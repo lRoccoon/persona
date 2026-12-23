@@ -30,6 +30,7 @@ export const CONVERSATION_NEW_SEGMENT = "core/conversation.new-segment" satisfie
 export const CONVERSATION_CLEAR = "core/conversation.clear" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_NEW_MAIN = "core/conversation.new-main" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_PIN = "core/conversation.pin" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_GROUP = "core/conversation.group" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_MUTE = "core/conversation.mute" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_GIT = "core/conversation.git" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_REVIEW_CHANGES = "core/conversation.review-changes" satisfies WebUIPlacementEntryID;
@@ -63,6 +64,7 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_CLEAR]: [() => t("assistant-assistantchat.clear"), "retry"],
     [CONVERSATION_NEW_MAIN]: [() => t("assistant-assistantchat.new_main_ellipsis"), "repeat"],
     [CONVERSATION_PIN]: [() => t("chat-chatview.pin"), "pin"],
+    [CONVERSATION_GROUP]: [() => t("chat-chatview.tag_group"), "tag"],
     [CONVERSATION_MUTE]: [() => t("chat-chatview.mute"), "bellOff"],
     [CONVERSATION_GIT]: [() => "Git", "git"],
     [CONVERSATION_REVIEW_CHANGES]: [() => t("chat-chatview.review_changes"), "pullRequest"],
@@ -111,6 +113,7 @@ function bundledHeaderVisibility(id: PlacementID, formFactor: UIPlacementFormFac
   switch (id) {
     case CONVERSATION_DIRECTION_HANDOFF:
     case CONVERSATION_CHAT_WIDTH:
+    case CONVERSATION_GROUP:
     case CONVERSATION_AUTO_RENAME:
       return "hidden";
     case CONVERSATION_TASKS:
@@ -151,7 +154,12 @@ export interface ChatHeaderPlacement {
   onSelect: (id: PlacementID) => void;
 }
 
-export interface ChatHeaderAction {
+interface HeaderMenuTrigger {
+  children?: import("../../ui/menu-model").MenuItem["children"];
+  buttonRef?: React.Ref<HTMLButtonElement>;
+}
+
+export interface ChatHeaderAction extends HeaderMenuTrigger {
   key: PlacementID;
   /** Menu item key used inside ChatView's grouped Agent/Assistant menus (defaults to `key`). */
   menuKey?: string;
@@ -185,7 +193,7 @@ export interface ChatHeaderAction {
   onSelect: () => void;
 }
 
-export interface ChatHeaderOfferedAction {
+export interface ChatHeaderOfferedAction extends HeaderMenuTrigger {
   id: PlacementID;
   menuKey?: string;
   label?: string;

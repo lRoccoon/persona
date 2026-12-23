@@ -479,6 +479,8 @@
   "item_header_new_segment_desc": "Fold earlier messages and choose whether to continue where you left off.",
   "item_header_overview": "Session Overview",
   "item_header_overview_desc": "View background tasks and session summary.",
+  "item_header_group": "Tag group",
+  "item_header_group_desc": "Move this chat to a tag group, create a group, or remove the chat from its group.",
   "item_header_pin": "Pin Chat",
   "item_header_pin_desc": "Keep this agent pinned near the top of your list.",
   "item_header_rename": "Rename",

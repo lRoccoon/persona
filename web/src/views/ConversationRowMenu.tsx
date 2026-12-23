@@ -700,44 +700,10 @@ function ConversationRowMenuBody({
       },
     });
   }
-  if (groupMenu && !builtIn) {
-    const pick = (action: { kind: "new" } | { kind: "move"; tag: string }) => () => {
-      if (isMenuCurrent()) groupMenu.choose(action);
-    };
-    const groupItems: MenuItem[] = [
-      // projected through core/navigation.conversation-group
-      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", onSelect: pick({ kind: "new" }) },
-    ];
-    if (groupMenu.groups.length > 0) {
-      groupItems.push(
-        // projected through core/navigation.conversation-group
-        {
-        key: "group-move",
-        label: t("conversation-groups.move_to_group"),
-        icon: "cornerDownRight",
-        onSelect: () => {},
-        children: [
-          ...groupMenu.groups.map((g): MenuItem => ({
-            key: `group:${g.tag}`,
-            label: g.tag,
-            lead: <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: hue(g.color) }} />,
-            radio: true,
-            checked: g.tag === groupMenu.group,
-            onSelect: pick({ kind: "move", tag: g.tag }),
-          })),
-          // projected through core/navigation.conversation-group
-          { key: "group-new-sub", label: t("conversation-groups.new_group"), icon: "tag", divider: true, onSelect: pick({ kind: "new" }) },
-        ],
-      });
-    }
-    if (groupMenu.group) {
-      groupItems.push(
-        // projected through core/navigation.conversation-group
-        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", onSelect: pick({ kind: "move", tag: "" }) },
-      );
-    }
+  const grouping = conversationGroupItems(groupMenu, builtIn, isMenuCurrent);
+  if (grouping.length) {
     if (baseItems[0]) baseItems[0] = { ...baseItems[0], divider: true };
-    baseItems.unshift(...groupItems);
+    baseItems.unshift(...grouping);
   }
   // "Open in new tab" heads the menu, above the groups; the direction's details, another way to open, stay beside it
   const tabAt = baseItems.findIndex((it) => it.key === "open-tab");
@@ -818,6 +784,58 @@ function ConversationRowMenuBody({
   if (assistantMenu.dialogOpen) return <>{assistantMenu.dialogs}</>;
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <ConversationRowMenuView {...viewProps} />;
+}
+
+function conversationGroupItems(
+  groupMenu: ConversationRowMenuBodyProps["groupMenu"],
+  builtIn: boolean | undefined,
+  isMenuCurrent: () => boolean,
+): MenuItem[] {
+  if (groupMenu && !builtIn) {
+    const pick = (action: { kind: "new" } | { kind: "move"; tag: string }) => () => {
+      if (isMenuCurrent()) groupMenu.choose(action);
+    };
+    const groupItems: MenuItem[] = [
+      // projected through core/navigation.conversation-group
+      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", onSelect: pick({ kind: "new" }) },
+    ];
+    if (groupMenu.groups.length > 0) {
+      groupItems.push(
+        // projected through core/navigation.conversation-group
+        {
+          key: "group-move",
+          label: t("conversation-groups.move_to_group"),
+          icon: "cornerDownRight",
+          onSelect: () => {},
+          children: [
+            ...groupMenu.groups.map((g): MenuItem => ({
+              key: `group:${g.tag}`,
+              label: g.tag,
+              lead: <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: hue(g.color) }} />,
+              radio: true,
+              checked: g.tag === groupMenu.group,
+              onSelect: pick({ kind: "move", tag: g.tag }),
+            })),
+            // projected through core/navigation.conversation-group
+            { key: "group-new-sub", label: t("conversation-groups.new_group"), icon: "tag", divider: true, onSelect: pick({ kind: "new" }) },
+          ],
+        },
+      );
+    }
+    if (groupMenu.group) {
+      groupItems.push(
+        // projected through core/navigation.conversation-group
+        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", onSelect: pick({ kind: "move", tag: "" }) },
+      );
+    }
+    return groupItems;
+  }
+  return [];
+}
+
+export function conversationGroupMenuItems(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): MenuItem[] {
+  const menu = sidebarGroupMenu(source, anchor);
+  return conversationGroupItems(menu, false, () => groupWriteCurrent(source.action));
 }
 
 function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): ConversationRowMenuBodyProps["groupMenu"] {

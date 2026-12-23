@@ -42,7 +42,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/conversation.files=pinned core/conversation.new-chat=pinned core/conversation.share=more core/conversation.find=more
 			core/conversation.knowledge=more core/conversation.ask-on-side=more core/conversation.rename=more
 			core/conversation.auto-rename=hidden core/conversation.export=more core/conversation.archive=more core/conversation.terminal=more
-			core/conversation.compact=more core/conversation.new-segment=more core/conversation.clear=more core/conversation.new-main=more core/conversation.pin=more
+			core/conversation.compact=more core/conversation.new-segment=more core/conversation.clear=more core/conversation.new-main=more core/conversation.pin=more core/conversation.group=hidden
 			core/conversation.mute=more core/conversation.git=more core/conversation.review-changes=more
 			core/conversation.copy-session-id=more core/conversation.delete=more
 			core/conversation.move-direction=more core/conversation.background-activity=more core/conversation.direction-handoff=hidden`},

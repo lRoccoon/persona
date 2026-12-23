@@ -2423,8 +2423,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
     // task outcomes settings row and core/message.background-activity (default hidden =
     // folded, #36137) each add one, core/message.add-to-outline (#38708) adds one,
-    // and core/files.touched-only adds one, so the merged total is 17.
-    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("17");
+    // and core/files.touched-only and the chat header tag group each add one.
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("18");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");

@@ -16,3 +16,7 @@ export const hueTint = (name?: string, fallback = "var(--hover)"): string => {
   const c = colorOf(name);
   return c ? `color-mix(in srgb, var(--hue-${c}) 14%, transparent)` : fallback;
 };
+
+export const tagGroupCapsuleStyle = (color: string) => ({
+  background: `color-mix(in srgb, ${hue(color)} 18%, transparent)`,
+});

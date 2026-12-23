@@ -262,6 +262,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.clear",
         "core/conversation.new-main",
         "core/conversation.pin",
+        "core/conversation.group",
         "core/conversation.mute",
         "core/conversation.git",
         "core/conversation.review-changes",

@@ -473,6 +473,8 @@
   "item_header_new_segment_desc": "以前のメッセージを折りたたみ、会話を引き継ぐかどうかを選びます。",
   "item_header_overview": "セッション概要",
   "item_header_overview_desc": "バックグラウンド作業と概要を表示。",
+  "item_header_group": "タググループ",
+  "item_header_group_desc": "このチャットをグループに移動したり、新しいグループを作成したり、グループから外したりします。",
   "item_header_pin": "会話をピン留め",
   "item_header_pin_desc": "このエージェントを一覧の上部に固定します。",
   "item_header_rename": "名前を変更",

@@ -6,7 +6,7 @@
 // click handlers) so production hosts and previews keep their own interaction ownership.
 import type { CSSProperties, ReactNode } from "react";
 import { ORIGIN_BRAND, ORIGIN_ICON, type AutoOrigin } from "../lib/conversation-origin-reads";
-import { hue } from "../lib/extension-ui-colors";
+import { hue, tagGroupCapsuleStyle } from "../lib/extension-ui-colors";
 import { cx, SidebarFoldChevron } from "../ui/atoms";
 import { BrandMark } from "../ui/BrandMark";
 import { Icon, type IconName } from "../ui/icons";
@@ -164,9 +164,7 @@ export function CampSegmentsVisual<T extends string>({ segments, value, label, c
 }
 
 /** Shared styles & capsule visual for conversation tag groups (`SidebarTagGroups.tsx` & preview). */
-export const tagGroupCapsuleStyle = (color: string): CSSProperties => ({
-  background: `color-mix(in srgb, ${hue(color)} 18%, transparent)`,
-});
+export { tagGroupCapsuleStyle };
 
 export const tagGroupBarStyle = (color: string, offset: number): CSSProperties => ({
   position: "absolute",

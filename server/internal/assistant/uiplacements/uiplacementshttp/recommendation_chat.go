@@ -67,6 +67,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/conversation.clear", more),
 				web("core/conversation.new-main", more),
 				web("core/conversation.pin", more),
+				web("core/conversation.group", hidden),
 				web("core/conversation.mute", more),
 				web("core/conversation.git", more),
 				web("core/conversation.review-changes", more),

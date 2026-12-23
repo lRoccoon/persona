@@ -473,6 +473,8 @@
   "item_header_new_segment_desc": "折叠之前的消息，选择接着聊或全新开始。",
   "item_header_overview": "会话概览",
   "item_header_overview_desc": "查看当前会话关联的后台任务与摘要。",
+  "item_header_group": "标签组",
+  "item_header_group_desc": "将当前对话移入标签组、新建标签组，或将对话移出当前分组。",
   "item_header_pin": "置顶对话",
   "item_header_pin_desc": "将该会话固定在列表顶部以便随时返回。",
   "item_header_rename": "重命名",

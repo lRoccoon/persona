@@ -70,6 +70,7 @@
   "unmute": "恢复通知",
   "mute": "屏蔽通知",
   "unpin": "取消置顶",
+  "tag_group": "标签组",
   "pin": "置顶",
   "copy_session_id": "复制会话 ID",
   "copy_folder": "复制目录路径",

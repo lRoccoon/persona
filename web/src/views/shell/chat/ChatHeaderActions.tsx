@@ -134,6 +134,8 @@ function ChatHeaderActionItem({ action }: { action: ChatHeaderAction }) {
   ) : (
     /* renders projected core/conversation.header actions */
     <IconButton
+      buttonRef={action.buttonRef}
+      aria-haspopup={action.children ? "menu" : undefined}
       icon={action.icon}
       label={action.label}
       title={null}
