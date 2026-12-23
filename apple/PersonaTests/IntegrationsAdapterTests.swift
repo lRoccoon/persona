@@ -1,6 +1,7 @@
 import Foundation
 import PersonaIntegrations
 import PersonaWire
+import SwiftUI
 import Testing
 @testable import Persona
 
@@ -821,24 +822,152 @@ struct IntegrationsAdapterTests {
         let capConnectorMail = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .connector, id: CapabilityResourceID("mail"))
         let capServiceMail = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .service, id: CapabilityResourceID("mail"))
         let capConnectorOther = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .connector, id: CapabilityResourceID("telegram"))
-        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: nil) == .mail)
-        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: "m-other") == .mail)
-        #expect(IntegrationsPresentation.owningPage(for: capServiceMail, sectionKind: .connection, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: nil) == .mail(manager: nil))
+        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: "m-other") == .mail(manager: "m-other"))
+        #expect(IntegrationsPresentation.owningPage(for: capServiceMail, sectionKind: .connection, manager: nil) == .mail(manager: nil))
+        #expect(IntegrationsPresentation.owningPage(for: capServiceMail, sectionKind: .connection, manager: "m-other") == .mail(manager: "m-other"))
         #expect(IntegrationsPresentation.owningPage(for: capConnectorOther, sectionKind: .connection, manager: nil) == .connector("telegram", manager: nil))
 
         let projConnectorMail = IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .connector, id: IntegrationResourceID("mail"))
         let projServiceMail = IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .service, id: IntegrationResourceID("mail"))
-        #expect(IntegrationsPresentation.owningPage(for: projConnectorMail, sectionKind: .connection, manager: nil) == .mail)
-        #expect(IntegrationsPresentation.owningPage(for: projServiceMail, sectionKind: .connection, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: projConnectorMail, sectionKind: .connection, manager: nil) == .mail(manager: nil))
+        #expect(IntegrationsPresentation.owningPage(for: projConnectorMail, sectionKind: .connection, manager: "m-other") == .mail(manager: "m-other"))
+        #expect(IntegrationsPresentation.owningPage(for: projServiceMail, sectionKind: .connection, manager: nil) == .mail(manager: nil))
+        #expect(IntegrationsPresentation.owningPage(for: projServiceMail, sectionKind: .connection, manager: "m-other") == .mail(manager: "m-other"))
 
         let legacyMail = LegacyIntegrationRow(id: IntegrationResourceID("mail"), fields: ["name": .string("Mail")])
         let legacyFeishu = LegacyIntegrationRow(id: IntegrationResourceID("feishu"), fields: ["name": .string("Lark")])
         let legacyOther = LegacyIntegrationRow(id: IntegrationResourceID("github"), fields: ["name": .string("GitHub")])
-        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyMail, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyMail, manager: nil) == .mail(manager: nil))
+        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyMail, manager: "m-2") == .mail(manager: "m-2"))
         #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyFeishu, manager: "m-2") == .feishu(manager: "m-2"))
         #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyOther, manager: nil) == .connector("github", manager: nil))
     }
 
+    @Test func mailAccountsResolvedAPIPreservesExplicitManagerScope() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/mail/accounts", json: #"{"accounts":[]}"#)
+        hub.on("DELETE", "/api/v1/mail/accounts/acc-1", json: #"{}"#)
+        hub.on("GET", "/api/v1/mail/oauth/google/config", json: #"{"configured":false}"#)
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: "mail-scope-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = AppModel(stateFolder: folder)
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.connectOnly(ServerConfig(url: hub.url, token: "sample"))
+        model.managerRosters[""] = ManagerRoster(managers: [
+            HubManager(id: "assistant", name: "Assistant", online: true, isDefault: true, builtin: true),
+            HubManager(id: "m-current", name: "Current", online: true),
+            HubManager(id: "m-other", name: "Other", online: true),
+        ], defaultID: "assistant")
+        model.assistantManagerID = "m-current"
+
+        let currentAPI = try #require(MailAccountsView.resolvedAPI(model: model, manager: nil))
+        _ = try await currentAPI.mailAccounts()
+
+        let otherAPI = try #require(MailAccountsView.resolvedAPI(model: model, manager: "m-other"))
+        _ = try await otherAPI.mailAccounts()
+        try await otherAPI.deleteMailAccount("acc-1")
+        _ = try await otherAPI.googleConfig()
+
+        let listRequests = hub.sent("GET", "/api/v1/mail/accounts")
+        #expect(listRequests.count == 2)
+        #expect(listRequests[0].headers[APIClient.managerHeader] == "m-current")
+        #expect(listRequests[1].headers[APIClient.managerHeader] == "m-other")
+
+        let deleteRequests = hub.sent("DELETE", "/api/v1/mail/accounts/acc-1")
+        #expect(deleteRequests.count == 1)
+        #expect(deleteRequests[0].headers[APIClient.managerHeader] == "m-other")
+
+        let oauthRequests = hub.sent("GET", "/api/v1/mail/oauth/google/config")
+        #expect(oauthRequests.count == 1)
+        #expect(oauthRequests[0].headers[APIClient.managerHeader] == "m-other")
+    }
+
+    private actor CancelledLoadGate {
+        private var catalogAttempts = 0
+        private var arrivedFirst: CheckedContinuation<Void, Never>?
+        private var firstAttemptArrived = false
+        private var blockedFirst: CheckedContinuation<Data, Error>?
+
+        func waitForFirstAttempt() async {
+            if firstAttemptArrived { return }
+            await withCheckedContinuation { arrivedFirst = $0 }
+        }
+
+        func cancelFirst() {
+            blockedFirst?.resume(throwing: CancellationError())
+            blockedFirst = nil
+        }
+
+        func totalCatalogAttempts() -> Int { catalogAttempts }
+
+        func respond(to req: LocalRequest) async throws -> Data {
+            switch (req.method, req.path) {
+            case ("GET", "/persona/api/v1/managers"):
+                return Data(#"{"default":"assistant","managers":[{"id":"assistant","name":"Assistant","online":true,"capabilities_catalog_v1":true}]}"#.utf8)
+            case ("GET", "/persona/api/v1/assistant/capabilities"):
+                catalogAttempts += 1
+                if catalogAttempts == 1 {
+                    firstAttemptArrived = true
+                    arrivedFirst?.resume()
+                    arrivedFirst = nil
+                    return try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { continuation in
+                            blockedFirst = continuation
+                        }
+                    } onCancel: {
+                        Task { await self.cancelFirst() }
+                    }
+                }
+                return Data(#"{"categories":[],"items":[],"total":0}"#.utf8)
+            default:
+                throw APIError(status: 404, message: "Not found")
+            }
+        }
+    }
+
+    @Test func hostSyncRecoversAfterCancelledInitialCatalogLoadWithoutDuplicateFetch() async throws {
+        let scope = IntegrationsHubScope(
+            group: "",
+            config: ServerConfig(url: Self.hubURL, token: "token-live"),
+            routedBaseURL: Self.hubURL,
+            usesExtensionRoutes: true,
+            isDemo: false
+        )
+        let gate = CancelledLoadGate()
+        let transport: APIClient.Transport = { req in
+            try await gate.respond(to: req)
+        }
+
+        let host = IntegrationsHost()
+        let manager = IntegrationManagerID("assistant")
+        let firstTask = Task {
+            await host.sync(scope: scope, manager: manager, localTransport: transport)
+        }
+        await gate.waitForFirstAttempt()
+        firstTask.cancel()
+        _ = await firstTask.value
+
+        let store = try #require(host.store)
+        #expect(store.viewState.manager == manager)
+        #expect(store.viewState.catalog == .idle)
+
+        // Re-entering for the same assistant recovers from the cancelled `.idle` catalog.
+        await host.sync(scope: scope, manager: manager, localTransport: transport)
+        if case .loaded(.capabilities) = store.viewState.catalog {
+            // Expected recovered state.
+        } else {
+            Issue.record("Expected recovered capabilities catalog, got \(store.viewState.catalog)")
+        }
+        #expect(await gate.totalCatalogAttempts() == 2)
+
+        // A subsequent sync while already loaded does not trigger a duplicate fetch.
+        await host.sync(scope: scope, manager: manager, localTransport: transport)
+        #expect(await gate.totalCatalogAttempts() == 2)
+    }
+
+    #if os(iOS) && canImport(PersonaIntegrations)
     @Test func integrationDetailRouteChainsWithSettingsPageOnSettingsPath() {
         let model = AppModel()
         let ref = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .service, id: CapabilityResourceID("mail"))
@@ -846,7 +975,7 @@ struct IntegrationsAdapterTests {
 
         model.settingsPath = NavigationPath([SettingsPage.integrations])
         model.settingsPath.append(detailRoute)
-        model.settingsPath.append(SettingsPage.mail)
+        model.settingsPath.append(SettingsPage.mail())
         #expect(model.settingsPath.count == 3)
 
         model.settingsPath.removeLast()
@@ -854,4 +983,5 @@ struct IntegrationsAdapterTests {
         model.settingsPath.removeLast()
         #expect(model.settingsPath == NavigationPath([SettingsPage.integrations]))
     }
+    #endif
 }

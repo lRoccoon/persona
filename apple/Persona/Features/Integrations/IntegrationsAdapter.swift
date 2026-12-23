@@ -281,7 +281,11 @@ final class IntegrationsHost {
             store = built
             activeStore = built
         }
-        await activeStore.send(.selectManager(manager))
+        if activeStore.viewState.manager != manager {
+            await activeStore.send(.selectManager(manager))
+        } else if case .idle = activeStore.viewState.catalog {
+            await activeStore.send(.refreshCatalog(manager))
+        }
         return activeStore
     }
 

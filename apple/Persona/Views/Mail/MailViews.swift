@@ -1135,6 +1135,8 @@ struct MailAccountsView: View {
     @State private var inboxBusy = false
     /// A sheet of its own (with Done), or a page pushed in Settings › Connectors › Mail.
     var inSheet = true
+    /// Whose mail accounts this page reads and modifies; nil targets the current assistant.
+    var manager: String? = nil
 
     var body: some View {
         if inSheet {
@@ -1185,15 +1187,21 @@ struct MailAccountsView: View {
             .themedPage()
             .detailTitle(String(localized: "Mail [Mail Views 730752]"))
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) { AddMailAccountView(settingsAPI: capturedAPI ?? model.api?.currentAssistantSettings()) }
+            .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
+                AddMailAccountView(settingsAPI: capturedAPI ?? Self.resolvedAPI(model: model, manager: manager))
+            }
             .task { await load() }
             #if DEBUG
             .onAppear { if UserDefaults.standard.bool(forKey: "addMail") { adding = true } }
             #endif
     }
 
+    static func resolvedAPI(model: AppModel, manager: String?) -> APIClient? {
+        manager.flatMap { model.api?.manager($0) } ?? model.api?.currentAssistantSettings()
+    }
+
     private func load() async {
-        if capturedAPI == nil { capturedAPI = model.api?.currentAssistantSettings() }
+        if capturedAPI == nil { capturedAPI = Self.resolvedAPI(model: model, manager: manager) }
         guard let api = capturedAPI else { return }
         accounts = (try? await api.mailAccounts()) ?? []
         #if os(iOS)

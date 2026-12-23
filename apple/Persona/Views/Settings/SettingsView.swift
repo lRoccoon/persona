@@ -333,7 +333,7 @@ struct SettingsView: View {
         }
         else if d.bool(forKey: "openCodexSettings") { p.append(SettingsPage.codex) }
         else if d.bool(forKey: "openClaudeSettings") { p.append(SettingsPage.claude) } // with its Blocked Config Folders
-        else if d.bool(forKey: "openConnectorMail") || d.bool(forKey: "addMail") { p.append(SettingsPage.mail) }
+        else if d.bool(forKey: "openConnectorMail") || d.bool(forKey: "addMail") { p.append(SettingsPage.mail()) }
         else if d.bool(forKey: "openMessagesSettings") { p.append(SettingsPage.messages) }
         else if d.bool(forKey: "openConnectorFeishu") { p.append(SettingsPage.feishu()) }
         else if d.bool(forKey: "openConnectorGitHub") { p.append(SettingsPage.connector("github")) }
@@ -417,9 +417,11 @@ enum SettingsPage: Hashable {
     case repositories
     case launcherQuota(String)
     #endif
-    case persona, themeColor, style, colorScheme, language, assistant, claude, codex, agy, devices, phoneData, mail, feishuBot, messages, notifications, storage, translation, modelConfiguration
+    case persona, themeColor, style, colorScheme, language, assistant, claude, codex, agy, devices, phoneData, feishuBot, messages, notifications, storage, translation, modelConfiguration
     /// Settings › Connectors › This iPhone › iPhone Control: the guided setup (#8199).
     case iphoneSetup
+    /// Settings › Connectors › Mail; `manager`: whose accounts are read and updated (nil: the current assistant's).
+    case mail(manager: String? = nil)
     /// Settings › Connectors › the chat connector; `manager`: whose (Messages' Settings names the default's, whose
     /// account its chats follow; nil: the current assistant's).
     case feishu(manager: String? = nil)
@@ -564,11 +566,11 @@ private struct SettingsDestinations: ViewModifier {
             #else
             EmptyView()
             #endif
-        case .mail: MailSettingsGate { MailAccountsView(inSheet: false) }
+        case .mail(let manager): MailSettingsGate { MailAccountsView(inSheet: false, manager: manager) }
         case .feishu(let manager): FeishuConnectorView(manager: manager)
         case .connector(let id, let manager):
             if id == "mail" {
-                MailSettingsGate { MailAccountsView(inSheet: false) }
+                MailSettingsGate { MailAccountsView(inSheet: false, manager: manager) }
             } else if id == "imessage" {
                 MessagesConnectorView(manager: manager ?? model.assistantManagerID)
             } else {

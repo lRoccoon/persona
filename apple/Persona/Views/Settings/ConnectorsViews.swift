@@ -482,10 +482,10 @@ struct ConnectorsSection: View {
                 ForEach(hub.rows(lark: model.larkFeatures.chats, mail: MailModule.access.offersMail)) { row in
                     switch row {
                     case .mail:
-                        NavigationLink(value: SettingsPage.mail) {
+                        NavigationLink(value: SettingsPage.mail()) {
                             ConnectorRowLabel(title: String(localized: "Mail [Mail Views 730752]"), symbol: Theme.Icon.mailAccounts, value: ConnectorText.mailSummary(accounts))
                         }
-                        .settingsListRow(SettingsPage.mail)
+                        .settingsListRow(SettingsPage.mail())
                     case .lark:
                         NavigationLink(value: SettingsPage.feishu()) {
                             ConnectorRowLabel(title: String(localized: "Lark [Inbox Event Views 7e4419]"), symbol: Theme.Icon.mailAccounts, brand: Theme.Brand.lark, value: ConnectorText.larkSummary(lark))

@@ -38,17 +38,25 @@ import Testing
             #expect(ChannelText.page(path) == .sent)
         }
         #expect(ChannelText.page("settings/connectors") == .connectors)
-        #expect(ChannelText.page("settings/connectors/mail") == .mail)
+        #expect(ChannelText.page("settings/connectors/mail") == .mail(manager: nil))
+        #expect(ChannelText.page("settings/connectors/mail", manager: "m-other") == .mail(manager: "m-other"))
         #expect(ChannelText.page("settings/connectors/telegram") == .connector("telegram"))
         #expect(ChannelText.page("settings/connectors/sent") == .connector("sent"))
         #expect(ChannelText.page("settings/connectors/sent/extra") == nil)
     }
 
-    @Test func hubPageSettingsConnectorMailOpensNativeMailPage() {
-        let model = AppModel()
-        model.openHubPage(.settings(tab: "connectors", item: "mail"))
-        #expect(model.settingsPath == NavigationPath([SettingsPage.mail]))
-        model.openHubPage(.settings(tab: "connectors", item: "telegram"))
+    @Test func hubPageSettingsConnectorMailOpensNativeMailPage() throws {
+        let hub = FakeHub()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "sent-nav-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = AppModel(stateFolder: folder)
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.connectOnly(ServerConfig(url: hub.url, token: "sample"))
+        let group = try #require(model.hub?.group)
+
+        #expect(model.openHubPage(.settings(tab: "connectors", item: "mail"), group: group) == .opened)
+        #expect(model.settingsPath == NavigationPath([SettingsPage.mail()]))
+        #expect(model.openHubPage(.settings(tab: "connectors", item: "telegram"), group: group) == .opened)
         #expect(model.settingsPath == NavigationPath([SettingsPage.connector("telegram")]))
     }
 }

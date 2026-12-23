@@ -272,7 +272,7 @@ extension AppModel {
         case "channels": [.channels] + (item.map { [.channel($0)] } ?? [])
         case "connectors":
             switch item {
-            case "mail": [.mail]
+            case "mail": [.mail()]
             case "feishu": [.feishu()]
             case "feishu-bot": [.feishuBot]
             case let id?: [.connector(id)]

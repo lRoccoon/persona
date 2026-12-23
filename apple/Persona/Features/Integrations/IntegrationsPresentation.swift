@@ -627,13 +627,13 @@ nonisolated enum IntegrationsPresentation {
             return .channel(ref.id.rawValue, manager: manager)
         case .connector:
             switch ref.id.rawValue {
-            case "mail": return .mail
+            case "mail": return .mail(manager: manager)
             case "feishu", "lark": return .feishu(manager: manager)
             default: return .connector(ref.id.rawValue, manager: manager)
             }
         case .service:
             switch ref.id.rawValue {
-            case "mail": return .mail
+            case "mail": return .mail(manager: manager)
             case "feishu-bot": return .feishuBot
             case "lark": return .feishu(manager: manager)
             default: return nil
@@ -1008,13 +1008,13 @@ nonisolated enum IntegrationsPresentation {
             return .channel(ref.id.rawValue, manager: manager)
         case .connector:
             switch ref.id.rawValue {
-            case "mail": return .mail
+            case "mail": return .mail(manager: manager)
             case "feishu", "lark": return .feishu(manager: manager)
             default: return .connector(ref.id.rawValue, manager: manager)
             }
         case .service:
             switch ref.id.rawValue {
-            case "mail": return .mail
+            case "mail": return .mail(manager: manager)
             case "feishu-bot": return .feishuBot
             case "lark": return .feishu(manager: manager)
             default: return nil
@@ -1043,7 +1043,7 @@ nonisolated enum IntegrationsPresentation {
         case .channels: .channel(row.id.rawValue, manager: manager)
         case .connectors:
             switch row.id.rawValue {
-            case "mail": .mail
+            case "mail": .mail(manager: manager)
             case "feishu", "lark": .feishu(manager: manager)
             default: .connector(row.id.rawValue, manager: manager)
             }
