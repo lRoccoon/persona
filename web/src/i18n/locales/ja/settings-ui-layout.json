@@ -476,7 +476,7 @@
   "item_header_group": "タググループ",
   "item_header_group_desc": "このチャットをグループに移動したり、新しいグループを作成したり、グループから外したりします。",
   "item_header_pin": "会話をピン留め",
-  "item_header_pin_desc": "このエージェントを一覧の上部に固定します。",
+  "item_header_pin_desc": "この会話を一覧の上部に固定します。",
   "item_header_rename": "名前を変更",
   "item_header_rename_desc": "この会話のタイトルを編集。",
   "item_header_review_changes": "変更をレビュー",

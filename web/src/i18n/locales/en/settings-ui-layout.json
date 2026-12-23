@@ -482,7 +482,7 @@
   "item_header_group": "Tag group",
   "item_header_group_desc": "Move this chat to a tag group, create a group, or remove the chat from its group.",
   "item_header_pin": "Pin Chat",
-  "item_header_pin_desc": "Keep this agent pinned near the top of your list.",
+  "item_header_pin_desc": "Keep this conversation pinned near the top of your list.",
   "item_header_rename": "Rename",
   "item_header_rename_desc": "Edit the title of this conversation.",
   "item_header_review_changes": "Review Changes",

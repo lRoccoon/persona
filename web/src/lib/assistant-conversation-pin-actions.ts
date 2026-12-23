@@ -1,43 +1,11 @@
-// Ordinary conversation pin actions (#31269): eligibility checks and Manager-scoped optimistic mutations.
-// Only the conversation menus import this module, so it loads with them and stays off the first screen;
-// the sidebar's read helpers are in assistant-conversation-pins.ts.
+// Manager-scoped optimistic mutations load only when needed. Keep the menu imports compatible.
 import { api, credentialOwner, enc, getToken, onCredentialChange } from "./api";
-import { isBackgroundSupervisor } from "./background-supervisor";
+import { conversationPinsSupported } from "./assistant-conversation-pins";
 import { currentHeaders, onDefaultManager, onManagerChoice, ownerHeaders, sameManager, shownManager } from "./manager-choice";
 import { getState, patchAssistant, refreshAssistant } from "./store";
 import type { AssistantInfo, ConversationPin, ConversationPinReceipt, EndAndPinReceipt, Session } from "./types";
 
-const DISALLOWED_PIN_ORIGINS = new Set(["aside", "subagent", "meeting", "weekly_review"]);
-
-/** Whether ordinary conversation pin actions are supported on the current Hub + Manager connection. */
-export function conversationPinsSupported(
-  assistant: Pick<AssistantInfo, "conversation_pins_supported"> | null | undefined,
-  readOnly = false,
-): boolean {
-  return !readOnly && assistant?.conversation_pins_supported === true;
-}
-
-/** Whether `s` is eligible for Pin/Unpin actions on the current connection. */
-export function canPinConversation(
-  s: Session,
-  o: {
-    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "conversation_pins_orthogonal" | "main" | "background_supervisor" | "leaders" | "manager"> | null;
-    main?: boolean;
-    leader?: boolean;
-    builtIn?: boolean;
-    readOnly?: boolean;
-  },
-): boolean {
-  if (!conversationPinsSupported(o.assistant, o.readOnly)) return false;
-  const orthogonal = o.assistant?.conversation_pins_orthogonal === true;
-  if (o.main || o.builtIn || (!orthogonal && o.leader)) return false;
-  if (o.assistant && (s.session_id === o.assistant.main || isBackgroundSupervisor(o.assistant, s.session_id))) return false;
-  if (!orthogonal && o.assistant?.leaders?.includes(s.session_id)) return false;
-  if (s.assistant === false || s.archived || s.deleted || s.space || s.agent_introduced || s.is_subagent) return false;
-  if (s.origin && DISALLOWED_PIN_ORIGINS.has(s.origin)) return false;
-  if (s.manager && o.assistant?.manager && !sameManager(s.manager, o.assistant.manager)) return false;
-  return true;
-}
+export { canPinConversation, conversationPinsSupported } from "./assistant-conversation-pins";
 
 /** Whether a real conversation-backed direction `s` can convert to an ordinary pin via `/end-and-pin` (legacy hubs only). */
 export function canConvertDirectionToPin(

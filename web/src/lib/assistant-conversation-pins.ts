@@ -1,10 +1,11 @@
-// Server-backed ordinary conversation pins (#31269): what the sidebar reads on its first render (pin ids,
-// resolution in hub order, subtree deduplication). Eligibility checks and the Manager-scoped optimistic
-// mutations load with the conversation menus (assistant-conversation-pin-actions.ts).
+// Server-backed conversation pins (#31269): sidebar reads and header/menu eligibility.
+// Manager-scoped optimistic mutations load separately in assistant-conversation-pin-actions.ts.
 import { filterOrdinaryPins, normalizeConversationPins } from "./assistant-snapshot";
+import { isBackgroundSupervisor } from "./background-supervisor";
 import { availableConversation } from "./conversation-deleted";
 import { isAside } from "./conversation-origin-reads";
 import type { DirectionFiledSession } from "./direction-tree";
+import { sameManager } from "./manager-choice";
 import type { AssistantInfo, ConversationPin, Session } from "./types";
 
 /** Parses and deduplicates server-owned `pinned_conversations` references. */
@@ -17,6 +18,38 @@ export function conversationPinsOrthogonal(
   assistant: Pick<AssistantInfo, "conversation_pins_orthogonal"> | null | undefined,
 ): boolean {
   return assistant?.conversation_pins_orthogonal === true;
+}
+
+const DISALLOWED_PIN_ORIGINS = new Set(["aside", "subagent", "meeting", "weekly_review"]);
+
+/** Whether ordinary conversation pin actions are supported on the current Hub + Manager connection. */
+export function conversationPinsSupported(
+  assistant: Pick<AssistantInfo, "conversation_pins_supported"> | null | undefined,
+  readOnly = false,
+): boolean {
+  return !readOnly && assistant?.conversation_pins_supported === true;
+}
+
+/** Whether `s` is eligible for Pin/Unpin actions on the current connection. */
+export function canPinConversation(
+  s: Session,
+  o: {
+    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "conversation_pins_orthogonal" | "main" | "background_supervisor" | "leaders" | "manager"> | null;
+    main?: boolean;
+    leader?: boolean;
+    builtIn?: boolean;
+    readOnly?: boolean;
+  },
+): boolean {
+  if (!conversationPinsSupported(o.assistant, o.readOnly)) return false;
+  const orthogonal = conversationPinsOrthogonal(o.assistant);
+  if (o.main || o.builtIn || (!orthogonal && o.leader)) return false;
+  if (o.assistant && (s.session_id === o.assistant.main || isBackgroundSupervisor(o.assistant, s.session_id))) return false;
+  if (!orthogonal && o.assistant?.leaders?.includes(s.session_id)) return false;
+  if (s.assistant === false || s.archived || s.deleted || s.space || s.agent_introduced || s.is_subagent) return false;
+  if (s.origin && DISALLOWED_PIN_ORIGINS.has(s.origin)) return false;
+  if (s.manager && o.assistant?.manager && !sameManager(s.manager, o.assistant.manager)) return false;
+  return true;
 }
 
 /** Ordered pinned conversation IDs (excluding main, background supervisor, and in legacy mode active directions). */
