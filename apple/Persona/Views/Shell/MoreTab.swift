@@ -23,9 +23,10 @@ struct MoreTab: View {
         // Choosing More again, while a page it opened is in front, goes back to the cards (`ShellState.showMore`).
         .onChange(of: shell?.moreBackToRoot ?? 0) { _, _ in path = NavigationPath() }
         // A page routed here from outside the cards (Health, #24916), on the cards it was just put back to. On appear
-        // too: it was asked for as this tab came up, before it existed.
+        // too: it was asked for as this tab came up, before it existed. Replace the path rather than appending so a
+        // persistent More tab already holding Health does not stack a second copy (#39284).
         .onChange(of: shell?.moreRoute, initial: true) { _, _ in
-            if let route = shell?.takeMoreRoute() { path.append(route) }
+            if let route = shell?.takeMoreRoute() { path = NavigationPath([route]) }
         }
     }
 }

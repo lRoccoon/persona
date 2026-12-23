@@ -684,7 +684,8 @@ final class AppModel {
             ShellTrace.shared.note("tab \(oldValue)->\(selectedTab)")
             #endif
             // The shell routes it now, not when a view is next drawn (docs/apple/shell.md).
-            if selectedTab != oldValue { tabRouter?.route(selectedTab, in: self) }
+            // Forward same-tab assignments while the router covers the tab with More or a pinned place (#39284).
+            if selectedTab != oldValue || tabRouter?.isCoveringTab == true { tabRouter?.route(selectedTab, in: self) }
             // A to-dos push held while the Persona tab was not in front is read as it comes back.
             if selectedTab != oldValue { TodoStore.frontChanged() }
             #if os(visionOS)
@@ -8676,6 +8677,13 @@ nonisolated struct TabBadges: Equatable, Sendable {
 @MainActor protocol TabRouter: AnyObject {
     func route(_ tab: AppTab, in model: AppModel)
     func show(_ page: ShellPage)
+    /// True while a surface outside `AppTab` (More or a pinned tab) is in front, so routing back to the already
+    /// selected tab must still reach `route(_:in:)` (#39284).
+    var isCoveringTab: Bool { get }
+}
+
+extension TabRouter {
+    var isCoveringTab: Bool { false }
 }
 
 /// The Persona conversations of one group, newest first: open and archived (`AppModel.assistantConversations`), and

@@ -96,4 +96,68 @@ struct HealthPlaceRoutingTests {
         picks.effortBinding(in: nil).wrappedValue = ""
         #expect(picks.effort?.value == "high", "another page's empty composer cleared Health's pick")
     }
+
+    /// Tapping a past Health conversation from More while `selectedTab` is already `.assistant` must still leave More
+    /// and switch the Tab Bar selection back to Assistant (#39284).
+    @Test func openingAPastHealthConversationFromMoreLeavesMoreAndShowsAssistant() {
+        let model = AppModel()
+        model.selectedTab = .assistant
+        let shell = ShellState()
+        shell.tabBar = true
+        shell.attach(to: model)
+        defer { shell.detach(from: model) }
+        shell.openInMore(.health)
+        _ = shell.takeMoreRoute()
+        shell.moreDepth = 1
+        #expect(shell.moreShown && ShellTabChoice(shell) == .more)
+        #expect(model.selectedTab == .assistant)
+
+        let key = SessionKey(machineID: "box", sessionID: "health-history-1")
+        model.openAssistantConversation(key)
+        #expect(!shell.moreShown, "tapping a past Health conversation stayed stuck on More")
+        #expect(shell.pinShown == nil)
+        #expect(shell.page == 0 && ShellTabChoice(shell) == .page(0))
+        #expect(model.selectedTab == .assistant)
+        #expect(model.assistantCurrent == key)
+    }
+
+    /// Tapping a past Health conversation from a pinned Health tab while `selectedTab` is already `.assistant` must
+    /// leave the pin and show Assistant (#39284).
+    @Test func openingAPastHealthConversationFromPinnedHealthLeavesThePin() {
+        let model = AppModel()
+        model.selectedTab = .assistant
+        let shell = ShellState()
+        shell.tabBar = true
+        shell.attach(to: model)
+        defer { shell.detach(from: model) }
+        shell.setPins(["health"])
+        shell.showPin("health")
+        #expect(shell.pinShown == "health" && ShellTabChoice(shell) == .pin("health"))
+        #expect(model.selectedTab == .assistant)
+
+        let key = SessionKey(machineID: "box", sessionID: "health-history-2")
+        model.openAssistantConversation(key)
+        #expect(shell.pinShown == nil, "tapping a past Health conversation stayed stuck on the pinned Health tab")
+        #expect(!shell.moreShown)
+        #expect(shell.page == 0 && ShellTabChoice(shell) == .page(0))
+        #expect(model.assistantCurrent == key)
+    }
+
+    /// In the Separate layout, More can still cover Assistant as an overlay; opening a past Health conversation leaves it (#39284).
+    @Test func openingAPastHealthConversationFromSeparateMoreOverlayLeavesMore() {
+        let model = AppModel()
+        model.selectedTab = .assistant
+        let shell = ShellState()
+        shell.tabBar = false
+        shell.attach(to: model)
+        defer { shell.detach(from: model) }
+        shell.showMore()
+        #expect(shell.moreShown)
+
+        let key = SessionKey(machineID: "box", sessionID: "health-history-3")
+        model.openAssistantConversation(key)
+        #expect(!shell.moreShown, "opening a past Health conversation left More covering Assistant")
+        #expect(shell.page == 0)
+        #expect(model.assistantCurrent == key)
+    }
 }

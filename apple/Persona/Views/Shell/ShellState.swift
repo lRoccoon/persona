@@ -294,6 +294,9 @@ import SwiftUI
         if let model, model.selectedTab != tab { model.selectedTab = tab }
     }
 
+    /// More and pinned tabs sit in front without changing `AppModel.selectedTab`; same-tab routes still need to leave them (#39284).
+    var isCoveringTab: Bool { moreShown || pinShown != nil }
+
     /// Routes that are not one of the primary strip pages land on Assistant (the inbox) or in the sheet (Settings),
     /// and the tab goes back to the page in front.
     func route(_ t: AppTab, in model: AppModel) {
