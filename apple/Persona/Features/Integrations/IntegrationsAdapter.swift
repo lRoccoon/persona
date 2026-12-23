@@ -1,6 +1,7 @@
 #if os(iOS) && canImport(PersonaIntegrations)
 import Foundation
 import Observation
+import os
 import PersonaIntegrations
 import PersonaWire
 
@@ -222,9 +223,27 @@ nonisolated enum IntegrationsTransport {
 final class IntegrationsHost {
     typealias StoreFactory = (IntegrationsHubScope) -> IntegrationsStore
 
+    private final class InFlightCatalogSync: Sendable {
+        let manager: IntegrationManagerID
+        private let cancelled = OSAllocatedUnfairLock(initialState: false)
+
+        nonisolated init(manager: IntegrationManagerID) {
+            self.manager = manager
+        }
+
+        nonisolated var isCancelled: Bool {
+            cancelled.withLock { $0 }
+        }
+
+        nonisolated func markCancelled() {
+            cancelled.withLock { $0 = true }
+        }
+    }
+
     private(set) var store: IntegrationsStore?
     private(set) var scope: IntegrationsHubScope?
     @ObservationIgnored private var factory: StoreFactory?
+    @ObservationIgnored private var inFlightCatalogSync: InFlightCatalogSync?
 
     init() {}
 
@@ -258,6 +277,7 @@ final class IntegrationsHost {
         guard let newScope else {
             scope = nil
             store = nil
+            inFlightCatalogSync = nil
             return nil
         }
         let activeStore: IntegrationsStore
@@ -279,12 +299,43 @@ final class IntegrationsHost {
             }
             scope = newScope
             store = built
+            inFlightCatalogSync = nil
             activeStore = built
         }
-        if activeStore.viewState.manager != manager {
-            await activeStore.send(.selectManager(manager))
-        } else if case .idle = activeStore.viewState.catalog {
-            await activeStore.send(.refreshCatalog(manager))
+        let needsSelect = activeStore.viewState.manager != manager
+        let needsRecoverIdle: Bool
+        if case .idle = activeStore.viewState.catalog {
+            needsRecoverIdle = true
+        } else {
+            needsRecoverIdle = false
+        }
+        let needsTakeoverCancelled: Bool
+        if case .loading = activeStore.viewState.catalog,
+           let current = inFlightCatalogSync,
+           current.manager == manager,
+           current.isCancelled {
+            needsTakeoverCancelled = true
+        } else {
+            needsTakeoverCancelled = false
+        }
+        guard needsSelect || needsRecoverIdle || needsTakeoverCancelled else {
+            return activeStore
+        }
+        let token = InFlightCatalogSync(manager: manager)
+        inFlightCatalogSync = token
+        await withTaskCancellationHandler {
+            defer {
+                if inFlightCatalogSync === token {
+                    inFlightCatalogSync = nil
+                }
+            }
+            if needsSelect {
+                await activeStore.send(.selectManager(manager))
+            } else {
+                await activeStore.send(.refreshCatalog(manager))
+            }
+        } onCancel: {
+            token.markCancelled()
         }
         return activeStore
     }
