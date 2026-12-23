@@ -132,6 +132,7 @@ enum ChannelText {
         switch rest {
         case "sent", "connectors/-sent": return .sent
         case "connectors": return .connectors
+        case "connectors/mail": return .mail
         case "connectors/feishu-bot": return .feishuBot
         case "connectors/feishu": return .feishu()
         case "model-config": return .modelConfiguration

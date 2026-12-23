@@ -3,9 +3,97 @@ import PersonaIntegrations
 import SwiftUI
 
 /// Destination target for `IntegrationDetailView`: unified capability detail or legacy v1 projected detail.
-enum IntegrationDetailTarget: Hashable {
+nonisolated enum IntegrationDetailTarget: Hashable, Sendable {
     case capability(CapabilityRef)
     case projection(IntegrationRef)
+}
+
+/// Value route pushing `IntegrationDetailView` on Settings' `NavigationStack(path:)`
+/// so nested `NavigationLink(value: SettingsPage)` rows push onto the same outer path
+/// in both compact and split layouts (#39425).
+nonisolated struct IntegrationDetailRoute: Hashable, Sendable {
+    var target: IntegrationDetailTarget
+    var fallbackTitle: String
+}
+
+/// Shared sync identity for `IntegrationsView` and `IntegrationDetailDestinationView`.
+struct IntegrationsSyncKey: Equatable {
+    var scope: IntegrationsHubScope?
+    var manager: IntegrationManagerID
+    var managersRevision: Int
+
+    @MainActor
+    static func current(from model: AppModel) -> IntegrationsSyncKey {
+        IntegrationsSyncKey(
+            scope: IntegrationsHubScope.current(from: model),
+            manager: IntegrationsHost.selectedManagerID(in: model),
+            managersRevision: model.managersRevision
+        )
+    }
+}
+
+/// Value-routed host wrapper for `IntegrationDetailView` registered on `SettingsDestinations`.
+struct IntegrationDetailDestinationView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(IntegrationsHost.self) private var sharedHost: IntegrationsHost?
+    @State private var fallbackHost = IntegrationsHost()
+    let route: IntegrationDetailRoute
+
+    private var host: IntegrationsHost { sharedHost ?? fallbackHost }
+
+    private var syncKey: IntegrationsSyncKey {
+        IntegrationsSyncKey.current(from: model)
+    }
+
+    var body: some View {
+        Group {
+            if let store = host.store {
+                switch store.viewState.catalog {
+                case .loaded:
+                    IntegrationDetailView(store: store, target: route.target, fallbackTitle: route.fallbackTitle)
+                case .failed(let failure):
+                    SettingsForm {
+                        Section {
+                            IntegrationsErrorCard(
+                                title: String(localized: "Couldn't Load Integrations [Integrations]"),
+                                message: IntegrationsPresentation.failureMessage(failure),
+                                retryID: "integration-detail-catalog-retry"
+                            ) {
+                                if let manager = store.viewState.manager {
+                                    Task { await store.send(.refreshCatalog(manager)) }
+                                }
+                            }
+                        }
+                    }
+                    .themedPage()
+                    .detailTitle(route.fallbackTitle)
+                    .navigationBarTitleDisplayMode(.inline)
+                case .idle, .loading:
+                    ProgressView()
+                        .themedPage()
+                        .detailTitle(route.fallbackTitle)
+                        .navigationBarTitleDisplayMode(.inline)
+                }
+            } else if model.hub == nil {
+                EmptyStateView(
+                    symbol: Theme.Icon.integrations,
+                    title: String(localized: "No Hub Connected [Integrations]"),
+                    message: String(localized: "Connect a hub to view and manage integrations for this assistant. [Integrations]")
+                )
+                .themedPage()
+                .detailTitle(route.fallbackTitle)
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                ProgressView()
+                    .themedPage()
+                    .detailTitle(route.fallbackTitle)
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .task(id: syncKey) {
+            await host.sync(model: model)
+        }
+    }
 }
 
 /// Unified Integration / Capability detail page driven by `IntegrationsStore.viewState`

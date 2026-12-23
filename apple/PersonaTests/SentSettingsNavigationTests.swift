@@ -38,8 +38,17 @@ import Testing
             #expect(ChannelText.page(path) == .sent)
         }
         #expect(ChannelText.page("settings/connectors") == .connectors)
+        #expect(ChannelText.page("settings/connectors/mail") == .mail)
         #expect(ChannelText.page("settings/connectors/telegram") == .connector("telegram"))
         #expect(ChannelText.page("settings/connectors/sent") == .connector("sent"))
         #expect(ChannelText.page("settings/connectors/sent/extra") == nil)
+    }
+
+    @Test func hubPageSettingsConnectorMailOpensNativeMailPage() {
+        let model = AppModel()
+        model.openHubPage(.settings(tab: "connectors", item: "mail"))
+        #expect(model.settingsPath == NavigationPath([SettingsPage.mail]))
+        model.openHubPage(.settings(tab: "connectors", item: "telegram"))
+        #expect(model.settingsPath == NavigationPath([SettingsPage.connector("telegram")]))
     }
 }

@@ -270,7 +270,14 @@ extension AppModel {
         case "agents": [.agents]
         case "appearance": [.appearance]
         case "channels": [.channels] + (item.map { [.channel($0)] } ?? [])
-        case "connectors": item.map { [.connector($0)] } ?? []
+        case "connectors":
+            switch item {
+            case "mail": [.mail]
+            case "feishu": [.feishu()]
+            case "feishu-bot": [.feishuBot]
+            case let id?: [.connector(id)]
+            case nil: []
+            }
         case "sources": [.inboxSources]
         case "extensions": [.plugins]
         case "notifications": [.notifications]

@@ -7,7 +7,7 @@
   "view_history": "履歴",
   "refresh_history": "履歴を更新",
   "compose": "メールを作成",
-  "compose_no_account": "メールを作成（先に設定 › コネクタでメールアカウントを追加してください）",
+  "compose_no_account": "メールを作成（先に設定 › 連携でメールアカウントを追加してください）",
   "refresh": "更新（Lark とメールを今すぐ取得）",
   "list": "受信トレイの一覧",
   "detail": "詳細",

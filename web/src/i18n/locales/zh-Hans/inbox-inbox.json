@@ -7,7 +7,7 @@
   "view_history": "记录",
   "refresh_history": "刷新记录",
   "compose": "写邮件",
-  "compose_no_account": "写邮件（请先在「设置 › 连接器」中添加邮箱）",
+  "compose_no_account": "写邮件（请先在「设置 › 集成」中添加邮箱）",
   "refresh": "刷新（立即同步飞书和邮件）",
   "list": "收件箱列表",
   "detail": "详情",

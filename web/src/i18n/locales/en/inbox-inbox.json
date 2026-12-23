@@ -7,7 +7,7 @@
   "view_history": "History",
   "refresh_history": "Refresh History",
   "compose": "New email",
-  "compose_no_account": "New email (add a mail account in Settings › Connectors first)",
+  "compose_no_account": "New email (add a mail account in Settings › Integrations first)",
   "refresh": "Refresh (fetch Lark and mail now)",
   "list": "Inbox list",
   "detail": "Details",

@@ -816,4 +816,42 @@ struct IntegrationsAdapterTests {
         #expect(merged.target == .new)
         #expect(merged.features == ["mentions": true])
     }
+
+    @Test func mailConnectorAndServiceMapToNativeMailPage() {
+        let capConnectorMail = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .connector, id: CapabilityResourceID("mail"))
+        let capServiceMail = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .service, id: CapabilityResourceID("mail"))
+        let capConnectorOther = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .connector, id: CapabilityResourceID("telegram"))
+        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: capConnectorMail, sectionKind: .connection, manager: "m-other") == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: capServiceMail, sectionKind: .connection, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: capConnectorOther, sectionKind: .connection, manager: nil) == .connector("telegram", manager: nil))
+
+        let projConnectorMail = IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .connector, id: IntegrationResourceID("mail"))
+        let projServiceMail = IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .service, id: IntegrationResourceID("mail"))
+        #expect(IntegrationsPresentation.owningPage(for: projConnectorMail, sectionKind: .connection, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.owningPage(for: projServiceMail, sectionKind: .connection, manager: nil) == .mail)
+
+        let legacyMail = LegacyIntegrationRow(id: IntegrationResourceID("mail"), fields: ["name": .string("Mail")])
+        let legacyFeishu = LegacyIntegrationRow(id: IntegrationResourceID("feishu"), fields: ["name": .string("Lark")])
+        let legacyOther = LegacyIntegrationRow(id: IntegrationResourceID("github"), fields: ["name": .string("GitHub")])
+        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyMail, manager: nil) == .mail)
+        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyFeishu, manager: "m-2") == .feishu(manager: "m-2"))
+        #expect(IntegrationsPresentation.legacyRowDestination(.connectors, row: legacyOther, manager: nil) == .connector("github", manager: nil))
+    }
+
+    @Test func integrationDetailRouteChainsWithSettingsPageOnSettingsPath() {
+        let model = AppModel()
+        let ref = CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .service, id: CapabilityResourceID("mail"))
+        let detailRoute = IntegrationDetailRoute(target: .capability(ref), fallbackTitle: "Mail")
+
+        model.settingsPath = NavigationPath([SettingsPage.integrations])
+        model.settingsPath.append(detailRoute)
+        model.settingsPath.append(SettingsPage.mail)
+        #expect(model.settingsPath.count == 3)
+
+        model.settingsPath.removeLast()
+        #expect(model.settingsPath.count == 2)
+        model.settingsPath.removeLast()
+        #expect(model.settingsPath == NavigationPath([SettingsPage.integrations]))
+    }
 }
