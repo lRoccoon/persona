@@ -33,12 +33,22 @@ type fallbackHost struct {
 	relay     bool // assistant.schedule_conclusion_relay in effect as well (#30415)
 	launchers []assistantwire.ModelBinding
 
-	fmu     sync.Mutex
-	starts  map[string]error
-	started []string // the launchers a conversation was started on, in order
-	asked   []string // tier@machine FallbackLaunchers was asked for
-	kept    []keptFallback
-	inboxed []keptFallback
+	fmu         sync.Mutex
+	starts      map[string]error
+	started     []string // the launchers a conversation was started on, in order
+	asked       []string // tier@machine FallbackLaunchers was asked for
+	kept        []keptFallback
+	inboxed     []keptFallback
+	workEntries map[[2]string]db.SessionWork
+}
+
+func (h *fallbackHost) WorkEntry(k [2]string) (db.SessionWork, bool) {
+	h.fmu.Lock()
+	defer h.fmu.Unlock()
+	if e, ok := h.workEntries[k]; ok {
+		return e, true
+	}
+	return h.transientTestHost.WorkEntry(k)
 }
 
 type keptFallback struct{ to, src, title, text string }
@@ -522,6 +532,46 @@ func TestIsLauncherFallbackTurnFailure(t *testing.T) {
 			want:        false,
 		},
 		{
+			name:        "authoritative upstream_unavailable 503 overrides model_route text",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorKind: proto.TurnErrorTransient, TurnErrorCode: proto.TurnErrorUpstreamUnavailable},
+			sessionCode: proto.TurnErrorUpstreamUnavailable,
+			textCode:    proto.TurnErrorModelRoute,
+			text:        "API Error: 503 Service Unavailable: model_not_found",
+			want:        false,
+		},
+		{
+			name:        "authoritative capacity_unavailable 503 overrides model_route text",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorKind: proto.TurnErrorTransient, TurnErrorCode: proto.TurnErrorCapacityUnavailable},
+			sessionCode: proto.TurnErrorCapacityUnavailable,
+			textCode:    proto.TurnErrorModelRoute,
+			text:        "API Error: 503 model_not_found due to temporary capacity shortage",
+			want:        false,
+		},
+		{
+			name:        "authoritative rate_limited overrides model_route text",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorKind: proto.TurnErrorTransient, TurnErrorCode: proto.TurnErrorRateLimited},
+			sessionCode: proto.TurnErrorRateLimited,
+			textCode:    proto.TurnErrorModelRoute,
+			text:        "API Error: 429 rate_limit_exceeded for model_not_found",
+			want:        false,
+		},
+		{
+			name:        "TurnErrorModelFallbackUnavailable in textCode vetoes auth_failed sessionCode",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorCode: proto.TurnErrorAuthFailed},
+			sessionCode: proto.TurnErrorAuthFailed,
+			textCode:    proto.TurnErrorModelFallbackUnavailable,
+			text:        "API Error: 401 invalid api key",
+			want:        false,
+		},
+		{
+			name:        "TurnErrorModelFallbackUnavailable in raw session code vetoes model_route",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorCode: proto.TurnErrorModelFallbackUnavailable},
+			sessionCode: proto.TurnErrorModelRoute,
+			textCode:    proto.TurnErrorModelRoute,
+			text:        "API Error: 404 model_not_found",
+			want:        false,
+		},
+		{
 			name:        "denied session code vetoes allowed text code",
 			sess:        proto.Session{Status: proto.StatusDone},
 			sessionCode: proto.TurnErrorContextTooLong,
@@ -552,9 +602,10 @@ func TestIsLauncherFallbackTurnFailureSafetyProperties(t *testing.T) {
 			"API Error: 404 model_not_found",
 		}).Draw(t, "text")
 
-		blockReason := rapid.IntRange(0, 4).Draw(t, "blockReason")
+		blockReason := rapid.IntRange(0, 5).Draw(t, "blockReason")
 		sess := proto.Session{Status: proto.StatusDone, TurnErrorCode: allowedCode}
 		sessionCode := allowedCode
+		textCode := allowedCode
 		switch blockReason {
 		case 0:
 			sess.Status = proto.StatusInterrupted
@@ -565,21 +616,39 @@ func TestIsLauncherFallbackTurnFailureSafetyProperties(t *testing.T) {
 				proto.TurnErrorStopped, proto.TurnErrorNoOutput, proto.TurnErrorUnrecoverable,
 			}).Draw(t, "blockedKind")
 		case 3:
-			sessionCode = rapid.SampledFrom([]string{
+			blockedCode := rapid.SampledFrom([]string{
 				proto.TurnErrorImagesTooLarge, proto.TurnErrorMediaBudgetExceeded,
 				proto.TurnErrorContextTooLong, proto.TurnErrorContextStalled,
 				proto.TurnErrorToolSearchUnsupported, proto.TurnErrorCompactionSealed,
 				proto.TurnErrorRuntimeStepDesync, proto.TurnErrorUpstreamInvalidArgument,
+				proto.TurnErrorModelFallbackUnavailable,
 			}).Draw(t, "blockedCode")
+			slot := rapid.IntRange(0, 2).Draw(t, "blockedSlot")
+			switch slot {
+			case 0:
+				sessionCode = blockedCode
+			case 1:
+				textCode = blockedCode
+			case 2:
+				sess.TurnErrorCode = blockedCode
+			}
 		case 4:
 			deniedPhrase := rapid.SampledFrom([]string{
 				"context_length", "prompt is too long", "inline media budget",
 				"image limit", "aborted by user", "tool loop", "safeguards", "413", "422",
 			}).Draw(t, "deniedPhrase")
 			text = text + " (" + deniedPhrase + ")"
+		case 5:
+			sessionCode = rapid.SampledFrom([]string{
+				proto.TurnErrorUpstreamUnavailable,
+				proto.TurnErrorCapacityUnavailable,
+				proto.TurnErrorRateLimited,
+			}).Draw(t, "transientSessionCode")
+			textCode = proto.TurnErrorModelRoute
 		}
-		if isLauncherFallbackTurnFailure(sess, sessionCode, allowedCode, text) {
-			t.Fatalf("safety exclusion %d failed to block fallback for sess=%+v code=%q text=%q", blockReason, sess, sessionCode, text)
+		if isLauncherFallbackTurnFailure(sess, sessionCode, textCode, text) {
+			t.Fatalf("safety exclusion %d failed to block fallback for sess=%+v sessionCode=%q textCode=%q text=%q",
+				blockReason, sess, sessionCode, textCode, text)
 		}
 	})
 }
@@ -593,6 +662,9 @@ func TestWatchScheduledRunAuthAndRouteFailuresFallbackAndRespectSafetyBoundaries
 		errCode        string
 		status         string
 		afterWork      bool
+		resumes        bool
+		resetsIn       time.Duration
+		pendingWake    bool
 		items          []proto.Item
 		wantStartOrder string
 		wantEscalated  bool
@@ -712,6 +784,43 @@ func TestWatchScheduledRunAuthAndRouteFailuresFallbackAndRespectSafetyBoundaries
 			status:         proto.StatusDone,
 			wantStartOrder: "",
 		},
+		{
+			name:           "503 upstream_unavailable with model_not_found wording never falls back",
+			on:             true,
+			errText:        "API Error: 503 Service Unavailable: model_not_found",
+			errKind:        proto.TurnErrorTransient,
+			errCode:        proto.TurnErrorUpstreamUnavailable,
+			status:         proto.StatusDone,
+			wantStartOrder: "",
+		},
+		{
+			name:           "pending transient wake suppresses fallback",
+			on:             true,
+			errText:        "API Error: 502 Claude Code: Claude Code could not authenticate this account; sign in again.",
+			status:         proto.StatusDone,
+			pendingWake:    true,
+			wantStartOrder: "",
+		},
+		{
+			name:           "self-resuming usage limit suppresses fallback",
+			on:             true,
+			errText:        "You've hit your usage limit; resets soon",
+			errKind:        proto.TurnErrorUsageLimit,
+			status:         proto.StatusDone,
+			resumes:        true,
+			resetsIn:       30 * time.Minute,
+			wantStartOrder: "",
+		},
+		{
+			name:           "TurnErrorResumes on auth failure suppresses fallback",
+			on:             true,
+			errText:        "API Error: 401 invalid api key",
+			errKind:        proto.TurnErrorUser,
+			errCode:        proto.TurnErrorAuthFailed,
+			status:         proto.StatusDone,
+			resumes:        true,
+			wantStartOrder: "",
+		},
 	}
 
 	for _, tc := range cases {
@@ -725,6 +834,12 @@ func TestWatchScheduledRunAuthAndRouteFailuresFallbackAndRespectSafetyBoundaries
 				h.sendUnknown = func(error) bool { return false }
 				if tc.fallbackFail != nil {
 					h.starts["codex"] = tc.fallbackFail
+				}
+				if tc.pendingWake {
+					wakeAt := now.Add(time.Minute)
+					h.workEntries = map[[2]string]db.SessionWork{
+						{"mac", "chat-1"}: {WakeAt: &wakeAt, Work: proto.WorkState{On: proto.WaitTransient}},
+					}
 				}
 				h.base.SetSessions("mac", proto.Session{
 					MachineID: "mac", SessionID: "chat-1", Assistant: true, Launcher: "claude",
@@ -750,11 +865,18 @@ func TestWatchScheduledRunAuthAndRouteFailuresFallbackAndRespectSafetyBoundaries
 				} else {
 					h.setItems(proto.Item{ID: "err-1", Role: "assistant", Kind: proto.KindText, Text: tc.errText})
 				}
+				failedAt := time.Now().UTC()
+				var resetsAt *time.Time
+				if tc.resetsIn > 0 {
+					at := failedAt.Add(tc.resetsIn)
+					resetsAt = &at
+				}
 				h.base.SetSessions("mac", proto.Session{
 					MachineID: "mac", SessionID: "chat-1", Assistant: true, Launcher: "claude",
 					Status: tc.status, State: proto.StateIdle,
 					TurnError: tc.errText, TurnErrorKind: tc.errKind, TurnErrorCode: tc.errCode,
-					TurnErrorAfterWork: tc.afterWork, UpdatedAt: time.Now().UTC(),
+					TurnErrorAfterWork: tc.afterWork, TurnErrorResumes: tc.resumes, TurnErrorResetsAt: resetsAt,
+					UpdatedAt: failedAt,
 				})
 				<-time.After(5 * time.Second)
 				synctest.Wait()
@@ -1076,6 +1198,82 @@ func TestFallbackLaunchersPrefersAssistantDefaultForNonTierAndKeepsTierOrder(t *
 		got := c.FallbackLaunchers(ctx, "", "server")
 		if len(got) != 1 || got[0].Provider != "launcher.agy" || got[0].Model != "gemini-pro" {
 			t.Fatalf("FallbackLaunchers without default role = %+v, want [launcher.agy/gemini-pro]", got)
+		}
+	})
+
+	t.Run("unlisted assistant default model does not block same launcher listed model in default role", func(t *testing.T) {
+		f := newFakeHubST().withMachine()
+		f.launcherList = []proto.Launcher{
+			{Name: "primary", Agent: "claude", Model: "primary-old"},
+			{Name: "backup", Agent: "claude", Model: "backup-current"},
+		}
+		f.answerNode(assistantwire.DeviceLaunchersModels, func(string, json.RawMessage) (any, error) {
+			return proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{
+				{ID: "primary-old"}, {ID: "primary-current"}, {ID: "backup-current"},
+			}}, nil
+		})
+		c := newTestServiceST(t, f)
+		raw := `[
+			{"name":"primary","agent":"claude","model":"primary-old","models":[{"id":"primary-old"},{"id":"primary-current"}],
+			 "gateway_catalog":{"models":[{"id":"primary-current"}]}},
+			{"name":"backup","agent":"claude","model":"backup-current","models":[{"id":"backup-current"}],
+			 "gateway_catalog":{"models":[{"id":"backup-current"}]}}
+		]`
+		var stored []models.StoredLauncher
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatal(err)
+		}
+		putLaunchers(t, c, stored...)
+		setModel(t, c, "assistant", assistantwire.ModelBinding{Provider: "launcher.primary"})
+		putTierProfiles(t, c, "economy", map[string]models.ModelTier{
+			"dev": {CandidatePolicy: models.CandidatePolicyOrdered, Candidates: []models.TierCandidate{
+				{Launcher: "primary", Model: "primary-current"},
+				{Launcher: "backup", Model: "backup-current"},
+			}},
+		}, nil)
+
+		got := c.FallbackLaunchers(ctx, "", "server")
+		if len(got) != 2 || got[0].Provider != "launcher.primary" || got[0].Model != "primary-current" ||
+			got[1].Provider != "launcher.backup" || got[1].Model != "backup-current" {
+			t.Fatalf("FallbackLaunchers with unlisted assistant default = %+v, want [primary/primary-current backup/backup-current]", got)
+		}
+	})
+
+	t.Run("cross-machine non-tier strips local alias model and effort but preserves cross-machine managed binding", func(t *testing.T) {
+		f := newFakeHubST().withMachine()
+		f.setSessions("remote")
+		f.launcherList = []proto.Launcher{
+			{Name: "localalias", Agent: "claude", Model: "remote-default"},
+			{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true, Assistant: true, Model: "gemini-pro"},
+			{Name: "codex", Agent: "codex", Model: "gpt-5"},
+		}
+		f.answerNode(assistantwire.DeviceLaunchersModels, func(string, json.RawMessage) (any, error) {
+			return proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{
+				{ID: "remote-default"}, {ID: "gemini-pro"}, {ID: "gpt-5"},
+			}}, nil
+		})
+		c := newTestServiceST(t, f)
+		putLaunchers(t, c,
+			models.StoredLauncher{Name: "agy", Agent: "agy", Model: "gemini-pro"},
+			models.StoredLauncher{Name: "codex", Agent: "codex", Model: "gpt-5"},
+		)
+		putTierProfiles(t, c, "economy", map[string]models.ModelTier{
+			"dev": {CandidatePolicy: models.CandidatePolicyOrdered, Candidates: []models.TierCandidate{
+				{Launcher: "codex", Model: "gpt-5"},
+			}},
+		}, nil)
+
+		setModel(t, c, "assistant", assistantwire.ModelBinding{Provider: "launcher.localalias", Model: "server-only-model", Effort: "high"})
+		gotLocal := c.FallbackLaunchers(ctx, "", "remote")
+		if len(gotLocal) != 2 || gotLocal[0].Provider != "launcher.localalias" || gotLocal[0].Model != "" || gotLocal[0].Effort != "" ||
+			gotLocal[1].Provider != "launcher.codex" {
+			t.Fatalf("cross-machine local alias fallback = %+v, want localalias with empty model/effort then codex", gotLocal)
+		}
+
+		setModel(t, c, "assistant", assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-pro", Effort: "high"})
+		gotManaged := c.FallbackLaunchers(ctx, "", "remote")
+		if len(gotManaged) != 2 || gotManaged[0].Provider != "launcher.agy" || gotManaged[0].Model != "gemini-pro" || gotManaged[0].Effort != "high" {
+			t.Fatalf("cross-machine managed fallback = %+v, want agy/gemini-pro/high preserved", gotManaged)
 		}
 	})
 }

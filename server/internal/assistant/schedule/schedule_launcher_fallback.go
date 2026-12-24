@@ -44,8 +44,9 @@ const (
 type LauncherFallbackHost interface {
 	// ScheduleLauncherFallback is the tier and the stored switch, for autonomy.ScheduleLauncherFallbackSetting.
 	ScheduleLauncherFallback(ctx context.Context) (policy string, stored *bool)
-	// FallbackLaunchers lists what tier ("" for the default collaboration role) can start on machine for a scheduled
-	// conversation, in the role's order, without the launchers whose health says they cannot start now.
+	// FallbackLaunchers lists what tier ("" for the assistant's current default launcher followed by the default
+	// collaboration role) can start on machine for a scheduled conversation, in order, without launchers whose health
+	// or gateway catalog says they cannot start now.
 	FallbackLaunchers(ctx context.Context, tier, machine string) []assistantwire.ModelBinding
 	// EscalateScheduleFailure adds the Inbox row for an escalated failure of the run in machine/session.
 	EscalateScheduleFailure(ctx context.Context, machine, session, title, text string)
@@ -96,8 +97,10 @@ func isLauncherFallbackTurnFailure(sess proto.Session, sessionCode, textCode, te
 	case proto.TurnErrorStopped, proto.TurnErrorNoOutput, proto.TurnErrorUnrecoverable:
 		return false
 	}
-	codes := [...]string{sessionCode, textCode, strings.TrimSpace(sess.TurnErrorCode)}
-	for _, code := range codes {
+	sessionCode = strings.TrimSpace(sessionCode)
+	textCode = strings.TrimSpace(textCode)
+	rawCode := strings.TrimSpace(sess.TurnErrorCode)
+	for _, code := range [...]string{sessionCode, textCode, rawCode} {
 		switch code {
 		case proto.TurnErrorImagesTooLarge,
 			proto.TurnErrorMediaBudgetExceeded,
@@ -106,20 +109,24 @@ func isLauncherFallbackTurnFailure(sess proto.Session, sessionCode, textCode, te
 			proto.TurnErrorToolSearchUnsupported,
 			proto.TurnErrorCompactionSealed,
 			proto.TurnErrorRuntimeStepDesync,
-			proto.TurnErrorUpstreamInvalidArgument:
+			proto.TurnErrorUpstreamInvalidArgument,
+			proto.TurnErrorModelFallbackUnavailable:
 			return false
 		}
 	}
-	if safetyrefusal.BlocksAutoRetry(sess, cmp.Or(codes[0], codes[1], codes[2])) || scheduledrun.IsLauncherFallbackDeniedText(text) {
+	effectiveCode := cmp.Or(sessionCode, textCode, rawCode)
+	if safetyrefusal.BlocksAutoRetry(sess, effectiveCode) || safetyrefusal.Text(text) || scheduledrun.IsLauncherFallbackDeniedText(text) {
 		return false
 	}
-	for _, code := range codes {
-		switch code {
-		case proto.TurnErrorAuthFailed,
-			proto.TurnErrorNotLoggedIn,
-			proto.TurnErrorModelRoute:
-			return true
-		}
+	switch effectiveCode {
+	case proto.TurnErrorUpstreamUnavailable,
+		proto.TurnErrorCapacityUnavailable,
+		proto.TurnErrorRateLimited:
+		return false
+	case proto.TurnErrorAuthFailed,
+		proto.TurnErrorNotLoggedIn,
+		proto.TurnErrorModelRoute:
+		return true
 	}
 	return scheduledrun.IsLauncherFallbackErrorText(text)
 }
@@ -235,12 +242,19 @@ func (c *Component) FallbackLaunchers(ctx context.Context, tier, machine string)
 	if tier == "" {
 		if b, err := m.ResolveModel(ctx, "assistant"); err == nil {
 			if launcher, ok := strings.CutPrefix(b.Provider, "launcher."); ok && launcher != "" {
-				candidates = append(candidates, models.TierCandidate{
+				cand := models.TierCandidate{
 					Launcher:       launcher,
 					Model:          b.Model,
 					Effort:         b.Effort,
 					PermissionMode: b.PermissionMode,
-				})
+				}
+				if machine != "" && machine != c.host.SettingsMachineID(ctx) {
+					if managed, ok := m.ManagedNamed(ctx, launcher); !ok || !m.UsableOn(ctx, managed, machine) {
+						cand.Model = ""
+						cand.Effort = ""
+					}
+				}
+				candidates = append(candidates, cand)
 			}
 		}
 		if profile, err := m.ActiveTiers(ctx); err == nil && profile != nil {

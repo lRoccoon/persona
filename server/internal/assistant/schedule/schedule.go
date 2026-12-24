@@ -3982,7 +3982,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	}
 	usageLimitFallback := rec.ok && rec.usageLimit
 	launcherFallback := isLauncherFallbackTurnFailure(failedSession, sessionCode, textCode, full)
-	fallbackEligible := !hasPendingWake && !rec.resumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
+	fallbackEligible := !hasPendingWake && !rec.resumes && !failedSession.TurnErrorResumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
 	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, fallbackEligible)
 	delivered := true
 	if reran || escalated {
