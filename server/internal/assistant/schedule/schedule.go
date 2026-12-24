@@ -3980,7 +3980,10 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	case !streak: // the streak notice already said it failed, with this reason
 		failureDelivered = c.NotifyScheduleFailed(ctx, t, run, &m, text)
 	}
-	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, !hasPendingWake && rec.ok && rec.usageLimit && !rec.resumes)
+	usageLimitFallback := rec.ok && rec.usageLimit
+	launcherFallback := isLauncherFallbackTurnFailure(failedSession, sessionCode, textCode, full)
+	fallbackEligible := !hasPendingWake && !rec.resumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
+	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, fallbackEligible)
 	delivered := true
 	if reran || escalated {
 		if c.host.Store() != nil {

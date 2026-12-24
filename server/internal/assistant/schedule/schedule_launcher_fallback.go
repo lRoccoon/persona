@@ -10,18 +10,22 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Launcher fallback for scheduled runs (#30414, assistant.schedule_launcher_fallback, off by default and on under
-// autonomous). A run that hit its launcher's usage limit, or that failed before it started, is run again once, at
-// once, on the next launcher of its role: the task's tier, else the default collaboration role, in the role's order,
-// leaving out the launcher that failed and any whose health says it cannot start now. The rerun goes into a new
-// conversation for that round only: the task keeps its own conversation, launcher and grant for its next runs, so a
-// task bound to a conversation on the failed launcher moves too, for one round. A rerun is a retry: it never falls
-// back again and does not count toward the failure streak.
+// autonomous). A run that hit its launcher's usage limit, hit a launcher/account/auth/model-route turn failure without
+// prior user-visible work, or failed before it started is run again once, at once, on the next healthy launcher: the
+// task's tier when set, else the assistant's current default launcher followed by the default collaboration role in
+// order, leaving out the launcher that failed and any whose health or gateway catalog says it cannot start now. The
+// rerun goes into a new conversation for that round only: the task keeps its own conversation, launcher and grant for
+// its next runs, so a task bound to a conversation on the failed launcher moves too, for one round. A rerun is a retry:
+// it never falls back again and does not count toward the failure streak.
 //
 // When that rerun fails as well, or a task's runs fail twice in a row, the failure is escalated: the main
 // conversation gets one quiet message (the kept relay, wake: false) and the Inbox a row. The failure notice the run
@@ -81,12 +85,52 @@ func (c *Component) launcherFallbackHost(ctx context.Context) (LauncherFallbackH
 	return h, true
 }
 
+// isLauncherFallbackTurnFailure reports whether a watched scheduled turn failed due to a launcher, account,
+// authentication, or model-routing error that may recover by rerunning once on another launcher. Content, context,
+// media, safeguard, tool-loop, user-abort, and plain client-request errors are strictly excluded.
+func isLauncherFallbackTurnFailure(sess proto.Session, sessionCode, textCode, text string) bool {
+	if sess.Status == proto.StatusInterrupted || sess.ToolLoop != nil {
+		return false
+	}
+	switch sess.TurnErrorKind {
+	case proto.TurnErrorStopped, proto.TurnErrorNoOutput, proto.TurnErrorUnrecoverable:
+		return false
+	}
+	codes := [...]string{sessionCode, textCode, strings.TrimSpace(sess.TurnErrorCode)}
+	for _, code := range codes {
+		switch code {
+		case proto.TurnErrorImagesTooLarge,
+			proto.TurnErrorMediaBudgetExceeded,
+			proto.TurnErrorContextTooLong,
+			proto.TurnErrorContextStalled,
+			proto.TurnErrorToolSearchUnsupported,
+			proto.TurnErrorCompactionSealed,
+			proto.TurnErrorRuntimeStepDesync,
+			proto.TurnErrorUpstreamInvalidArgument:
+			return false
+		}
+	}
+	if safetyrefusal.BlocksAutoRetry(sess, cmp.Or(codes[0], codes[1], codes[2])) || scheduledrun.IsLauncherFallbackDeniedText(text) {
+		return false
+	}
+	for _, code := range codes {
+		switch code {
+		case proto.TurnErrorAuthFailed,
+			proto.TurnErrorNotLoggedIn,
+			proto.TurnErrorModelRoute:
+			return true
+		}
+	}
+	return scheduledrun.IsLauncherFallbackErrorText(text)
+}
+
 // fallBackOrEscalate handles a failed run of t on machine once its own failure path has recorded and told it.
-// limited: the turn hit a usage limit its conversation does not resume from; a run that failed before it started
-// passes true as well (failTaskRun). It reruns t on the next launcher when that applies (reran: the caller skips its
-// own retry), else escalates a failed rerun or a second failure in a row (escalated). Either way the main conversation
-// hears about this run from here, so the caller does not relay its conclusion as well (#30415).
-func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run ScheduleRun, machine, text string, limited bool) (reran, escalated bool) {
+// eligible: the turn hit a usage limit its conversation does not resume from, or a launcher/account/auth/model-route
+// failure without prior user-visible notification/work; a run that failed before it started passes true as well
+// (failTaskRun). It reruns t on the next launcher when that applies (reran: the caller skips its own retry), else
+// escalates a failed rerun or a second failure in a row (escalated). Either way the main conversation hears about this
+// run from here, so the caller does not relay its conclusion as well (#30415).
+func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run ScheduleRun, machine, text string, eligible bool) (reran, escalated bool) {
 	h, ok := c.launcherFallbackHost(ctx)
 	if !ok || run.ID == "" || run.Manual || t.PageID != "" || t.PreparedBriefing || run.DeliveryUnknown {
 		return false, false
@@ -95,7 +139,7 @@ func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run Schedule
 		c.escalateFailure(ctx, h, t, run, machine, text)
 		return false, true
 	}
-	if limited && !run.Retried && c.fallbackRerun(ctx, h, t, run, machine) {
+	if eligible && !run.Retried && c.fallbackRerun(ctx, h, t, run, machine) {
 		return true, false
 	}
 	if !run.Retried && c.failuresInRow(ctx, t.ID, run.ID) == 2 {
@@ -105,16 +149,20 @@ func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run Schedule
 	return false, false
 }
 
-// fallbackRerun runs t again now on the next launcher of its role, in a new conversation for this round.
+// fallbackRerun runs t again now on the next healthy launcher, in a new conversation for this round.
 func (c *Component) fallbackRerun(ctx context.Context, h LauncherFallbackHost, t Task, run ScheduleRun, machine string) bool {
-	if run.Execution == nil || run.Execution.Launcher == "" {
+	failed := ""
+	if run.Execution != nil {
+		failed = strings.TrimSpace(run.Execution.Launcher)
+		machine = cmp.Or(machine, run.Execution.MachineID) // a run refused before it started has no machine of its own
+	}
+	machine = cmp.Or(machine, run.MachineID)
+	if failed == "" && run.SessionID != "" && machine != "" {
+		failed = c.resolveSourceSessionLauncher(ctx, machine, run.SessionID)
+	}
+	if failed == "" || machine == "" {
 		return false
 	}
-	machine = cmp.Or(machine, run.Execution.MachineID) // a run refused before it started has no machine of its own
-	if machine == "" {
-		return false
-	}
-	failed := run.Execution.Launcher
 	list := h.FallbackLaunchers(ctx, t.Tier, machine)
 	i := slices.IndexFunc(list, func(b assistantwire.ModelBinding) bool {
 		return strings.TrimPrefix(b.Provider, "launcher.") != failed
@@ -176,34 +224,68 @@ func (c *Component) escalateFailure(ctx context.Context, h LauncherFallbackHost,
 	h.EscalateScheduleFailure(ctx, machine, run.SessionID, title, body)
 }
 
-// FallbackLaunchers is what tier ("" for the default collaboration role) can start on machine for a scheduled
-// conversation, in the role's order: the candidates the task's own conversation may start on (TaskTierCandidates),
-// without those whose health says they cannot start now. The root's LauncherFallbackHost hands it on.
+// FallbackLaunchers lists the launchers that can start on machine for a scheduled conversation, without those whose
+// health or gateway catalog says they cannot start now. When tier is set, candidates follow that tier strictly in its
+// configured order. When tier is empty, the assistant's current default launcher ("assistant" purpose) is preferred
+// first, followed by deduplicated candidates from the default collaboration role.
 func (c *Component) FallbackLaunchers(ctx context.Context, tier, machine string) []assistantwire.ModelBinding {
 	m := c.host.Models()
-	profile, err := m.ActiveTiers(ctx)
-	if err != nil || profile == nil {
+	var candidates []models.TierCandidate
+	roleName := tier
+	if tier == "" {
+		if b, err := m.ResolveModel(ctx, "assistant"); err == nil {
+			if launcher, ok := strings.CutPrefix(b.Provider, "launcher."); ok && launcher != "" {
+				candidates = append(candidates, models.TierCandidate{
+					Launcher:       launcher,
+					Model:          b.Model,
+					Effort:         b.Effort,
+					PermissionMode: b.PermissionMode,
+				})
+			}
+		}
+		if profile, err := m.ActiveTiers(ctx); err == nil && profile != nil {
+			name := models.EffectiveDefaultRole(profile.Tiers, string(profile.DefaultRole))
+			if own, ok := profile.LookupTier(name); ok {
+				roleName = own
+				candidates = append(candidates, profile.Tiers[own].List()...)
+			}
+		}
+	} else {
+		profile, err := m.ActiveTiers(ctx)
+		if err != nil || profile == nil {
+			return nil
+		}
+		own, ok := profile.LookupTier(tier)
+		if !ok {
+			return nil
+		}
+		roleName = own
+		candidates = profile.Tiers[own].List()
+	}
+	if len(candidates) == 0 {
 		return nil
 	}
-	name := tier
-	if name == "" {
-		name = models.EffectiveDefaultRole(profile.Tiers, string(profile.DefaultRole))
-	}
-	own, ok := profile.LookupTier(name)
-	if !ok {
-		return nil
-	}
-	list, err := c.TaskTierCandidates(models.WithLauncherPurpose(ctx, "assistant"), own, machine, profile.Tiers[own].List(), false)
+	list, err := c.TaskTierCandidates(models.WithLauncherPurpose(ctx, "assistant"), cmp.Or(roleName, "assistant"), machine, candidates, false)
 	if err != nil {
 		return nil
 	}
 	var out []assistantwire.ModelBinding
+	var seen map[string]bool
+	if tier == "" {
+		seen = make(map[string]bool, len(list))
+	}
 	for _, cand := range list {
+		if tier == "" && seen[cand.Launcher] {
+			continue
+		}
 		if health, known := m.LauncherHealth(ctx, machine, cand.Launcher); known && health.Unusable() {
 			continue
 		}
 		if _, unlisted := m.UnlistedGatewayCandidate(ctx, machine, cand.Launcher, cand.Model); unlisted {
 			continue
+		}
+		if tier == "" {
+			seen[cand.Launcher] = true
 		}
 		out = append(out, assistantwire.ModelBinding{Provider: models.LauncherProvider(cand.Launcher), Model: cand.Model,
 			Effort: cand.Effort, PermissionMode: cand.PermissionMode})

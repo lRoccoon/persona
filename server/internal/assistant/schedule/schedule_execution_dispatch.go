@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -165,15 +166,96 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 	return sess, false, nil
 }
 
+type logicalConversationReader interface {
+	LogicalConversation(ctx context.Context, machine, session string) (*db.LogicalConversation, error)
+}
+
+func (s *Component) resolveSourceSessionExecution(ctx context.Context, machine, sid string, c proto.Session, ok bool) (launcher, agent string) {
+	if sid == "" {
+		return "", ""
+	}
+	if !ok {
+		if d, found := s.host.DecoratedSession(machine, sid); found {
+			c, ok = d, true
+		} else if n, found := s.host.NodeSession(machine, sid); found {
+			c, ok = n, true
+		}
+	}
+	agent = strings.TrimSpace(c.Agent)
+	if l := strings.TrimSpace(c.Launcher); l != "" {
+		return l, agent
+	}
+	var activeEngine string
+	if st, hasLogical := s.host.Store().(logicalConversationReader); hasLogical && machine != "" {
+		if conv, err := st.LogicalConversation(ctx, machine, sid); err == nil && conv != nil {
+			if active, hasActive := conv.Active(); hasActive {
+				activeEngine = proto.AssistantEngineKind(strings.TrimSpace(active.Engine))
+				if agent == "" {
+					agent = activeEngine
+				}
+				if l := strings.TrimSpace(active.Launcher); l != "" {
+					return l, agent
+				}
+			}
+		}
+	}
+	if c.ModelPick != nil {
+		if l := strings.TrimSpace(c.ModelPick.Launcher); l != "" {
+			return l, agent
+		}
+	}
+	if d, found := s.host.DecoratedSession(machine, sid); found {
+		if agent == "" {
+			agent = strings.TrimSpace(d.Agent)
+		}
+		if l := strings.TrimSpace(d.Launcher); l != "" {
+			return l, agent
+		}
+		if d.ModelPick != nil {
+			if l := strings.TrimSpace(d.ModelPick.Launcher); l != "" {
+				return l, agent
+			}
+		}
+	}
+	if activeEngine != "" {
+		return activeEngine, agent
+	}
+	if ok && !c.LogicalPlaceholder {
+		if agent != "" {
+			return agent, agent
+		}
+		if engine := proto.SessionEngineAgent(c); engine != "" {
+			return engine, engine
+		}
+	}
+	return "", agent
+}
+
+func (s *Component) resolveSourceSessionLauncher(ctx context.Context, machine, sid string) string {
+	if sid == "" {
+		return ""
+	}
+	c, ok := s.host.Session(ctx, machine, sid)
+	launcher, _ := s.resolveSourceSessionExecution(ctx, machine, sid, c, ok)
+	return launcher
+}
+
 func (s *Component) sourceTaskExecution(ctx context.Context, t Task, params map[string]any) *TaskExecution {
-	c, _ := s.host.Session(ctx, t.MachineID, t.SessionID)
+	c, ok := s.host.Session(ctx, t.MachineID, t.SessionID)
 	used, _ := params["launcher"].(string)
+	used = strings.TrimSpace(used)
+	agent := strings.TrimSpace(c.Agent)
+	if used == "" && t.SessionID != "" {
+		var resolvedAgent string
+		used, resolvedAgent = s.resolveSourceSessionExecution(ctx, t.MachineID, t.SessionID, c, ok)
+		agent = cmp.Or(agent, resolvedAgent)
+	}
 	model, _ := params["model"].(string)
 	effort, _ := params["effort"].(string)
 	cwd, _ := params["cwd"].(string)
 	runtime, _ := params["runtime"].(string)
-	return &TaskExecution{MachineID: t.MachineID, Launcher: used, Model: model, Effort: effort,
-		Agent: c.Agent, Cwd: cmp.Or(cwd, c.Cwd), Runtime: runtime, PermissionMode: cmp.Or(t.PermissionMode, c.PermissionMode)}
+	return &TaskExecution{MachineID: cmp.Or(string(c.ExecutionMachineID()), t.MachineID), Launcher: used, Model: model, Effort: effort,
+		Agent: agent, Cwd: cmp.Or(cwd, c.Cwd), Runtime: runtime, PermissionMode: cmp.Or(t.PermissionMode, c.PermissionMode)}
 }
 
 // A pre-dispatch refusal may select the task's own conversation. A lost RPC response is not such proof.

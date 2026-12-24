@@ -51,6 +51,7 @@ var (
 	transientPermanentMarkers = []string{
 		"invalid api key", "invalid_api_key", "invalid x-api-key",
 		"api key missing", "missing api key", "invalid or missing api key",
+		"could not authenticate",
 		"not logged in", "please run /login", "login required", "sign in",
 		"verification required", "account suspended", "account disabled",
 		"token revoked", "key revoked", "revoked",
@@ -62,6 +63,35 @@ var (
 		"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota", "billing",
 		"interrupted by user", "aborted by user", "user aborted", "request was aborted",
 		"safeguards", "tool loop", "repeated tool", "user decision required",
+	}
+
+	// launcherFallbackDeniedStatusCodes are request-size / validation HTTP codes that cannot be fixed by switching launchers.
+	launcherFallbackDeniedStatusCodes = []string{"413", "422"}
+
+	// launcherFallbackDeniedMarkers exclude content, context, media, safeguard, tool-loop, and user-abort errors
+	// from automatic cross-launcher reruns even if another auth or route phrase also appears in the text.
+	launcherFallbackDeniedMarkers = []string{
+		"context length", "context window", "context_length", "prompt is too long", "too many tokens",
+		"inline media budget", "image limit", "invalid media", "invalid_media",
+		"payload too large", "unprocessable entity",
+		"interrupted by user", "aborted by user", "user aborted", "request was aborted",
+		"safeguards", "tool loop", "repeated tool", "user decision required",
+	}
+
+	// launcherFallbackMarkers identify launcher, account, authentication, or model-routing turn errors
+	// that can recover by rerunning once on another healthy launcher.
+	launcherFallbackMarkers = []string{
+		"could not authenticate", "failed to authenticate",
+		"not logged in", "please run /login", "login required", "sign in", "please log in",
+		"login expired", "oauth token has expired", "oauth token revoked",
+		"invalid api key", "invalid_api_key", "invalid x-api-key",
+		"api key missing", "missing api key", "invalid or missing api key",
+		"account suspended", "account disabled",
+		"token revoked", "key revoked",
+		"verification required",
+		"model_not_found", "model not found", "model does not exist",
+		"there's an issue with the selected model",
+		"no account match for model",
 	}
 
 	transientRateLimitMarkers = []string{"rate limit", "rate_limit", "too many requests"}
@@ -114,6 +144,33 @@ func ContainsAnyFold(text string, markers []string) bool {
 // HasPermanentTransientMarker reports whether text carries a permanent HTTP status code or failure marker.
 func HasPermanentTransientMarker(text string) bool {
 	return safetyrefusal.Text(text) || hasBoundedHTTPStatus(text, transientPermanentStatusCodes) || ContainsAnyFold(text, transientPermanentMarkers)
+}
+
+// IsLauncherFallbackDeniedText reports whether text carries a content, context, media, safeguard, tool-loop,
+// user-abort, or request-size/validation failure that must never trigger a cross-launcher rerun.
+func IsLauncherFallbackDeniedText(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	return safetyrefusal.Text(t) ||
+		proto.UnrecoverableTurnErrorCode(t) != "" ||
+		assistantwire.InlineMediaBudgetErrorText(t) ||
+		assistantwire.ImageLimitErrorText(t) ||
+		assistantwire.ContextTooLongErrorText(t) ||
+		assistantwire.ToolSearchRefused(t) ||
+		hasBoundedHTTPStatus(t, launcherFallbackDeniedStatusCodes) ||
+		ContainsAnyFold(t, launcherFallbackDeniedMarkers)
+}
+
+// IsLauncherFallbackErrorText reports whether text describes a launcher, account, authentication, or model-routing
+// turn failure eligible for cross-launcher fallback. Denylist markers always win over allowlist markers.
+func IsLauncherFallbackErrorText(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" || IsLauncherFallbackDeniedText(t) {
+		return false
+	}
+	return ContainsAnyFold(t, launcherFallbackMarkers)
 }
 
 // ClassifyTransientErrorText classifies an error string into a transient retry class ("401", "429", "5xx", "network")
