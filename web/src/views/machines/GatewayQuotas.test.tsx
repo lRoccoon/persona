@@ -69,6 +69,38 @@ describe("gateway quotas", () => {
     expect(cards[1].querySelector(".rs-gateway-error")?.textContent).toBe("The gateway refused the key");
   });
 
+  it("deduplicates repeated launcher display names while preserving order", async () => {
+    hub.answer = {
+      gateways: [
+        {
+          launchers: [
+            { name: "fake-model-claude", display_name: "FakeModel" },
+            { name: "fake-model-codex", display_name: "FakeModel" },
+            { name: "other-gw", display_name: "Other" },
+            { name: "fake-model-omp", display_name: "FakeModel" },
+            { name: "raw-name" },
+          ],
+          checked_at: now,
+          quota: { gateway: "relay", gateway_name: "Relay", budget: [{ label: "Today", used_ratio: 0.2 }] },
+        },
+        {
+          launchers: [
+            { name: "broken-a", display_name: "Broken" },
+            { name: "broken-b", display_name: "Broken" },
+          ],
+          checked_at: now,
+          error: "Gateway unavailable",
+        },
+      ],
+    };
+    await show();
+    const cards = [...host.querySelectorAll<HTMLElement>(".rs-gateway")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0].querySelector(".rs-gateway-for")?.textContent).toBe("用于 FakeModel、Other、raw-name");
+    expect(cards[0].querySelector(".rs-gateway-for")?.getAttribute("title")).toBe("FakeModel、Other、raw-name");
+    expect(cards[1].querySelector(".rs-name")?.textContent).toBe("Broken");
+  });
+
   it("shows nothing with no gateway to read, nor from a hub without the route", async () => {
     hub.answer = { gateways: [] };
     await show();

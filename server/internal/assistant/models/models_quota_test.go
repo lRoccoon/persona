@@ -2,12 +2,15 @@ package models
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -361,5 +364,386 @@ func TestLauncherQuotaAnswersStaleWhileReading(t *testing.T) {
 	}
 	if e, err := s.LauncherQuota(context.Background(), "gw-stale", "server", true); err != nil || e.report.KeyName != "new" || httpCalls.Load() != 3 {
 		t.Fatalf("refresh = %+v, %v after %d reads; want a third read", e, err, httpCalls.Load())
+	}
+}
+
+type quotaSpyHost struct {
+	Host
+	onQuota func(ctx context.Context, params map[string]any) (any, error)
+}
+
+func (h *quotaSpyHost) AppCall(ctx context.Context, app, method string, params any, out any) error {
+	if app == assistantwire.AppPlugins && method == assistantwire.PluginsQuota && h.onQuota != nil {
+		p, _ := params.(map[string]any)
+		ans, err := h.onQuota(ctx, p)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(map[string]any{"report": ans})
+		if err != nil || out == nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
+	}
+	return h.Host.AppCall(ctx, app, method, params, out)
+}
+
+func installQuotaSpy(s *Component, fn func(ctx context.Context, params map[string]any) (any, error)) {
+	s.host = &quotaSpyHost{Host: s.host, onQuota: fn}
+}
+
+func quotaRequest(f *serviceHost, method, path string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, r)
+	return w
+}
+
+func mustSealQuotaKey(t *testing.T, s *Component, plain string) string {
+	t.Helper()
+	sealed, err := s.SealKey(plain)
+	if err != nil {
+		t.Fatalf("SealKey: %v", err)
+	}
+	return sealed
+}
+
+func putQuotaChannels(t *testing.T, s *Component, channels ...StoredChannel) {
+	t.Helper()
+	if err := s.PutSetting(context.Background(), ExecChannelsKey, channels); err != nil {
+		t.Fatalf("put %s: %v", ExecChannelsKey, err)
+	}
+}
+
+func suppressManagedCatalogProbes(t *testing.T) {
+	t.Helper()
+	interceptProbe(t, func(r *http.Request) (*http.Response, error) {
+		return probeResponse(r, http.StatusNotFound, ""), nil
+	})
+}
+
+func fakeModelChannel(keySealed string) StoredChannel {
+	return StoredChannel{
+		Name:        "fake-model",
+		DisplayName: "FakeModel",
+		BaseURL:     "https://model-relay.example.com/",
+		KeySealed:   keySealed,
+		Endpoints: []proto.ChannelEndpoint{
+			{Protocol: proto.ProtocolAnthropicMessages, BaseURL: "https://model-relay.example.com/", API: true},
+			{Protocol: proto.ProtocolOpenAIResponses, BaseURL: "https://model-relay.example.com/v1"},
+		},
+	}
+}
+
+// TestLauncherQuotasFoldsChannelAliasesSameRootWithoutKeyName verifies that an execution channel expanded into
+// multiple aliases pointing at the same normalized gateway root (e.g. "/" and "/v1") triggers only one quota extension
+// query even when the extension leaves KeyName empty, returning one card listing the channel once.
+func TestLauncherQuotasFoldsChannelAliasesSameRootWithoutKeyName(t *testing.T) {
+	suppressManagedCatalogProbes(t)
+	s, f := quotaTestService(t)
+	const secret = "sk-fake-model-shared-secret"
+	putQuotaChannels(t, s, fakeModelChannel(mustSealQuotaKey(t, s, secret)))
+
+	if stored := s.StoredLaunchers(context.Background()); len(stored) < 4 {
+		t.Fatalf("expected channel to expand into at least 4 aliases, got %d", len(stored))
+	}
+
+	var calls atomic.Int32
+	installQuotaSpy(s, func(_ context.Context, _ map[string]any) (any, error) {
+		calls.Add(1)
+		return quota.Report{Gateway: "relay", GatewayName: "Model Relay"}, nil // empty KeyName
+	})
+
+	rec := quotaRequest(f, http.MethodGet, "/api/v1/launchers/quotas")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("plugins.quota calls = %d, want 1", n)
+	}
+
+	rawBody := rec.Body.String()
+	keySum := sha256.Sum256([]byte(secret))
+	if strings.Contains(rawBody, secret) || strings.Contains(rawBody, hex.EncodeToString(keySum[:])) {
+		t.Fatalf("response must not leak key or key hash: %s", rawBody)
+	}
+
+	var body struct {
+		Gateways []gatewayQuota `json:"gateways"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Gateways) != 1 {
+		t.Fatalf("gateways = %d, want 1: %s", len(body.Gateways), rawBody)
+	}
+	wantLaunchers := []gatewayQuotaLauncher{{Name: "fake-model", DisplayName: "FakeModel"}}
+	if !slices.Equal(body.Gateways[0].Launchers, wantLaunchers) {
+		t.Fatalf("launchers = %+v, want %+v", body.Gateways[0].Launchers, wantLaunchers)
+	}
+}
+
+// TestLauncherQuotasGroupsManagedByRootAndKeySeparatesDifferentKeys verifies that a standalone managed launcher and an
+// execution channel sharing the same normalized gateway root and API key collapse into one upstream query and one card,
+// while another launcher on the same gateway root with a different key (or a conflicting per-machine key / unreadable
+// key) remains separate.
+func TestLauncherQuotasGroupsManagedByRootAndKeySeparatesDifferentKeys(t *testing.T) {
+	suppressManagedCatalogProbes(t)
+	s, f := quotaTestService(t)
+	const sharedKey = "sk-shared-gateway-key"
+	const otherKey = "sk-other-gateway-key"
+	const machineOverrideKey = "sk-machine-override-key"
+
+	putLaunchers(t, s,
+		StoredLauncher{
+			ManagedLauncher: proto.ManagedLauncher{Name: "solo-same", BaseURL: "HTTPS://Model-Relay.Example.com/v1"},
+			DisplayName:     "Solo Same",
+			KeySealed:       mustSealQuotaKey(t, s, sharedKey),
+		},
+		StoredLauncher{
+			ManagedLauncher: proto.ManagedLauncher{Name: "solo-diff", BaseURL: "https://model-relay.example.com/v1"},
+			DisplayName:     "Solo Diff",
+			KeySealed:       mustSealQuotaKey(t, s, otherKey),
+		},
+		StoredLauncher{
+			ManagedLauncher: proto.ManagedLauncher{Name: "solo-override", BaseURL: "https://model-relay.example.com/v1"},
+			DisplayName:     "Solo Override",
+			KeySealed:       mustSealQuotaKey(t, s, sharedKey),
+		},
+		StoredLauncher{
+			ManagedLauncher: proto.ManagedLauncher{Name: "solo-corrupt", BaseURL: "https://model-relay.example.com/v1"},
+			DisplayName:     "Solo Corrupt",
+			KeySealed:       "not-valid-sealed-ciphertext",
+		},
+	)
+	putQuotaChannels(t, s, fakeModelChannel(mustSealQuotaKey(t, s, sharedKey)))
+	if err := s.PutSetting(context.Background(), LaunchersMachineKeysKey, []MachineKey{
+		{Launcher: "solo-override", Machine: "m1", KeySealed: mustSealQuotaKey(t, s, machineOverrideKey)},
+	}); err != nil {
+		t.Fatalf("put machine keys: %v", err)
+	}
+
+	var calls atomic.Int32
+	var mu sync.Mutex
+	queried := []string{}
+	installQuotaSpy(s, func(_ context.Context, p map[string]any) (any, error) {
+		calls.Add(1)
+		name, _ := p["name"].(string)
+		mu.Lock()
+		queried = append(queried, name)
+		mu.Unlock()
+		if name == "solo-corrupt" {
+			return nil, errors.New("corrupt key decrypt failed")
+		}
+		return quota.Report{Gateway: "relay", GatewayName: "Model Relay"}, nil // empty KeyName
+	})
+
+	rec := quotaRequest(f, http.MethodGet, "/api/v1/launchers/quotas")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	// Expected 4 queries: (solo-same + fake-model merged), solo-diff, solo-override (machine key conflict), solo-corrupt.
+	if n := calls.Load(); n != 4 {
+		t.Fatalf("plugins.quota calls = %d (%v), want 4", n, queried)
+	}
+
+	var body struct {
+		Gateways []gatewayQuota `json:"gateways"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Gateways) != 4 {
+		t.Fatalf("gateways = %d, want 4: %s", len(body.Gateways), rec.Body.String())
+	}
+	mergedFound := false
+	diffFound := false
+	overrideFound := false
+	corruptFound := false
+	for _, g := range body.Gateways {
+		var names []string
+		for _, l := range g.Launchers {
+			names = append(names, l.Name)
+		}
+		switch strings.Join(names, ",") {
+		case "solo-same,fake-model":
+			mergedFound = g.Quota != nil
+		case "solo-diff":
+			diffFound = g.Quota != nil
+		case "solo-override":
+			overrideFound = g.Quota != nil
+		case "solo-corrupt":
+			corruptFound = g.Quota == nil && g.Error != ""
+		}
+	}
+	if !mergedFound || !diffFound || !overrideFound || !corruptFound {
+		t.Fatalf("unexpected cards: merged=%v diff=%v override=%v corrupt=%v; gateways=%+v",
+			mergedFound, diffFound, overrideFound, corruptFound, body.Gateways)
+	}
+}
+
+// TestLauncherQuotasKeepsChannelDistinctRootsSeparate verifies that endpoints of the same execution channel pointing
+// to different normalized gateway roots are queried separately and kept as separate cards.
+func TestLauncherQuotasKeepsChannelDistinctRootsSeparate(t *testing.T) {
+	suppressManagedCatalogProbes(t)
+	s, f := quotaTestService(t)
+	putQuotaChannels(t, s, StoredChannel{
+		Name:        "split-ch",
+		DisplayName: "Split Channel",
+		BaseURL:     "https://gw-a.example.com/",
+		KeySealed:   mustSealQuotaKey(t, s, "sk-split-key"),
+		Endpoints: []proto.ChannelEndpoint{
+			{Protocol: proto.ProtocolAnthropicMessages, BaseURL: "https://gw-a.example.com/", API: true},
+			{Protocol: proto.ProtocolOpenAIResponses, BaseURL: "https://gw-b.example.com/v1"},
+		},
+	})
+
+	var calls atomic.Int32
+	var mu sync.Mutex
+	rootsSeen := []string{}
+	installQuotaSpy(s, func(_ context.Context, p map[string]any) (any, error) {
+		calls.Add(1)
+		base, _ := p["base_url"].(string)
+		root, _ := normalizedQuotaRoot(base)
+		mu.Lock()
+		rootsSeen = append(rootsSeen, root)
+		mu.Unlock()
+		return quota.Report{Gateway: root, GatewayName: root}, nil
+	})
+
+	rec := quotaRequest(f, http.MethodGet, "/api/v1/launchers/quotas")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("plugins.quota calls = %d (%v), want 2", n, rootsSeen)
+	}
+	slices.Sort(rootsSeen)
+	wantRoots := []string{"https://gw-a.example.com", "https://gw-b.example.com"}
+	if !slices.Equal(rootsSeen, wantRoots) {
+		t.Fatalf("roots = %v, want %v", rootsSeen, wantRoots)
+	}
+
+	var body struct {
+		Gateways []gatewayQuota `json:"gateways"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Gateways) != 2 {
+		t.Fatalf("gateways = %d, want 2: %s", len(body.Gateways), rec.Body.String())
+	}
+}
+
+// TestLauncherQuotaChannelAliasesShareFlightCacheAndRefresh verifies that concurrent and sequential LauncherQuota calls
+// across aliases of the same execution channel (with "/" and "/v1" endpoints, including remote machine filters) share a
+// single upstream read and one-minute cache, refresh=1 forces a fresh read visible to sibling aliases, and an alias
+// with an independent per-machine key override stays isolated.
+func TestLauncherQuotaChannelAliasesShareFlightCacheAndRefresh(t *testing.T) {
+	suppressManagedCatalogProbes(t)
+	s, f := quotaTestService(t)
+	putQuotaChannels(t, s, fakeModelChannel(mustSealQuotaKey(t, s, "sk-channel-main")))
+
+	var calls atomic.Int32
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	installQuotaSpy(s, func(_ context.Context, p map[string]any) (any, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			started <- struct{}{}
+			<-release
+		}
+		name, _ := p["name"].(string)
+		return quota.Report{Gateway: "relay", GatewayName: "Model Relay", KeyName: name, Note: "v" + string(rune('0'+n))}, nil
+	})
+
+	aliases := []string{"fake-model-api-messages", "fake-model-claude", "fake-model-codex", "fake-model-omp"}
+	type result struct {
+		e   quotaEntry
+		err error
+	}
+	results := make([]result, len(aliases))
+	var wg sync.WaitGroup
+	for i, alias := range aliases {
+		wg.Add(1)
+		go func(idx int, name string) {
+			defer wg.Done()
+			e, err := s.LauncherQuota(context.Background(), name, "mac-1", false)
+			results[idx] = result{e: e, err: err}
+		}(i, alias)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		releaseOnce.Do(func() { close(release) })
+		t.Fatal("timed out waiting for first upstream quota call")
+	}
+	// Give sibling goroutines a brief moment to enter singleflight before releasing the first read.
+	time.Sleep(20 * time.Millisecond)
+	releaseOnce.Do(func() { close(release) })
+	wg.Wait()
+
+	for i, r := range results {
+		if r.err != nil || r.e.Cause != nil || r.e.report.Note != "v1" {
+			t.Fatalf("concurrent alias %s = %+v, %v; want note v1", aliases[i], r.e, r.err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("upstream calls after 4 concurrent aliases = %d, want 1", n)
+	}
+
+	// Sequential reads across sibling aliases and another machine hit the shared 1-minute cache.
+	for _, tc := range []struct{ alias, machine string }{
+		{"fake-model-codex", "mac-1"},
+		{"fake-model-claude", "mac-2"},
+		{"fake-model-omp", ""},
+	} {
+		e, err := s.LauncherQuota(context.Background(), tc.alias, tc.machine, false)
+		if err != nil || e.Cause != nil || e.report.Note != "v1" {
+			t.Fatalf("cached %s@%s = %+v, %v; want note v1", tc.alias, tc.machine, e, err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("upstream calls after cached sibling reads = %d, want 1", n)
+	}
+
+	// refresh=1 on one alias refreshes the shared channel entry for sibling aliases too.
+	rec := quotaRequest(f, http.MethodGet, "/api/v1/launchers/fake-model-codex/quota?machine=mac-1&refresh=1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("upstream calls after refresh=1 = %d, want 2", n)
+	}
+	e, err := s.LauncherQuota(context.Background(), "fake-model-claude", "mac-2", false)
+	if err != nil || e.Cause != nil || e.report.Note != "v2" {
+		t.Fatalf("post-refresh sibling read = %+v, %v; want note v2", e, err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("upstream calls after post-refresh sibling read = %d, want 2", n)
+	}
+
+	// An alias with an independent per-machine key override on mac-override does not reuse the shared channel cache.
+	if err := s.PutSetting(context.Background(), LaunchersMachineKeysKey, []MachineKey{
+		{Launcher: "fake-model-codex", Machine: "mac-override", KeySealed: mustSealQuotaKey(t, s, "sk-override-only")},
+	}); err != nil {
+		t.Fatalf("put machine key: %v", err)
+	}
+	e, err = s.LauncherQuota(context.Background(), "fake-model-codex", "mac-override", false)
+	if err != nil || e.Cause != nil || e.report.Note != "v3" {
+		t.Fatalf("override machine read = %+v, %v; want separate read v3", e, err)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("upstream calls after machine-override read = %d, want 3", n)
+	}
+	// Other machines without override still see the untouched shared channel cache ("v2").
+	e, err = s.LauncherQuota(context.Background(), "fake-model-codex", "mac-1", false)
+	if err != nil || e.Cause != nil || e.report.Note != "v2" {
+		t.Fatalf("non-override machine read = %+v, %v; want cached v2", e, err)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("upstream calls after non-override machine read = %d, want 3", n)
 	}
 }
