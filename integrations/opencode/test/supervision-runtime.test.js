@@ -1181,3 +1181,245 @@ test('cancelling applySessionConfig during ensureLoaded does not run stale final
   await runCase({ assistant: true })
   await runCase({ assistant: false })
 })
+
+test('model switch with residual dirtyTempEffort refreshes new model effort metadata so explicit effort switch succeeds', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'opencode-refresh-efforts-'))
+  const cwd = join(home, '.persona', 'assistant')
+  mkdirSync(cwd, { recursive: true })
+  const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+  const store = createSupervisionStore({
+    home,
+    env: process.env,
+    bin: 'fake-probe',
+    directory: join(home, 'policies'),
+    run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+    acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+  })
+  let workerSeq = 0
+  const effortsFor = (model) => (model === 'mock/two' ? [{ value: 'medium' }, { value: 'high' }] : [{ value: 'low' }, { value: 'high' }])
+  const makeFakeAcp = () => {
+    const wid = ++workerSeq
+    let curModel = 'mock/one'
+    let curEffort = ''
+    const loadedSessions = new Set()
+    const configFor = () => [
+      { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+      { id: 'variant', currentValue: curEffort, options: effortsFor(curModel) },
+    ]
+    return {
+      pid: 9600 + wid,
+      generation: wid,
+      loadedSessions,
+      on() {},
+      async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+      async newSession() {
+        loadedSessions.add('ses_refresh_efforts')
+        return { sessionId: 'ses_refresh_efforts', configOptions: configFor() }
+      },
+      async resumeSession({ sessionId }) {
+        loadedSessions.add(sessionId)
+        curModel = 'mock/two'
+        curEffort = 'high'
+        return { configOptions: configFor() }
+      },
+      async setConfigOption(sessionId, configId, value) {
+        if (configId === 'model') {
+          curModel = value
+          if (wid >= 2) curEffort = 'high'
+        }
+        if (configId === 'variant') curEffort = value
+        return { configOptions: configFor() }
+      },
+      async prompt() { return { stopReason: 'end_turn' } },
+      cancel() {},
+      async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+      async stop() {},
+    }
+  }
+  const companion = createOpencodeCompanion({
+    home,
+    env: process.env,
+    socketPath: node.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    policyStore: store,
+    assistantAcpFactory: makeFakeAcp,
+    openDb: async () => ({ all: () => [], close() {} }),
+    discoverModels: async () => [
+      { providerID: 'mock', id: 'one', name: 'One', default: true, variants: { low: {}, high: {} } },
+      { providerID: 'mock', id: 'two', name: 'Two', variants: { medium: {}, high: {} } },
+    ],
+  })
+  t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+  await companion.start()
+  await node.ready
+
+  const started = await node.peer.call('session.start', {
+    cwd, assistant: true, model: 'mock/one', supervision_instructions: 'original',
+  })
+  const id = started.session.session_id
+  const state = companion.live.get(id)
+  assert.deepEqual(state.acpEfforts, ['low', 'high'])
+  assert.equal(state.effort, '')
+
+  // Supervision turn sets model=mock/two + effort=high on an effort-less owner session.
+  await node.peer.call('session.send', {
+    session_id: id, text: 'supervision turn', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+  })
+  await until('sup turn settled', () => !state.running && !state.queued)
+
+  // Ordinary turn reloads onto mock/one (['low', 'high']) while echoing sticky 'high'.
+  await node.peer.call('session.send', {
+    session_id: id, text: 'reload ordinary turn', supervision_instructions: 'original',
+  })
+  await until('reload turn settled', () => !state.running && !state.queued)
+  assert.equal(state.model, 'mock/one')
+  assert.equal(state.effort, '')
+  assert.deepEqual(state.acpEfforts, ['low', 'high'])
+  assert.equal(state.tempModelDirty, true)
+  assert.equal(state.dirtyTempEffort, 'high')
+
+  // Switch model to mock/two (['medium', 'high']) while ACP echoes sticky 'high': effort stays shielded AND acpEfforts refreshes.
+  await node.peer.call('session.modes', { session_id: id, model: 'mock/two' })
+  assert.equal(state.model, 'mock/two')
+  assert.equal(state.effort, '')
+  assert.deepEqual(state.acpEfforts, ['medium', 'high'])
+  assert.equal(state.tempModelDirty, true)
+  assert.equal(state.dirtyTempEffort, 'high')
+
+  // Explicit effort supported only by mock/two must succeed and clear the dirty shield.
+  await node.peer.call('session.modes', { session_id: id, effort: 'medium' })
+  assert.equal(state.effort, 'medium')
+  assert.equal(state.tempModelDirty, false)
+  assert.equal(state.dirtyTempEffort, '')
+
+  await node.peer.call('session.close', { session_id: id })
+})
+
+test('model switch with unsupported or blank effort keeps residual dirtyTempEffort shielded without leaking sticky variant', async (t) => {
+  const runCase = async ({ via, effort }) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-combo-effort-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = 'mock/one'
+      let curEffort = ''
+      const loadedSessions = new Set()
+      const configFor = () => [
+        { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+        { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+      ]
+      return {
+        pid: 9700 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_combo_effort')
+          return { sessionId: 'ses_combo_effort', configOptions: configFor() }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          curEffort = 'high'
+          return { configOptions: configFor() }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          if (configId === 'model') {
+            curModel = value
+            if (wid >= 2) curEffort = 'high'
+          }
+          if (configId === 'variant') curEffort = value
+          if (configId === 'mode') {
+            return {
+              configOptions: [
+                ...configFor(),
+                { id: 'mode', category: 'mode', currentValue: value },
+              ],
+            }
+          }
+          return { configOptions: configFor() }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => [
+        { providerID: 'mock', id: 'one', name: 'One', default: true, variants: { low: {}, high: {} } },
+        { providerID: 'mock', id: 'two', name: 'Two', variants: { low: {}, high: {} } },
+      ],
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const label = `${via}/${JSON.stringify(effort)}`
+    const started = await node.peer.call('session.start', {
+      cwd, assistant: true, model: 'mock/one', supervision_instructions: 'original',
+    })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision turn', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('sup turn settled', () => !state.running && !state.queued)
+
+    await node.peer.call('session.send', {
+      session_id: id, text: 'reload ordinary turn', supervision_instructions: 'original',
+    })
+    await until('reload turn settled', () => !state.running && !state.queued)
+    assert.equal(state.model, 'mock/one')
+    assert.equal(state.effort, '')
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    if (via === 'modes') {
+      await node.peer.call('session.modes', { session_id: id, model: 'mock/two', effort })
+    } else {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'switch model with unsupported or blank effort', model: 'mock/two', effort, supervision_instructions: 'original',
+      })
+      await until('combo send settled', () => !state.running && !state.queued)
+    }
+
+    assert.equal(state.model, 'mock/two', `${label}: model switch must apply`)
+    assert.equal(state.effort, '', `${label}: sticky supervision variant must not leak into s.effort`)
+    assert.equal(state.tempModelDirty, true, `${label}: tempModelDirty shield must stay armed`)
+    assert.equal(state.dirtyTempEffort, 'high', `${label}: dirtyTempEffort must stay armed`)
+
+    // Subsequent permission mode update returning sticky variant='high' must remain shielded.
+    await node.peer.call('session.modes', { session_id: id, permission_mode: 'plan' })
+    assert.equal(state.effort, '', `${label}: sticky variant after permission change must stay shielded`)
+
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase({ via: 'modes', effort: 'max' })
+  await runCase({ via: 'send', effort: 'max' })
+  await runCase({ via: 'modes', effort: '   ' })
+  await runCase({ via: 'send', effort: '   ' })
+})

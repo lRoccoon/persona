@@ -2152,6 +2152,7 @@ export function createOpencodeCompanion(options = {}) {
   }
 
   async function applySessionConfig(s, { model, effort, permission_mode, forceModel = false, forceEffort = false, forceMode = false, strictEffort = false, temporaryModel = false, preserveModel = false, clearEffortOnModelRestore = false, isCancelled }, acp = s.worker?.acp || sharedAcp) {
+    const reqEffort = typeof effort === 'string' && effort.trim() ? effort.trim().toLowerCase() : ''
     if (permission_mode) {
       assertSessionOpen(s.id)
       if (isCancelled?.()) return
@@ -2225,7 +2226,7 @@ export function createOpencodeCompanion(options = {}) {
           const prevDirtyEffort = s.dirtyTempEffort || ''
           const hasConfig = Array.isArray(res?.configOptions)
           const returnedEffort = hasConfig ? parseAcpEffortOptions(res.configOptions).currentEffort : ''
-          const residualDirtyEffort = Boolean((clearEffortOnModelRestore || !prevEffort) && !effort && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
+          const residualDirtyEffort = Boolean((clearEffortOnModelRestore || !prevEffort) && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
           s.dirtyTempModel = ''
           if (residualDirtyEffort) {
             s.tempModelDirty = true
@@ -2241,9 +2242,9 @@ export function createOpencodeCompanion(options = {}) {
             s.effortOptionsKnown = false
             s.effort = ''
           }
-          applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true, allowDirtyEffort: !residualDirtyEffort })
+          applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true, allowDirtyEffort: true })
           s.model = resolved.id
-          if ((clearEffortOnModelRestore || residualDirtyEffort) && !effort) s.effort = ''
+          if (clearEffortOnModelRestore || residualDirtyEffort) s.effort = ''
           activeModel = s.model
           activeConfigOptionsKnown = s.configOptionsKnown
           activeEffortConfigId = s.effortConfigId
@@ -2253,10 +2254,10 @@ export function createOpencodeCompanion(options = {}) {
       }
       if (isCancelled?.()) return
     }
-    if (typeof effort === 'string' && effort.trim()) {
+    if (reqEffort) {
       assertSessionOpen(s.id)
       if (isCancelled?.()) return
-      const normalizedEffort = effort.trim().toLowerCase()
+      const normalizedEffort = reqEffort
       if (!VALID_EFFORTS.has(normalizedEffort)) {
         throw new RpcError(`不支持的思考深度 "${effort}"`, 'bad_request')
       }
