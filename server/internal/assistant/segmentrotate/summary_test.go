@@ -230,3 +230,40 @@ func TestLogicalHandoffSummaryReportsMaxTokensTruncation(t *testing.T) {
 		t.Fatalf("truncated but non-empty summary was dropped: %+v %q %v", out, fallback, err)
 	}
 }
+
+func TestLastAssistantModelSkipsSupervisionTurns(t *testing.T) {
+	supHeader := prompts.MessageSourceText("check worker status", &proto.MessageSource{Kind: proto.SourceSupervision})
+	items := []proto.Item{
+		{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Build the report"},
+		{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Working on it", Model: "gemini-4-neon-xhigh"},
+		{Seq: 3, Role: "user", Kind: proto.KindText, Text: "check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+		{Seq: 3, Role: "user", Kind: proto.KindImage},
+		{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Checked", Model: "gemini-helium-high"},
+		{Seq: 5, Role: "user", Kind: proto.KindText, Text: supHeader},
+		{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Promoted", Model: "gemini-helium-high", SupervisionUser: true},
+	}
+	if got := LastAssistantModel(items); got != "gemini-4-neon-xhigh" {
+		t.Fatalf("LastAssistantModel = %q, want gemini-4-neon-xhigh", got)
+	}
+	if !LastTurnWasSupervision(items) {
+		t.Fatal("expected LastTurnWasSupervision=true for trailing supervision turn")
+	}
+
+	// Supervision-only history returns empty model.
+	onlySup := items[2:]
+	if got := LastAssistantModel(onlySup); got != "" || !LastTurnWasSupervision(onlySup) {
+		t.Fatalf("supervision-only history: model=%q lastSup=%v", got, LastTurnWasSupervision(onlySup))
+	}
+
+	// A subsequent ordinary turn restores LastAssistantModel and clears LastTurnWasSupervision.
+	withLater := append(items,
+		proto.Item{Seq: 7, Role: "user", Kind: proto.KindText, Text: "Thanks, continue"},
+		proto.Item{Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "Continuing", Model: "gemini-4-carbon-high"},
+	)
+	if got := LastAssistantModel(withLater); got != "gemini-4-carbon-high" {
+		t.Fatalf("after ordinary turn: LastAssistantModel = %q, want gemini-4-carbon-high", got)
+	}
+	if LastTurnWasSupervision(withLater) {
+		t.Fatal("expected LastTurnWasSupervision=false after ordinary turn")
+	}
+}

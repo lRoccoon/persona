@@ -453,7 +453,7 @@ func TestLogicalAliasSendsOnThePickedModel(t *testing.T) {
 					t.Errorf("root %s, owner %s: found on %s", registered, owner, machine)
 				}
 				p := map[string]any{"text": "hi"}
-				err := s.models().ApplyRelay(t.Context(), machine, "sup", "", false, p)
+				err := s.models().ApplyRelay(t.Context(), machine, "sup", "", false, false, p)
 				runs(t, "relay, root "+registered+", owner "+owner+", picked through "+client, "claude", "opus", "high", p, err)
 			}
 		}

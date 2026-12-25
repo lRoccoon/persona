@@ -100,11 +100,12 @@ func (p assistantValidationPort) StateLauncher(id string) string {
 func (p assistantValidationPort) ConversationAgent(id string) string {
 	return p.n.conversationAgent(id)
 }
-func (n *Node) setProcModelEffort(p *assistantProc, effort string, setProcEffort bool) {
+func (n *Node) setProcModelEffort(p *assistantProc, effort string, setProcEffort bool) bool {
 	if p == nil {
-		return
+		return false
 	}
 	p.mu.Lock()
+	sup := p.model.supervision
 	if setProcEffort {
 		p.effort = effort
 	}
@@ -112,7 +113,7 @@ func (n *Node) setProcModelEffort(p *assistantProc, effort string, setProcEffort
 	next.Effort = effort
 	if sameTurn(p.model, next) {
 		p.mu.Unlock()
-		return
+		return sup
 	}
 	p.model.Effort = effort
 	launcher, model, hasFP := p.launcher, p.model, p.fingerprint != ""
@@ -125,6 +126,7 @@ func (n *Node) setProcModelEffort(p *assistantProc, effort string, setProcEffort
 		}
 		p.mu.Unlock()
 	}
+	return sup
 }
 func modeFlags(mode, effort string) string { return modelpool.ModeFlags(mode, effort) }
 
@@ -1138,8 +1140,7 @@ func (n *Node) recordAssistantMode(p *assistantProc, field, value string, explic
 		p.mu.Unlock()
 		n.noteModes(p.id, value, "")
 		n.persistModesIn(p.id, p.cwd, value, "", explicit...)
-	} else {
-		n.setProcModelEffort(p, value, true)
+	} else if !n.setProcModelEffort(p, value, true) {
 		n.noteModes(p.id, "", value)
 		n.persistModesWithModelEffort(p.id, p.cwd, "", value, false)
 	}

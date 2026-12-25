@@ -1091,10 +1091,10 @@ func TestSupervisionLeavesTheOwnerModelOnResume(t *testing.T) {
 	const id = recoveryChoiceProvenanceID
 	n, _ := recoveryTestNode(t, id, true, false)
 	st, _ := n.state.get(id)
-	st.ModelEffort, st.ModelFingerprint = "high", "owner"
+	st.ModelEffort, st.ModelFingerprint, st.FollowsSetting = "high", "owner", true
 	n.state.put(id, st)
-	n.persistAssistantSendMetadata(id, "backup", st.Cwd, modelExecution{supervision: true, Model: "review", Effort: "low", Fingerprint: "temporary", IsMain: true}, false, true, true)
-	if got, _ := n.state.get(id); got.Launcher != st.Launcher || got.Model != st.Model || got.ModelEffort != st.ModelEffort || got.ModelFingerprint != st.ModelFingerprint {
+	n.persistAssistantSendMetadata(id, "backup", st.Cwd, modelExecution{supervision: true, Model: "review", Effort: "low", Fingerprint: "temporary", IsMain: true, FollowsSetting: false}, false, true, true)
+	if got, _ := n.state.get(id); got.Launcher != st.Launcher || got.Model != st.Model || got.ModelEffort != st.ModelEffort || got.ModelFingerprint != st.ModelFingerprint || got.FollowsSetting != st.FollowsSetting {
 		t.Fatal("a supervision turn changed the owner's next model")
 	}
 }

@@ -215,6 +215,20 @@ input.on('line', (line) => {
     setTimeout(wait, 20)
     return
   }
+  if (req.method === 'session/set_model' && snapshot.emitConfigUpdateOnModel) {
+    const mid = req.params?.modelId || ''
+    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : 'medium'
+    const configOptions = [
+      { id: 'model', category: 'model', currentValue: mid },
+      { id: 'thought_level', currentValue: eff },
+    ]
+    send({
+      method: 'session/update',
+      params: { sessionId: req.params?.sessionId, update: { sessionUpdate: 'config_option_update', configOptions } },
+    })
+    send({ id: req.id, result: { configOptions } })
+    return
+  }
   if (req.method === 'session/set_mode' && snapshot.rejectAutoMode && req.params?.modeId === 'auto') {
     send({ id: req.id, error: { code: -32602, message: 'Auto mode is not available' } })
     return

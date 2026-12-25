@@ -58,9 +58,12 @@ func MachineIntent(source ConversationSwitchItem, backups []string, now time.Tim
 	return q
 }
 
-// FreshIntent keeps the exact execution and requires a new segment without synthetic input.
+// FreshIntent keeps the exact execution (or an explicit Target when provided) and requires a new segment without synthetic input.
 func FreshIntent(source ConversationSwitchItem, now time.Time, rotation ConversationSwitchAutoFresh) Intent {
-	target := source.Before
+	target := source.Target
+	if target == (models.ConversationExecution{}) {
+		target = source.Before
+	}
 	target.PermissionMode = cmp.Or(target.PermissionMode, "default")
 	return Intent{scope: source.operation().ref, expected: source.Before, epoch: source.ExpectedEpoch,
 		createdAt: now.UTC(), candidates: []models.ConversationExecution{target}, rotation: &rotation}
@@ -256,9 +259,10 @@ type ConversationSwitchAutoFresh struct {
 	Compactions   int        `json:"compactions,omitempty"`
 	Items         int        `json:"items,omitempty"`
 	SettledAt     time.Time  `json:"settled_at,omitzero"`
-	Reason        string     `json:"reason,omitempty"`
-	Settled       bool       `json:"settled,omitempty"`
-	CompactionAt  *time.Time `json:"compaction_at,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	Settled        bool       `json:"settled,omitempty"`
+	FollowsDefault bool       `json:"follows_default,omitempty"`
+	CompactionAt   *time.Time `json:"compaction_at,omitempty"`
 }
 
 // A return must still own the successful forward choice, including when a

@@ -15,10 +15,32 @@ import (
 )
 
 // HandoffExecution is the launcher and model a logical conversation's previous segment ran, for the next segment's
-// handoff.
+// handoff. It skips temporary supervision turns so handoff metadata never inherits a supervision override model.
 func HandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
 	prev := models.ExecutionNow(c.MachineID, row, c)
-	return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), strings.TrimSpace(row.Model), segmentrotate.LastAssistantModel(items))
+	fromSegment := c != nil && (c.Epoch > 1 || row.LogicalPlaceholder || row.Launcher == "" && row.Agent == "")
+	if segmentrotate.LastTurnWasSupervision(items) {
+		last := segmentrotate.LastAssistantModel(items)
+		if !fromSegment && row.RequestedModel == nil && (row.ModelPick == nil || strings.TrimSpace(row.ModelPick.Model) == "") {
+			return strings.TrimSpace(prev.Launcher), last
+		}
+		return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), last)
+	}
+	return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), segmentrotate.LastAssistantModel(items), strings.TrimSpace(row.Model))
+}
+
+// EarlyHandoffTailLimit returns the tail item count logicalSwitchHandoff must read before an early return.
+// Unpinned epoch-1 sessions with a reported row.Model read ProbeItemsLimit items so HandoffExecution can skip
+// a trailing supervision turn even on persisted/runtime summary or reference-carry fast paths.
+func EarlyHandoffTailLimit(row proto.Session, c *db.LogicalConversation) int {
+	fromSegment := c != nil && (c.Epoch > 1 || row.LogicalPlaceholder || row.Launcher == "" && row.Agent == "")
+	if !fromSegment && row.RequestedModel == nil && (row.ModelPick == nil || strings.TrimSpace(row.ModelPick.Model) == "") && strings.TrimSpace(row.Model) != "" {
+		return segmentrotate.ProbeItemsLimit
+	}
+	if segmentrotate.NeedsTrailingToolHandoff(row) {
+		return 40
+	}
+	return 0
 }
 
 // HandoffReference uses the physical session as a fallback on older or unreachable nodes.

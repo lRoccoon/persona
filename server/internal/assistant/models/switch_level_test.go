@@ -193,6 +193,13 @@ func TestExecutionNowEngineDefaultDifferential(t *testing.T) {
 			wantModel:    "reported-model",
 		},
 		{
+			name:         "nil RequestedModel prefers explicit ModelPick over polluted row.Model",
+			row:          proto.Session{MachineID: "m1", Agent: "agy", Launcher: "agy", Model: "gemini-helium-high", ModelPick: &proto.ModelPick{Launcher: "agy", Model: "gemini-4-neon-xhigh"}},
+			wantMachine:  "m1",
+			wantLauncher: "agy",
+			wantModel:    "gemini-4-neon-xhigh",
+		},
+		{
 			name:           "active segment wins over the row at epoch above one",
 			row:            proto.Session{MachineID: "m1", Agent: "claude", Launcher: "row-launcher", Model: "row-model", Effort: "low"},
 			conv:           segmentConv,

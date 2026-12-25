@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
@@ -142,6 +144,7 @@ func idleAssistant(row *proto.Session) bool {
 type candidate struct {
 	source  convswitch.ConversationSwitchItem
 	segment segmentrotate.ActiveSegment
+	row     proto.Session
 }
 
 func (s *Component) candidate(ctx context.Context, ref segmentrotate.Ref, now time.Time, policy segmentrotate.Policy, recovery *time.Time) (candidate, bool) {
@@ -228,6 +231,7 @@ func (s *Component) candidate(ctx context.Context, ref segmentrotate.Ref, now ti
 	return candidate{
 		source:  convswitch.ConversationSwitchItem{Machine: logicalMachine, ConversationID: sid, ExpectedEpoch: epoch, Before: current},
 		segment: segmentrotate.NewActiveSegment(phys, row.Rev, last).WithEpoch(epoch).WithTaskBoundaryOnly(taskBoundaryIdle).WithTokens(tokens),
+		row:     row,
 	}, true
 }
 
@@ -251,6 +255,7 @@ func (s *Component) start(ctx context.Context, ref segmentrotate.Ref, now time.T
 			return false
 		}
 	}
+	c.source.Target, af.FollowsDefault = s.autoFreshTarget(ctx, ref, c.row, c.segment, c.source.ExpectedEpoch, c.source.Before)
 	err = sw.SubmitIntent(ctx, &state, convswitch.FreshIntent(c.source, now, af), nil)
 	if err == nil {
 		return true
@@ -264,6 +269,158 @@ func (s *Component) start(ctx context.Context, ref segmentrotate.Ref, now time.T
 	}
 	sw.Rotations().NoteFailure(ref, now, policy.FailureCooldown())
 	return false
+}
+
+// autoFreshTarget prevents an automatic rotation from freezing a temporary supervision model into the new segment.
+func (s *Component) autoFreshTarget(ctx context.Context, ref segmentrotate.Ref, row proto.Session, seg segmentrotate.ActiveSegment, epoch int64, current models.ConversationExecution) (models.ConversationExecution, bool) {
+	target := current
+	if epoch > 1 || row.RequestedModel != nil || (row.ModelPick != nil && strings.TrimSpace(row.ModelPick.Model) != "") {
+		return target, false
+	}
+	dedicatedSup := s.matchesDedicatedSupervisionModel(ctx, current.Launcher, current.Model)
+	items := s.recentItemsForModel(ctx, seg, dedicatedSup)
+	lastSup := segmentrotate.LastTurnWasSupervision(items)
+	if !lastSup && !dedicatedSup {
+		return target, false
+	}
+	if def, ok := s.defaultExecutionFor(ctx, ref, current.Launcher); ok {
+		if lastSup || !sameModelOrEffortVariant(def.Model, current.Model) {
+			target.Model, target.Effort = def.Model, def.Effort
+			return target, true
+		}
+	}
+	if lastSup {
+		if clean := segmentrotate.LastAssistantModel(items); clean != "" {
+			target.Model = clean
+			return target, false
+		}
+		target.Model = ""
+	}
+	return target, false
+}
+
+func (s *Component) recentItemsForModel(ctx context.Context, seg segmentrotate.ActiveSegment, fallbackPhysical bool) []proto.Item {
+	phys := seg.Physical()
+	if hs, hasHistory := s.host.Store().(durablehistory.PageStore); hasHistory {
+		hist, err := hs.ConversationHistory(ctx, phys.Machine(), phys.Session())
+		if err == nil && hist != nil && hist.TailSeq != nil && *hist.TailSeq > 0 {
+			readCtx, cancel := context.WithTimeout(ctx, s.host.HistoryTimeout())
+			rows, readErr := hs.ConversationItems(readCtx, phys.Machine(), phys.Session(), hist.History, 0, *hist.TailSeq, segmentrotate.ProbeItemsLimit, true)
+			cancel()
+			if readErr == nil && len(rows) > 0 {
+				items := make([]proto.Item, 0, len(rows))
+				for _, r := range rows {
+					items = append(items, r.Item)
+				}
+				return items
+			}
+		}
+	}
+	if !fallbackPhysical || s.host.LogicalHistory() == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, s.host.HistoryTimeout())
+	defer cancel()
+	var page durablehistory.Page
+	if err := s.host.LogicalHistory().PhysicalCall(readCtx, phys.Machine(), assistantwire.DeviceSessionItems, map[string]any{
+		"session_id": phys.Session(), "limit": segmentrotate.ProbeItemsLimit, "lazy_images": true,
+	}, &page); err != nil {
+		return nil
+	}
+	return page.Items
+}
+
+func (s *Component) matchesDedicatedSupervisionModel(ctx context.Context, launcher, model string) bool {
+	m := s.host.Models()
+	model = strings.TrimSpace(model)
+	if m == nil || model == "" {
+		return false
+	}
+	record, err := m.ModelRecord(ctx, models.PurposeSupervise)
+	if err != nil {
+		return false
+	}
+	dedicated := record.Binding.Provider != "" || record.Binding.Model != "" || record.Pool != "" ||
+		len(record.FallbackList()) > 0 || record.Role != nil && len(record.Role.Fallbacks) > 0
+	if !dedicated {
+		return false
+	}
+	matchesCandidate := func(provider, candModel string) bool {
+		if launcher != "" && provider != "" && provider != models.LauncherProvider(launcher) {
+			return false
+		}
+		return sameModelOrEffortVariant(candModel, model)
+	}
+	if resolved, err := m.ResolveModel(ctx, models.PurposeSupervise); err == nil && matchesCandidate(resolved.Provider, resolved.Model) {
+		return true
+	}
+	if matchesCandidate(record.Binding.Provider, record.Binding.Model) {
+		return true
+	}
+	for _, fb := range record.FallbackList() {
+		if matchesCandidate(fb.Provider, fb.Model) {
+			return true
+		}
+	}
+	if record.Role != nil {
+		for _, fb := range record.Role.Fallbacks {
+			if matchesCandidate(models.LauncherProvider(fb.Launcher), fb.Model) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameModelOrEffortVariant(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	strip := func(id string) string {
+		low := strings.ToLower(id)
+		for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low", "-max"} {
+			if strings.HasSuffix(low, suffix) {
+				return low[:len(low)-len(suffix)]
+			}
+		}
+		return low
+	}
+	return strip(a) == strip(b)
+}
+
+func (s *Component) defaultExecutionFor(ctx context.Context, ref segmentrotate.Ref, launcher string) (assistantwire.ModelBinding, bool) {
+	m := s.host.Models()
+	if m == nil {
+		return assistantwire.ModelBinding{}, false
+	}
+	machine, sid := ref.Machine(), ref.Session()
+	if _, kept, err := m.ReadModelPick(ctx, machine, sid); err != nil || kept {
+		return assistantwire.ModelBinding{}, false
+	}
+	if _, pinned := m.DirectionModelPin(ctx, sid); pinned {
+		return assistantwire.ModelBinding{}, false
+	}
+	roles := s.host.Roles(ctx)
+	isMain := roles.isMain(machine, sid)
+	if !isMain && !slices.Contains(roles.leaders, sid) && !m.FollowsDefaults(ctx, machine, sid) {
+		return assistantwire.ModelBinding{}, false
+	}
+	purpose := "assistant"
+	if isMain {
+		purpose = models.PurposeMain
+	}
+	resolved, err := m.ResolveModel(ctx, purpose)
+	if err != nil {
+		return assistantwire.ModelBinding{}, false
+	}
+	if launcher != "" && resolved.Provider != models.LauncherProvider(launcher) {
+		return assistantwire.ModelBinding{}, true
+	}
+	return resolved, true
 }
 
 // Valid is called only after receipt recovery has ruled out an already started operation.

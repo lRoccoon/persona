@@ -130,7 +130,7 @@ func (c *Component) checkSupervisionQuota(ctx context.Context, machine, sid stri
 // ApplyRelay resolves the turn without changing the recipient's saved pick. Only an
 // explicit supervision binding takes precedence over that pick. An inherited default
 // or a role's custom prompt alone does not give permission to switch models.
-func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string, supervision bool, params map[string]any) error {
+func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string, supervision, followsDefault bool, params map[string]any) error {
 	pick, kept, err := c.ReadModelPick(ctx, machine, sid)
 	if err != nil {
 		return err
@@ -138,11 +138,13 @@ func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string
 	if !kept && proto.IsExternalLauncher(pick.Launcher) {
 		return i18n.Err("external-adapter.scope_required")
 	}
+	_, leadPinned := c.DirectionModelPin(ctx, sid)
+	follows := !leadPinned && (purpose == PurposeMain || purpose == PurposeSupervise || (purpose != "" && (followsDefault || c.FollowsDefaults(ctx, machine, sid))))
 	if !supervision {
 		if kept {
 			return c.RelayOnPick(ctx, machine, sid, params, pick)
 		}
-		if purpose == PurposeMain || purpose == PurposeSupervise {
+		if follows {
 			c.relayDefaultModel(ctx, machine, sid, purpose, params)
 		}
 		return nil
@@ -162,7 +164,7 @@ func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string
 		def = c.DefaultOf(PurposeSupervise)
 	case kept:
 		err = c.host.SendOnPick(ctx, machine, sid, params, pick, c.host.Lang(ctx))
-	case purpose == PurposeMain || purpose == PurposeSupervise:
+	case follows:
 		def = c.DefaultOf(purpose)
 	}
 	if def != nil {

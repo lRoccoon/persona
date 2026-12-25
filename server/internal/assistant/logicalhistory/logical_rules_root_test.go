@@ -43,6 +43,36 @@ func TestLogicalHandoffExecution(t *testing.T) {
 	if launcher != "primary-launcher" || model != "model-alpha" {
 		t.Fatalf("execution = (%q, %q), want (primary-launcher, model-alpha)", launcher, model)
 	}
+
+	// Epoch 1 row.Model polluted by a trailing supervision turn falls back to the last non-supervision model.
+	supItems := []proto.Item{
+		{Seq: 1, Role: "user", Kind: proto.KindText, Text: "hello"},
+		{Seq: 2, Role: "assistant", Kind: proto.KindText, Model: "gemini-4-neon-xhigh"},
+		{Seq: 3, Role: "user", Kind: proto.KindText, Text: "supervise", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+		{Seq: 4, Role: "assistant", Kind: proto.KindText, Model: "gemini-helium-high", SupervisionUser: true},
+	}
+	_, model = logicalHandoffExecution(proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "agy", Model: "gemini-helium-high"}, c, supItems)
+	if model != "gemini-4-neon-xhigh" {
+		t.Fatalf("Epoch 1 handoff inherited supervision model: got %q, want gemini-4-neon-xhigh", model)
+	}
+	_, model = logicalHandoffExecution(proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "agy", Model: "gemini-helium-high"}, c, supItems[2:])
+	if model != "" {
+		t.Fatalf("supervision-only handoff leaked supervision model: got %q, want empty", model)
+	}
+
+	// EarlyHandoffTailLimit requires ProbeItemsLimit on unpinned epoch-1 sessions with row.Model so
+	// fast-path handoffs (persisted/runtime summary or reference carry) still inspect trailing supervision turns.
+	if got := logicalhistory.EarlyHandoffTailLimit(proto.Session{Launcher: "agy", Model: "gemini-helium-high"}, c); got == 0 {
+		t.Fatalf("unpinned epoch-1 row.Model should require tail probe, got 0")
+	}
+	pinned := "gemini-4-neon-xhigh"
+	if got := logicalhistory.EarlyHandoffTailLimit(proto.Session{Launcher: "agy", Model: "gemini-helium-high", RequestedModel: &pinned}, c); got != 0 {
+		t.Fatalf("explicit RequestedModel does not need supervision tail probe, got %d", got)
+	}
+	c2 := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 2}
+	if got := logicalhistory.EarlyHandoffTailLimit(proto.Session{Launcher: "agy", Model: "gemini-helium-high"}, c2); got != 0 {
+		t.Fatalf("epoch-2 segment does not need supervision tail probe, got %d", got)
+	}
 }
 
 func TestLogicalPhysicalDeliveryRequiresPositiveRefusalEvidence(t *testing.T) {

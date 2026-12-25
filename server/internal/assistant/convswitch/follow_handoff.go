@@ -182,7 +182,7 @@ func FollowHandoffEndedTarget(op *db.ConversationSwitch) (string, bool) {
 		return "", false
 	}
 	var p LogicalSwitchRequest
-	if json.Unmarshal(op.Request, &p) != nil || !p.FollowsDefault {
+	if json.Unmarshal(op.Request, &p) != nil || !p.FollowsDefault || p.AutoFreshSegment {
 		return "", false
 	}
 	return p.Launcher, true

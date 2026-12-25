@@ -208,6 +208,8 @@ func ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) 
 	model := row.Model
 	if row.RequestedModel != nil {
 		model = *row.RequestedModel
+	} else if row.ModelPick != nil && strings.TrimSpace(row.ModelPick.Model) != "" {
+		model = EffectiveRequestedModel(row.Agent, row.Model, row.ModelPick)
 	}
 	return ConversationExecution{Machine: cmp.Or(row.MachineID, machine), Launcher: cmp.Or(row.Launcher, proto.SessionEngineAgent(row)), Model: model, Effort: row.Effort, PermissionMode: row.PermissionMode}
 }

@@ -1659,10 +1659,6 @@ func renderLogicalHandoff(language string, h mainHandoff, text string) string {
 	})
 }
 
-func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
-	return logicalhistory.HandoffExecution(row, c, items)
-}
-
 // appendTrailingToolTurns appends bounded text-only completed tool outputs from the tail of items
 // so a fresh segment preserves finished work without repeating completed actions.
 func appendTrailingToolTurns(h *mainHandoff, items []proto.Item) {
@@ -1773,7 +1769,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		h = mainHandoff{Partial: true}
 	}
 	row, _ := s.session(ctx, c.MachineID, c.SessionID)
-	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
+	h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, nil)
 	previousSummary := segmentrotate.SanitizeText(h.Summary)
 	if len(previousSummary) > segmentrotate.SummaryMaxBytes {
 		previousSummary = segmentrotate.ClipSummaryUTF8Bytes(previousSummary, segmentrotate.SummaryMaxBytes)
@@ -1781,9 +1777,12 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	}
 	h.Summary = ""
 	addTailTools := func() {
-		if segmentrotate.NeedsTrailingToolHandoff(row) {
-			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 40, LazyImages: true}); err == nil {
-				appendTrailingToolTurns(&h, tailPage.Items)
+		if limit := logicalhistory.EarlyHandoffTailLimit(row, c); limit > 0 {
+			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: limit, LazyImages: true}); err == nil {
+				if segmentrotate.NeedsTrailingToolHandoff(row) {
+					appendTrailingToolTurns(&h, tailPage.Items)
+				}
+				h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, tailPage.Items)
 			}
 		}
 	}
@@ -1829,9 +1828,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		return h, err
 	}
 	appendTrailingToolTurns(&h, page.Items)
-	if h.FromLauncher == "" || h.FromModel == "" {
-		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
-	}
+	h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, page.Items)
 	summaryTurns, summaryPartial := segmentrotate.SummaryTurns(page.Items, 120000)
 	h.Partial = h.Partial || summaryPartial || page.Partial || (page.HasMore != nil && *page.HasMore)
 	payload := map[string]any{"previous_summary": previousSummary, "history": summaryTurns}

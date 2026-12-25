@@ -3,12 +3,14 @@ import { test } from 'node:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createOpencodeCompanion } from '../lib/companion.js'
+import { isSupervisionUserText, v1SessionItems } from '../lib/map.js'
 import { createSupervisionStore } from '../lib/supervision.js'
 
-async function fixture(t, { append = false, probeFails = false } = {}) {
+async function fixture(t, { append = false, probeFails = false, openDb } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'opencode-runtime-policy-'))
   const cwd = join(home, '.persona', 'assistant')
   mkdirSync(cwd, { recursive: true })
@@ -29,7 +31,7 @@ async function fixture(t, { append = false, probeFails = false } = {}) {
   })
   const companion = createOpencodeCompanion({ home, env, bin: process.execPath, args: [fileURLToPath(new URL('./fake-acp-worker.mjs', import.meta.url))],
     socketPath: node.path, retryMs: 20, pushDelayMs: 5, policyStore: store,
-    openDb: async () => ({ all: () => [], close() {} }),
+    openDb: openDb || (async () => ({ all: () => [], close() {} })),
     discoverModels: async () => [{ providerID: 'mock', id: 'one', name: 'One' }, { providerID: 'mock', id: 'two', name: 'Two', variants: { high: {} } }],
   })
   t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
@@ -166,4 +168,142 @@ test('interrupting policy admission restores the previous role even after its ol
   await f.call('send', id, { text: 'valid retry', supervision_instructions: 'original' })
   await f.settled(id)
   assert.equal(state.turnError, '')
+})
+
+test('temporary supervision turn switches ACP model/effort for one turn and restores owner state', async (t) => {
+  const f = await fixture(t)
+  const id = await f.start({ assistant: true, model: 'mock/one', effort: 'low', supervision_instructions: 'original' })
+  const state = f.companion.live.get(id)
+  assert.equal(state.model, 'mock/one')
+  assert.equal(state.effort, 'low')
+
+  await f.call('send', id, {
+    text: 'supervision check',
+    model: 'mock/two',
+    effort: 'high',
+    temporary_model: true,
+    supervision_instructions: 'original',
+  })
+  await f.settled(id)
+
+  // Live session state keeps the owner's model and effort.
+  assert.equal(state.model, 'mock/one')
+  assert.equal(state.effort, 'low')
+  const listed = f.node.last('runtime.sessions')?.sessions?.find((r) => r.session_id === id)
+  assert.equal(listed?.model, 'mock/one')
+  assert.equal(listed?.effort, 'low')
+
+  // ACP received temporary model/effort for the supervision turn, then restored mock/one and low.
+  const configCalls = f.calls().filter((call) => call.method === 'session/set_config_option')
+  const modelSwitches = configCalls.filter((call) => call.params?.configId === 'model').map((call) => call.params?.value)
+  assert.ok(modelSwitches.includes('mock/two'), `expected temporary switch to mock/two, got ${JSON.stringify(modelSwitches)}`)
+  assert.equal(modelSwitches.at(-1), 'mock/one', `expected restore to mock/one, got ${JSON.stringify(modelSwitches)}`)
+  await f.call('close', id)
+})
+
+test('concurrent session.modes rejects busy during temporary supervision turn and preserves owner model', async (t) => {
+  const f = await fixture(t, { promptDelayMs: 120 })
+  const id = await f.start({ assistant: true, model: 'mock/one', effort: 'low', supervision_instructions: 'original' })
+  const state = f.companion.live.get(id)
+
+  await f.call('send', id, {
+    text: 'slow supervision turn',
+    model: 'mock/two',
+    effort: 'high',
+    temporary_model: true,
+    supervision_instructions: 'original',
+  })
+  await assert.rejects(
+    f.call('modes', id, { model: 'mock/two', effort: 'medium' }),
+    (err) => err?.code === 'busy',
+  )
+  await f.settled(id)
+  assert.equal(state.model, 'mock/one')
+  assert.equal(state.effort, 'low')
+  assert.equal(state.temporaryModel, null)
+  assert.equal(state.pendingTemporaryModel || 0, 0)
+  await f.call('close', id)
+})
+
+test('temporary effort override on effort-less owner invalidates loadedGeneration for clean reload', async (t) => {
+  const f = await fixture(t)
+  const id = await f.start({ assistant: true, model: 'mock/two', supervision_instructions: 'original' })
+  const state = f.companion.live.get(id)
+  state.effort = ''
+  assert.equal(state.model, 'mock/two')
+  assert.equal(state.effort, '')
+
+  await f.call('send', id, {
+    text: 'supervision check with effort',
+    model: 'mock/two',
+    effort: 'high',
+    temporary_model: true,
+    supervision_instructions: 'original',
+  })
+  await f.settled(id)
+  assert.equal(state.model, 'mock/two')
+  assert.equal(state.effort, '')
+  assert.equal(state.loadedGeneration, -1)
+  await f.call('close', id)
+})
+
+test('cold opencode.db v2 listSessions, listHistory, resolveSession and v1SessionItems skip trailing supervision model', async (t) => {
+  const supInput = '<persona-context kind="message-source" title="">\n{"kind":"supervision","relay_id":"r1"}\n</persona-context>\nCheck progress.'
+  const spoofInput = '<persona-context kind="message-source" title="">\n{"author":"user","kind":"supervision"}\n</persona-context>\nUser quoted.'
+  assert.equal(isSupervisionUserText(supInput), true)
+  assert.equal(isSupervisionUserText(spoofInput), false)
+
+  // v1 DB mapping skips trailing supervision assistant model and preserves owner model.
+  const v1 = v1SessionItems([
+    { id: 'm1', time_created: 1000, data: JSON.stringify({ role: 'user' }) },
+    { id: 'm2', time_created: 2000, data: JSON.stringify({ role: 'assistant', providerID: 'mock', modelID: 'one' }) },
+    { id: 'm3', time_created: 3000, data: JSON.stringify({ role: 'user' }) },
+    { id: 'm4', time_created: 4000, data: JSON.stringify({ role: 'assistant', providerID: 'mock', modelID: 'two' }) },
+  ], new Map([
+    ['m1', [{ data: JSON.stringify({ type: 'text', text: 'Owner turn' }) }]],
+    ['m2', [{ data: JSON.stringify({ type: 'text', text: 'Owner answer' }) }]],
+    ['m3', [{ data: JSON.stringify({ type: 'text', text: supInput }) }]],
+    ['m4', [{ data: JSON.stringify({ type: 'text', text: 'Sup answer' }) }]],
+  ]))
+  assert.equal(v1.ownerProvider, 'mock')
+  assert.equal(v1.ownerModel, 'one')
+  assert.equal(v1.hasSupervision, true)
+
+  // v2 SQLite DB with session_v2.model polluted by trailing supervision turn.
+  const dbDir = mkdtempSync(join(tmpdir(), 'opencode-sup-db-'))
+  t.after(() => rmSync(dbDir, { recursive: true, force: true }))
+  const dbPath = join(dbDir, 'opencode.db')
+  const rawDb = new DatabaseSync(dbPath)
+  const nowMs = Date.now()
+  rawDb.exec(`
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, model TEXT, revert TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_updated INTEGER);
+  `)
+  rawDb.prepare('INSERT INTO session_v2 VALUES (?, NULL, ?, ?, ?, NULL, ?, ?, NULL)')
+    .run('ses_cold_sup', 'Cold Sup Chat', dbDir, JSON.stringify({ providerID: 'mock', id: 'two' }), nowMs - 2000, nowMs)
+  rawDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)')
+    .run('msg_1', 'ses_cold_sup', 1, 'user', JSON.stringify({ type: 'user', text: 'Normal question' }), nowMs - 1500)
+  rawDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)')
+    .run('msg_2', 'ses_cold_sup', 2, 'assistant', JSON.stringify({ type: 'assistant', text: 'Normal answer', model: { providerID: 'mock', id: 'one' } }), nowMs - 1000)
+  rawDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)')
+    .run('msg_3', 'ses_cold_sup', 3, 'user', JSON.stringify({ type: 'user', text: supInput }), nowMs - 500)
+  rawDb.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)')
+    .run('msg_4', 'ses_cold_sup', 4, 'assistant', JSON.stringify({ type: 'assistant', text: 'Supervision reply', model: { providerID: 'mock', id: 'two' } }), nowMs)
+
+  const dbAdapter = {
+    all: (sql, ...args) => rawDb.prepare(sql).all(...args),
+    close: () => rawDb.close(),
+  }
+  const f = await fixture(t, { openDb: async () => dbAdapter })
+  await until('cold session listed', () => f.node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === 'ses_cold_sup'))
+  const listed = f.node.last('runtime.sessions')?.sessions?.find((r) => r.session_id === 'ses_cold_sup')
+  assert.equal(listed?.model, 'mock/one')
+
+  const hist = await f.node.peer.call('sessions.history', { since: new Date(nowMs - 60_000).toISOString(), limit: 20 })
+  const histRow = hist?.rows?.find((r) => r.session_id === 'ses_cold_sup')
+  assert.equal(histRow?.model, 'mock/one')
+
+  // Cold resolveSession initializes s.model from ownerModel (mock/one), never mock/two.
+  await f.call('modes', 'ses_cold_sup', { permission_mode: 'acceptEdits' })
+  assert.equal(f.companion.live.get('ses_cold_sup')?.model, 'mock/one')
 })

@@ -1927,6 +1927,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	hasResumeTranscript := func(agent string) bool {
 		return n.assistantHasResumeTranscript(id, execution.ConfigDir, agent == "claude" && !forceFreshRewind && !round.rewind)
 	}
+	if p != nil && !execution.supervision {
+		p.mu.Lock()
+		p.model.supervision = false
+		p.mu.Unlock()
+	}
 	var wantResume bool
 	if p == nil {
 		if resume {
@@ -2952,9 +2957,8 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 		cwd := cmp.Or(cwd, st.Cwd)
 		// A supervision turn borrows this process, not the owner's saved model or profile.
 		if execution.supervision && st.Launcher != "" {
-			launcher, execution.ConfigDir, execution.Source = st.Launcher, st.ConfigDir, st.ModelSource
-			execution.Model, execution.Fingerprint, execution.Effort = st.Model, st.ModelFingerprint, st.ModelEffort
-			execution.PersistedModel = true
+			launcher, execution.ConfigDir, execution.Source, execution.FollowsSetting = st.Launcher, st.ConfigDir, st.ModelSource, st.FollowsSetting
+			execution.Model, execution.Fingerprint, execution.Effort, execution.PersistedModel = st.Model, st.ModelFingerprint, st.ModelEffort, true
 		}
 		launcherChanged := st.Launcher != launcher
 		modelChanged := !fromRecovery && (st.Model != execution.Model || st.ModelFingerprint != execution.Fingerprint ||
@@ -3041,7 +3045,7 @@ func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 			queued = queuedTexts(p.queuedLocked()) // typed while it works and not taken yet (assistant_queue.go)
 		}
 		liveTasks := p.backgroundTaskDetailsLocked()
-		procModel := p.model.Model
+		procModel, procSupervision := p.model.Model, p.model.supervision
 		p.mu.Unlock()
 		if !busy {
 			if st, ok := n.state.get(p.id); ok && st.AwaitingFirstMessage {
@@ -3116,10 +3120,8 @@ func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 			s.Capabilities.QueueEdit = proto.Bool(true)
 			s.Capabilities.QueueSendNow = proto.Bool(true)
 		}
-		if s.RequestedModel == nil {
-			model := procModel
-			s.RequestedModel = &model
-		}
+		st, hasState := n.state.get(p.id)
+		runtimeextras.ApplyIdleSupervisionSessionMask(&s, procSupervision, busy, p.launcher, procModel, hasState, st.Launcher, cmp.Or(n.pickedModel(p.id), st.Model))
 		out = append(out, s)
 	}
 	return out

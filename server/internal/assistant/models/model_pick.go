@@ -1689,21 +1689,34 @@ func claudePickEffortSupported(model, effort string) bool {
 // its runtime or handoff, without applying a launcher default.
 func (c *Component) InheritSendModel(ctx context.Context, machine string, def *Default, row proto.Session, p map[string]any, followsSetting, handedOff bool) (launcher string, inherited bool, err error) {
 	if row.SourceKind == proto.SourceRuntime {
-		// Keep runtime inheritance unless Main chat has a binding of its own or
-		// its inherited binding configures this launcher with a model or effort.
-		if p["is_main"] != true || handedOff {
+		// Keep runtime inheritance for side conversations that do not follow defaults,
+		// handed-off turns, or defaults targeting another launcher without model/effort.
+		if !followsSetting || handedOff {
 			return "", true, nil
 		}
-		record, err := c.ModelRecord(ctx, PurposeMain)
-		if err != nil {
-			return "", false, err
-		}
-		if record.Binding == (assistantwire.ModelBinding{}) {
-			resolved, err := c.ResolveModel(ctx, PurposeMain)
+		if p["is_main"] == true {
+			record, err := c.ModelRecord(ctx, PurposeMain)
 			if err != nil {
 				return "", false, err
 			}
-			if row.Launcher == "" || resolved.Provider != LauncherProvider(row.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
+			if record.Binding == (assistantwire.ModelBinding{}) {
+				resolved, err := c.ResolveModel(ctx, PurposeMain)
+				if err != nil {
+					return "", false, err
+				}
+				if row.Launcher == "" || resolved.Provider != LauncherProvider(row.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
+					return "", true, nil
+				}
+			}
+		} else {
+			if def == nil || row.Launcher == "" {
+				return "", true, nil
+			}
+			resolved, err := def.resolve(ctx)
+			if err != nil {
+				return "", false, err
+			}
+			if resolved.Provider != LauncherProvider(row.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
 				return "", true, nil
 			}
 		}

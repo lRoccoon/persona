@@ -370,16 +370,58 @@ func TrailingCompletedToolTurns(items []proto.Item) ([]prompts.HandoffTurn, bool
 	return tail, partial
 }
 
-// LastAssistantModel returns the model name recorded on the latest assistant item in items, or "".
+func isSupervisionItem(it proto.Item) bool {
+	if it.SupervisionUser {
+		return true
+	}
+	src := prompts.ItemSource(it)
+	return src != nil && src.Kind == proto.SourceSupervision
+}
+
+// LastTurnWasSupervision reports whether the latest turn present in items is a supervision turn.
+func LastTurnWasSupervision(items []proto.Item) bool {
+	supervision := false
+	var prevUserSeq int
+	for _, it := range items {
+		if it.Role == "user" && it.Kind != proto.KindToolResult {
+			if it.Kind == proto.KindImage && supervision && it.Seq != 0 && it.Seq == prevUserSeq {
+				continue
+			}
+			supervision = isSupervisionItem(it)
+			prevUserSeq = it.Seq
+			continue
+		}
+		if it.Role == "assistant" && (it.SupervisionUser || (it.Source != nil && it.Source.Kind == proto.SourceSupervision)) {
+			supervision = true
+		}
+	}
+	return supervision
+}
+
+// LastAssistantModel returns the model name recorded on the latest non-supervision assistant item in items, or "".
 func LastAssistantModel(items []proto.Item) string {
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Role == "assistant" {
-			if m := strings.TrimSpace(items[i].Model); m != "" {
-				return m
+	supervision := false
+	var prevUserSeq int
+	last := ""
+	for _, it := range items {
+		if it.Role == "user" && it.Kind != proto.KindToolResult {
+			if it.Kind == proto.KindImage && supervision && it.Seq != 0 && it.Seq == prevUserSeq {
+				continue
+			}
+			supervision = isSupervisionItem(it)
+			prevUserSeq = it.Seq
+			continue
+		}
+		if it.Role == "assistant" {
+			if supervision || it.SupervisionUser || (it.Source != nil && it.Source.Kind == proto.SourceSupervision) {
+				continue
+			}
+			if m := strings.TrimSpace(it.Model); m != "" {
+				last = m
 			}
 		}
 	}
-	return ""
+	return last
 }
 
 // SummaryTurns converts a chronological slice of transcript items into bounded, text-only HandoffTurns for segment
