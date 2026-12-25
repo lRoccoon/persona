@@ -149,6 +149,10 @@ final class HealthOfflineCacheSync {
 
     private(set) var state = HealthOfflineCacheSyncState()
     private var loaded = false
+    private var persistTask: Task<Void, Never>?
+    private var forgetAllEpoch: UInt64 = 0
+    private var healthDisabledEpoch: UInt64 = 0
+    private var pendingForgotten: [(groups: Set<String>, hubID: String?)] = []
     private(set) var devices: [HealthOfflineCache.DeviceMeta] = []
     private(set) var changing = false
     private(set) var clearing = false
@@ -260,9 +264,39 @@ final class HealthOfflineCacheSync {
     }
 
     func load() async {
+        await persistTask?.value
         guard !loaded else { return }
-        state = await store.load()
+        let startForgetAll = forgetAllEpoch
+        var disk = await store.load()
+        guard !loaded, forgetAllEpoch == startForgetAll else { return }
+        if !pendingForgotten.isEmpty {
+            for item in pendingForgotten {
+                disk.remove(groups: item.groups, hubID: item.hubID)
+            }
+            pendingForgotten.removeAll()
+            state = disk
+            loaded = true
+            enqueueSave()
+            await flushPersistence()
+            return
+        }
+        state = disk
         loaded = true
+    }
+
+    /// Awaits any in-flight serialized disk persistence operation (used by `load()`, uploads, and tests).
+    func flushPersistence() async {
+        await persistTask?.value
+    }
+
+    private func enqueueSave() {
+        let snapshot = state
+        let previous = persistTask
+        let store = self.store
+        persistTask = Task {
+            await previous?.value
+            _ = await store.save(snapshot)
+        }
     }
 
     /// Computes a deterministic canonical SHA-256 hex digest of the snapshot's content
@@ -312,8 +346,10 @@ final class HealthOfflineCacheSync {
         await load()
         guard visible(model: model), let targetScope = scope(for: model),
               let transport = resolveTransport(targetScope) else { return }
+        let startForgetAll = forgetAllEpoch
         do {
             let response = try await transport.fetchSettings()
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             var entry = state.entry(for: targetScope) ?? HealthOfflineCacheScopeState(group: targetScope.group, hubID: targetScope.hubID)
             entry.enabled = response.enabled
             entry.revision = response.revision
@@ -325,10 +361,12 @@ final class HealthOfflineCacheSync {
                 entry.consecutiveFailures = 0
             }
             state.upsert(entry)
-            _ = await store.save(state)
+            enqueueSave()
+            await flushPersistence()
             devices = response.devices
             if errorScope == targetScope { lastError = nil }
         } catch {
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             errorScope = targetScope
             lastError = error.localizedDescription
         }
@@ -343,18 +381,21 @@ final class HealthOfflineCacheSync {
         changing = true
         errorScope = targetScope
         lastError = nil
+        let startForgetAll = forgetAllEpoch
         defer { changing = false }
 
         do {
-            var entry = state.entry(for: targetScope) ?? HealthOfflineCacheScopeState(group: targetScope.group, hubID: targetScope.hubID)
+            let initialRevision = state.entry(for: targetScope)?.revision ?? 0
             let updated: HealthOfflineCache.SettingsUpdateResponse
             do {
-                updated = try await transport.updateSettings(enabled, entry.revision)
+                updated = try await transport.updateSettings(enabled, initialRevision)
             } catch let apiErr as APIError where apiErr.status == 409 && apiErr.fields["code"] == "revision_conflict" {
                 let latest = try await transport.fetchSettings()
-                entry.revision = latest.revision
+                guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
                 updated = try await transport.updateSettings(enabled, latest.revision)
             }
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
+            var entry = state.entry(for: targetScope) ?? HealthOfflineCacheScopeState(group: targetScope.group, hubID: targetScope.hubID)
             entry.enabled = updated.enabled
             entry.revision = updated.revision
             if !updated.enabled {
@@ -369,12 +410,14 @@ final class HealthOfflineCacheSync {
                 entry.nextRetryAt = nil
             }
             state.upsert(entry)
-            _ = await store.save(state)
-            if updated.enabled, let snapshot = await snapshotStore.load() {
+            enqueueSave()
+            await flushPersistence()
+            if updated.enabled, isHealthSourceEnabled(), let snapshot = await snapshotStore.load() {
                 _ = await syncIfNeeded(snapshot, scope: targetScope, ignoreBackoff: true)
             }
             await refreshSettings(model: model)
         } catch {
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             errorScope = targetScope
             lastError = error.localizedDescription
         }
@@ -388,19 +431,23 @@ final class HealthOfflineCacheSync {
         clearing = true
         errorScope = targetScope
         lastError = nil
+        let startForgetAll = forgetAllEpoch
         defer { clearing = false }
         do {
             _ = try await transport.deleteCache(nil)
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             if var entry = state.entry(for: targetScope) {
                 entry.lastUploadedSHA256 = nil
                 entry.lastUploadedAsOf = nil
                 entry.pendingUpload = false
                 state.upsert(entry)
-                _ = await store.save(state)
+                enqueueSave()
+                await flushPersistence()
             }
             devices = []
             await refreshSettings(model: model)
         } catch {
+            guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             errorScope = targetScope
             lastError = error.localizedDescription
         }
@@ -421,30 +468,35 @@ final class HealthOfflineCacheSync {
         await load()
         guard isPhone(), isHealthSourceEnabled() else { return false }
         guard let targetScope = explicitScope ?? resolveActiveScope() else { return false }
-        guard var entry = state.entry(for: targetScope), entry.enabled else { return false }
+        guard let initialEntry = state.entry(for: targetScope), initialEntry.enabled else { return false }
         guard inFlightUploadScope != targetScope else { return false }
 
         let now = nowProvider()
-        if !ignoreBackoff, let nextRetry = entry.nextRetryAt, now < nextRetry {
+        if !ignoreBackoff, let nextRetry = initialEntry.nextRetryAt, now < nextRetry {
             return false
         }
 
         let digest = Self.contentSHA256(for: snapshot)
-        if !entry.pendingUpload,
-           entry.lastUploadedSHA256 == digest,
-           let lastAsOf = entry.lastUploadedAsOf,
+        if !initialEntry.pendingUpload,
+           initialEntry.lastUploadedSHA256 == digest,
+           let lastAsOf = initialEntry.lastUploadedAsOf,
            snapshot.asOf.timeIntervalSince(lastAsOf) < Self.unchangedRefreshInterval {
             return false
         }
 
         guard let transport = resolveTransport(targetScope) else {
-            entry.pendingUpload = true
-            state.upsert(entry)
-            _ = await store.save(state)
+            if var latest = state.entry(for: targetScope), latest.enabled, isHealthSourceEnabled() {
+                latest.pendingUpload = true
+                state.upsert(latest)
+                enqueueSave()
+                await flushPersistence()
+            }
             return false
         }
 
         inFlightUploadScope = targetScope
+        let startForgetAll = forgetAllEpoch
+        let startHealthDisabled = healthDisabledEpoch
         let endLease = beginBackgroundLease("health-offline-cache-sync")
         defer {
             inFlightUploadScope = nil
@@ -456,15 +508,31 @@ final class HealthOfflineCacheSync {
             try await transport.uploadSummary(payload)
         }
 
+        // Re-fetch live state after awaiting network I/O so concurrent disable, forget, or
+        // Health-off transitions are never overwritten by a stale pre-await copy.
+        let healthDisabledDuringUpload = !isHealthSourceEnabled() || healthDisabledEpoch != startHealthDisabled
+        if healthDisabledDuringUpload {
+            if case .success = outcome {
+                _ = try? await transport.deleteCache("self")
+            }
+            return false
+        }
+        guard forgetAllEpoch == startForgetAll,
+              var latest = state.entry(for: targetScope),
+              latest.enabled else {
+            return false
+        }
+
         switch outcome {
         case .success(let resp):
-            entry.lastUploadedAsOf = snapshot.asOf
-            entry.lastUploadedSHA256 = digest
-            entry.pendingUpload = false
-            entry.nextRetryAt = nil
-            entry.consecutiveFailures = 0
-            state.upsert(entry)
-            _ = await store.save(state)
+            latest.lastUploadedAsOf = snapshot.asOf
+            latest.lastUploadedSHA256 = digest
+            latest.pendingUpload = false
+            latest.nextRetryAt = nil
+            latest.consecutiveFailures = 0
+            state.upsert(latest)
+            enqueueSave()
+            await flushPersistence()
             Self.log.info("health offline cache synced (metrics=\(resp.metricsCount, privacy: .public) bytes=\(resp.payloadBytes, privacy: .public) unchanged=\(resp.unchanged, privacy: .public))")
             return true
 
@@ -472,23 +540,25 @@ final class HealthOfflineCacheSync {
             if let apiErr = error as? APIError,
                apiErr.status == 409,
                apiErr.fields["code"] == "offline_cache_disabled" {
-                entry.enabled = false
-                entry.pendingUpload = false
-                entry.lastUploadedSHA256 = nil
-                entry.lastUploadedAsOf = nil
-                entry.nextRetryAt = nil
-                entry.consecutiveFailures = 0
-                state.upsert(entry)
-                _ = await store.save(state)
+                latest.enabled = false
+                latest.pendingUpload = false
+                latest.lastUploadedSHA256 = nil
+                latest.lastUploadedAsOf = nil
+                latest.nextRetryAt = nil
+                latest.consecutiveFailures = 0
+                state.upsert(latest)
+                enqueueSave()
+                await flushPersistence()
                 Self.log.info("health offline cache disabled on server; synced local toggle off")
                 return false
             }
-            entry.pendingUpload = true
-            entry.consecutiveFailures += 1
-            let backoffSeconds = min(pow(2.0, Double(min(entry.consecutiveFailures, 6))) * 15.0, 15 * 60.0)
-            entry.nextRetryAt = now.addingTimeInterval(backoffSeconds)
-            state.upsert(entry)
-            _ = await store.save(state)
+            latest.pendingUpload = true
+            latest.consecutiveFailures += 1
+            let backoffSeconds = min(pow(2.0, Double(min(latest.consecutiveFailures, 6))) * 15.0, 15 * 60.0)
+            latest.nextRetryAt = now.addingTimeInterval(backoffSeconds)
+            state.upsert(latest)
+            enqueueSave()
+            await flushPersistence()
             Self.log.error("health offline cache upload deferred: \(error.localizedDescription, privacy: .public)")
             return false
         }
@@ -518,6 +588,7 @@ final class HealthOfflineCacheSync {
     /// Called when the user turns off `PhoneDataSource.health.isEnabled` on this iPhone:
     /// immediately asks the hub to delete this device's cached snapshot (`?credential_id=self`).
     func handleHealthSourceDisabled(model: AppModel) async {
+        healthDisabledEpoch &+= 1
         await load()
         guard isPhone() else { return }
         guard let targetScope = scope(for: model) ?? resolveActiveScope() else { return }
@@ -527,7 +598,8 @@ final class HealthOfflineCacheSync {
             entry.lastUploadedAsOf = nil
             entry.nextRetryAt = nil
             state.upsert(entry)
-            _ = await store.save(state)
+            enqueueSave()
+            await flushPersistence()
         }
         guard let transport = resolveTransport(targetScope) else { return }
         _ = try? await transport.deleteCache("self")
@@ -535,17 +607,51 @@ final class HealthOfflineCacheSync {
 
     func forgetGroups(_ groups: Set<String>, removingHubID: String? = nil) {
         guard !groups.isEmpty else { return }
-        state.remove(groups: groups, hubID: removingHubID)
-        let snapshot = state
-        Task { _ = await store.save(snapshot) }
+        if loaded {
+            state.remove(groups: groups, hubID: removingHubID)
+            enqueueSave()
+            return
+        }
+        pendingForgotten.append((groups: groups, hubID: removingHubID))
+        let startForgetAll = forgetAllEpoch
+        let previous = persistTask
+        let store = self.store
+        persistTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.forgetAllEpoch == startForgetAll else { return }
+            if !self.loaded {
+                var disk = await store.load()
+                guard self.forgetAllEpoch == startForgetAll else { return }
+                if !self.loaded {
+                    for item in self.pendingForgotten {
+                        disk.remove(groups: item.groups, hubID: item.hubID)
+                    }
+                    self.pendingForgotten.removeAll()
+                    self.state = disk
+                    self.loaded = true
+                }
+            }
+            guard self.forgetAllEpoch == startForgetAll else { return }
+            self.state.remove(groups: groups, hubID: removingHubID)
+            let snapshot = self.state
+            _ = await store.save(snapshot)
+        }
     }
 
     func forgetAll() {
+        forgetAllEpoch &+= 1
+        pendingForgotten.removeAll()
+        loaded = true
         state = HealthOfflineCacheSyncState()
         devices = []
         lastError = nil
         errorScope = nil
-        Task { await store.remove() }
+        let previous = persistTask
+        let store = self.store
+        persistTask = Task {
+            await previous?.value
+            await store.remove()
+        }
     }
 
     private nonisolated enum TimedOutcome<T: Sendable>: Sendable {

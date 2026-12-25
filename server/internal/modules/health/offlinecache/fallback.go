@@ -37,23 +37,24 @@ func (s *Service) Fallback(ctx context.Context, req assistantwire.HealthOfflineF
 		return proto.ToolResult{}, false
 	}
 
-	rec, staleCreds, err := st.SelectHealthOfflineSummary(ctx, assistantwire.HealthOfflineCacheKindSummary, primaryCred, allowCreds, now)
+	rec, unauthorizedCreds, hasExpired, err := st.SelectHealthOfflineSummary(ctx, assistantwire.HealthOfflineCacheKindSummary, primaryCred, allowCreds, now)
 	if err != nil {
 		s.logf("health offline cache: fallback select failed: %v", err)
 		return proto.ToolResult{}, false
 	}
 
-	if len(staleCreds) > 0 {
+	if (req.Fallback.ActiveIOSCredsAuthoritative && len(unauthorizedCreds) > 0) || hasExpired {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		if req.Fallback.ActiveIOSCredsAuthoritative {
-			for _, cred := range staleCreds {
+			for _, cred := range unauthorizedCreds {
 				if n, delErr := st.DeleteHealthOfflineSnapshots(cleanupCtx, cred); delErr != nil {
 					s.logf("health offline cache: lazy cleanup cred=%s failed: %v", hashCred(cred), delErr)
 				} else if n > 0 {
 					s.logf("health offline cache: lazy cleanup cred=%s deleted=%d", hashCred(cred), n)
 				}
 			}
-		} else {
+		}
+		if hasExpired {
 			if n, pruneErr := st.PruneExpiredHealthOfflineSnapshots(cleanupCtx, now); pruneErr != nil {
 				s.logf("health offline cache: expired prune failed: %v", pruneErr)
 			} else if n > 0 {

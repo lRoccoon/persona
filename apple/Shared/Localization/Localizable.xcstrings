@@ -1,6 +1,98 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Cached on hub (%lld devices)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached on hub (%lld devices)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブにキャッシュ済み（%lld 台のデバイス）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Hub 缓存（%lld 台设备）"
+          }
+        }
+      }
+    },
+    "Cached on hub (1 device)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached on hub (1 device)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブにキャッシュ済み（1 台のデバイス）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Hub 缓存（1 台设备）"
+          }
+        }
+      }
+    },
+    "Clear cached summaries": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear cached summaries"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュ済みサマリーを消去"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空已缓存摘要"
+          }
+        }
+      }
+    },
+    "Clearing cached summaries…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing cached summaries…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュ済みサマリーを消去中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在清空已缓存摘要…"
+          }
+        }
+      }
+    },
     "Continuing to download “%@” from %lld%%": {
       "localizations": {
         "en": {
@@ -23,6 +115,75 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Last cached": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last cached"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終キャッシュ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次缓存"
+          }
+        }
+      }
+    },
+    "Off by default. When enabled on this iPhone, Persona caches up to 90 days of daily health summary metrics on your hub for 48 hours so your Health space can answer while your iPhone is unreachable. Turning this off clears all cached summaries immediately. Turning off Apple Health on this iPhone clears this device's cache.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. When enabled on this iPhone, Persona caches up to 90 days of daily health summary metrics on your hub for 48 hours so your Health space can answer while your iPhone is unreachable. Turning this off clears all cached summaries immediately. Turning off Apple Health on this iPhone clears this device's cache."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトではオフです。この iPhone で有効にすると、最大 90 日分の毎日の健康サマリー指標をハブに 48 時間一時キャッシュし、iPhone に接続できない間も健康スペースが回答できるようになります。オフにするとキャッシュ済みサマリーはすべて直ちに消去されます。この iPhone で Apple ヘルスケアをオフにすると、このデバイスのキャッシュが消去されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。在此 iPhone 上开启后，Persona 会将最近 90 天的每日健康摘要指标在你的 Hub 上临时缓存 48 小时，以便 iPhone 无法连接时健康空间仍可作答。关闭此开关会立即清空全部已缓存摘要；在此 iPhone 上关闭 Apple 健康数据源会清空本设备的缓存。"
+          }
+        }
+      }
+    },
+    "Offline health summary cache": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline health summary cache"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフライン健康サマリーキャッシュ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线健康摘要缓存"
+          }
+        }
+      }
     },
     "Redirect URI": {
       "localizations": {
@@ -140309,6 +140470,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待答复"
+          }
+        }
+      }
+    },
+    "Waiting for next health summary refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for next health summary refresh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次回の健康サマリー更新を待機中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待下次健康摘要刷新"
           }
         }
       }

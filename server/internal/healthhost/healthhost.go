@@ -110,7 +110,7 @@ type OfflineCacheStore = interface {
 	GetHealthOfflineCacheSettings(context.Context) (assistantwire.HealthOfflineCacheSettings, []assistantwire.HealthOfflineCacheDeviceMeta, error)
 	SetHealthOfflineCacheSettings(context.Context, bool, int64) (assistantwire.HealthOfflineCacheSettings, int64, error)
 	UpsertHealthOfflineSnapshot(context.Context, assistantwire.HealthOfflineSnapshotRecord) (bool, error)
-	SelectHealthOfflineSummary(context.Context, string, string, []string, time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, error)
+	SelectHealthOfflineSummary(context.Context, string, string, []string, time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, bool, error)
 	DeleteHealthOfflineSnapshots(context.Context, string) (int64, error)
 	PruneExpiredHealthOfflineSnapshots(context.Context, time.Time) (int64, error)
 }

@@ -147,11 +147,15 @@ func (d *DB) UpsertHealthOfflineSnapshot(ctx context.Context, snap assistantwire
 		switch err := tx.QueryRow(ctx, `SELECT content_sha256, as_of FROM health_offline_snapshots
 			WHERE credential_id = $1 AND kind = $2`, string(snap.CredentialID), kind).Scan(&existingSHA, &existingAsOf); {
 		case err == nil:
+			if snap.AsOf.Before(existingAsOf) {
+				unchanged = true
+				return nil
+			}
 			if bytes.Equal(existingSHA, snap.ContentSHA256) {
 				if snap.AsOf.After(existingAsOf) {
 					if _, err := tx.Exec(ctx, `UPDATE health_offline_snapshots
 						SET device_name = $3, client_hint = $4, as_of = $5, expires_at = $6, updated_at = $7
-						WHERE credential_id = $1 AND kind = $2`,
+						WHERE credential_id = $1 AND kind = $2 AND as_of <= $5`,
 						string(snap.CredentialID), kind, snap.DeviceName, snap.ClientHint,
 						snap.AsOf.UTC(), snap.ExpiresAt.UTC(), now); err != nil {
 						return err
@@ -163,7 +167,7 @@ func (d *DB) UpsertHealthOfflineSnapshot(ctx context.Context, snap assistantwire
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO health_offline_snapshots
+		tag, err := tx.Exec(ctx, `INSERT INTO health_offline_snapshots
 			(credential_id, kind, device_name, client_hint, as_of, expires_at, time_zone, window_days,
 			 metrics, rows_json, payload_bytes, content_sha256, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -178,24 +182,32 @@ func (d *DB) UpsertHealthOfflineSnapshot(ctx context.Context, snap assistantwire
 				rows_json = EXCLUDED.rows_json,
 				payload_bytes = EXCLUDED.payload_bytes,
 				content_sha256 = EXCLUDED.content_sha256,
-				updated_at = EXCLUDED.updated_at`,
+				updated_at = EXCLUDED.updated_at
+			WHERE health_offline_snapshots.as_of <= EXCLUDED.as_of`,
 			string(snap.CredentialID), kind, snap.DeviceName, snap.ClientHint,
 			snap.AsOf.UTC(), snap.ExpiresAt.UTC(), snap.TimeZone, snap.WindowDays,
 			metricsRaw, string(snap.RowsJSON), snap.PayloadBytes, snap.ContentSHA256, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			unchanged = true
+		}
+		return nil
 	})
 	return unchanged, err
 }
 
 // SelectHealthOfflineSummary selects the freshest unexpired snapshot allowed by allowCreds (and restricted to
-// primaryCred when non-empty). It also reports stored credential IDs outside allowCreds or past TTL for lazy cleanup.
-func (d *DB) SelectHealthOfflineSummary(ctx context.Context, kind, primaryCred string, allowCreds []string, now time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, error) {
+// primaryCred when non-empty). It separately reports stored credential IDs outside allowCreds (for lazy deletion
+// by credential_id) and whether any allowed credential has an expired row (for TTL-bounded pruning).
+func (d *DB) SelectHealthOfflineSummary(ctx context.Context, kind, primaryCred string, allowCreds []string, now time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, bool, error) {
 	settings, err := readHealthOfflineCacheSettingsTx(ctx, d.pool)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if !settings.Enabled {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	if kind == "" {
 		kind = assistantwire.HealthOfflineCacheKindSummary
@@ -207,7 +219,7 @@ func (d *DB) SelectHealthOfflineSummary(ctx context.Context, kind, primaryCred s
 		WHERE kind = $1
 		ORDER BY as_of DESC, updated_at DESC, credential_id ASC`, kind)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer rows.Close()
 
@@ -219,30 +231,29 @@ func (d *DB) SelectHealthOfflineSummary(ctx context.Context, kind, primaryCred s
 	}
 
 	var selected *assistantwire.HealthOfflineSnapshotRecord
-	var staleCreds []string
+	var unauthorizedCreds []string
+	var hasExpired bool
 	for rows.Next() {
 		var cred string
 		var metricsRaw, rowsRaw []byte
 		var rec assistantwire.HealthOfflineSnapshotRecord
 		if err := rows.Scan(&cred, &rec.Kind, &rec.DeviceName, &rec.ClientHint, &rec.AsOf, &rec.ExpiresAt,
 			&rec.TimeZone, &rec.WindowDays, &metricsRaw, &rowsRaw, &rec.PayloadBytes, &rec.ContentSHA256, &rec.UpdatedAt); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		rec.CredentialID = wireids.DeviceID(cred)
 		rec.AsOf = rec.AsOf.UTC()
 		rec.ExpiresAt = rec.ExpiresAt.UTC()
 		rec.UpdatedAt = rec.UpdatedAt.UTC()
 		if !allowed[cred] {
-			if !slices.Contains(staleCreds, cred) {
-				staleCreds = append(staleCreds, cred)
+			if !slices.Contains(unauthorizedCreds, cred) {
+				unauthorizedCreds = append(unauthorizedCreds, cred)
 			}
 			continue
 		}
 		expired := !rec.ExpiresAt.After(now) || now.Sub(rec.AsOf) > assistantwire.HealthOfflineCacheTTL
 		if expired {
-			if !slices.Contains(staleCreds, cred) {
-				staleCreds = append(staleCreds, cred)
-			}
+			hasExpired = true
 			continue
 		}
 		if primaryCred != "" && cred != primaryCred {
@@ -258,9 +269,9 @@ func (d *DB) SelectHealthOfflineSummary(ctx context.Context, kind, primaryCred s
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return selected, staleCreds, nil
+	return selected, unauthorizedCreds, hasExpired, nil
 }
 
 // DeleteHealthOfflineSnapshots deletes all cached snapshots for credentialID, or every row when credentialID is "".
@@ -290,13 +301,16 @@ func (d *DB) DeleteHealthOfflineSnapshots(ctx context.Context, credentialID stri
 	return deleted, err
 }
 
-// PruneExpiredHealthOfflineSnapshots physically deletes snapshots whose expires_at is at or before now.
+// PruneExpiredHealthOfflineSnapshots physically deletes snapshots whose expires_at is at or before now
+// or whose as_of exceeds the hard 48-hour TTL.
 func (d *DB) PruneExpiredHealthOfflineSnapshots(ctx context.Context, now time.Time) (deleted int64, err error) {
+	now = now.UTC()
+	cutoff := now.Add(-assistantwire.HealthOfflineCacheTTL)
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM health_offline_snapshots WHERE expires_at <= $1`, now.UTC())
+		tag, err := tx.Exec(ctx, `DELETE FROM health_offline_snapshots WHERE expires_at <= $1 OR as_of < $2`, now, cutoff)
 		if err != nil {
 			return err
 		}

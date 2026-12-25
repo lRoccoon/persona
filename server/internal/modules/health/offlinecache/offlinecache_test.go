@@ -93,50 +93,54 @@ func (m *memOfflineCacheStore) UpsertHealthOfflineSnapshot(_ context.Context, sn
 		kind = assistantwire.HealthOfflineCacheKindSummary
 	}
 	k := rowKey(string(snap.CredentialID), kind)
-	if ex, ok := m.rows[k]; ok && bytes.Equal(ex.ContentSHA256, snap.ContentSHA256) {
-		if snap.AsOf.After(ex.AsOf) {
-			ex.AsOf = snap.AsOf
-			ex.ExpiresAt = snap.ExpiresAt
-			ex.UpdatedAt = snap.UpdatedAt
-			m.rows[k] = ex
+	if ex, ok := m.rows[k]; ok {
+		if snap.AsOf.Before(ex.AsOf) {
+			return true, nil
 		}
-		return true, nil
+		if bytes.Equal(ex.ContentSHA256, snap.ContentSHA256) {
+			if snap.AsOf.After(ex.AsOf) {
+				ex.AsOf = snap.AsOf
+				ex.ExpiresAt = snap.ExpiresAt
+				ex.UpdatedAt = snap.UpdatedAt
+				m.rows[k] = ex
+			}
+			return true, nil
+		}
 	}
 	snap.Kind = kind
 	m.rows[k] = snap
 	return false, nil
 }
 
-func (m *memOfflineCacheStore) SelectHealthOfflineSummary(_ context.Context, kind, primaryCred string, allowCreds []string, now time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, error) {
+func (m *memOfflineCacheStore) SelectHealthOfflineSummary(_ context.Context, kind, primaryCred string, allowCreds []string, now time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.selectErr != nil {
-		return nil, nil, m.selectErr
+		return nil, nil, false, m.selectErr
 	}
 	if !m.settings.Enabled {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	allowed := map[string]bool{}
 	for _, c := range allowCreds {
 		allowed[c] = true
 	}
 	var best *assistantwire.HealthOfflineSnapshotRecord
-	var stale []string
+	var unauthorized []string
+	var hasExpired bool
 	for _, rec := range m.rows {
 		if rec.Kind != kind {
 			continue
 		}
 		cred := string(rec.CredentialID)
 		if !allowed[cred] {
-			if !slices.Contains(stale, cred) {
-				stale = append(stale, cred)
+			if !slices.Contains(unauthorized, cred) {
+				unauthorized = append(unauthorized, cred)
 			}
 			continue
 		}
 		if !rec.ExpiresAt.After(now) || now.Sub(rec.AsOf) > assistantwire.HealthOfflineCacheTTL {
-			if !slices.Contains(stale, cred) {
-				stale = append(stale, cred)
-			}
+			hasExpired = true
 			continue
 		}
 		if primaryCred != "" && cred != primaryCred {
@@ -147,7 +151,7 @@ func (m *memOfflineCacheStore) SelectHealthOfflineSummary(_ context.Context, kin
 			best = &cp
 		}
 	}
-	return best, stale, nil
+	return best, unauthorized, hasExpired, nil
 }
 
 func (m *memOfflineCacheStore) DeleteHealthOfflineSnapshots(_ context.Context, credentialID string) (int64, error) {
@@ -178,9 +182,10 @@ func (m *memOfflineCacheStore) PruneExpiredHealthOfflineSnapshots(_ context.Cont
 	if m.writeClosed {
 		return 0, db.ErrHealthAuthorityClosed
 	}
+	cutoff := now.Add(-assistantwire.HealthOfflineCacheTTL)
 	var deleted int64
 	for k, r := range m.rows {
-		if !r.ExpiresAt.After(now) {
+		if !r.ExpiresAt.After(now) || r.AsOf.Before(cutoff) {
 			delete(m.rows, k)
 			deleted++
 		}
@@ -627,7 +632,10 @@ func TestFallbackRoutingRevocationAndExpiry(t *testing.T) {
 		t.Fatal("CredentialRevoked did not delete snapshot immediately")
 	}
 
-	// Snapshot older than 48h -> miss AND pruned.
+	// Snapshot older than 48h -> miss AND pruned via TTL-bounded prune (never DeleteHealthOfflineSnapshots by cred).
+	st.mu.Lock()
+	st.deleteCalls = nil
+	st.mu.Unlock()
 	seed("dev_expired", "Old iPhone", now.Add(-49*time.Hour), 5555)
 	if _, ok := svc.Fallback(t.Context(), assistantwire.HealthOfflineFallbackRequest{
 		Tool: "phone_health_summary", Args: json.RawMessage(`{"metrics":["steps"]}`),
@@ -642,9 +650,46 @@ func TestFallbackRoutingRevocationAndExpiry(t *testing.T) {
 	}
 	st.mu.Lock()
 	_, expiredStillThere := st.rows[rowKey("dev_expired", "summary")]
+	delCalls := slices.Clone(st.deleteCalls)
 	st.mu.Unlock()
 	if expiredStillThere {
 		t.Fatal("expired (>48h) snapshot was not cleaned up")
+	}
+	if len(delCalls) != 0 {
+		t.Fatalf("expired active credential triggered DeleteHealthOfflineSnapshots(%v); must only TTL-prune", delCalls)
+	}
+
+	// Undeclared row metric (rows contains sleep while top-level metrics only declares steps) -> 400.
+	undeclaredBody := []byte(fmt.Sprintf(`{"as_of":%q,"time_zone":"UTC","window_days":90,"metrics":["steps"],"rows":{"2026-12-24":{"steps":1000,"sleep":7.5}}}`, now.Add(-5*time.Minute).Format(time.RFC3339)))
+	muxVal, _, _ := newTestMux(st, now)
+	wUndeclared := httptest.NewRecorder()
+	muxVal.ServeHTTP(wUndeclared, relayedReq(http.MethodPut, assistantwire.RouteHealthOfflineCacheSummary,
+		undeclaredBody, "full", "dev_iphone1", "iPhone", "ios-app/3.0"))
+	if wUndeclared.Code != http.StatusBadRequest {
+		t.Fatalf("undeclared row metric returned %d, want 400 (body=%s)", wUndeclared.Code, wUndeclared.Body.String())
+	}
+
+	// Out-of-order older upload with different hash must not overwrite newer snapshot.
+	seed("dev_order", "Order iPhone", now.Add(-10*time.Minute), 9000)
+	olderBody := []byte(fmt.Sprintf(`{"as_of":%q,"time_zone":"UTC","window_days":90,"metrics":["steps"],"rows":{"2026-12-24":{"steps":100}}}`, now.Add(-40*time.Minute).Format(time.RFC3339)))
+	wOlder := httptest.NewRecorder()
+	muxVal.ServeHTTP(wOlder, relayedReq(http.MethodPut, assistantwire.RouteHealthOfflineCacheSummary,
+		olderBody, "full", "dev_order", "Order iPhone", "ios-app/3.0"))
+	if wOlder.Code != http.StatusOK {
+		t.Fatalf("older upload returned %d: %s", wOlder.Code, wOlder.Body.String())
+	}
+	var olderResp struct {
+		Unchanged bool `json:"unchanged"`
+	}
+	_ = json.Unmarshal(wOlder.Body.Bytes(), &olderResp)
+	if !olderResp.Unchanged {
+		t.Fatalf("older upload unchanged = false, want true")
+	}
+	st.mu.Lock()
+	orderRow := st.rows[rowKey("dev_order", "summary")]
+	st.mu.Unlock()
+	if !orderRow.AsOf.Equal(now.Add(-10 * time.Minute)) {
+		t.Fatalf("older upload overwrote newer row: as_of=%v", orderRow.AsOf)
 	}
 
 	// Authority FROZEN write refusal -> HTTP returns 503.

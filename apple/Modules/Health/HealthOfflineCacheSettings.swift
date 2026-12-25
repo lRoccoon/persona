@@ -24,6 +24,24 @@ struct HealthOfflineCacheSettings: View {
                         .font(Theme.Font.secondary)
                         .accessibilityIdentifier("health-offline-cache-status")
                 }
+
+                if sync.isEnabled(model: model) || !sync.devices.isEmpty {
+                    Button(role: .destructive) {
+                        Task { await sync.clearCache(model: model) }
+                    } label: {
+                        HStack {
+                            Text(sync.clearing
+                                 ? String(localized: "Clearing cached summaries…")
+                                 : String(localized: "Clear cached summaries"))
+                            if sync.clearing {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(sync.changing || sync.clearing || sync.scope(for: model) == nil)
+                    .accessibilityIdentifier("health-offline-cache-clear")
+                }
             } footer: {
                 Text("Off by default. When enabled on this iPhone, Persona caches up to 90 days of daily health summary metrics on your hub for 48 hours so your Health space can answer while your iPhone is unreachable. Turning this off clears all cached summaries immediately. Turning off Apple Health on this iPhone clears this device's cache.")
             }
@@ -41,8 +59,11 @@ struct HealthOfflineCacheSettings: View {
         } else if let date = sync.lastUploadedAt(model: model) {
             (Text("Last cached") + Text(" · ") + Text(date, format: .relative(presentation: .named)))
                 .foregroundStyle(.secondary)
-        } else if !sync.devices.isEmpty {
-            Text("Cached on hub (\(sync.devices.count) \(sync.devices.count == 1 ? "device" : "devices"))")
+        } else if sync.devices.count == 1 {
+            Text("Cached on hub (1 device)")
+                .foregroundStyle(.secondary)
+        } else if sync.devices.count > 1 {
+            Text("Cached on hub (\(sync.devices.count) devices)")
                 .foregroundStyle(.secondary)
         } else if sync.isEnabled(model: model) {
             Text("Waiting for next health summary refresh")

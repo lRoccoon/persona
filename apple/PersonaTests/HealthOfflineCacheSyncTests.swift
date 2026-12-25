@@ -320,5 +320,99 @@ struct HealthOfflineCacheSyncTests {
         await sync.handleHealthSourceDisabled(model: AppModel.shared)
         #expect(spy.deletes == ["self"])
     }
+
+    @Test func forgetGroupsBeforeLoadPreservesOtherHubsOnDisk() async {
+        let dir = tempDir("forget-before-load")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scopeA = HealthHubScope(group: "group-a", hubID: "hub-a")
+        let scopeB = HealthHubScope(group: "group-b", hubID: "hub-b")
+        let store = HealthOfflineCacheSyncStore(directory: dir)
+        var initial = HealthOfflineCacheSyncState()
+        initial.upsert(HealthOfflineCacheScopeState(group: scopeA.group, hubID: scopeA.hubID, enabled: true, revision: 1))
+        initial.upsert(HealthOfflineCacheScopeState(group: scopeB.group, hubID: scopeB.hubID, enabled: true, revision: 2))
+        _ = await store.save(initial)
+
+        let sync = HealthOfflineCacheSync(
+            store: store,
+            snapshotStore: FakeSnapshotStore(nil),
+            isPhone: { true },
+            isHealthSourceEnabled: { true },
+            beginBackgroundLease: { _ in {} },
+            resolveActiveScope: { scopeB },
+            resolveTransport: { _ in nil }
+        )
+
+        // Call forgetGroups BEFORE load() has ever run; group-b must survive on disk.
+        sync.forgetGroups([scopeA.group], removingHubID: scopeA.hubID)
+        await sync.flushPersistence()
+
+        let persisted = await store.load()
+        #expect(persisted.entry(for: scopeA) == nil)
+        #expect(persisted.entry(for: scopeB)?.enabled == true)
+        #expect(persisted.entry(for: scopeB)?.revision == 2)
+    }
+
+    @Test func inFlightUploadDoesNotResurrectForgottenScopeOrHealthOff() async {
+        let dir = tempDir("inflight-races")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scope = HealthHubScope(group: "g1", hubID: "hub-1")
+        let store = HealthOfflineCacheSyncStore(directory: dir)
+        var initial = HealthOfflineCacheSyncState()
+        initial.upsert(HealthOfflineCacheScopeState(group: scope.group, hubID: scope.hubID, enabled: true, revision: 1))
+        _ = await store.save(initial)
+
+        let now = Date(timeIntervalSince1970: 1_798_100_000)
+        let snap = makeSnapshot(asOf: now, steps: 8888)
+
+        // 1. forgetGroups while upload is suspended must not resurrect the forgotten scope.
+        let spy1 = UploadSpy()
+        spy1.setDelayNanoseconds(80_000_000)
+        let sync1 = HealthOfflineCacheSync(
+            store: store,
+            snapshotStore: FakeSnapshotStore(snap),
+            isPhone: { true },
+            isHealthSourceEnabled: { true },
+            beginBackgroundLease: { _ in {} },
+            resolveActiveScope: { scope },
+            resolveTransport: { _ in spy1.makeTransport() },
+            nowProvider: { now }
+        )
+        let uploadTask1 = Task { await sync1.syncIfNeeded(snap, scope: scope) }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        sync1.forgetGroups([scope.group])
+        let ok1 = await uploadTask1.value
+        await sync1.flushPersistence()
+        #expect(ok1 == false)
+        #expect(sync1.state.entry(for: scope) == nil)
+        let diskAfterForget = await store.load()
+        #expect(diskAfterForget.entry(for: scope) == nil)
+
+        // 2. Disabling Apple Health while upload is in flight must not record upload metadata
+        //    and must send a follow-up DELETE ?credential_id=self after the upload finishes.
+        _ = await store.save(initial)
+        let spy2 = UploadSpy()
+        spy2.setDelayNanoseconds(80_000_000)
+        var healthEnabled = true
+        let sync2 = HealthOfflineCacheSync(
+            store: store,
+            snapshotStore: FakeSnapshotStore(snap),
+            isPhone: { true },
+            isHealthSourceEnabled: { healthEnabled },
+            beginBackgroundLease: { _ in {} },
+            resolveActiveScope: { scope },
+            resolveTransport: { _ in spy2.makeTransport() },
+            nowProvider: { now }
+        )
+        let uploadTask2 = Task { await sync2.syncIfNeeded(snap, scope: scope) }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        healthEnabled = false
+        await sync2.handleHealthSourceDisabled(model: AppModel.shared)
+        let ok2 = await uploadTask2.value
+        await sync2.flushPersistence()
+        #expect(ok2 == false)
+        #expect(sync2.state.entry(for: scope)?.lastUploadedAsOf == nil)
+        #expect(spy2.deletes.count >= 2)
+        #expect(spy2.deletes.allSatisfy { $0 == "self" })
+    }
 }
 #endif

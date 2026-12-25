@@ -9,7 +9,7 @@ import SwiftUI
 struct HealthModule: PersonaModule {
     typealias Host = PersonaHostApp
 
-    let descriptor = ModuleDescriptor(id: "health", hubGated: true, slots: [.shellPlaces], requiresLiveHello: true)
+    let descriptor = ModuleDescriptor(id: "health", hubGated: true, slots: [.shellPlaces, .settings], requiresLiveHello: true)
 
     /// Built into every build that compiles the module (apple/modules.yml).
     var isAvailable: Bool { true }
@@ -19,6 +19,11 @@ struct HealthModule: PersonaModule {
             HealthView(disabled: c.disabled, launcher: c.$launcher, launcherModel: c.$launcherModel, mode: c.$mode,
                        effort: c.$effort, send: c.send, failed: c.failed, resend: c.resend, delete: c.delete)
         }
+        #if os(iOS)
+        registrar.view(at: .healthSettings) { _ in
+            HealthOfflineCacheSettings()
+        }
+        #endif
     }
 
     /// The shell page's id, the core's route name (`SidebarRoute.health`).

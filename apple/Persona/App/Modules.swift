@@ -43,6 +43,8 @@ enum PersonaHostApp: ModuleHost {
         case chatFooter
         /// Under a tool call (`ModuleSlot.chatCardKinds`).
         case toolCall
+        /// Inside Settings › Health (`ModuleSlot.settings`).
+        case healthSettings
     }
 
     /// What the core hands a view at a place: whichever of these the place has.
@@ -64,6 +66,7 @@ enum PersonaHostApp: ModuleHost {
         case .chatMenu: .toolbarItems
         case .chatFooter: .chatAccessories
         case .toolCall: .chatCardKinds
+        case .healthSettings: .settings
         }
     }
 }

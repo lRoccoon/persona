@@ -152,6 +152,9 @@ func validateSummaryUpload(body []byte, now time.Time) (validatedSummary, error)
 		}
 		normDay := make(map[string]any, len(dayMetrics))
 		for metric, rawVal := range dayMetrics {
+			if !seenMetrics[metric] {
+				return validatedSummary{}, errors.New("undeclared metric in rows")
+			}
 			bound, ok := allowedMetrics[metric]
 			if !ok {
 				return validatedSummary{}, errors.New("unknown metric in rows")

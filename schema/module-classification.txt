@@ -810,6 +810,7 @@ go server/internal/hub/machinecards core
 go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/personas core
+go server/internal/hub/phonefallback core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
 go server/internal/hub/push core

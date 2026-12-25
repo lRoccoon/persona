@@ -87,35 +87,31 @@ func verifiedSingleHeader(r *http.Request, key string) string {
 	return strings.TrimSpace(vals[0])
 }
 
-// platformRejected reports whether a Hub-forwarded client or UI platform header explicitly identifies
+// platformRejected reports whether the Hub-injected client header explicitly identifies
 // a non-iPhone platform. Empty headers are allowed so older iOS builds are not rejected here
 // (Hub's ActiveIOSFallbackCreds enforces the iPhone-only boundary at read time).
 func platformRejected(r *http.Request) bool {
-	for _, raw := range []string{
-		verifiedSingleHeader(r, assistantwire.ClientHeader),
-		verifiedSingleHeader(r, extwire.HeaderUIPlatform),
-	} {
-		if raw == "" {
-			continue
-		}
-		token := strings.ToLower(strings.TrimSpace(raw))
-		if before, _, ok := strings.Cut(token, "/"); ok {
-			token = before
-		}
-		switch {
-		case strings.Contains(token, "ipad"),
-			strings.Contains(token, "android"),
-			strings.Contains(token, "macos"),
-			token == "mac",
-			strings.HasPrefix(token, "mac-"),
-			token == "web",
-			strings.HasPrefix(token, "web-"),
-			strings.Contains(token, "windows"),
-			strings.Contains(token, "linux"),
-			strings.Contains(token, "watchos"),
-			strings.Contains(token, "visionos"):
-			return true
-		}
+	raw := verifiedSingleHeader(r, assistantwire.ClientHeader)
+	if raw == "" {
+		return false
+	}
+	token := strings.ToLower(strings.TrimSpace(raw))
+	if before, _, ok := strings.Cut(token, "/"); ok {
+		token = before
+	}
+	switch {
+	case strings.Contains(token, "ipad"),
+		strings.Contains(token, "android"),
+		strings.Contains(token, "macos"),
+		token == "mac",
+		strings.HasPrefix(token, "mac-"),
+		token == "web",
+		strings.HasPrefix(token, "web-"),
+		strings.Contains(token, "windows"),
+		strings.Contains(token, "linux"),
+		strings.Contains(token, "watchos"),
+		strings.Contains(token, "visionos"):
+		return true
 	}
 	return false
 }

@@ -391,7 +391,7 @@ var strippedRelayHeaders = append([]string{
 	assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
 	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
 	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader, assistantwire.ConversationPinsHeader,
-	extwire.HeaderVoiceOriginDevice,
+	extwire.HeaderVoiceOriginDevice, extwire.HeaderUIPlatform,
 	"Traceparent", "Tracestate", causaltrace.HeaderLineageID,
 }, assistantwire.ProjectTodoHeaders...)
 
