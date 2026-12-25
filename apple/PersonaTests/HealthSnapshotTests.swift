@@ -780,6 +780,84 @@ struct HealthSnapshotTests {
         #expect(persisted.pendingSummaryRefresh)
     }
 
+    @Test func sampleWatcherMidRefreshLockMarksPending() async {
+        nonisolated struct EmptySampleStore: HealthSampleStoring {
+            func load(_ name: String) async -> HealthSampleSnapshot? { nil }
+            @discardableResult func save(_ snapshot: HealthSampleSnapshot) async -> Bool { true }
+            func remove(_ name: String) async {}
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "health-sample-midlock-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suite = "SampleWatcherMidLockTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let pendingStore = HealthPendingRefreshStore(directory: directory)
+        let watcher = HealthSampleWatcher(
+            store: EmptySampleStore(),
+            defaults: defaults,
+            registersObservers: false,
+            isLoaded: { true },
+            isHealthDataAvailable: { true },
+            pendingStore: pendingStore
+        )
+
+        // 1. Device locks mid-catchUp: marks both summary and sample type pending and skips summary refresh.
+        let unlocked1 = OSAllocatedUnfairLock(initialState: true)
+        var summaryCalls1 = 0
+        var lockedCalls1: [(Bool, [String])] = []
+        await watcher.handleObserverWake(
+            name: "heart_rate",
+            isDataAvailable: { unlocked1.withLock { $0 } },
+            catchUpOverride: { _ in
+                unlocked1.withLock { $0 = false }
+                return false
+            },
+            refreshSummary: {
+                summaryCalls1 += 1
+                return true
+            },
+            markLockedWake: { summary, types in
+                lockedCalls1.append((summary, types))
+                _ = await pendingStore.markPending(summary: summary, sampleTypes: types)
+            }
+        )
+        #expect(summaryCalls1 == 0)
+        #expect(lockedCalls1.count == 1)
+        #expect(lockedCalls1[0].0 == true)
+        #expect(lockedCalls1[0].1 == ["heart_rate"])
+        let state1 = await HealthPendingRefreshStore(directory: directory).load()
+        #expect(state1.pendingSummaryRefresh)
+        #expect(state1.pendingSampleTypes == ["heart_rate"])
+
+        // 2. catchUp succeeds (clears sample type), then device locks mid-summary refresh: marks only summary pending.
+        let unlocked2 = OSAllocatedUnfairLock(initialState: true)
+        var lockedCalls2: [(Bool, [String])] = []
+        await watcher.handleObserverWake(
+            name: "heart_rate",
+            isDataAvailable: { unlocked2.withLock { $0 } },
+            catchUpOverride: { _ in true },
+            refreshSummary: {
+                unlocked2.withLock { $0 = false }
+                return false
+            },
+            markLockedWake: { summary, types in
+                lockedCalls2.append((summary, types))
+                _ = await pendingStore.markPending(summary: summary, sampleTypes: types)
+            }
+        )
+        #expect(lockedCalls2.count == 1)
+        #expect(lockedCalls2[0].0 == true)
+        #expect(lockedCalls2[0].1.isEmpty)
+        let state2 = await HealthPendingRefreshStore(directory: directory).load()
+        #expect(state2.pendingSummaryRefresh)
+        #expect(state2.pendingSampleTypes.isEmpty)
+    }
+
     @Test func drainPendingLoadsDiskEligibilityBeforeClearingMarker() async {
         let eligibilityDir = FileManager.default.temporaryDirectory
             .appending(path: "health-elig-drain-\(UUID().uuidString)", directoryHint: .isDirectory)

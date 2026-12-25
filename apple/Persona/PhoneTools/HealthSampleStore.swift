@@ -210,18 +210,47 @@ final class HealthSampleWatcher {
         }
     }
 
-    private func handleObserverWake(name: String) async {
+    func handleObserverWake(
+        name: String,
+        isDataAvailable: @escaping @Sendable () -> Bool = HealthDataLock.isProtectedDataAvailable,
+        catchUpOverride: (@MainActor (String) async -> Bool)? = nil,
+        refreshSummary: @MainActor () async -> Bool = {
+            await HealthTool.refreshSnapshot(allowPrompt: false) != nil
+        },
+        markLockedWake: (@MainActor (_ summary: Bool, _ sampleTypes: [String]) async -> Void)? = nil
+    ) async {
         guard isLoaded() else { return }
-        guard HealthDataLock.isProtectedDataAvailable() else {
-            await HealthBackgroundRefreshTask.markLockedWake(summary: true, sampleTypes: [name], store: pendingStore)
+        let recordLockedWake: @MainActor (_ summary: Bool, _ sampleTypes: [String]) async -> Void = { summary, sampleTypes in
+            if let markLockedWake {
+                await markLockedWake(summary, sampleTypes)
+            } else {
+                _ = await HealthBackgroundRefreshTask.markLockedWake(
+                    summary: summary,
+                    sampleTypes: sampleTypes,
+                    store: self.pendingStore
+                )
+            }
+        }
+        guard isDataAvailable() else {
+            await recordLockedWake(true, [name])
             return
         }
-        if await catchUp(name) {
+        let caughtUp = if let catchUpOverride {
+            await catchUpOverride(name)
+        } else {
+            await catchUp(name)
+        }
+        if caughtUp {
             await pendingStore.clear(sampleTypes: [name])
+        } else if !isDataAvailable() {
+            await recordLockedWake(true, [name])
+            return
         }
         // The summary's locked-phone snapshot too; throttled and coalesced inside HealthTool.
-        if await HealthTool.refreshSnapshot(allowPrompt: false) != nil {
+        if await refreshSummary() {
             await pendingStore.clear(summary: true)
+        } else if !isDataAvailable() {
+            await recordLockedWake(true, [])
         }
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import PersonaModuleAPI
-#if os(iOS)
+#if canImport(UIKit)
 import UIKit
 #endif
 import PersonaWire
@@ -519,7 +519,7 @@ extension AppModel {
     func endBackgroundWake(
         _ lease: UUID,
         isBackground: () -> Bool = {
-            #if os(iOS)
+            #if canImport(UIKit)
             UIApplication.shared.applicationState == .background
             #else
             false
