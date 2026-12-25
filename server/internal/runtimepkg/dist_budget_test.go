@@ -845,7 +845,10 @@ func TestDistBudget(t *testing.T) {
 	// owner for wake turns, clears it when a wake completes, is stopped or archived, and releases it when an
 	// automatic refusal follow-up fails before a new turn starts; the extra owner/retirement logic adds 76 B
 	// packed on top of main (564,191 B at 4b5119f8b5), for 564,267 B measured with Go 1.27.1.
-	const budget = 564_267
+	// Isolating temporary supervision models and effort (#40944) adds 2,799 B to the packed Antigravity
+	// runtime and 2,988 B to OpenCode. Measured separately against main at 33eb01cca2 (564,243 B),
+	// the two changes add 5,787 B in total, for 570,030 B measured on Linux with Go 1.27.1.
+	const budget = 570_030
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
