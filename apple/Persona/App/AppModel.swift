@@ -1253,10 +1253,24 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: .phoneAccessAnswered, object: nil, queue: .main) { @Sendable [weak self] _ in
             MainActor.assumeIsolated { self?.registerPhone() }
         }
+        #if os(iOS)
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
+                                               queue: .main) { @Sendable [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.registryUnreadable == true {
+                    self?.retryRegistry()
+                }
+                // Opportunistic fast-path compensation when the process stays alive across unlock;
+                // durable recovery is backed by pending-refresh.json and BGAppRefreshTask.
+                Task { _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked() }
+            }
+        }
+        #else
         if registryUnreadable {
             NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
                                                    queue: .main) { @Sendable _ in MainActor.assumeIsolated { AppModel.shared.retryRegistry() } }
         }
+        #endif
         DemoHub.shared.onNotSent = { [weak self] in self?.toast = Toast(DemoText.notSent) }
         countBadges()
         startHeldRetryRestoration()
@@ -2077,6 +2091,10 @@ final class AppModel {
         registry = HubRegistry()
         syncCountsPairings()
         #if os(iOS)
+        HealthBackgroundEligibility.shared.forgetAll()
+        HealthSummaryObserver.shared.stop()
+        HealthSampleWatcher.shared.start()
+        Task { await HealthPendingRefreshStore.shared.clearAll() }
         workoutReports.forgetAll()
         refreshStarred(reset: true)
         refreshAssistantNotifications(reset: true)
@@ -5316,7 +5334,17 @@ final class AppModel {
             agentSwitch.updateHubFeatures(group, features: Set(hello.features))
             if isHub { RecordingModule.tellSurfaces() } // the watch, the widgets and the control follow the recording module too (#15214)
             #if os(iOS)
+            if let link = link(group) {
+                HealthBackgroundEligibility.shared.recordHello(
+                    group: group,
+                    hubID: hello.hubID,
+                    features: Set(hello.features),
+                    isActiveHub: isHub,
+                    isDemo: link.isDemo
+                )
+            }
             if isHub {
+                HealthSummaryObserver.shared.sync()
                 HealthSampleWatcher.shared.start()
                 if loadsHealth, hadHealth != true {
                     Task { await HealthSampleWatcher.shared.foreground() }
@@ -7818,6 +7846,9 @@ final class AppModel {
         TodoOutbox.forgetHubs(gone) // the To-dos list's writes on those hubs: never sent, and off the disk
         #if os(iOS)
         LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
+        HealthBackgroundEligibility.shared.forgetGroups(gone)
+        HealthSummaryObserver.shared.sync()
+        HealthSampleWatcher.shared.start()
         workoutReports.forgetGroups(gone, model: self)
         #endif
         if let k = openChat, gone.contains(k.group) { openChat = nil }
@@ -7872,6 +7903,15 @@ final class AppModel {
         SavedPromptStore.shared.forget()
         #if os(iOS)
         LarkMeetingJoinModel.shared.syncHubState()
+        let activeGroup = hub?.group ?? ""
+        let activeMembers = registry.members(activeGroup)
+        let activeHubID = hub?.hello.hubID ?? (activeMembers.count == 1 ? activeMembers.first?.hubID : nil)
+        HealthBackgroundEligibility.shared.selectActiveHub(
+            group: activeGroup,
+            hubID: activeHubID,
+            isDemo: hub?.isDemo == true
+        )
+        HealthSummaryObserver.shared.sync()
         HealthSampleWatcher.shared.start()
         workoutReports.handleHubChanged(model: self)
         refreshSavedPromptPlacements()

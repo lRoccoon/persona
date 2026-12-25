@@ -180,7 +180,10 @@ struct PersonaApp: App {
                 RemindersImporter.shared.activate(model) // Reminders imported as to-dos, when that is on (#4009)
                 // Refresh the health summary snapshot while unlocked, so a locked-phone phone_health_summary
                 // call later can serve it instead of HealthKit's inaccessible-database error.
-                Task { await HealthTool.refreshSnapshot() }
+                Task {
+                    _ = await HealthTool.refreshSnapshot(allowPrompt: true)
+                    _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
+                }
                 // And the watched health types' sample snapshots (phone_health_watch, #13740); throttled.
                 Task { await HealthSampleWatcher.shared.foreground() }
                 Task { await HealthIntakeSync.shared.refresh(model: model) }
@@ -255,9 +258,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         QuickAction.publish()
         // Here, for HealthKit to wake the app after a workout (#2526); only a build with background delivery reads the
         // reports' small state file this early.
-        if WorkoutReports.deliversInBackground { AppModel.shared.workoutReports.syncObservation(for: AppModel.shared) }
-        // The observers of the types phone_health_watch keeps current (#13740), for the same reason; a small defaults list.
+        if WorkoutReports.deliversInBackground {
+            HealthBackgroundRefreshTask.register()
+            AppModel.shared.workoutReports.syncObservation(for: AppModel.shared)
+        }
+        // Representative daily summary observers (.hourly) and phone_health_watch observers (#13740),
+        // backed by durable HealthBackgroundEligibility so cold wakes register before WS hello arrives.
+        HealthSummaryObserver.shared.sync()
         HealthSampleWatcher.shared.start()
+        Task {
+            await HealthBackgroundEligibility.shared.loadFromDisk()
+            HealthSummaryObserver.shared.sync()
+            HealthSampleWatcher.shared.start()
+            if WorkoutReports.deliversInBackground {
+                AppModel.shared.workoutReports.syncObservation(for: AppModel.shared)
+            }
+        }
         // Here too, for a launch iOS made for a significant location change: the Always session and the service are kept
         // only a few seconds after a relaunch (#13200). Asks nothing; one manager whose level arrives in a callback.
         BackgroundLocation.shared.launch()
@@ -611,11 +627,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         HomeWidgetData.shared.refresh() // the calendar, Health and the usage the widgets show, when due
         let intakeSync = Task { await HealthIntakeSync.shared.refresh(model: .shared) }
+        let summaryRefresh = Task {
+            guard HealthDataLock.isProtectedDataAvailable() else { return }
+            _ = await HealthTool.refreshSnapshot(allowPrompt: false)
+            _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
+        }
         #endif
         nonisolated(unsafe) let done = completionHandler
         DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
             #if os(iOS)
             intakeSync.cancel()
+            summaryRefresh.cancel()
             HomeWidgetWriter.shared.flush() // the hub woke it for the widgets (#5721), or anything they show changed
             #endif
             if UIApplication.shared.applicationState == .background { AppModel.shared.suspendLinks() }

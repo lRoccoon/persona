@@ -195,7 +195,7 @@ enum HealthTool {
         }
 
         // Keep the locked-phone fallback warm; throttled inside the store, never blocks the answer.
-        Task { await refreshSnapshot(snapshotStore: snapshotStore) }
+        Task { _ = await refreshSnapshot(allowPrompt: false, snapshotStore: snapshotStore) }
 
         let sorted = byDay.keys.sorted()
         let rows: [JSONValue] = sorted.map { day in
@@ -230,45 +230,102 @@ enum HealthTool {
     }
 
     /// Re-reads every metric over the full snapshot window and saves it for the next locked-phone call.
-    /// Runs from the foreground hook and after successful live reads; the store throttles repeats.
+    /// Runs from the foreground hook (`allowPrompt: true`), live reads, background observers, silent push
+    /// wakes, and unlocked compensation (`allowPrompt: false`). Concurrent callers share one in-flight
+    /// HealthKit pass via `HealthSnapshotRefreshCoordinator`.
+    @discardableResult
     static func refreshSnapshot(
+        allowPrompt: Bool = false,
         snapshotStore: any HealthSnapshotStoring = HealthSnapshotStore.shared,
-        isDataAvailable: @escaping () -> Bool = HealthDataLock.isProtectedDataAvailable,
+        coordinator: HealthSnapshotRefreshCoordinator = .shared,
+        isDataAvailable: @escaping @Sendable () -> Bool = HealthDataLock.isProtectedDataAvailable,
+        isEligible: (@MainActor () -> Bool)? = nil,
+        isHealthAvailable: @escaping @Sendable () -> Bool = { HKHealthStore.isHealthDataAvailable() },
+        accessStatus: @escaping @MainActor () -> PhoneAuthStatus = { HealthAccess.cachedStatus() },
+        requestAccess: (@MainActor ([String]) async -> Void)? = nil,
+        readMetric: (@Sendable (String, Date, Date, Calendar) async throws -> [String: JSONValue])? = nil,
         now: Date = Date()
-    ) async {
-        guard AppModel.shared.loadsHealth, HKHealthStore.isHealthDataAvailable(), HealthAccess.cachedStatus() == .granted, isDataAvailable() else { return }
-        if await snapshotStore.cachedIfFresh(now: now) != nil { return }
-        guard AppModel.shared.loadsHealth else { return }
-        await requestAdditionalReadAccess(for: metricNames)
+    ) async -> HealthSnapshot? {
+        let eligible: @MainActor () -> Bool = isEligible ?? {
+            PhoneDataSource.health.isEnabled
+                && (AppModel.shared.loadsHealth || HealthBackgroundEligibility.shared.isEligibleForActiveScope)
+        }
+        guard eligible(), isHealthAvailable(), accessStatus() == .granted, isDataAvailable() else { return nil }
+        if let fresh = await snapshotStore.cachedIfFresh(now: now) { return fresh }
+        return await coordinator.run {
+            await performSnapshotRefresh(
+                allowPrompt: allowPrompt,
+                snapshotStore: snapshotStore,
+                isDataAvailable: isDataAvailable,
+                isEligible: eligible,
+                isHealthAvailable: isHealthAvailable,
+                accessStatus: accessStatus,
+                requestAccess: requestAccess,
+                readMetric: readMetric,
+                now: now
+            )
+        }
+    }
+
+    private static func performSnapshotRefresh(
+        allowPrompt: Bool,
+        snapshotStore: any HealthSnapshotStoring,
+        isDataAvailable: @escaping @Sendable () -> Bool,
+        isEligible: @escaping @MainActor () -> Bool,
+        isHealthAvailable: @escaping @Sendable () -> Bool,
+        accessStatus: @escaping @MainActor () -> PhoneAuthStatus,
+        requestAccess: (@MainActor ([String]) async -> Void)?,
+        readMetric: (@Sendable (String, Date, Date, Calendar) async throws -> [String: JSONValue])?,
+        now: Date
+    ) async -> HealthSnapshot? {
+        guard isEligible(), isHealthAvailable(), accessStatus() == .granted, isDataAvailable() else { return nil }
+        if let fresh = await snapshotStore.cachedIfFresh(now: now) { return fresh }
+        if allowPrompt {
+            if let requestAccess {
+                await requestAccess(metricNames)
+            } else {
+                await requestAdditionalReadAccess(for: metricNames)
+            }
+        }
+        guard isEligible(), isDataAvailable() else { return nil }
         let calendar = Calendar.current
         let end = now
         let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -(HealthSnapshotStore.windowDays - 1), to: end) ?? end)
-        let store = HKHealthStore()
+        let store: HKHealthStore? = readMetric == nil ? HKHealthStore() : nil
         var rows: [String: [String: JSONValue]] = [:]
         for metric in metricNames {
-            guard AppModel.shared.loadsHealth else { return }
+            guard isEligible(), isDataAvailable() else { return nil }
             let metricRows: [String: JSONValue]
             do {
-                metricRows = metric == "sleep"
-                    ? try await sleepByDay(store, start: start, end: end, calendar: calendar)
-                    : try await quantityByDay(store, metric: metric, start: start, end: end, calendar: calendar)
+                if let readMetric {
+                    metricRows = try await readMetric(metric, start, end, calendar)
+                } else if let store {
+                    metricRows = metric == "sleep"
+                        ? try await sleepByDay(store, start: start, end: end, calendar: calendar)
+                        : try await quantityByDay(store, metric: metric, start: start, end: end, calendar: calendar)
+                } else {
+                    continue
+                }
             } catch {
-                if Self.isDatabaseInaccessible(error) { return } // locked mid-refresh: keep the previous snapshot
+                if Self.isDatabaseInaccessible(error) { return nil } // locked mid-refresh: keep the previous snapshot
                 continue
             }
             for (day, value) in metricRows {
                 rows[day, default: [:]][metric] = value
             }
         }
-        guard AppModel.shared.loadsHealth else { return }
-        let saved = await snapshotStore.save(HealthSnapshot(
+        guard isEligible() else { return nil }
+        let snapshot = HealthSnapshot(
             asOf: end,
             windowDays: HealthSnapshotStore.windowDays,
             metrics: metricNames,
             rows: rows,
             timeZone: calendar.timeZone.identifier
-        ))
-        if saved { await snapshotStore.markRefreshed(at: end) }
+        )
+        let saved = await snapshotStore.save(snapshot)
+        guard saved else { return nil }
+        await snapshotStore.markRefreshed(at: end)
+        return snapshot
     }
 
     /// One metric's per-day values over the last `days` days (today included), keyed "yyyy-MM-dd": the numbers the

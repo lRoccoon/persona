@@ -6,3 +6,19 @@ targets:
       path: PersonaOptIn.entitlements
       properties:
         com.apple.developer.healthkit.background-delivery: true
+    # BGAppRefreshTask compensation for locked-screen HealthKit wakes: append only in builds that opt in to
+    # app.health_background_delivery so the default Info.plist and tracked sources stay unchanged.
+    postBuildScripts:
+      - name: Health background delivery in the Info.plist
+        basedOnDependencyAnalysis: false
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
+        script: |
+          plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          append_string() {
+            plutil -type "$1" "$plist" >/dev/null 2>&1 || plutil -insert "$1" -array "$plist"
+            if ! plutil -extract "$1" json -o - "$plist" | grep -Fq "\"$2\""; then
+              plutil -insert "$1" -string "$2" -append "$plist"
+            fi
+          }
+          append_string UIBackgroundModes fetch
+          append_string BGTaskSchedulerPermittedIdentifiers com.nwverse.persona.health-snapshot-refresh

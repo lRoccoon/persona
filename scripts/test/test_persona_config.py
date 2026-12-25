@@ -133,6 +133,16 @@ class PersonaConfigTests(unittest.TestCase):
                 text = (root / 'apple' / 'Config.xcconfig').read_text()
                 self.assertIn('PERSONA_HEALTH_BACKGROUND_DELIVERY = %s\n' % flag, text)
 
+    def test_health_background_delivery_bg_refresh_is_opt_in(self):
+        overlay = (ROOT / 'apple' / 'health-background-delivery-entitlements.yml').read_text()
+        self.assertIn('append_string UIBackgroundModes fetch', overlay)
+        self.assertIn('append_string BGTaskSchedulerPermittedIdentifiers com.nwverse.persona.health-snapshot-refresh', overlay)
+        with open(ROOT / 'apple' / 'Persona/Resources/Info.plist', 'rb') as f:
+            info = plistlib.load(f)
+        self.assertNotIn('fetch', info.get('UIBackgroundModes', []))
+        self.assertNotIn('com.nwverse.persona.health-snapshot-refresh',
+                         info.get('BGTaskSchedulerPermittedIdentifiers', []))
+
     def test_homekit_flag_follows_the_switch(self):
         for value, flag in ((True, 'YES'), (None, 'NO'), (False, 'NO'), ('true', 'NO')):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:

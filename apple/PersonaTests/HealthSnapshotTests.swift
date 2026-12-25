@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import os
 import Testing
 @testable import Persona
 import PersonaWire
@@ -371,6 +372,244 @@ struct HealthSnapshotTests {
 
         #expect(await restored.cachedIfFresh(now: Date(timeIntervalSince1970: 1_760_000_000)) == nil)
     }
+
+    // MARK: - Refresh prompt guard & single-flight coalescing
+
+    @Test func backgroundRefreshNeverPromptsAndForegroundRefreshMayPrompt() async {
+        let store = FakeHealthSnapshotStore()
+        let coordinator = HealthSnapshotRefreshCoordinator()
+        var promptCalls = 0
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let bgResult = await HealthTool.refreshSnapshot(
+            allowPrompt: false,
+            snapshotStore: store,
+            coordinator: coordinator,
+            isDataAvailable: { true },
+            isEligible: { true },
+            isHealthAvailable: { true },
+            accessStatus: { .granted },
+            requestAccess: { _ in promptCalls += 1 },
+            readMetric: { metric, _, end, _ in
+                metric == "steps" ? [ToolDate.day(end): .number(4200)] : [:]
+            },
+            now: now
+        )
+        #expect(bgResult != nil)
+        #expect(promptCalls == 0, "allowPrompt: false must never trigger HealthKit authorization prompts")
+
+        let fgStore = FakeHealthSnapshotStore()
+        let fgResult = await HealthTool.refreshSnapshot(
+            allowPrompt: true,
+            snapshotStore: fgStore,
+            coordinator: HealthSnapshotRefreshCoordinator(),
+            isDataAvailable: { true },
+            isEligible: { true },
+            isHealthAvailable: { true },
+            accessStatus: { .granted },
+            requestAccess: { _ in promptCalls += 1 },
+            readMetric: { metric, _, end, _ in
+                metric == "steps" ? [ToolDate.day(end): .number(5100)] : [:]
+            },
+            now: now
+        )
+        #expect(fgResult != nil)
+        #expect(promptCalls == 1)
+    }
+
+    @Test func concurrentRefreshesCoalesceIntoOneTwelveMetricPass() async {
+        actor MetricCounter {
+            private(set) var calls = 0
+            private var started = false
+            private var startWaiters: [CheckedContinuation<Void, Never>] = []
+            private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+            private var released = false
+
+            func recordAndWaitFirst() async {
+                calls += 1
+                if calls == 1 {
+                    started = true
+                    for w in startWaiters { w.resume() }
+                    startWaiters.removeAll()
+                    if !released {
+                        await withCheckedContinuation { releaseWaiters.append($0) }
+                    }
+                }
+            }
+
+            func waitUntilFirstMetricStarted() async {
+                if started { return }
+                await withCheckedContinuation { startWaiters.append($0) }
+            }
+
+            func release() {
+                released = true
+                for w in releaseWaiters { w.resume() }
+                releaseWaiters.removeAll()
+            }
+        }
+
+        let store = FakeHealthSnapshotStore()
+        let coordinator = HealthSnapshotRefreshCoordinator()
+        let counter = MetricCounter()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let runOne: @MainActor () async -> HealthSnapshot? = {
+            await HealthTool.refreshSnapshot(
+                allowPrompt: false,
+                snapshotStore: store,
+                coordinator: coordinator,
+                isDataAvailable: { true },
+                isEligible: { true },
+                isHealthAvailable: { true },
+                accessStatus: { .granted },
+                requestAccess: { _ in Issue.record("must not prompt") },
+                readMetric: { metric, _, end, _ in
+                    await counter.recordAndWaitFirst()
+                    return [ToolDate.day(end): .number(metric == "steps" ? 1000 : 1)]
+                },
+                now: now
+            )
+        }
+
+        let first = Task { await runOne() }
+        await counter.waitUntilFirstMetricStarted()
+        let second = Task { await runOne() }
+        let third = Task { await runOne() }
+        await Task.yield()
+        await counter.release()
+
+        let results = [await first.value, await second.value, await third.value]
+        #expect(results.allSatisfy { $0?.asOf == now })
+        #expect(await counter.calls == 12, "3 concurrent callers must share a single 12-metric HealthKit pass")
+        #expect(await store.saved.count == 1)
+    }
+
+    #if os(iOS)
+    // MARK: - Locked wake persistence & BGAppRefreshTask compensation
+
+    @Test func lockedWakePersistsPendingMarkerSurvivesRestartAndDrainsOnUnlock() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "health-pending-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let firstProcessStore = HealthPendingRefreshStore(directory: directory)
+        var submittedIdentifiers: [String] = []
+        var submittedDelays: [TimeInterval] = []
+
+        let lockedState = await HealthBackgroundRefreshTask.markLockedWake(
+            summary: true,
+            sampleTypes: ["heart_rate"],
+            store: firstProcessStore,
+            now: now,
+            deliversInBackground: { true },
+            submitter: { request in
+                submittedIdentifiers.append(request.identifier)
+                if let earliest = request.earliestBeginDate {
+                    submittedDelays.append(earliest.timeIntervalSince(now))
+                }
+            }
+        )
+        #expect(lockedState.pendingSummaryRefresh)
+        #expect(lockedState.pendingSampleTypes == ["heart_rate"])
+        #expect(submittedIdentifiers == [HealthBackgroundRefreshTask.identifier])
+        #expect(submittedDelays == [HealthBackgroundRefreshTask.delay])
+
+        let pendingFile = directory.appending(path: "pending-refresh.json")
+        #expect(FileManager.default.fileExists(atPath: pendingFile.path))
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try pendingFile.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+
+        // Simulate process termination and relaunch by creating a brand-new store at the same directory.
+        let relaunchedStore = HealthPendingRefreshStore(directory: directory)
+        let loaded = await relaunchedStore.load()
+        #expect(loaded.pendingSummaryRefresh)
+        #expect(loaded.pendingSampleTypes == ["heart_rate"])
+
+        // While still locked, draining keeps the marker and reschedules BGAppRefreshTask.
+        var summaryRuns = 0
+        var sampleRuns: [String] = []
+        let drainedLocked = await HealthBackgroundRefreshTask.drainPendingIfUnlocked(
+            store: relaunchedStore,
+            isDataAvailable: { false },
+            isEligible: { true },
+            refreshSummary: {
+                summaryRuns += 1
+                return true
+            },
+            catchUpSample: { name in
+                sampleRuns.append(name)
+                return true
+            },
+            now: now,
+            deliversInBackground: { true },
+            submitter: { submittedIdentifiers.append($0.identifier) }
+        )
+        #expect(!drainedLocked)
+        #expect(summaryRuns == 0 && sampleRuns.isEmpty)
+        #expect(submittedIdentifiers.count == 2)
+        let stillPending = await relaunchedStore.load().hasPendingWork
+        #expect(stillPending)
+
+        // Once unlocked (BGAppRefreshTask / unlock notification / next wake), drains and clears marker.
+        let drainedUnlocked = await HealthBackgroundRefreshTask.drainPendingIfUnlocked(
+            store: relaunchedStore,
+            isDataAvailable: { true },
+            isEligible: { true },
+            refreshSummary: {
+                summaryRuns += 1
+                return true
+            },
+            catchUpSample: { name in
+                sampleRuns.append(name)
+                return true
+            },
+            now: now,
+            deliversInBackground: { true },
+            submitter: { submittedIdentifiers.append($0.identifier) }
+        )
+        #expect(drainedUnlocked)
+        #expect(summaryRuns == 1)
+        #expect(sampleRuns == ["heart_rate"])
+        let remainingPending = await relaunchedStore.load().hasPendingWork
+        #expect(!remainingPending)
+        #expect(!FileManager.default.fileExists(atPath: pendingFile.path))
+    }
+
+    @Test func summaryObserverLockedWakeRecordsPendingAndSchedulesRefresh() async {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "health-observer-pending-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let pendingStore = HealthPendingRefreshStore(directory: directory)
+        let scheduledCount = OSAllocatedUnfairLock(initialState: 0)
+        var refreshedCount = 0
+        let observer = HealthSummaryObserver(
+            pendingStore: pendingStore,
+            isEligible: { true },
+            isHealthDataAvailable: { true },
+            healthAccessStatus: { .granted },
+            deliversInBackground: { true },
+            isDataAvailable: { false },
+            refreshSummary: {
+                refreshedCount += 1
+                return true
+            },
+            drainPending: {},
+            scheduleBackgroundRefresh: {
+                scheduledCount.withLock { $0 += 1 }
+            },
+            registersObservers: false
+        )
+
+        await observer.handleObserverWake(typeIdentifier: HKQuantityTypeIdentifier.stepCount.rawValue)
+        #expect(refreshedCount == 0)
+        #expect(scheduledCount.withLock { $0 } == 1)
+        let persisted = await HealthPendingRefreshStore(directory: directory).load()
+        #expect(persisted.pendingSummaryRefresh)
+    }
+    #endif
 }
 
 private extension HealthSnapshotTests.FakeHealthSnapshotStore {

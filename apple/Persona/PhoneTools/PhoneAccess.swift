@@ -217,7 +217,10 @@ enum HealthAccess {
             defer { recoveryTask = nil }
             guard await recoverLostFlag() else { return }
             NotificationCenter.default.post(name: .phoneAccessAnswered, object: nil)
-            await HealthTool.refreshSnapshot()
+            #if os(iOS)
+            HealthSummaryObserver.shared.sync()
+            #endif
+            _ = await HealthTool.refreshSnapshot(allowPrompt: false)
         }
     }
 
@@ -263,6 +266,9 @@ enum HealthAccess {
             UserDefaults.standard.set(true, forKey: askedKey)
             recoveryTask?.cancel()
             recoveryTask = nil
+            #if os(iOS)
+            HealthSummaryObserver.shared.sync()
+            #endif
         } catch {
             // Leave the flag alone so the settings screen can offer to try again.
         }

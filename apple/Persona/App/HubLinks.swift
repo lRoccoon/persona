@@ -202,6 +202,7 @@ final class HubLink: Identifiable {
 
     /// A new socket must supply its own grants, even when it reuses the same credential.
     private var awaitingHello = true
+    var isAwaitingHello: Bool { awaitingHello }
     var currentFeatures: Set<String> { !awaitingHello && surfaceCapabilitiesConfig == config ? features : [] }
 
     func awaitModuleHello() -> Bool {
@@ -895,10 +896,8 @@ extension AppModel {
             ModuleState.shared.follow(group, features: [])
             // Do not discard an in-progress capture on a transient reconnect.
             RecordingModule.tellSurfaces(awaitingHello: true)
-            #if os(iOS)
-            HealthSampleWatcher.shared.start()
-            workoutReports.handleHello(model: self)
-            #endif
+            // Keep HealthKit background observers registered across background link suspension;
+            // they are revoked only on an explicit hello without Health, unpair, or local toggle off.
         }
         if expired, !link.features.isDisjoint(with: ["module.health", "module.recording"]) {
             syncExtensionSurfaces()
@@ -971,6 +970,9 @@ extension AppModel {
         guard let hub = registry.hubs.first(where: { $0.id == id }) else { return }
         guard registry.members(hub.group).count > 1 else { removeGroup(hub.group); return }
         #if os(iOS)
+        HealthBackgroundEligibility.shared.forgetGroups([hub.group], removingHubID: hub.hubID)
+        HealthSummaryObserver.shared.sync()
+        HealthSampleWatcher.shared.start()
         workoutReports.forgetGroups([hub.group], model: self, removing: hub)
         #endif
         closeTunnels(id)

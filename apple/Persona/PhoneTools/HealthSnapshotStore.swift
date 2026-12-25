@@ -171,3 +171,22 @@ actor HealthSnapshotStore: HealthSnapshotStoring {
         lastRefresh = date
     }
 }
+
+/// Coalesces concurrent `HealthTool.refreshSnapshot` calls into a single in-flight HealthKit pass
+/// so foreground launches, live reads, and background wakes never scan all 12 metrics in parallel.
+actor HealthSnapshotRefreshCoordinator {
+    static let shared = HealthSnapshotRefreshCoordinator()
+
+    private var inFlight: Task<HealthSnapshot?, Never>?
+
+    func run(_ work: @escaping @Sendable () async -> HealthSnapshot?) async -> HealthSnapshot? {
+        if let existing = inFlight {
+            return await existing.value
+        }
+        let task = Task { await work() }
+        inFlight = task
+        let result = await task.value
+        inFlight = nil
+        return result
+    }
+}

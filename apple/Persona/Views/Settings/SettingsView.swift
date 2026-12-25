@@ -910,11 +910,21 @@ struct PhoneDataView: View {
             model.registerPhone() // what the hub may call follows the switch
             #if os(iOS)
             if s == .location { BackgroundLocation.shared.apply() } // Location off: no Always session, no wakes (#13200)
+            if s == .health {
+                HealthSummaryObserver.shared.sync()
+                HealthSampleWatcher.shared.start()
+                model.workoutReports.syncObservation(for: model)
+            }
             #endif
         }
         guard on else {
             s.isEnabled = false
             enabled[s] = false
+            #if os(iOS)
+            if s == .health {
+                HealthBackgroundEligibility.shared.revokeActiveScope()
+            }
+            #endif
             return
         }
         var st = statuses[s] ?? PhoneAuthorization.status(s)
@@ -928,6 +938,17 @@ struct PhoneDataView: View {
         if st.isUsable {
             s.isEnabled = true
             enabled[s] = true
+            #if os(iOS)
+            if s == .health, let link = model.hub {
+                HealthBackgroundEligibility.shared.recordHello(
+                    group: link.group,
+                    hubID: link.hello.hubID,
+                    features: link.currentFeatures,
+                    isActiveHub: true,
+                    isDemo: link.isDemo
+                )
+            }
+            #endif
             Haptics.tap()
         } else if st == .unavailable {
             s.isEnabled = false
