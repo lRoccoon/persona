@@ -810,7 +810,6 @@ go server/internal/hub/machinecards core
 go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/personas core
-go server/internal/hub/phonefallback core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
 go server/internal/hub/push core
@@ -831,6 +830,7 @@ go server/internal/hub/storeguard core
 go server/internal/hub/swarmhttp core
 go server/internal/hub/swarmhttptest core
 go server/internal/hub/taskcaps core
+go server/internal/hub/taskcaps/phonefallback core
 go server/internal/hub/todoids core
 go server/internal/hub/transcripttext core
 go server/internal/hub/uiplacements/usagetest core

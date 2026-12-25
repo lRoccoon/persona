@@ -27,6 +27,10 @@ const (
 )
 
 var (
+	// ErrHealthAuthorityClosed reports a write after the legacy store was frozen or claimed.
+	ErrHealthAuthorityClosed = errors.New("health legacy writes are closed by authority")
+	// ErrHealthAuthorityUnavailable reports that the host could not verify write authority.
+	ErrHealthAuthorityUnavailable = errors.New("health authority is unavailable")
 	// ErrHealthOfflineCacheConflict reports a stale revision on settings update.
 	ErrHealthOfflineCacheConflict = errors.New("health offline cache: revision conflict")
 	// ErrHealthOfflineCacheDisabled reports a snapshot write while the opt-in switch is off.

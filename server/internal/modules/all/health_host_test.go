@@ -121,17 +121,17 @@ func (h *healthTestHost) PageLink(_ context.Context, ui, state string) string {
 	}
 	return h.pageBase + "/extension/-health-intake/" + ui + "?state=" + url.QueryEscape(state)
 }
-func (h *healthTestHost) ImportStore() healthhost.ImportStore         { return h.d }
+func (h *healthTestHost) ImportStore() healthhost.ImportStore             { return h.d }
 func (h *healthTestHost) ArchiveStore() healthhost.ArchiveStore           { return h.d }
 func (h *healthTestHost) OfflineCacheStore() healthhost.OfflineCacheStore { return h.d }
-func (h *healthTestHost) WaterExtensions() healthhost.WaterExtensions { return h.water }
-func (h *healthTestHost) Event(context.Context, map[string]any)       {}
-func (h *healthTestHost) Lang(ctx context.Context) i18n.Lang          { return i18n.From(ctx).Or(i18n.En) }
-func (h *healthTestHost) Timezone(context.Context) string             { return h.loc.String() }
-func (h *healthTestHost) Location(context.Context) *time.Location     { return h.loc }
-func (h *healthTestHost) Standby(context.Context) bool                { return false }
-func (h *healthTestHost) QuietPush(context.Context) bool              { return false }
-func (h *healthTestHost) UIVersion() int                              { return 11 }
+func (h *healthTestHost) WaterExtensions() healthhost.WaterExtensions     { return h.water }
+func (h *healthTestHost) Event(context.Context, map[string]any)           {}
+func (h *healthTestHost) Lang(ctx context.Context) i18n.Lang              { return i18n.From(ctx).Or(i18n.En) }
+func (h *healthTestHost) Timezone(context.Context) string                 { return h.loc.String() }
+func (h *healthTestHost) Location(context.Context) *time.Location         { return h.loc }
+func (h *healthTestHost) Standby(context.Context) bool                    { return false }
+func (h *healthTestHost) QuietPush(context.Context) bool                  { return false }
+func (h *healthTestHost) UIVersion() int                                  { return 11 }
 func (h *healthTestHost) Notify(context.Context, assistantwire.Notification) (assistantwire.NotifyResult, error) {
 	return assistantwire.NotifyResult{}, nil
 }

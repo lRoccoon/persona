@@ -9,7 +9,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -192,7 +191,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		if errors.Is(err, db.ErrHealthAuthorityClosed) || errors.Is(err, db.ErrHealthAuthorityUnavailable) {
+		if errors.Is(err, assistantwire.ErrHealthAuthorityClosed) || errors.Is(err, assistantwire.ErrHealthAuthorityUnavailable) {
 			writeOfflineCacheErr(w, http.StatusServiceUnavailable, "offline_cache_unavailable", "Health offline cache writes are closed.")
 			return
 		}

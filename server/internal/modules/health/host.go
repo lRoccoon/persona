@@ -43,7 +43,7 @@ type (
 		HealthArchiveStatus(context.Context) (assistantwire.HealthArchiveStatus, error)
 	}
 	healthOfflineCacheStore = offlinecache.Store
-	waterExtensions = interface {
+	waterExtensions         = interface {
 		WaterExtension(ctx context.Context, withState bool) (*assistantwire.WaterExtension, error)
 		DisableWaterExtension(w http.ResponseWriter, r *http.Request, storageKey string) bool
 	}

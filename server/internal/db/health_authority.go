@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // Health authority states are the only persisted ownership states. Migration progress and verification details
@@ -24,11 +26,11 @@ const (
 
 var (
 	// ErrHealthAuthorityClosed rejects legacy business writes after freeze or claim.
-	ErrHealthAuthorityClosed = errors.New("health legacy writes are closed by authority")
+	ErrHealthAuthorityClosed = assistantwire.ErrHealthAuthorityClosed
 	// ErrHealthAuthorityConflict reports a stale epoch or an illegal state transition.
 	ErrHealthAuthorityConflict = errors.New("health authority state or epoch conflict")
 	// ErrHealthAuthorityUnavailable fails closed when the singleton or its database guard cannot be verified.
-	ErrHealthAuthorityUnavailable = errors.New("health authority is unavailable")
+	ErrHealthAuthorityUnavailable = assistantwire.ErrHealthAuthorityUnavailable
 )
 
 // HealthAuthorityTarget identifies the exact extension installation and stable RecordStore space.

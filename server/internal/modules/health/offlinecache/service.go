@@ -13,11 +13,17 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/healthhost"
 )
 
-// Store is the persistence contract implemented by Manager PostgreSQL (and in-memory fakes in tests).
-type Store = healthhost.OfflineCacheStore
+// Store mirrors the Health host persistence contract using only shared wire types.
+type Store = interface {
+	GetHealthOfflineCacheSettings(context.Context) (assistantwire.HealthOfflineCacheSettings, []assistantwire.HealthOfflineCacheDeviceMeta, error)
+	SetHealthOfflineCacheSettings(context.Context, bool, int64) (assistantwire.HealthOfflineCacheSettings, int64, error)
+	UpsertHealthOfflineSnapshot(context.Context, assistantwire.HealthOfflineSnapshotRecord) (bool, error)
+	SelectHealthOfflineSummary(context.Context, string, string, []string, time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, bool, error)
+	DeleteHealthOfflineSnapshots(context.Context, string) (int64, error)
+	PruneExpiredHealthOfflineSnapshots(context.Context, time.Time) (int64, error)
+}
 
 // Host is what the offline cache service needs from the Health module.
 type Host interface {

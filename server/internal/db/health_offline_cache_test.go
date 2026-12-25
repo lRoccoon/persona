@@ -97,7 +97,7 @@ func TestHealthOfflineCacheAtomicDisableAndAdvisoryLock(t *testing.T) {
 	if _, err := d.FreezeHealthAuthority(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.SetHealthOfflineCacheSettings(ctx, true, 2); !errors.Is(err, ErrHealthAuthorityClosed) {
+	if _, _, err := d.SetHealthOfflineCacheSettings(ctx, true, 2); !errors.Is(err, ErrHealthAuthorityClosed) || !errors.Is(err, assistantwire.ErrHealthAuthorityClosed) {
 		t.Fatalf("FROZEN SetHealthOfflineCacheSettings err = %v, want ErrHealthAuthorityClosed", err)
 	}
 }

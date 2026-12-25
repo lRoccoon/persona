@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -60,7 +59,7 @@ func (m *memOfflineCacheStore) SetHealthOfflineCacheSettings(_ context.Context, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.writeClosed {
-		return assistantwire.HealthOfflineCacheSettings{}, 0, db.ErrHealthAuthorityClosed
+		return assistantwire.HealthOfflineCacheSettings{}, 0, assistantwire.ErrHealthAuthorityClosed
 	}
 	if expectedRevision != m.settings.Revision {
 		return m.settings, 0, assistantwire.ErrHealthOfflineCacheConflict
@@ -83,7 +82,7 @@ func (m *memOfflineCacheStore) UpsertHealthOfflineSnapshot(_ context.Context, sn
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.writeClosed {
-		return false, db.ErrHealthAuthorityClosed
+		return false, assistantwire.ErrHealthAuthorityClosed
 	}
 	if !m.settings.Enabled {
 		return false, assistantwire.ErrHealthOfflineCacheDisabled
@@ -158,7 +157,7 @@ func (m *memOfflineCacheStore) DeleteHealthOfflineSnapshots(_ context.Context, c
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.writeClosed {
-		return 0, db.ErrHealthAuthorityClosed
+		return 0, assistantwire.ErrHealthAuthorityClosed
 	}
 	m.deleteCalls = append(m.deleteCalls, credentialID)
 	if credentialID == "" {
@@ -180,7 +179,7 @@ func (m *memOfflineCacheStore) PruneExpiredHealthOfflineSnapshots(_ context.Cont
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.writeClosed {
-		return 0, db.ErrHealthAuthorityClosed
+		return 0, assistantwire.ErrHealthAuthorityClosed
 	}
 	cutoff := now.Add(-assistantwire.HealthOfflineCacheTTL)
 	var deleted int64
@@ -505,7 +504,11 @@ func TestCallerIsolationEightGatesFailClosed(t *testing.T) {
 		{"dashboard page routine", func() assistantwire.HealthOfflineCaller { c := healthCaller(); c.PageRoutine = true; return c }()},
 		{"aside side chat", func() assistantwire.HealthOfflineCaller { c := healthCaller(); c.Aside = true; return c }()},
 		{"older node first turn missing cwd", assistantwire.HealthOfflineCaller{Assistant: true, CallerSpace: "", CallerSpaceKnown: false}},
-		{"cross-machine offline logical placeholder", func() assistantwire.HealthOfflineCaller { c := healthCaller(); c.OfflineLogicalFallback = true; return c }()},
+		{"cross-machine offline logical placeholder", func() assistantwire.HealthOfflineCaller {
+			c := healthCaller()
+			c.OfflineLogicalFallback = true
+			return c
+		}()},
 	}
 
 	for _, tc := range deniedCases {
