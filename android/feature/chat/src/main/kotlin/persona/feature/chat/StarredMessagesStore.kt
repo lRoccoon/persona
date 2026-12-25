@@ -24,6 +24,7 @@ import persona.core.contracts.api.StarredConversation
 import persona.core.contracts.api.StarredMessagesApi
 import persona.core.contracts.api.StarredSnapshot
 import persona.core.contracts.api.StarredSource
+import persona.core.contracts.api.isVerifiedReactionSource
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.PersonaTheme
@@ -294,20 +295,23 @@ internal data class StarredChatContext(
     val manager: String? = null,
     val canonicalItemIds: Map<String, String> = emptyMap(),
 ) {
-    fun source(item: Item?): StarredSource? {
+    fun source(item: Item?): StarredSource? = messageSource(item)?.takeIf { it.isVerified }
+
+    fun reactionSource(item: Item?): StarredSource? = messageSource(item)?.takeIf { it.isVerifiedReactionSource }
+
+    private fun messageSource(item: Item?): StarredSource? {
         if (item == null) return null
         if (item.kind != "text" || item.role !in setOf("user", "assistant")) return null
         if (item.injected != null || item.wake == true || item.narration == true) return null
         val canonicalId = canonicalItemIds.canonicalItemId(item.id)
         if (canonicalId.startsWith("realtime-")) return null
-        val source = StarredSource(
+        return StarredSource(
             machineId = key.machineId,
             sessionId = key.sessionId,
             itemId = canonicalId,
             conversation = conversation,
             sourceFingerprint = item.sourceFingerprint,
         )
-        return source.takeIf { it.isVerified }
     }
 
     fun draft(item: Item, target: MessageTarget): StarredSnapshot? {

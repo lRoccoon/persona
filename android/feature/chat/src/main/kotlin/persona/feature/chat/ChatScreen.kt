@@ -1386,6 +1386,7 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
     }
     val rewindEdit = ctx.rewindEdit
     val jumpToCall = remember(pageLinks.callJumps) { pageLinks.callJumps::jump }
+    val shell = rememberConversationShell()
     val replyAnswers = rememberReplyAnswers(ctx.viewSnapshot.items, ctx.liveAnswerId)
     val replyTranslation = rememberReplyTranslationHost(
         transport = chrome.translation,
@@ -1432,7 +1433,12 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
         LocalReplyModels provides ctx.pageLines.replyModels,
         LocalReplyAnswers provides replyAnswers,
         LocalReplyTranslation provides replyTranslation,
-        LocalConversationShell provides rememberConversationShell(),
+        LocalConversationShell provides shell,
+        LocalMessageReactions provides rememberChatReactions(
+            chrome.reactions?.takeIf { ctx.inputs.renderStyle == ChatRenderStyle.Assistant || ctx.session?.assistant == true },
+            ctx.key, ctx.snapshot.history, ctx.session?.manager, ctx.pageSources.managerChoice.value,
+            ctx.canCompose && !ctx.readOnly && !rewindEdit.branchView.viewingHistory, shell, actions.onNotice,
+        ),
         LocalLiveAnswerId provides ctx.liveAnswerId,
         LocalChatChildren provides ctx.childCards,
         LocalCanonicalItemIds provides ctx.viewSnapshot.canonicalItemIds,

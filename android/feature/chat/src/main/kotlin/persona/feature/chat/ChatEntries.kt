@@ -85,6 +85,7 @@ data class ChatAppBindings(
     val execution: ExecutionConfig? = null,
     val review: ReviewApi? = null,
     val uiPlacements: persona.core.contracts.UIPlacementEditor? = null,
+    val reactions: ReactionService? = null,
     /** Reply translation transport scoped to this hub group's connection; null when unavailable. */
     val translation: TranslationTransport? = null,
     /** Phone-local translation preferences (reply display mode); null when unavailable. */
@@ -406,6 +407,7 @@ fun ChatDestination(
                     },
                     onConnectionDetails = { navigator.navigate(SettingsPageRoute(SettingsPage.Diagnostics)) },
                     files = wiring?.files, hubScope = wiring?.scope?.path.orEmpty(), ports = wiring?.ports,
+                    reactions = wiring?.reactions,
                     onOpenPath = if (canOpenFilePath) ({ path, line -> open(path, line) }) else null,
                     onOpenMachineFile = if (canOpenMachineFile) ({ machineId, path -> openMachineFile(machineId, path) }) else null,
                     tasks = wiring?.tasks?.takeIf { style == ChatRenderStyle.Assistant && !historyOnly },

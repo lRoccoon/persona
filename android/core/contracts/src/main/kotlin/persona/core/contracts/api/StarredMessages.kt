@@ -6,6 +6,10 @@ import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
 
 const val STARRED_MESSAGES_FEATURE = "starred_messages"
+internal val segmentPrefix = Regex("^segment:[^:]+:")
+
+internal fun String?.isSourceDigest(): Boolean =
+    this != null && length == 32 && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
 @Serializable
 enum class StarredConversation {
@@ -26,8 +30,9 @@ data class StarredSource(
 ) {
     val isPositional: Boolean
         get() {
-            if (!itemId.startsWith("line")) return false
-            val rest = itemId.removePrefix("line")
+            val localId = itemId.replaceFirst(segmentPrefix, "")
+            if (!localId.startsWith("line")) return false
+            val rest = localId.removePrefix("line")
             val hash = rest.indexOf('#')
             if (hash <= 0 || hash == rest.lastIndex) return false
             val linePart = rest.substring(0, hash)
@@ -38,8 +43,7 @@ data class StarredSource(
     val isVerified: Boolean
         get() {
             if (!isPositional) return true
-            val proof = sourceFingerprint ?: return false
-            return proof.length == 32 && proof.all { it in '0'..'9' || it in 'a'..'f' }
+            return sourceFingerprint.isSourceDigest()
         }
 
     val sessionKey: SessionKey

@@ -6,6 +6,7 @@ plugins {
 
 android {
     namespace = "persona.core.designsystem"
+    sourceSets["main"].assets.srcDir(rootProject.file("../spec/message-reactions"))
     defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     testOptions {
         unitTests {
@@ -21,6 +22,7 @@ android {
 }
 
 dependencies {
+    implementation("com.caverock:androidsvg-aar:1.4")
     api(project(":core:domain"))
     implementation(project(":core:hub"))
     implementation(libs.androidx.core)

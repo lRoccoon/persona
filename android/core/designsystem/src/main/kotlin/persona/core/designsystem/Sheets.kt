@@ -221,6 +221,7 @@ fun JActionSheet(
     preview: String? = null, previewCaption: String? = null,
     /** Keep the distinguishing part of a choice label visible at large text sizes. */
     multilineActions: Boolean = false,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
     // When some actions have an icon, the others keep its place, so every label starts in one column.
@@ -234,6 +235,7 @@ fun JActionSheet(
             JDivider(Modifier.padding(vertical = Tokens.Space.s))
         }
         Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+        header?.invoke()
         actions.forEachIndexed { index, action ->
             if (action.separatorBefore || (action.section != null && index > 0)) JDivider(Modifier.padding(vertical = 6.dp.dense))
             // A group's title, as [JMenu] draws it (the Agents page's Display), over its labels' column.

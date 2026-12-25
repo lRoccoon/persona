@@ -10,8 +10,31 @@ import persona.core.contracts.api.StarredIndex
 import persona.core.contracts.api.StarredList
 import persona.core.contracts.api.StarredSnapshot
 import persona.core.contracts.api.StarredSource
+import persona.core.contracts.api.isVerifiedReactionSource
 
 class StarredMessagesContractTest {
+    @Test fun segmentProofMustMatchTheFullPositionalIdentity() {
+        val source = StarredSource("m", "s", "segment:b:line2#1", StarredConversation.Assistant)
+        assertTrue(source.isPositional)
+        val proof = "b".repeat(32)
+        val saved = source.copy(sourceFingerprint = proof)
+        assertTrue(saved.isVerified)
+        assertTrue(saved.matches(Item(source.itemId, sourceFingerprint = proof)))
+        val reacted = source.copy(sourceFingerprint = "segment:b:$proof")
+        assertFalse(reacted.isVerified)
+        assertTrue(reacted.isVerifiedReactionSource)
+        val first = saved.copy(itemId = "line2#1")
+        assertTrue(first.isVerifiedReactionSource)
+        assertFalse(first.copy(sourceFingerprint = reacted.sourceFingerprint).isVerifiedReactionSource)
+        for (bad in listOf(null, proof, "segment:c:$proof", "segment:b:x$proof", "segment:b:" + "z".repeat(32))) {
+            val candidate = source.copy(sourceFingerprint = bad)
+            assertFalse(candidate.isVerifiedReactionSource)
+            assertEquals(bad == proof, candidate.isVerified)
+        }
+        val event = ServerEvent.decode("""{"type":"assistant_message_reactions","machine_id":"m","session_id":"s","history":"h","revision":7}""")
+        assertEquals(MessageReactionsEvent("m", "s", "h", 7), event)
+    }
+
     @Test fun positionalSourceRequires32HexFingerprint() {
         val stable = StarredSource("mac", "sess", "msg-1", StarredConversation.Assistant)
         assertFalse(stable.isPositional)

@@ -51,6 +51,7 @@ internal fun sourceLabelIds(lines: List<ChatLine>): Set<String> = buildSet {
 @Composable
 internal fun SourceMessage(item: Item, source: MessageSource, showLabel: Boolean = true,
     update: ChatTextUpdate? = null, images: (@Composable () -> Unit)? = null, hidePrompt: Boolean = false) {
+    if (source.kind == "reaction") return
     val n = item.injected ?: injectedOf(item)?.takeIf { source.kind in setOf("patrol", "followup", "supervision") }
     var whole by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
     // #4314: while the main conversation folds background rounds, a scheduled task's or follow-up's prompt is never
@@ -103,6 +104,7 @@ internal fun sourceTitle(source: MessageSource): String = source.title?.takeIf {
     "followup" -> R.string.chat_source_followup
     "scheduled_task" -> R.string.chat_source_scheduled_task
     "supervision" -> R.string.chat_source_supervision
+    "reaction" -> persona.core.designsystem.R.string.designsystem_reaction_source
     "notice" -> R.string.chat_source_notice
     "extension" -> R.string.chat_source_extension
     "peer" -> R.string.chat_content_other_session

@@ -306,7 +306,7 @@ func TestPublicRecommendationPreservesNativeFooterComposerAndTabDefaults(t *test
 			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=hidden core/message.turn-usage=pinned
 			core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned
 			core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more
-			core/message.rewind-code=more core/message.delete=more
+			core/message.rewind-code=more core/message.react=hidden core/message.delete=more
 			core/message.select-messages=hidden core/message.export-image=hidden`, composer},
 		{"harmony", []assistantwire.UIPlacementScope{"harmony:compact", "harmony:regular"}, `
 			core/message.copy=more core/message.fork=more core/message.quote=more core/message.translate=pinned core/message.turn-usage=pinned

@@ -65,6 +65,10 @@
       "sf": "macwindow",
       "phosphor": "app-window"
     },
+    "react": {
+      "sf": "face.smiling",
+      "phosphor": "smiley"
+    },
     "recent": {
       "sf": "clock.arrow.circlepath",
       "phosphor": "arrow-counter-clockwise"

@@ -459,4 +459,25 @@
     <string name="designsystem_load_image">Load image</string>
     <string name="designsystem_show_full_text">Show full text</string>
     <string name="designsystem_show_less">Show less</string>
+    <string name="designsystem_reaction_react">React</string>
+    <string name="designsystem_reaction_expand">All reactions</string>
+    <string name="designsystem_reaction_failed">Couldn’t save your reaction. Try again.</string>
+    <string name="designsystem_reaction_owner">You</string>
+    <string name="designsystem_reaction_assistant">Persona</string>
+    <string name="designsystem_reaction_thumbs_up">Like</string>
+    <string name="designsystem_reaction_ok">OK</string>
+    <string name="designsystem_reaction_get">Got it</string>
+    <string name="designsystem_reaction_done">Done</string>
+    <string name="designsystem_reaction_plus1">Agree</string>
+    <string name="designsystem_reaction_no">No</string>
+    <string name="designsystem_reaction_kiss">Kiss</string>
+    <string name="designsystem_reaction_yes">Yes</string>
+    <string name="designsystem_reaction_minus1">Disagree</string>
+    <string name="designsystem_reaction_thumbs_down">Dislike</string>
+    <string name="designsystem_reaction_finger_heart">Finger heart</string>
+    <string name="designsystem_reaction_heart">Heart</string>
+    <string name="designsystem_reaction_joy">Laugh</string>
+    <string name="designsystem_reaction_clap">Applause</string>
+    <string name="designsystem_reaction_thanks">Thanks</string>
+    <string name="designsystem_reaction_source">Message reaction</string>
 </resources>

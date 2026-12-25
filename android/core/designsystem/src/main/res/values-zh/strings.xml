@@ -406,4 +406,25 @@
     <string name="designsystem_load_image">加载图片</string>
     <string name="designsystem_show_full_text">展开全文</string>
     <string name="designsystem_show_less">收起</string>
+    <string name="designsystem_reaction_react">表情回应</string>
+    <string name="designsystem_reaction_expand">全部表情</string>
+    <string name="designsystem_reaction_failed">未能保存表情回应，请重试。</string>
+    <string name="designsystem_reaction_owner">我</string>
+    <string name="designsystem_reaction_assistant">Persona</string>
+    <string name="designsystem_reaction_thumbs_up">点赞</string>
+    <string name="designsystem_reaction_ok">好的</string>
+    <string name="designsystem_reaction_get">收到</string>
+    <string name="designsystem_reaction_done">完成</string>
+    <string name="designsystem_reaction_plus1">附议</string>
+    <string name="designsystem_reaction_no">不行</string>
+    <string name="designsystem_reaction_kiss">飞吻</string>
+    <string name="designsystem_reaction_yes">同意</string>
+    <string name="designsystem_reaction_minus1">反对</string>
+    <string name="designsystem_reaction_thumbs_down">点踩</string>
+    <string name="designsystem_reaction_finger_heart">比心</string>
+    <string name="designsystem_reaction_heart">红心</string>
+    <string name="designsystem_reaction_joy">笑哭</string>
+    <string name="designsystem_reaction_clap">鼓掌</string>
+    <string name="designsystem_reaction_thanks">感谢</string>
+    <string name="designsystem_reaction_source">消息回应</string>
 </resources>

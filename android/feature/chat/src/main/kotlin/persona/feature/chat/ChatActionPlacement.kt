@@ -24,6 +24,7 @@ enum class MessageFooterAction(
     Forward("forward", R.string.chat_menu_forward),
     ShareImage("share-image", R.string.chat_menu_share),
     Star("star", R.string.chat_menu_star),
+    React("react", persona.core.designsystem.R.string.designsystem_reaction_react, UIPlacementVisibility.Hidden),
     UseAsContext("use-as-context", R.string.chat_menu_context),
     Edit("edit", R.string.chat_menu_edit, UIPlacementVisibility.Pinned),
     Fork("fork", R.string.chat_menu_fork, UIPlacementVisibility.Pinned),

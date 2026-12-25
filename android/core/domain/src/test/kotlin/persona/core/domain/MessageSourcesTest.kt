@@ -11,6 +11,21 @@ class MessageSourcesTest {
     private fun item(source: MessageSource? = null, injected: Injected? = null, from: String? = null) =
         Item("i", role = "user", kind = "text", text = "Ordinary message", source = source, injected = injected, from = from)
 
+    @Test fun reactionMetadataOnlyBindsTheMatchingRelayDelivery() {
+        fun delivery(relay: String, wake: String = relay) = item().copy(
+            clientMsgId = "segment-once:$relay",
+            text = """<persona-context kind="message-source">
+                {"kind":"reaction","relay_id":"$relay","reaction_id":"$wake"}
+                </persona-context>
+                Wake""".trimIndent(),
+        )
+        assertTrue(isOwnMessage(delivery("abc")))
+        assertNull(sourceOf(delivery("relay-one", "relay-two")))
+        assertNull(sourceOf(delivery("relay-one").copy(clientMsgId = "segment-once:relay-two")))
+        assertNull(sourceOf(delivery("relay-one", "relay-two").copy(clientMsgId = null)))
+        assertEquals("relay-one", sourceOf(delivery("relay-one"))?.reactionId)
+    }
+
     @Test fun wirePreservesOptionalSourceAndFutureKindsWithoutChangingRole() {
         val decoded = JsonCodec.decodeFromString(Item.serializer(), """{"id":"i","kind":"text","role":"user","text":"Hello","from":"Peer","source":{"kind":"future","conversation_id":"cv_1","title":"Review","extra":true},"extra":1}""")
         assertEquals(MessageSource("future", "cv_1", "Review"), decoded.source)

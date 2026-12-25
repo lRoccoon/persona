@@ -258,6 +258,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                     onOpenAssistant = { navigator.navigate(persona.feature.chat.conversationRoute(it, assistant = true)) },
                     onConnectionDetails = { navigator.navigate(SettingsPageRoute(SettingsPage.Diagnostics)) },
                     files = session.files, hubScope = wiring?.scope?.path ?: session.identity, ports = wiring?.ports,
+                    reactions = wiring?.reactions,
                     onOpenPath = if (canOpenFilePath) ({ path, line -> open(FilesPane.Files, path, line) }) else null,
                     onOpenMachineFile = if (canOpenMachineFile) ({ machineId, path ->
                         val resolved = persona.core.contracts.GroupKeys.machine(machineId, persona.core.contracts.GroupKeys.namespaceOf(key.machineId))

@@ -1589,6 +1589,7 @@ data class MessageSource(
     val title: String? = null,
     @SerialName("owner_subscribed") val ownerSubscribed: Boolean = false,
     @SerialName("owner_quoted") val ownerQuoted: Boolean = false,
+    @SerialName("reaction_id") val reactionId: String? = null,
 ) {
     val ownerVisible: Boolean get() = ownerSubscribed || ownerQuoted
 }

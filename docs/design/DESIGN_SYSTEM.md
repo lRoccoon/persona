@@ -794,6 +794,10 @@ The bar uses one row, 13 px medium text, 8 px horizontal and 6 px vertical paddi
   in a pale bubble or the box, and on a 12% black shade in a colored bubble: a veil of white words would lighten what
   they sit on. Floors (`StyleSpecTests.whatSitsInTheUsersBubble`): the block's words 4.5:1 on its fill over the
   bubble's top and deepened bottom, linked paths 3:1.
+- On Android, the message footer action `core/message.react` starts hidden. When enabled, a long press or the
+  message menu shows seven quick reactions and an expansion control for the full shared catalog. A pinned smiley
+  opens the same picker. One reaction appears as a badge, two as a capsule with separate author labels. Only the
+  owner can remove their own reaction. The catalog and vector artwork live in `spec/message-reactions/`.
 - Forwards (#3807) use the quote card with the forward arrow before the heading ("Forwarded from Claude · chat"), a line
   for the computer and time, and four lines of the original; a tap opens the original chat at that message. Over the
   composer the same row adds a line saying where it comes from and goes. Forward takes Share's place in the message bar

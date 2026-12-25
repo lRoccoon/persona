@@ -356,7 +356,7 @@ internal fun parseInternalAskEscalateJSON(body: String): Boolean {
     val scanner = StrictReceiptScanner(body)
     scanner.skipWhitespace()
     if (scanner.peek() != '{') return false
-    scanner.advance() // consume '{'
+    scanner.advance()
     val seen = HashSet<String>()
     var backgroundOK = false
     scanner.skipWhitespace()
@@ -399,8 +399,20 @@ internal fun parseInternalAskEscalateJSON(body: String): Boolean {
     }
 }
 
-/** Minimal escape-aware JSON token scanner for the closed `ask_escalate` receipt schema. */
-private class StrictReceiptScanner(private val text: String) {
+/** Validate keys before decoding. JsonObject alone silently overwrites duplicate fields. */
+internal fun strictReceiptObject(text: String): JsonObject? {
+    val scanner = StrictReceiptScanner(text)
+    scanner.skipWhitespace()
+    if (scanner.peek() != '{' || !scanner.readValue(0)) return null
+    scanner.skipWhitespace()
+    if (!scanner.atEnd()) return null
+    return runCatching { JsonCodec.parseToJsonElement(text) as? JsonObject }.getOrNull()
+}
+
+private val receiptNumber = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+
+/** Escape-aware JSON token scanner shared by background receipts. */
+internal class StrictReceiptScanner(private val text: String) {
     private var pos = 0
 
     fun peek(): Char? = text.getOrNull(pos)
@@ -412,11 +424,56 @@ private class StrictReceiptScanner(private val text: String) {
     }
 
     fun consumeLiteral(literal: String): Boolean {
-        if (pos + literal.length > text.length || text.regionMatches(pos, literal, 0, literal.length)) {
+        if (pos + literal.length <= text.length && text.regionMatches(pos, literal, 0, literal.length)) {
             pos += literal.length
             return true
         }
         return false
+    }
+
+    fun readValue(depth: Int): Boolean {
+        if (depth > 64) return false
+        skipWhitespace()
+        val end = when (peek()) {
+            '{' -> '}'
+            '[' -> ']'
+            '"' -> return readJsonString() != null
+            'n' -> return consumeLiteral("null")
+            't' -> return consumeLiteral("true")
+            'f' -> return consumeLiteral("false")
+            else -> {
+                val number = receiptNumber.matchAt(text, pos) ?: return false
+                pos += number.value.length
+                return true
+            }
+        }
+        advance()
+        skipWhitespace()
+        if (peek() == end) {
+            advance()
+            return true
+        }
+        val keys = HashSet<String>()
+        while (true) {
+            skipWhitespace()
+            if (end == '}') {
+                val key = readJsonString() ?: return false
+                if (!keys.add(key)) return false
+                skipWhitespace()
+                if (peek() != ':') return false
+                advance()
+            }
+            if (!readValue(depth + 1)) return false
+            skipWhitespace()
+            when (peek()) {
+                end -> {
+                    advance()
+                    return true
+                }
+                ',' -> advance()
+                else -> return false
+            }
+        }
     }
 
     /** Reads a JSON string at the current position (must start with `"`), decoding escapes; null on malformed input. */
@@ -445,21 +502,11 @@ private class StrictReceiptScanner(private val text: String) {
                         't' -> out.append('\t')
                         'u' -> {
                             if (pos + 4 > text.length) return null
-                            val code = text.substring(pos, pos + 4).toIntOrNull(16) ?: return null
+                            val hex = text.substring(pos, pos + 4)
+                            if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                            // Each escape represents one UTF-16 code unit, including each half of a surrogate pair.
+                            out.append(hex.toInt(16).toChar())
                             pos += 4
-                            if (Character.isHighSurrogate(code.toChar()) && pos + 6 <= text.length &&
-                                text[pos] == '\\' && text[pos + 1] == 'u'
-                            ) {
-                                val low = text.substring(pos + 2, pos + 6).toIntOrNull(16) ?: return null
-                                if (Character.isLowSurrogate(low.toChar())) {
-                                    out.appendCodePoint(Character.toCodePoint(code.toChar(), low.toChar()))
-                                    pos += 6
-                                } else {
-                                    out.append(code.toChar())
-                                }
-                            } else {
-                                out.append(code.toChar())
-                            }
                         }
                         else -> return null
                     }

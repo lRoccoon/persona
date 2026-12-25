@@ -25,6 +25,110 @@ class BackgroundRoundsTest {
 
     private fun folds(lines: List<ChatLine>) = lines.mapNotNull { (it as? ChatLine.Extra)?.payload as? BackgroundRound }
 
+    @Test fun reactionWakeRequiresOneMatchingReceiptAndNoOwnerSignal() {
+        val wake = user(1, "Wake", MessageSource("reaction", reactionId = "one"))
+        val call = use(2, "mcp__persona__persona_tool_call", buildJsonObject { put("name", "message_react") })
+        val receipt = result(3, 2, """{"disposition":"silent","reaction_id":"one"}""")
+        val close = reply(4, "Acknowledged.")
+        val round = listOf(wake, call, receipt, close)
+        for (folding in listOf(BackgroundFolding(rounds = false), BackgroundFolding(unified = true))) {
+            val lines = project(round, folding).foreground
+            assertEquals(1, lines.size)
+            assertEquals("reaction", folds(lines).single().source.kind)
+            assertNull(folds(lines).single().summary)
+        }
+        val pending = BackgroundFolding(active = ActivePendingSignals(activeToolUseIds = setOf("call2")))
+        assertTrue(folds(project(round, pending).foreground).isEmpty())
+        for (bad in listOf(
+            round.drop(1), listOf(wake, call, close), round + receipt.copy(id = "duplicate"),
+            listOf(wake.copy(source = null), call, receipt, close),
+            listOf(wake, call, receipt.copy(isError = true), close),
+            listOf(wake, call, receipt.copy(text = receipt.text!!.replace("one", "old")), close),
+            listOf(wake, call, user(3, "Wait"), receipt, close),
+            listOf(wake, call, receipt, close.copy(supervisionUser = true)),
+            round + use(5, "notify_user"), round + use(6, "ask_user"),
+        )) assertTrue(folds(project(bad).foreground).isEmpty())
+    }
+
+    @Test fun truncatedReceiptLiteralsNeverAdvanceTheScanner() {
+        for (literal in listOf("true", "false", "null")) {
+            val short = literal.dropLast(1)
+            val scanner = StrictReceiptScanner(short)
+            assertFalse(short, scanner.consumeLiteral(literal))
+            assertEquals(short.first(), scanner.peek())
+            assertTrue(StrictReceiptScanner(literal).consumeLiteral(literal))
+            val prefix = """{"disposition":"silent","reaction_id":"one","extra":"""
+            assertNull(strictReceiptObject(prefix + short))
+            assertNull(strictReceiptObject(prefix + literal))
+            assertNotNull(strictReceiptObject(prefix + literal + "}"))
+        }
+        assertFalse(parseInternalAskEscalateJSON("""{"background":tru"""))
+    }
+
+    @Test fun receiptEscapesRequireFourAsciiHexDigitsPerCodeUnit() {
+        assertTrue(parseInternalAskEscalateJSON("""{"back\u0067round":true}"""))
+        assertFalse(parseInternalAskEscalateJSON("""{"back\u+067round":true}"""))
+        assertNull(strictReceiptObject("""{"key":"\u-001"}"""))
+        assertNull(strictReceiptObject("""{"key":"\uD83D\u+067"}"""))
+        val scanner = StrictReceiptScanner(""""\uD83D\ude00"""")
+        assertEquals("\uD83D\uDE00", scanner.readJsonString())
+    }
+
+    @Test fun reactionReceiptsRejectDuplicateFieldsMalformedTailsAndOpaqueRows() {
+        val wake = user(1, "Wake", MessageSource("reaction", reactionId = "one"))
+        val call = use(2, "persona_call", buildJsonObject { put("name", "message_react") })
+        val json = """{"disposition":"silent","reaction_id":"one"}"""
+        val receipt = result(3, 2, json)
+        fun folded(vararg rows: Item) = folds(project(rows.toList() + reply(9, "Closing text")).foreground).isNotEmpty()
+        assertTrue(folded(wake, call, receipt))
+        for (bad in listOf(
+            """{"reaction_id":"other","disposition":"silent","reaction_id":"one"}""",
+            """{"disposit\u0069on":"user","disposition":"silent","reaction_id":"one"}""",
+            """{"item":{"key":1,"key":2},"disposition":"silent","reaction_id":"one"}""",
+            json + "{}", json + "!", json.dropLast(1) + ",}",
+        )) assertFalse(bad, folded(wake, call, receipt.copy(text = bad)))
+        assertFalse(folded(wake, call, receipt, Item("fold", 4, role = "assistant", kind = "fold")))
+        val clipped = buildJsonObject { put("zz_persona_clipped", true) }
+        assertFalse(folded(wake, use(2, "message_react", clipped), receipt))
+        assertFalse(folded(wake, use(2, "persona_call", buildJsonObject {
+            put("name", "message_react")
+            put("arguments", clipped)
+        }), receipt))
+        for (injection in listOf(Injected(level = "user"), Injected(state = "limit_continue"),
+            Injected(state = "limit_fallback"), Injected(state = "wake"))) {
+            assertFalse(folded(wake.copy(injected = injection), call, receipt))
+        }
+        assertFalse(folded(wake, call.copy(fullSize = 500), receipt))
+        assertFalse(folded(wake, call.copy(stored = StoredItem(complete = false)), receipt))
+        assertFalse(folded(wake, call, receipt.copy(stored = StoredItem(complete = false))))
+        assertFalse(folded(wake, call.copy(toolInput = buildJsonObject {
+            put("name", "message_react")
+            put("arguments", "truncated")
+        }), receipt))
+    }
+
+    @Test fun approvalSupervisionAndUnansweredOwnerPreventSilentReaction() {
+        val wake = user(2, "Wake", MessageSource("reaction", reactionId = "one"))
+        val call = use(5, "message_react")
+        val receipt = result(6, 5, """{"disposition":"silent","reaction_id":"one"}""")
+        val closing = reply(7, "Owner reply")
+        for (name in listOf("approval", "approve", "decision", "ask_decision", "ui_confirm", "request_plan",
+            "plan_start", "persona.approve", "custom_approval_request", "remote_decision", "supervision_finish")) {
+            val args = buildJsonObject { put("visibility", "user") }
+            for (tool in listOf(use(3, name, args), use(3, "persona_call", buildJsonObject {
+                put("name", name)
+                put("arguments", args)
+            }))) {
+                assertTrue(name, folds(project(listOf(wake, tool, result(4, 3), call, receipt, closing)).foreground).isEmpty())
+            }
+        }
+        val absorbed = listOf(user(1, "Still waiting"), wake, call, receipt)
+        for (round in listOf(absorbed, absorbed + closing)) {
+            assertTrue(folds(project(round).foreground).isEmpty())
+        }
+        assertTrue(project(absorbed + closing).foreground.any { it is ChatLine.Row && it.row.item?.id == closing.id })
+    }
+
     @Test fun aSupervisorMessageRoundFoldsIntoOneLineThatOpensToItsWholeTranscript() {
         val supervisor = MessageSource("conversation", "c2", "Release plan")
         val items = listOf(user(1, "My question"), reply(2, "My answer"),

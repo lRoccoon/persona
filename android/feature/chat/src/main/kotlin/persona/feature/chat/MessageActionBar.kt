@@ -76,7 +76,7 @@ internal val LocalLiveAnswerId = staticCompositionLocalOf<String?> { null }
 /** Quick actions rendered in compact message footer bars (aligned with web MessageActions / ReplyBar, #5411). */
 internal enum class QuickAction(val placement: MessageFooterAction?) {
     Copy(MessageFooterAction.Copy), Translate(MessageFooterAction.Translate), Quote(MessageFooterAction.Quote),
-    Edit(MessageFooterAction.Edit), Fork(MessageFooterAction.Fork), More(null),
+    Edit(MessageFooterAction.Edit), Fork(MessageFooterAction.Fork), React(MessageFooterAction.React), More(null),
 }
 
 private data class FooterButton(
@@ -221,6 +221,8 @@ internal fun ReplyActionFooter(
     val picking = menu?.forwardPick?.selected != null
     val selecting = rememberSelecting(menu, target.id)
     val showBar = replyBarVisible(target, streaming, liveAnswerId, picking, selecting, inPicture, menu != null)
+    val reactions = if (streaming) null else reactionsFor(target)
+    reactions?.Summary(interactive = !picking && !selecting)
     if (!showBar) {
         if (menu == null && usage != null && !streaming && (liveAnswerId == null || item.id != liveAnswerId) && !inPicture) {
             ReplyUsageFooter(item, usage)
@@ -253,7 +255,8 @@ internal fun ReplyActionFooter(
     var usageOpen by remember(item.id) { mutableStateOf(false) }
     val visibleUsage = usage?.takeIf { layout.choice(MessageFooterAction.TurnUsage) == UIPlacementVisibility.Pinned }
     val orderedUsage = visibleUsage?.takeIf { layout.orders(MessageFooterAction.TurnUsage.id) }
-    val actions = layout.footerButtons(native, target, activeMenu, orderedUsage)
+    val react = reactions?.view?.writable == true
+    val actions = layout.footerButtons(if (react) native + QuickAction.React else native, target, activeMenu, orderedUsage)
     val locale = currentLocale
     val time = remember(item.ts, locale) { item.ts?.let { userBubbleTime(it, locale) } }
     val inlineUsage = visibleUsage.takeIf { orderedUsage == null }
@@ -336,7 +339,8 @@ internal fun UserBubbleActionBar(
     }
     if (native.isEmpty()) return
     val layout = messageFooterPlacement()
-    val actions = layout.footerButtons(native, target, menu)
+    val react = reactionsFor(target)?.view?.writable == true
+    val actions = layout.footerButtons(if (react) native + QuickAction.React else native, target, menu)
     DisableSelection {
         InterfaceContent {
             QuickActionRow(
@@ -424,6 +428,7 @@ private fun QuickActionRow(
                             QuickAction.Quote -> menu.quote?.invoke(target)
                             QuickAction.Edit -> menu.editTarget?.invoke(target) ?: menu.edit?.invoke(target.editText)
                             QuickAction.Fork -> menu.fork?.invoke(target.canonicalId)
+                            QuickAction.React -> menu.openReactions(target)
                             QuickAction.More -> menu.open(target, fromFooter = true)
                             null -> extra?.onClick?.invoke()
                         }
@@ -519,6 +524,7 @@ private fun quickActionIcon(action: QuickAction, copied: Boolean, translateRunni
     QuickAction.Quote -> PersonaIcons.quote
     QuickAction.Edit -> PersonaIcons.edit
     QuickAction.Fork -> PersonaIcons.forkChat
+    QuickAction.React -> PersonaIcons.react
     QuickAction.More -> PersonaIcons.more
 }
 
@@ -538,6 +544,7 @@ private fun quickActionLabel(
     QuickAction.Quote -> R.string.chat_menu_quote
     QuickAction.Edit -> if (editAsNew) R.string.chat_menu_edit_as_new else R.string.chat_menu_edit
     QuickAction.Fork -> R.string.chat_menu_fork
+    QuickAction.React -> persona.core.designsystem.R.string.designsystem_reaction_react
     QuickAction.More -> R.string.chat_menu_more_actions
 }
 

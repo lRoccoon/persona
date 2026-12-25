@@ -610,6 +610,7 @@ object ServerEventSerializer : KSerializer<ServerEvent> {
             }
             "assistant_saved_prompts" -> input.json.decodeFromJsonElement<SavedPromptsEvent>(obj)
             "assistant_starred" -> input.json.decodeFromJsonElement<StarredMessagesEvent>(obj)
+            "assistant_message_reactions" -> input.json.decodeFromJsonElement<MessageReactionsEvent>(obj)
             "conversation_topics" -> input.json.decodeFromJsonElement<ConversationTopicsEvent>(obj).also {
                 require(it.conversation.isNotBlank()) { "A conversation_topics event names its conversation" }
             }
@@ -709,6 +710,7 @@ object ServerEventSerializer : KSerializer<ServerEvent> {
             is AssistantTrayEvent -> "assistant_tray" to output.json.encodeToJsonElement(value)
             is SavedPromptsEvent -> "assistant_saved_prompts" to output.json.encodeToJsonElement(value)
             is StarredMessagesEvent -> "assistant_starred" to output.json.encodeToJsonElement(value)
+            is MessageReactionsEvent -> "assistant_message_reactions" to output.json.encodeToJsonElement(value)
             is ConversationTopicsEvent -> "conversation_topics" to output.json.encodeToJsonElement(value)
             is NavigationEvent -> "navigation" to NavigationWire.json(value.record)
             is WorkspaceBoardEvent -> "workspace_board" to output.json.encodeToJsonElement(value)
@@ -829,3 +831,12 @@ object KnowledgeSelectionEventSerializer : WireSerializer<KnowledgeSelectionEven
 object SubscriptionEventSerializer : WireSerializer<SubscriptionEvent>(SubscriptionEvent.generatedSerializer())
 object ExtensionOperationEventSerializer : WireSerializer<ExtensionOperationEvent>(ExtensionOperationEvent.generatedSerializer())
 object ExtensionAuthEventSerializer : WireSerializer<ExtensionAuthEvent>(ExtensionAuthEvent.generatedSerializer())
+
+@Serializable
+data class MessageReactionsEvent(
+    @SerialName("machine_id") val machineId: String,
+    @SerialName("session_id") val sessionId: String,
+    val history: String,
+    val revision: Long,
+    val manager: String? = null,
+) : ServerEvent

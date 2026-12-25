@@ -57,6 +57,7 @@ data class ChatChromeBindings(
     val files: SessionFiles? = null,
     /** The hub group identity for scoping local machine-file caches across multi-hub sessions. */
     val hubScope: String = "",
+    val reactions: ReactionService? = null,
     /** Opens the session's machine's ports on the phone (docs/operations/ports.md); null: port links open as plain pages. */
     val ports: persona.core.contracts.api.PortOpener? = null,
     /**

@@ -42,6 +42,7 @@ fun JPointerMenu(
     onDismiss: () -> Unit,
     actions: List<JAction>,
     modifier: Modifier = Modifier,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val windowSize = LocalWindowInfo.current.containerSize
@@ -64,6 +65,7 @@ fun JPointerMenu(
                 onDismiss = onDismiss,
                 actions = actions,
                 offset = menuOffset,
+                content = header?.let { draw -> { draw() } },
                 modifier = modifier
                     .onSizeChanged { menuSize = it }
                     .onPreviewKeyEvent { event ->

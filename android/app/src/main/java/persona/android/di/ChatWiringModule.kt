@@ -146,6 +146,8 @@ internal suspend fun createChatWiring(
         execution = persona.core.hub.HttpExecutionConfig(connection),
         review = persona.core.hub.HttpReviewApi(connection, ::current),
         uiPlacements = persona.core.hub.UIPlacementsReader(data.coroutineScope, connection),
+        reactions = persona.feature.chat.ReactionService(connection, data.scope.hubId,
+            { key, manager -> persona.core.hub.HttpMessageReactions(connection, key, manager) }, data.items::reactions),
         translation = HttpTranslationTransport(connection),
         translationSettings = translationSettings,
         skillCatalog = HttpSkillCatalogApi(connection, ::current),

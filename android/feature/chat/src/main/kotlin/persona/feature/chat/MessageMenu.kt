@@ -122,19 +122,30 @@ internal class MessageMenuState {
     var fromFooter by mutableStateOf(false)
         private set
 
+    var reactionsOnly by mutableStateOf(false)
+        private set
+
+    fun openReactions(target: MessageTarget) {
+        open(target, fromFooter = true)
+        reactionsOnly = true
+    }
+
     fun open(target: MessageTarget, fromFooter: Boolean = false) {
+        reactionsOnly = false
         this.fromFooter = fromFooter
         this.target = target
         pointerAnchor = null
     }
 
     fun openAt(target: MessageTarget, anchor: Offset) {
+        reactionsOnly = false
         fromFooter = false
         this.target = target
         pointerAnchor = anchor
     }
 
     fun close() {
+        reactionsOnly = false
         target = null
         pointerAnchor = null
     }
@@ -342,15 +353,19 @@ internal fun MessageMenuSheet(
     val latestRows by rememberUpdatedState<(MessageTarget) -> List<Pair<MessageAction, JAction>>> { actionRows(it) }
     val rowProvider = remember(menu) { { at: MessageTarget -> latestRows(at) } }
     SideEffect { menu.actionRows = rowProvider }
-    val resolvedActions = target?.let { at ->
+    val resolvedActions = target?.takeUnless { menu.reactionsOnly }?.let { at ->
         val native = actionRows(at).filter { (action, _) -> layout.inMessageMenu(action, menu.fromFooter) }
         // Modules keep their own availability and ordering at the end of the native menu.
         val moduleActions = ConversationMenuSlots.messageActions(at.canonicalId, at.text)
         layout.order(native) { it.first.placement.id }.map { it.second } + moduleActions.asMenuActions(menu::close)
     }.orEmpty()
     if (target != null) {
-        if (resolvedActions.isNotEmpty()) MessageMenuOverlay(menu.pointerAnchor, resolvedActions, onDismiss = menu::close)
-        else SideEffect { menu.close() }
+        val showPicker = menu.reactionsOnly || !menu.fromFooter ||
+            layout.choice(MessageFooterAction.React) != UIPlacementVisibility.Pinned
+        val reactions = if (showPicker) reactionsFor(target)?.takeIf { it.view.writable } else null
+        if (resolvedActions.isNotEmpty() || reactions != null) {
+            MessageMenuOverlay(menu.pointerAnchor, resolvedActions, reactions = reactions, onDismiss = menu::close)
+        } else SideEffect { menu.close() }
     }
     usageOpen?.let { view ->
         persona.core.designsystem.JSheet(onDismiss = { usageOpen = null }, scrollable = true) { ReplyUsageDetails(view.lines) }

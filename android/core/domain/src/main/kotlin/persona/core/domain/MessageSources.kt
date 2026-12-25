@@ -15,7 +15,14 @@ fun sourceOf(item: Item): MessageSource? {
     sourceFromInjected(item.injected)?.let { return it }
     // `from` is a peer's display name, not a Persona conversation identifier.
     item.from?.trim()?.takeIf(String::isNotEmpty)?.let { return MessageSource("peer", title = it) }
-    if (item.clientMsgId != null) return null
+    if (item.clientMsgId != null) {
+        if (!item.clientMsgId.orEmpty().startsWith("segment-once:relay-")) return null
+        val metadata = sourceMetadata(item.text.orEmpty())
+        return metadata.source?.takeIf {
+            it.kind == "reaction" && !metadata.relayId.isNullOrBlank() && it.reactionId == metadata.relayId &&
+                item.clientMsgId == "segment-once:${metadata.relayId}"
+        }
+    }
     val metadata = sourceMetadata(item.text.orEmpty())
     if (metadata.found) return metadata.source
     relaySource(item.text.orEmpty())?.let { return it }
@@ -35,7 +42,7 @@ private fun sourceFromInjected(injected: Injected?): MessageSource? {
     return MessageSource(kind, title = injected?.title)
 }
 
-internal data class SourceMetadata(val found: Boolean, val source: MessageSource? = null)
+internal data class SourceMetadata(val found: Boolean, val source: MessageSource? = null, val relayId: String? = null)
 private val sourceKind = Regex("\\bkind=\"message-source\"")
 private val relayTitle = Regex("\\btitle=\"来自对话「(.*?)」\"") // i18n-ignore: canonical relay attribute
 private val relayBody = Regex("""^这条消息不是用户本人发的，是 Persona 的另一段对话（([^\s（）]+)）用 (conversation_send|conversation_new) 发来的，第 ([0-9]+) 跳（最多 ([0-9]+) 跳）。\n按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 ([^\s；]+)；只是确认收到就不要回，免得两段对话来回发。$""") // i18n-ignore: canonical relay template
@@ -52,7 +59,10 @@ internal fun sourceMetadata(raw: String): SourceMetadata {
             if (authorField != null && author == null) return SourceMetadata(true)
             val kind = (meta["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             if (author == "user" || kind.isNullOrBlank()) return SourceMetadata(true)
-            return SourceMetadata(true, runCatching { JsonCodec.decodeFromJsonElement(MessageSource.serializer(), meta) }.getOrNull())
+            val source = runCatching { JsonCodec.decodeFromJsonElement(MessageSource.serializer(), meta) }.getOrNull()
+            val relay = (meta["relay_id"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            if (kind == "reaction" && "relay_id" in meta && (relay == null || relay != source?.reactionId)) return SourceMetadata(true)
+            return SourceMetadata(true, source, relay)
         }
     }
     return SourceMetadata(false)

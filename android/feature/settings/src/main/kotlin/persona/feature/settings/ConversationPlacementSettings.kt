@@ -537,6 +537,7 @@ private fun knownOverallEntryLabel(entryId: UIPlacementID): Int? = when (entryId
     "core/message.forward" -> R.string.settings_layout_entry_forward
     "core/message.share-image" -> R.string.settings_layout_entry_share
     "core/message.star" -> R.string.settings_layout_entry_star
+    "core/message.react" -> persona.core.designsystem.R.string.designsystem_reaction_react
     "core/message.use-as-context" -> R.string.settings_layout_entry_use_as_context
     "core/message.edit" -> R.string.settings_layout_entry_edit
     "core/message.fork" -> R.string.settings_layout_entry_fork

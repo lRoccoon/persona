@@ -428,6 +428,7 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
             }
             if (openingSource != null) Box(Modifier.align(Alignment.End)) { footer?.invoke() }
         }
+        if (bubble && pending == null) Box(Modifier.align(Alignment.End)) { reactionsFor(target)?.Summary() }
         if (bubble && (showActionBar && menuState != null || switcher != null)) {
             Row(
                 Modifier.align(Alignment.End),

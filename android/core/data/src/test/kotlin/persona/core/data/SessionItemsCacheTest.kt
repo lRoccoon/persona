@@ -36,6 +36,74 @@ class SessionItemsCacheTest {
     private fun userLine(id: String, seq: Int, clientId: String = "m-1") =
         Item(id, seq, role = "user", kind = "text", text = "question", clientMsgId = clientId)
 
+    @Test fun reactionsAreIsolatedAndOfflineRowsAreReadOnly() = runBlocking {
+        val cache = SessionItemsCache(database, scope)
+        val key = SessionKey("m", "s")
+        val row = persona.core.contracts.api.MessageReaction("i", "assistant", "heart", 2)
+        val page = persona.core.contracts.api.ReactionPage("h", 2, true, listOf(row))
+        cache.reactions(key, "work").replace(page)
+        val otherHub = SessionItemsCache(database, HubScope("second", "items-test"))
+        assertNull(otherHub.reactions(key, "work").read())
+        assertNull(cache.reactions(SessionKey("other", "s"), "work").read())
+        assertNull(cache.reactions(key, "other").read())
+        assertNull(cache.reactions(SessionKey("m", "other"), "work").read())
+        assertEquals(page.copy(canWrite = false), cache.reactions(key, "work").read())
+        cache.reactions(key, "work").clear()
+        assertNull(cache.reactions(key, "work").read())
+    }
+
+    @Test fun latePanelReadsCannotRegressReactionsOrResurrectPreviousHistory() = runBlocking {
+        val key = SessionKey("m", "s")
+        val cache = SessionItemsCache(database, scope)
+        val one = cache.reactions(key, "work")
+        val two = SessionItemsCache(database, scope).reactions(key, "work")
+        val page = persona.core.contracts.api.ReactionPage("h", 7, false, emptyList())
+        one.replace(page)
+        two.replace(page.copy(revision = 1))
+        assertEquals(page, two.read())
+        val fresh = page.copy(history = "next", revision = 0)
+        two.replace(fresh)
+        assertEquals(fresh, one.read())
+        cache.save(key, CachedChat(listOf(userLine("i", 1)), history = "next", covered = 1))
+        one.replace(page)
+        one.clear(page.history)
+        assertEquals(fresh, two.read())
+        two.clear(fresh.history)
+        assertNull(one.read())
+    }
+
+    @Test fun clearingReplacingAndEvictingASessionInvalidateAllItsManagersOnly() = runBlocking {
+        val cache = SessionItemsCache(database, scope)
+        val key = SessionKey("m", "s")
+        val other = SessionItemsCache(database, HubScope("other", "items-test")).reactions(key, "work")
+        val snapshot = CachedChat(listOf(userLine("i", 1)), history = "h", covered = 1)
+        val page = persona.core.contracts.api.ReactionPage("h", 1, false, emptyList())
+        val slots = listOf("work", "personal").map { cache.reactions(key, it) }
+        other.replace(page)
+        suspend fun seed() {
+            cache.save(key, snapshot)
+            slots.forEach { it.replace(page) }
+            cache.save(key, snapshot)
+            slots.forEach { assertEquals(page, it.read()) }
+        }
+        suspend fun verifyCleared() {
+            slots.forEach { assertNull(it.read()) }
+            assertEquals(page, other.read())
+        }
+        seed()
+        cache.save(key, snapshot.copy(history = "next"))
+        verifyCleared()
+        seed()
+        cache.save(key, snapshot.copy(items = emptyList()))
+        verifyCleared()
+        seed()
+        cache.clear(key)
+        verifyCleared()
+        seed()
+        SessionItemsCache(database, scope, budget = 0).save(key, snapshot)
+        verifyCleared()
+    }
+
     @Test fun aSyntheticTailIsNeverCachedAsCommitted() = runBlocking {
         val cache = SessionItemsCache(database, scope)
         val session = SessionKey("computer", "synthetic-tail")
@@ -428,23 +496,27 @@ class SessionItemsCacheTest {
         db.close()
     }
 
-    /** Opening a v7 items cache migrates in place to today's version rather than rebuilding. */
-    @Test fun openingVersionSevenDatabaseMigratesInPlace() {
+    @Test fun openingVersionSevenDatabaseMigratesInPlace() = verifyMigration(7)
+
+    @Test fun openingVersionNinePreservesItemsAndCursors() = verifyMigration(9)
+
+    // Reuse the shared table layout to verify the different retention policies across upgrades.
+    private fun verifyMigration(version: Int) {
         val context = RuntimeEnvironment.getApplication()
-        val dir = File(context.cacheDir, "items-v7-migrate-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val dir = File(context.cacheDir, "items-v$version-migrate-${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val dbPath = File(dir, "items.db")
         try {
             val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
                 androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context).name(dbPath.absolutePath)
-                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(version) {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                             db.execSQL("CREATE TABLE IF NOT EXISTS `items` (`scope` TEXT NOT NULL, `machine` TEXT NOT NULL, `session` TEXT NOT NULL, `seq` INTEGER NOT NULL, `part` INTEGER NOT NULL, `id` TEXT NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`scope`, `machine`, `session`, `id`))")
                             db.execSQL("CREATE TABLE IF NOT EXISTS `cursors` (`scope` TEXT NOT NULL, `machine` TEXT NOT NULL, `session` TEXT NOT NULL, `history` TEXT, `covered` INTEGER NOT NULL, `has_more` INTEGER, `accessed_at` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`scope`, `machine`, `session`))")
                             db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
                             db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '4c40b6ce6ff0938689614ae3479176ff')")
                             db.execSQL("CREATE TABLE migration_marker (id INTEGER PRIMARY KEY)")
-                            db.execSQL("INSERT INTO items VALUES ('s','m','x',1,0,'u','{}')")
-                            db.execSQL("INSERT INTO cursors VALUES ('s','m','x','h',1,0,0)")
+                            db.execSQL("INSERT INTO items VALUES ('s','m','x',1,0,'u',?)", arrayOf(JsonCodec.encodeToString(userLine("u", 1))))
+                            db.execSQL("INSERT INTO cursors VALUES ('s','m','x','h',1,0,77)")
                             db.execSQL("INSERT INTO migration_marker VALUES (1)")
                         }
                         override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
@@ -456,10 +528,28 @@ class SessionItemsCacheTest {
             val migrated = openItemsDatabase(context, dbPath)
             try {
                 val sqlite = migrated.openHelper.readableDatabase
-                assertEquals(9, sqlite.version)
-                sqlite.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use {
+                assertEquals(10, sqlite.version)
+                sqlite.query("SELECT COUNT(*) FROM reaction_snapshots").use {
                     it.moveToFirst()
                     assertEquals(0, it.getInt(0))
+                }
+                if (version == 9) {
+                    sqlite.query("SELECT json FROM items WHERE scope='s' AND machine='m' AND session='x' AND id='u'").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(userLine("u", 1), JsonCodec.decodeFromString<Item>(it.getString(0)))
+                    }
+                    sqlite.query("SELECT history,covered,has_more,accessed_at FROM cursors WHERE scope='s' AND machine='m' AND session='x'").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals("h", it.getString(0))
+                        assertEquals(1, it.getInt(1))
+                        assertEquals(0, it.getInt(2))
+                        assertEquals(77L, it.getLong(3))
+                    }
+                } else {
+                    sqlite.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use {
+                        it.moveToFirst()
+                        assertEquals(0, it.getInt(0))
+                    }
                 }
                 sqlite.query("SELECT COUNT(*) FROM migration_marker").use {
                     it.moveToFirst()

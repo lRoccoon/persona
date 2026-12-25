@@ -32,6 +32,9 @@ class SessionItemsCache(
     private val maxWindowItems: Int = CONTINUOUS_WINDOW_MAX_ITEMS,
 ) : ChatItemsCache {
     init { require(budget >= 0); require(maxWindowItems > 0) }
+    fun reactions(key: SessionKey, manager: String): persona.core.contracts.api.ReactionCache =
+        RoomReactionCache(database, scope.path, key, manager)
+
     private val active = mutableMapOf<SessionKey, Int>()
     private val ledger = ItemsLedger()
     /** Held around every transaction that reads or changes [ledger], so a failed one drops it before the next uses it. */
@@ -85,6 +88,7 @@ class SessionItemsCache(
             ledgerTransaction {
                 val dao = database.items()
                 dao.clear(scope.path, session.machineId, session.sessionId)
+                database.reactions().clear(scope.path, session.machineId, session.sessionId, null)
                 dao.clearCursor(scope.path, session.machineId, session.sessionId)
                 ledger.clear()
             }
@@ -114,6 +118,7 @@ class SessionItemsCache(
         val evicted = evictionCandidates(entries, budget) { it in pinned }.toSet()
         evicted.forEach {
             dao.clear(scope.path, it.machineId, it.sessionId)
+            database.reactions().clear(scope.path, it.machineId, it.sessionId, null)
             dao.clearCursor(scope.path, it.machineId, it.sessionId)
         }
         ledger.seed(entries.filter { it.key !in evicted })
@@ -270,6 +275,10 @@ class SessionItemsCache(
                 old == null || old.seq != row.seq || old.part != row.part || old.json != row.json
             }
             if (changed.isNotEmpty()) dao.insert(changed)
+            val previous = dao.cursor(scope.path, session.machineId, session.sessionId)
+            if (rows.isEmpty() || previous != null && previous.history != snapshot.history) {
+                database.reactions().clear(scope.path, session.machineId, session.sessionId, null)
+            }
             if (rows.isEmpty()) dao.clearCursor(scope.path, session.machineId, session.sessionId)
             else dao.putCursor(SessionCursorRow(scope.path, session.machineId, session.sessionId,
                 snapshot.history, snapshot.covered, snapshot.hasMore == true || start > 0,

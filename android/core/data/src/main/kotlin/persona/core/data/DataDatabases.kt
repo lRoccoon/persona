@@ -303,10 +303,11 @@ interface ItemsDao {
     suspend fun insert(items: List<ItemRow>)
 }
 
-@Database(entities = [ItemRow::class, SessionCursorRow::class], version = 9,
-    autoMigrations = [AutoMigration(from = 2, to = 3)], exportSchema = true)
+@Database(entities = [ItemRow::class, SessionCursorRow::class, ReactionSnapshotRow::class], version = 10,
+    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 9, to = 10)], exportSchema = true)
 abstract class ItemsDatabase : RoomDatabase() {
     abstract fun items(): ItemsDao
+    abstract fun reactions(): ReactionsDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {

@@ -118,7 +118,7 @@ data class AssistantConversation(
                                 injected?.kind in setOf("routine", "patrol", "schedule"))
                         val ownerVisible = source?.ownerVisible == true
                         val roleActivity = collaborationRoles && isSupervision
-                        val absorbed = ownerAwaitingReply && isSupervision
+                        val absorbed = ownerAwaitingReply && (isSupervision || source?.kind == "reaction")
                         if (absorbed) {
                             inOwnerExchange = true
                             absorbedRound = item.id
@@ -128,7 +128,8 @@ data class AssistantConversation(
                         // A round lasts until the next genuine input, a queued one included; a folded one is drawn, not moved.
                         // A routed internal card review (web #22683) folds whatever the background rounds switch says.
                         round = folding?.takeUnless { ownerVisible && !roleActivity }?.let { f ->
-                            InternalCardReview.of(item)?.messageSource
+                            source?.takeIf { it.kind == "reaction" }
+                                ?: InternalCardReview.of(item)?.messageSource
                                 ?: source?.takeIf { roleActivity && it.kind == BackgroundFolding.supervision.kind }
                                 ?: BackgroundFolding.supervision.takeIf { (inline || !supervisingConversation) && isSupervision }
                                 ?: BackgroundFolding.sourceOf(item)?.takeIf { f.rounds }
@@ -230,7 +231,7 @@ data class AssistantConversation(
                 items.any { it.kind == "fold" && it.fold?.scope == "background" }
             if (rounds.isEmpty() && !hasUnifiedServerFolds) return AssistantConversation(visible, record)
             val activities = mutableMapOf<String, SupervisionActivity>()
-            val foreground = fold(visible, items, folding, roundOf, rounds, answeredAbsorbedRounds, liveRound = round,
+            val foreground = fold(visible, items, folding, roundOf, rounds, absorbedOwnerIdsByRound.keys, answeredAbsorbedRounds, liveRound = round,
                 activities = activities.takeIf { collaborationRoles })
             return AssistantConversation(foreground, record, activities)
         }
@@ -242,7 +243,8 @@ data class AssistantConversation(
          */
         private fun fold(
             lines: List<ChatLine>, items: List<Item>, folding: BackgroundFolding, roundOf: Map<String, String>,
-            rounds: Map<String, Pair<MessageSource, List<Item>>>, answeredAbsorbedRounds: Set<String>, liveRound: String?,
+            rounds: Map<String, Pair<MessageSource, List<Item>>>, absorbedRounds: Set<String>,
+            answeredAbsorbedRounds: Set<String>, liveRound: String?,
             activities: MutableMap<String, SupervisionActivity>?,
         ): List<ChatLine> {
             val workRound = mutableMapOf<String, String>()
@@ -263,6 +265,11 @@ data class AssistantConversation(
             }
             val owners = lines.map(::of)
             val results = items.filter { it.kind == "tool_result" && it.toolUseId != null }.associateBy { it.toolUseId!! }
+            val ambiguous = if (rounds.values.any { it.first.kind == "reaction" }) {
+                items.asSequence().filter { it.kind == "tool_use" || it.kind == "tool_result" }
+                    .groupingBy { it.kind to it.toolUseId }.eachCount().filterValues { it > 1 }
+                    .keys.mapNotNullTo(mutableSetOf()) { it.second }
+            } else emptySet()
             val out = ArrayList<ChatLine>(lines.size)
 
             /** One foldable run ready to be emitted or coalesced into a unified group. */
@@ -365,7 +372,10 @@ data class AssistantConversation(
                 val category = if (folding.unified) {
                     unifiedRoundCategory(ordered, results, source, folding.active, folding.leaderFocused)
                 } else null
-                val promoted = !isReview && (id in answeredAbsorbedRounds ||
+                val promoted = if (source.kind == "reaction") {
+                    id in absorbedRounds || id in answeredAbsorbedRounds || live ||
+                        members.any { it is ChatLine.ApiError } || !silentReaction(ordered, results, ambiguous, folding.active)
+                } else !isReview && (id in answeredAbsorbedRounds ||
                     if (folding.unified) category == null else legacyPromoted)
                 val lineId = BackgroundFolding.lineId(id)
                 val disclosureId = if (promoted) id else lineId
@@ -389,7 +399,7 @@ data class AssistantConversation(
                     out += members; continue
                 }
                 val record = members.filterNot { it is ChatLine.Collaboration }
-                val summary = if (live) null else backgroundSummary(ordered, results, source)
+                val summary = if (live || source.kind == "reaction") null else backgroundSummary(ordered, results, source)
                 val round = BackgroundRound(lineId, source, live, open, record, summary)
                 val resolvedCategory = category ?: BackgroundFoldCategories.NOTICE
                 groupBuffer += FoldedBlock(
