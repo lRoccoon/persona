@@ -153,7 +153,8 @@ final class HealthOfflineCacheSync {
     private var forgetAllEpoch: UInt64 = 0
     private var healthDisabledEpoch: UInt64 = 0
     private var pendingForgotten: [(groups: Set<String>, hubID: String?)] = []
-    private(set) var devices: [HealthOfflineCache.DeviceMeta] = []
+    private var cachedDevices: [HealthOfflineCache.DeviceMeta] = []
+    private var devicesScope: HealthHubScope?
     private(set) var changing = false
     private(set) var clearing = false
     private(set) var lastError: String?
@@ -256,6 +257,11 @@ final class HealthOfflineCacheSync {
     func lastUploadedAt(model: AppModel) -> Date? {
         guard let scope = scope(for: model) else { return nil }
         return state.entry(for: scope)?.lastUploadedAsOf
+    }
+
+    func devices(model: AppModel) -> [HealthOfflineCache.DeviceMeta] {
+        guard let scope = scope(for: model), devicesScope == scope else { return [] }
+        return cachedDevices
     }
 
     func error(model: AppModel) -> String? {
@@ -363,8 +369,12 @@ final class HealthOfflineCacheSync {
             state.upsert(entry)
             enqueueSave()
             await flushPersistence()
-            devices = response.devices
-            if errorScope == targetScope { lastError = nil }
+            devicesScope = targetScope
+            cachedDevices = response.devices
+            if errorScope == targetScope {
+                lastError = nil
+                errorScope = nil
+            }
         } catch {
             guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
             errorScope = targetScope
@@ -404,7 +414,8 @@ final class HealthOfflineCacheSync {
                 entry.lastUploadedAsOf = nil
                 entry.nextRetryAt = nil
                 entry.consecutiveFailures = 0
-                devices = []
+                devicesScope = targetScope
+                cachedDevices = []
             } else {
                 entry.pendingUpload = true
                 entry.nextRetryAt = nil
@@ -444,7 +455,8 @@ final class HealthOfflineCacheSync {
                 enqueueSave()
                 await flushPersistence()
             }
-            devices = []
+            devicesScope = targetScope
+            cachedDevices = []
             await refreshSettings(model: model)
         } catch {
             guard forgetAllEpoch == startForgetAll, scope(for: model) == targetScope else { return }
@@ -605,8 +617,24 @@ final class HealthOfflineCacheSync {
         _ = try? await transport.deleteCache("self")
     }
 
+    private static func scopeMatches(_ scope: HealthHubScope?, groups: Set<String>, hubID: String?) -> Bool {
+        guard let scope, groups.contains(scope.group) else { return false }
+        if let hubID, !hubID.isEmpty {
+            return scope.hubID == hubID
+        }
+        return true
+    }
+
     func forgetGroups(_ groups: Set<String>, removingHubID: String? = nil) {
         guard !groups.isEmpty else { return }
+        if Self.scopeMatches(devicesScope, groups: groups, hubID: removingHubID) {
+            cachedDevices = []
+            devicesScope = nil
+        }
+        if Self.scopeMatches(errorScope, groups: groups, hubID: removingHubID) {
+            lastError = nil
+            errorScope = nil
+        }
         if loaded {
             state.remove(groups: groups, hubID: removingHubID)
             enqueueSave()
@@ -643,7 +671,8 @@ final class HealthOfflineCacheSync {
         pendingForgotten.removeAll()
         loaded = true
         state = HealthOfflineCacheSyncState()
-        devices = []
+        cachedDevices = []
+        devicesScope = nil
         lastError = nil
         errorScope = nil
         let previous = persistTask

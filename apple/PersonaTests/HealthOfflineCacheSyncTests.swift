@@ -31,9 +31,11 @@ struct HealthOfflineCacheSyncTests {
             var uploads: [HealthOfflineCache.SummaryUploadRequest] = []
             var deletes: [String?] = []
             var nextError: Error?
+            var fetchSettingsError: Error?
             var delayNanoseconds: UInt64 = 0
             var settingsEnabled = true
             var settingsRevision: Int64 = 1
+            var devices: [HealthOfflineCache.DeviceMeta] = []
         }
 
         var uploads: [HealthOfflineCache.SummaryUploadRequest] {
@@ -48,6 +50,14 @@ struct HealthOfflineCacheSyncTests {
             lock.withLock { $0.nextError = error }
         }
 
+        func setFetchSettingsError(_ error: Error?) {
+            lock.withLock { $0.fetchSettingsError = error }
+        }
+
+        func setDevices(_ devices: [HealthOfflineCache.DeviceMeta]) {
+            lock.withLock { $0.devices = devices }
+        }
+
         func setDelayNanoseconds(_ ns: UInt64) {
             lock.withLock { $0.delayNanoseconds = ns }
         }
@@ -55,8 +65,11 @@ struct HealthOfflineCacheSyncTests {
         func makeTransport() -> HealthOfflineCacheSync.Transport {
             HealthOfflineCacheSync.Transport(
                 fetchSettings: { [self] in
-                    let (enabled, rev) = lock.withLock { ($0.settingsEnabled, $0.settingsRevision) }
-                    return HealthOfflineCache.SettingsResponse(enabled: enabled, revision: rev, ttlHours: 48, devices: [])
+                    let (enabled, rev, devices, err) = lock.withLock {
+                        ($0.settingsEnabled, $0.settingsRevision, $0.devices, $0.fetchSettingsError)
+                    }
+                    if let err { throw err }
+                    return HealthOfflineCache.SettingsResponse(enabled: enabled, revision: rev, ttlHours: 48, devices: devices)
                 },
                 updateSettings: { [self] enabled, revision in
                     lock.withLock { state in
@@ -350,6 +363,180 @@ struct HealthOfflineCacheSyncTests {
         #expect(persisted.entry(for: scopeA) == nil)
         #expect(persisted.entry(for: scopeB)?.enabled == true)
         #expect(persisted.entry(for: scopeB)?.revision == 2)
+    }
+
+    private func makeModel(hubs: [PairedHub]) -> (model: AppModel, cleanup: () -> Void) {
+        let stateFolder = tempDir("model")
+        let suite = "HealthOfflineCacheSyncTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry()) },
+            hubSelectionDefaults: defaults
+        )
+        model.saveRegistryForTests = { _ in }
+        model.linkHooksForTests = (transport: { _ in Data() }, socket: { SyncSocket() })
+        model.registry = HubRegistry(hubs: hubs)
+        model.hubGroup = hubs.first?.group ?? ""
+        model.buildLinks()
+        for hub in hubs {
+            model.link(hub.group)?.received(HubHello(features: ["modules", "module.health"], hubID: hub.hubID))
+        }
+        return (model, {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suite)
+        })
+    }
+
+    private func makeDeviceMeta(credentialID: String, deviceName: String) -> HealthOfflineCache.DeviceMeta {
+        HealthOfflineCache.DeviceMeta(
+            credentialID: credentialID,
+            deviceName: deviceName,
+            asOf: "2026-12-24T12:00:00Z",
+            expiresAt: "2026-12-26T12:00:00Z",
+            metricsCount: 2,
+            payloadBytes: 256
+        )
+    }
+
+    @Test func devicesAreScopedPerHubAcrossSwitchesAndFailedRefresh() async {
+        let dir = tempDir("multihub-devices")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scopeA = HealthHubScope(group: "group-a", hubID: "hub-a")
+        let scopeB = HealthHubScope(group: "group-b", hubID: "hub-b")
+        let hubA = PairedHub(
+            id: "pair-a",
+            config: ServerConfig(url: URL(string: "https://hub-a.invalid")!, token: "token-a"),
+            group: scopeA.group,
+            hubID: scopeA.hubID
+        )
+        let hubB = PairedHub(
+            id: "pair-b",
+            config: ServerConfig(url: URL(string: "https://hub-b.invalid")!, token: "token-b"),
+            group: scopeB.group,
+            hubID: scopeB.hubID
+        )
+        let (model, cleanup) = makeModel(hubs: [hubA, hubB])
+        defer { cleanup() }
+
+        let spyA = UploadSpy()
+        spyA.setDevices([makeDeviceMeta(credentialID: "cred-a", deviceName: "iPhone A")])
+        let spyB = UploadSpy()
+        spyB.setFetchSettingsError(URLError(.notConnectedToInternet))
+
+        let sync = HealthOfflineCacheSync(
+            store: HealthOfflineCacheSyncStore(directory: dir),
+            snapshotStore: FakeSnapshotStore(nil),
+            isPhone: { true },
+            isHealthSourceEnabled: { true },
+            beginBackgroundLease: { _ in {} },
+            resolveTransport: { scope in
+                switch scope {
+                case scopeA: spyA.makeTransport()
+                case scopeB: spyB.makeTransport()
+                default: nil
+                }
+            }
+        )
+
+        // Hub A fetches its cached device list.
+        await sync.refreshSettings(model: model)
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-a"])
+        #expect(sync.error(model: model) == nil)
+
+        // Switching to Hub B immediately hides Hub A's cached devices before refresh returns.
+        model.hubGroup = scopeB.group
+        #expect(sync.devices(model: model).isEmpty)
+
+        // Even when Hub B is offline and refreshSettings fails, Hub A's devices never leak to Hub B.
+        await sync.refreshSettings(model: model)
+        #expect(sync.devices(model: model).isEmpty)
+        #expect(sync.error(model: model) != nil)
+
+        // Switching back to Hub A still sees Hub A's devices without leaking Hub B's error.
+        model.hubGroup = scopeA.group
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-a"])
+        #expect(sync.error(model: model) == nil)
+
+        // Once Hub B comes back online, Hub B shows only Hub B's devices and clears its error.
+        model.hubGroup = scopeB.group
+        spyB.setFetchSettingsError(nil)
+        spyB.setDevices([makeDeviceMeta(credentialID: "cred-b", deviceName: "iPhone B")])
+        await sync.refreshSettings(model: model)
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-b"])
+        #expect(sync.error(model: model) == nil)
+    }
+
+    @Test func forgetGroupsClearsMatchingHubDevicesAndErrorWithoutAffectingOtherHub() async {
+        let dir = tempDir("forget-devices-scope")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scopeA = HealthHubScope(group: "group-a", hubID: "hub-a")
+        let scopeB = HealthHubScope(group: "group-b", hubID: "hub-b")
+        let hubA = PairedHub(
+            id: "pair-a",
+            config: ServerConfig(url: URL(string: "https://hub-a.invalid")!, token: "token-a"),
+            group: scopeA.group,
+            hubID: scopeA.hubID
+        )
+        let hubB = PairedHub(
+            id: "pair-b",
+            config: ServerConfig(url: URL(string: "https://hub-b.invalid")!, token: "token-b"),
+            group: scopeB.group,
+            hubID: scopeB.hubID
+        )
+        let (model, cleanup) = makeModel(hubs: [hubA, hubB])
+        defer { cleanup() }
+
+        let spyA = UploadSpy()
+        spyA.setDevices([makeDeviceMeta(credentialID: "cred-a", deviceName: "iPhone A")])
+        let spyB = UploadSpy()
+        spyB.setFetchSettingsError(URLError(.cannotConnectToHost))
+
+        let sync = HealthOfflineCacheSync(
+            store: HealthOfflineCacheSyncStore(directory: dir),
+            snapshotStore: FakeSnapshotStore(nil),
+            isPhone: { true },
+            isHealthSourceEnabled: { true },
+            beginBackgroundLease: { _ in {} },
+            resolveTransport: { scope in
+                switch scope {
+                case scopeA: spyA.makeTransport()
+                case scopeB: spyB.makeTransport()
+                default: nil
+                }
+            }
+        )
+
+        await sync.refreshSettings(model: model)
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-a"])
+
+        // Forgetting an unrelated group or hubID keeps Hub A's cached devices intact.
+        sync.forgetGroups([scopeB.group], removingHubID: scopeB.hubID)
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-a"])
+        sync.forgetGroups([scopeA.group], removingHubID: "hub-other")
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-a"])
+
+        // Forgetting the matching Hub A immediately clears Hub A's devices.
+        sync.forgetGroups([scopeA.group], removingHubID: scopeA.hubID)
+        await sync.flushPersistence()
+        #expect(sync.devices(model: model).isEmpty)
+
+        // Matching forgetGroups also clears scoped errors, and forgetAll clears both.
+        model.hubGroup = scopeB.group
+        await sync.refreshSettings(model: model)
+        #expect(sync.error(model: model) != nil)
+        sync.forgetGroups([scopeB.group])
+        await sync.flushPersistence()
+        #expect(sync.error(model: model) == nil)
+
+        spyB.setFetchSettingsError(nil)
+        spyB.setDevices([makeDeviceMeta(credentialID: "cred-b", deviceName: "iPhone B")])
+        await sync.refreshSettings(model: model)
+        #expect(sync.devices(model: model).map(\.credentialID) == ["cred-b"])
+        sync.forgetAll()
+        await sync.flushPersistence()
+        #expect(sync.devices(model: model).isEmpty)
+        #expect(sync.error(model: model) == nil)
     }
 
     @Test func inFlightUploadDoesNotResurrectForgottenScopeOrHealthOff() async {
