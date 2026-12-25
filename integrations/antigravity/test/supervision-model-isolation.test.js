@@ -432,3 +432,115 @@ test('swallowed restored_model failure keeps tempModelDirty so later config_opti
   assert.equal(row()?.effort, 'low')
   assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-neon-low')
 })
+
+test('cold load after trailing supervision shields polluted ACP resume across supervision, modes, and normal turns', async (t) => {
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', content: SUP_INPUT, status: 'DONE', created_at: at },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Supervised only', model: 'gemini-helium-high', status: 'DONE', created_at: at },
+  ]
+  const { brain, node, prompts, row } = await setup(t, {
+    records: steps,
+    promptPlan: [
+      { export: true, reply: 'Second sup reply.' },
+      { export: true, reply: 'First normal reply.' },
+    ],
+    snapshotExtra: {
+      emitConfigUpdateOnModel: true,
+      emitConfigUpdateOnMode: true,
+      resumeDefaults: {
+        model: 'gemini-helium-high',
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: 'gemini-helium-high' },
+          { id: 'thought_level', currentValue: 'high' },
+        ],
+      },
+    },
+  })
+  assert.equal(row()?.model, undefined)
+
+  // 1. Cold supervision turn loads a session whose ACP persisted state still carries gemini-helium-high / high.
+  // temporaryModelTurns must be armed before loadSession so sessionConfiguration cannot pollute owner state.
+  await node.peer.call('session.send', {
+    session_id: SESSION,
+    text: SUP_INPUT,
+    model: 'gemini-helium-high',
+    effort: 'high',
+    temporary_model: true,
+  })
+  await until('cold sup turn settled', () => prompts().length === 1 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, undefined, 'cold supervision load must not capture polluted ACP model into owner state')
+  assert.equal(row()?.effort, undefined, 'cold supervision load must not capture polluted ACP effort into owner state')
+
+  // 2. Permission-only modes() on a default-following session with no restore target stays shielded.
+  await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'plan' })
+  await until('plan mode applied', () => row()?.permission_mode === 'plan', SLOW)
+  assert.equal(row()?.model, undefined)
+  assert.equal(row()?.effort, undefined)
+  assert.equal(existsSync(join(brain, '.persona-model')), false)
+
+  // 3. Normal turn without explicit model still never leaks gemini-helium-high / high.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Ordinary user message' })
+  await until('normal turn settled', () => prompts().length === 2 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, undefined)
+  assert.equal(row()?.effort, undefined)
+  assert.equal(existsSync(join(brain, '.persona-model')), false)
+})
+
+test('applyModel shields residual thought_level from dirty supervision turn and keeps later updates clean', async (t) => {
+  const { brain, node, modelCalls, prompts, row } = await setup(t, {
+    records: [
+      { step_index: 0, type: 'USER_INPUT', content: 'Hello', status: 'DONE', created_at: at },
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Hi', model: 'gemini-plain', status: 'DONE', created_at: at },
+    ],
+    promptPlan: [
+      { export: true, reply: 'Warm reply.' },
+      { export: true, reply: 'Sup reply.' },
+      { export: true, reply: 'Normal reply.' },
+    ],
+    snapshotExtra: {
+      emitConfigUpdateOnModel: true,
+      emitConfigUpdateOnMode: true,
+      stickyThoughtLevel: true,
+      models: [
+        { modelId: 'gemini-plain', name: 'Gemini Plain' },
+        { modelId: 'gemini-helium-high', name: 'Gemini Helium (High)' },
+      ],
+      resumeDefaults: { model: 'gemini-plain' },
+    },
+    beforeStart: ({ brain: b }) => {
+      writeFileSync(join(b, '.persona-model'), 'gemini-plain\n')
+    },
+  })
+
+  // 1. Warm owner turn on gemini-plain (no effort).
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Warm turn' })
+  await until('warm turn settled', () => prompts().length === 1 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, 'gemini-plain')
+  assert.equal(row()?.effort, undefined)
+
+  // 2. Effort-only temporary supervision turn sets thought_level=high -> leaves worker tempModelDirty.
+  await node.peer.call('session.send', {
+    session_id: SESSION,
+    text: SUP_INPUT,
+    model: 'gemini-plain',
+    effort: 'high',
+    temporary_model: true,
+  })
+  await until('sup turn settled', () => prompts().length === 2 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.effort, undefined)
+
+  // 3. Next normal turn calls applyModel('gemini-plain'); fake ACP echoes sticky thought_level=high in set_model result.
+  // applyModel must NOT adopt residual thought_level=high into sessionModes.
+  const beforeModels = modelCalls().length
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Normal turn after sticky effort' })
+  await until('normal turn settled', () => prompts().length === 3 && row()?.status !== 'working', SLOW)
+  assert.equal(modelCalls().length, beforeModels + 1)
+  assert.equal(row()?.model, 'gemini-plain')
+  assert.equal(row()?.effort, undefined, 'residual thought_level on set_model must not leak into sessionModes')
+
+  // 4. Subsequent mode change emitting sticky thought_level=high stays shielded until an explicit effort is chosen.
+  await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'plan' })
+  await until('plan mode settled', () => row()?.permission_mode === 'plan', SLOW)
+  assert.equal(row()?.effort, undefined, 'residual effortOnly shield must block sticky thought_level updates')
+  assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-plain')
+})

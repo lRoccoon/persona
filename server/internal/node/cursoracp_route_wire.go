@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -411,7 +412,9 @@ func (n *Node) assistantSendCursorACP(ctx context.Context, h *runtimeConn, id, c
 	if err != nil {
 		return "", err
 	}
-	live = joinInstructionRemainderAndPolicy(remainder, live)
+	if wrapped := prompts.RenderRuntimeInstructionRemainder(remainder); wrapped != "" {
+		live = joinInstructionRemainderAndPolicy(wrapped, live)
+	}
 	if startedNew || st.AwaitingFirstMessage {
 		if inst := n.runtimeInstructionsWithTools(cwd, n.memoryForUse(cwd), false); inst != "" {
 			live = strings.TrimSpace(inst + "\n" + live)

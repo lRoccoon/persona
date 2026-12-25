@@ -810,7 +810,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			if err != nil {
 				return "", err
 			}
-			live = joinInstructionRemainderAndPolicy(remainder, live)
+			if wrapped := prompts.RenderRuntimeInstructionRemainder(remainder); wrapped != "" {
+				live = joinInstructionRemainderAndPolicy(wrapped, live)
+			}
 		}
 		if !noOwnerData && st.AwaitingFirstMessage {
 			memoryTools := h.remoteAgent() && origin != originInbox && n.guestOf(id) == nil && !visitor && cwd != "" && identity.IsAssistantDir(filepath.Clean(cwd))

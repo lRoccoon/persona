@@ -287,8 +287,8 @@ func TestRapidModesAssistantLoopRequestShape(t *testing.T) {
 			if r.field == "mode" && (r.value != mode || !r.explicit) {
 				rt.Fatalf("mode record %+v does not match mode=%q explicit", r, mode)
 			}
-			if r.field == "effort" && (r.value != effort || r.explicit) {
-				rt.Fatalf("effort record %+v must carry explicit=false", r)
+			if r.field == "effort" && (r.value != effort || !r.explicit) {
+				rt.Fatalf("effort record %+v must carry explicit=true", r)
 			}
 		}
 	})

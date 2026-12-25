@@ -23,6 +23,7 @@ declare module "*/runtime-sdk/lib/compat.js" {
   }
   export function findLeadingContextBlocks(text: string): { blocks: ContextBlock[]; end: number };
   export function contextWrapped(text: string): boolean;
+  export function stripViewErrors(text: string): string;
   export function findContextBlocks(text: string, strict?: boolean): ContextBlock[];
   export function hasContextKind(attrs: string, targets: readonly string[], firstOnly?: boolean): boolean;
 }

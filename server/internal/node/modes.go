@@ -1133,16 +1133,20 @@ func (n *Node) recordAssistantMode(p *assistantProc, field, value string, explic
 			value = effortAuto
 		}
 	}
+	isExplicit := len(explicit) > 0 && explicit[0]
 	n = p.ownerOr(n)
 	if field == "mode" {
 		p.mu.Lock()
 		p.mode = value
 		p.mu.Unlock()
 		n.noteModes(p.id, value, "")
-		n.persistModesIn(p.id, p.cwd, value, "", explicit...)
-	} else if !n.setProcModelEffort(p, value, true) {
-		n.noteModes(p.id, "", value)
-		n.persistModesWithModelEffort(p.id, p.cwd, "", value, false)
+		n.persistModesIn(p.id, p.cwd, value, "", isExplicit)
+	} else {
+		sup := n.setProcModelEffort(p, value, true)
+		if !sup || isExplicit {
+			n.noteModes(p.id, "", value)
+			n.persistModesWithModelEffort(p.id, p.cwd, "", value, false)
+		}
 	}
 }
 

@@ -156,6 +156,7 @@ let prompts = 0
 let heldPrompt
 let pendingPermission
 let currentModelId = ''
+let currentThoughtLevel = ''
 input.on('line', (line) => {
   const req = JSON.parse(line)
   appendFileSync(calls, JSON.stringify({ worker: process.pid, ...req }) + '\n')
@@ -225,7 +226,8 @@ input.on('line', (line) => {
   if (req.method === 'session/set_model' && snapshot.emitConfigUpdateOnModel) {
     const mid = req.params?.modelId || ''
     currentModelId = mid
-    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
+    const derived = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
+    const eff = derived || (snapshot.stickyThoughtLevel ? currentThoughtLevel : '')
     const configOptions = [
       { id: 'model', category: 'model', currentValue: mid },
       ...(eff ? [{ id: 'thought_level', currentValue: eff }] : []),
@@ -239,7 +241,8 @@ input.on('line', (line) => {
   }
   if (req.method === 'session/set_mode' && snapshot.emitConfigUpdateOnMode) {
     const mid = currentModelId || snapshot.resumeDefaults?.model || ''
-    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
+    const derived = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
+    const eff = derived || (snapshot.stickyThoughtLevel ? currentThoughtLevel : '')
     const configOptions = [
       { id: 'model', category: 'model', currentValue: mid },
       ...(eff ? [{ id: 'thought_level', currentValue: eff }] : []),
@@ -255,6 +258,9 @@ input.on('line', (line) => {
   if (req.method === 'session/set_mode' && snapshot.rejectAutoMode && req.params?.modeId === 'auto') {
     send({ id: req.id, error: { code: -32602, message: 'Auto mode is not available' } })
     return
+  }
+  if (req.method === 'session/set_config_option' && req.params?.configId === 'thought_level') {
+    currentThoughtLevel = req.params?.value || ''
   }
   if (req.method === 'session/set_config_option' && snapshot.invalidSessionOnConfigOnce) {
     delete snapshot.invalidSessionOnConfigOnce

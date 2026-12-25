@@ -489,7 +489,7 @@ func SetAssistantModes(ctx context.Context, proc any, mode, effort string, expli
 			}
 			return err
 		}
-		p.RecordAssistantMode(proc, field, want, field == "mode" && explicit)
+		p.RecordAssistantMode(proc, field, want, explicit)
 	}
 	return nil
 }

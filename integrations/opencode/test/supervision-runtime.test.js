@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createOpencodeCompanion } from '../lib/companion.js'
-import { isSupervisionUserText, promptWithContext, v1SessionItems } from '../lib/map.js'
+import { isSupervisionUserText, promptWithContext, v1SessionItems, visibleUserText } from '../lib/map.js'
 import { createSupervisionStore } from '../lib/supervision.js'
 
 async function fixture(t, { append = false, probeFails = false, openDb } = {}) {
@@ -499,4 +499,168 @@ test('cold opencode.db v2 listSessions, listHistory, resolveSession and v1Sessio
   // Cold resolveSession initializes s.model from ownerModel (mock/one), never mock/two.
   await f.call('modes', 'ses_cold_sup', { permission_mode: 'acceptEdits' })
   assert.equal(f.companion.live.get('ses_cold_sup')?.model, 'mock/one')
+})
+
+test('raw supervision alias, missing displayDefaultModel, effort-only modes, and first-turn bare remainder stay isolated', async (t) => {
+  // 1. First-turn runtime_instructions + bare Markdown remainder must stay wrapped so supervision provenance is detected
+  // and user-visible text does not leak the remainder.
+  const supInput = '<persona-context kind="message-source" title="">\n{"kind":"supervision","relay_id":"r-rem"}\n</persona-context>\nCheck progress.'
+  const firstTurnContextWithBareRemainder = [
+    '<persona-context>',
+    'You are running in an Agent runtime (not Claude Code).',
+    '</persona-context>',
+    '## Split Assistant Remainder',
+    'More rules from .agents/rules/part-2.md',
+    '',
+    '<persona-context>',
+    'Time: 2026-12-24',
+    '</persona-context>',
+  ].join('\n')
+  const combinedPrompt = promptWithContext(supInput, firstTurnContextWithBareRemainder)
+  assert.equal(isSupervisionUserText(combinedPrompt), true, 'promptWithContext must wrap context containing bare remainder after leading <persona-context>')
+  assert.equal(visibleUserText(combinedPrompt), supInput, 'visibleUserText must strip the entire wrapped context without leaking bare remainder')
+
+  // 2. Raw alias ('two' -> canonical 'mock/two') on default-following session:
+  //   a) withDefault: recovers back to displayDefaultModel ('mock/one') on next turn.
+  //   b) dirtyUnrecovered: when default recovery fails (s.tempModelDirty stays true), effort-only modes()
+  //      never bypasses tempModelDirty to leak 'mock/two' into s.model.
+  //   c) sameAsDefaultWithDirtyEffort: when dirtyTempModel === displayDefaultModel and supervision set effort='high',
+  //      ordinary turn does not leak 'high' into s.effort.
+  const runCase = async (scenario) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-alias-dirty-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    const setConfigCalls = []
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = scenario === 'sameAsDefaultWithDirtyEffort' ? 'mock/two' : 'mock/one'
+      let curEffort = ''
+      const loadedSessions = new Set()
+      return {
+        pid: 9200 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_alias_dirty')
+          return {
+            sessionId: 'ses_alias_dirty',
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          curEffort = 'high'
+          return {
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          setConfigCalls.push({ wid, sessionId, configId, value })
+          if (scenario === 'dirtyUnrecovered' && wid >= 2 && configId === 'model' && value === 'mock/one') {
+            throw new Error('simulated default restore failure')
+          }
+          if (configId === 'model') curModel = value
+          if (configId === 'variant') curEffort = value
+          return {
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => (
+        scenario === 'sameAsDefaultWithDirtyEffort'
+          ? [
+              { providerID: 'mock', id: 'two', name: 'Two', default: true, variants: { low: {}, high: {} } },
+              { providerID: 'mock', id: 'one', name: 'One' },
+            ]
+          : [
+              { providerID: 'mock', id: 'one', name: 'One', default: true },
+              { providerID: 'mock', id: 'two', name: 'Two', variants: { low: {}, high: {} } },
+            ]
+      ),
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const started = await node.peer.call('session.start', { cwd, assistant: true, supervision_instructions: 'original' })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+    state.model = ''
+    state.effort = ''
+
+    // Pass raw alias 'two' (resolved to canonical 'mock/two' by applySessionConfig).
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision via raw alias', model: 'two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('raw alias sup settled', () => !state.running && !state.queued)
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempModel, 'mock/two', 'dirtyTempModel must store canonical resolved model ID')
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    if (scenario === 'withDefault') {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'ordinary turn after alias sup', supervision_instructions: 'original',
+      })
+      await until('ordinary turn settled', () => !state.running && !state.queued)
+      assert.equal(state.model, '')
+      assert.equal(state.effort, '')
+      assert.ok(setConfigCalls.some((c) => c.wid === 2 && c.configId === 'model' && c.value === 'mock/one'), 'must restore displayDefaultModel on worker 2 after canonical alias match')
+    } else if (scenario === 'dirtyUnrecovered') {
+      // Default recovery fails -> s.tempModelDirty stays true -> effort-only modes() MUST NOT leak mock/two into s.model!
+      await node.peer.call('session.modes', { session_id: id, effort: 'low' })
+      assert.equal(state.model, '', 'effort-only modes() on dirty default-following session must never leak supervision model into s.model')
+      assert.equal(state.effort, 'low')
+      assert.equal(state.tempModelDirty, true, 'tempModelDirty must remain armed while dirtyTempModel is unrecovered')
+    } else {
+      // dirtyTempModel === displayDefaultModel with dirty effort 'high': ordinary turn must not leak 'high' into s.effort.
+      await node.peer.call('session.send', {
+        session_id: id, text: 'ordinary turn when sup matched default', supervision_instructions: 'original',
+      })
+      await until('ordinary turn settled', () => !state.running && !state.queued)
+      assert.equal(state.model, '')
+      assert.equal(state.effort, '', 'dirty supervision effort must not leak when dirtyTempModel === displayDefaultModel')
+      assert.equal(state.tempModelDirty, true)
+    }
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase('withDefault')
+  await runCase('dirtyUnrecovered')
+  await runCase('sameAsDefaultWithDirtyEffort')
 })

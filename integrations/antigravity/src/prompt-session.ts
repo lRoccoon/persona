@@ -184,7 +184,7 @@ export class PromptSession {
   }
 }
 import { setTimeout as delay } from "node:timers/promises";
-import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind } from "../../runtime-sdk/lib/compat.js";
+import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind, stripViewErrors } from "../../runtime-sdk/lib/compat.js";
 import { inspectImage } from "./media-guard.js";
 import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
 import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
@@ -240,7 +240,8 @@ export function buildPromptBlocks({ context, text }: PromptSource, images: reado
     // agy copies non-file resources into USER_REQUEST and then into every checkpoint.
     // A whole-file URI puts the supplied editor buffer in ADDITIONAL_METADATA. No file is written.
     if (snapshot) {
-      const wrapped = contextWrapped(snapshot) || findLeadingContextBlocks(snapshot).end === snapshot.length;
+      const { end } = findLeadingContextBlocks(snapshot);
+      const wrapped = end > 0 && !stripViewErrors(snapshot.slice(end)).trim();
       resource("file:///.persona-snapshot", wrapped ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
     }
   }
