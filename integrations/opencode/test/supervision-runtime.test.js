@@ -1423,3 +1423,376 @@ test('model switch with unsupported or blank effort keeps residual dirtyTempEffo
   await runCase({ via: 'modes', effort: '   ' })
   await runCase({ via: 'send', effort: '   ' })
 })
+
+test('explicit owner effort differing from dirtyTempEffort stays shielded across cancel, variant error, unsupported effort, and disarms via forceEffort=false', async (t) => {
+  const runCase = async (scenario) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-explicit-owner-effort-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    let failInlineRestoreOnce = true
+    let failVariantOnce = scenario === 'variantError'
+    let armedCancelOnModel = scenario === 'cancel'
+    const cancelHookEntered = Promise.withResolvers()
+    const cancelHookRelease = Promise.withResolvers()
+    const variantCalls = []
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = 'mock/one'
+      let curEffort = 'low'
+      const loadedSessions = new Set()
+      const effortsForModel = () => (
+        scenario === 'unsupported' && wid >= 2
+          ? [{ value: 'medium' }, { value: 'high' }]
+          : [{ value: 'low' }, { value: 'high' }]
+      )
+      const configFor = () => [
+        { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+        { id: 'variant', currentValue: curEffort, options: effortsForModel() },
+      ]
+      return {
+        pid: 9800 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_explicit_owner')
+          return { sessionId: 'ses_explicit_owner', configOptions: configFor() }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          curEffort = 'high'
+          return { configOptions: configFor() }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          if (configId === 'model') {
+            if (wid === 1 && value === 'mock/one' && failInlineRestoreOnce) {
+              failInlineRestoreOnce = false
+              throw new Error('simulated inline restore failure')
+            }
+            if (wid >= 2 && armedCancelOnModel) {
+              armedCancelOnModel = false
+              cancelHookEntered.resolve()
+              await cancelHookRelease.promise
+            }
+            curModel = value
+            if (wid >= 2) curEffort = 'high'
+          }
+          if (configId === 'variant') {
+            variantCalls.push({ wid, value })
+            if (wid >= 2 && failVariantOnce) {
+              failVariantOnce = false
+              throw new Error('transient variant backend error')
+            }
+            curEffort = value
+          }
+          if (configId === 'mode') {
+            return {
+              configOptions: [
+                ...configFor(),
+                { id: 'mode', category: 'mode', currentValue: value },
+              ],
+            }
+          }
+          return { configOptions: configFor() }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => [
+        { providerID: 'mock', id: 'one', name: 'One', default: true, variants: { low: {}, high: {} } },
+        { providerID: 'mock', id: 'two', name: 'Two', variants: { low: {}, high: {} } },
+      ],
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const started = await node.peer.call('session.start', {
+      cwd, assistant: true, model: 'mock/one', effort: 'low', supervision_instructions: 'original',
+    })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+    assert.equal(state.model, 'mock/one')
+    assert.equal(state.effort, 'low')
+
+    // Supervision turn runs on mock/two + high; inline restore fails -> discards worker 1 and arms dirty shield.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision turn', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('sup turn settled', () => !state.running && !state.queued)
+    assert.equal(state.model, 'mock/one')
+    assert.equal(state.effort, 'low')
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempModel, 'mock/two')
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    if (scenario === 'cancel') {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'cancelled recovery turn', supervision_instructions: 'original',
+      })
+      await cancelHookEntered.promise
+      const prevInterrupt = state.interruptVersion
+      const interrupting = node.peer.call('session.interrupt', { session_id: id })
+      await until('interrupt arrived', () => state.interruptVersion > prevInterrupt)
+      cancelHookRelease.resolve()
+      await interrupting
+      await until('cancelled turn settled', () => !state.running && !state.queued)
+      assert.equal(state.effort, 'low', 'cancel: sticky high must not leak into s.effort')
+      assert.equal(state.tempModelDirty, true, 'cancel: tempModelDirty must stay armed')
+      assert.equal(state.dirtyTempEffort, 'high', 'cancel: dirtyTempEffort must stay armed')
+
+      // Even a direct forceEffort=false modes({ effort: 'low' }) matching s.effort must still send variant='low' and disarm.
+      state.loadedGeneration = state.worker.acp.generation
+      const beforeCount = variantCalls.length
+      await node.peer.call('session.modes', { session_id: id, effort: 'low' })
+      assert.ok(variantCalls.length > beforeCount, 'forceEffort=false with dirtyTempEffort must dispatch setConfigOption(variant)')
+      assert.equal(variantCalls.at(-1).value, 'low')
+      assert.equal(state.effort, 'low')
+      assert.equal(state.tempModelDirty, false)
+      assert.equal(state.dirtyTempEffort, '')
+    } else if (scenario === 'variantError') {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'variant error recovery turn', supervision_instructions: 'original',
+      })
+      await until('error turn settled', () => !state.running && !state.queued)
+      assert.equal(state.effort, 'low', 'variantError: sticky high must not leak into s.effort')
+      assert.equal(state.tempModelDirty, true, 'variantError: tempModelDirty must stay armed')
+      assert.equal(state.dirtyTempEffort, 'high', 'variantError: dirtyTempEffort must stay armed')
+
+      // Retry succeeds and disarms cleanly.
+      await node.peer.call('session.send', {
+        session_id: id, text: 'retry recovery turn', supervision_instructions: 'original',
+      })
+      await until('retry turn settled', () => !state.running && !state.queued)
+      assert.equal(state.effort, 'low')
+      assert.equal(state.tempModelDirty, false)
+      assert.equal(state.dirtyTempEffort, '')
+    } else {
+      // Recovery model no longer supports 'low' (only ['medium', 'high']) -> must drop to '' and keep dirty shield armed.
+      await node.peer.call('session.send', {
+        session_id: id, text: 'unsupported owner effort turn', supervision_instructions: 'original',
+      })
+      await until('unsupported turn settled', () => !state.running && !state.queued)
+      assert.equal(state.model, 'mock/one')
+      assert.equal(state.effort, '', 'unsupported: sticky high must not leak when owner effort is unsupported')
+      assert.equal(state.tempModelDirty, true, 'unsupported: tempModelDirty must stay armed')
+      assert.equal(state.dirtyTempEffort, 'high', 'unsupported: dirtyTempEffort must stay armed')
+
+      // Subsequent permission mode change echoing sticky 'high' stays shielded.
+      await node.peer.call('session.modes', { session_id: id, permission_mode: 'plan' })
+      assert.equal(state.effort, '', 'unsupported: permission update must stay shielded')
+
+      // Explicit supported effort 'medium' disarms cleanly.
+      await node.peer.call('session.modes', { session_id: id, effort: 'medium' })
+      assert.equal(state.effort, 'medium')
+      assert.equal(state.tempModelDirty, false)
+      assert.equal(state.dirtyTempEffort, '')
+    }
+
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase('cancel')
+  await runCase('variantError')
+  await runCase('unsupported')
+})
+
+test('default-model owner with explicit effort keeps dirtyTempEffort across recoverDirtyDefault when applySessionConfig cancels or throws', async (t) => {
+  const runCase = async (scenario) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-default-model-effort-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    let failVariantOnce = scenario === 'variantError'
+    let armedCancelOnMode = scenario === 'cancel'
+    const cancelHookEntered = Promise.withResolvers()
+    const cancelHookRelease = Promise.withResolvers()
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = 'mock/one'
+      let curEffort = 'low'
+      const loadedSessions = new Set()
+      const configFor = () => [
+        { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+        { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+      ]
+      return {
+        pid: 9900 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_def_model_effort')
+          return { sessionId: 'ses_def_model_effort', configOptions: configFor() }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          curEffort = 'high'
+          return { configOptions: configFor() }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          if (configId === 'model') {
+            curModel = value
+            // Model restore keeps sticky supervision variant='high'.
+            if (wid >= 2) curEffort = 'high'
+          }
+          if (configId === 'variant') {
+            if (wid >= 2 && failVariantOnce) {
+              failVariantOnce = false
+              throw new Error('transient variant restore error')
+            }
+            curEffort = value
+          }
+          if (configId === 'mode') {
+            if (wid >= 2 && armedCancelOnMode) {
+              armedCancelOnMode = false
+              cancelHookEntered.resolve()
+              await cancelHookRelease.promise
+            }
+            return {
+              configOptions: [
+                ...configFor(),
+                { id: 'mode', category: 'mode', currentValue: value },
+              ],
+            }
+          }
+          return { configOptions: configFor() }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => [
+        { providerID: 'mock', id: 'one', name: 'One', default: true, variants: { low: {}, high: {} } },
+        { providerID: 'mock', id: 'two', name: 'Two', variants: { low: {}, high: {} } },
+      ],
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const started = await node.peer.call('session.start', {
+      cwd, assistant: true, effort: 'low', supervision_instructions: 'original',
+    })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+    // Default-following model with explicit effort='low'.
+    state.model = ''
+    state.effort = 'low'
+
+    if (scenario === 'sameEffortDisarms') {
+      state.effort = 'high'
+      await node.peer.call('session.send', {
+        session_id: id, text: 'supervision same effort', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+      })
+      await until('sup turn settled', () => !state.running && !state.queued)
+      assert.equal(state.tempModelDirty, true)
+
+      await node.peer.call('session.send', {
+        session_id: id, text: 'ordinary same effort turn', supervision_instructions: 'original',
+      })
+      await until('ordinary turn settled', () => !state.running && !state.queued)
+      assert.equal(state.model, '')
+      assert.equal(state.effort, 'high')
+      assert.equal(state.tempModelDirty, false, 'desired.effort === dirtyTempEffort must disarm without deadlock')
+      assert.equal(state.dirtyTempEffort, '')
+      await node.peer.call('session.close', { session_id: id })
+      return
+    }
+
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision turn', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('sup turn settled', () => !state.running && !state.queued)
+    assert.equal(state.model, '')
+    assert.equal(state.effort, 'low')
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempModel, 'mock/two')
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    if (scenario === 'cancel') {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'cancelled turn after recoverDirtyDefault', supervision_instructions: 'original',
+      })
+      await cancelHookEntered.promise
+      const prevInterrupt = state.interruptVersion
+      const interrupting = node.peer.call('session.interrupt', { session_id: id })
+      await until('interrupt arrived', () => state.interruptVersion > prevInterrupt)
+      cancelHookRelease.resolve()
+      await interrupting
+      await until('cancelled turn settled', () => !state.running && !state.queued)
+    } else {
+      await node.peer.call('session.send', {
+        session_id: id, text: 'error turn after recoverDirtyDefault', supervision_instructions: 'original',
+      })
+      await until('error turn settled', () => !state.running && !state.queued)
+    }
+
+    assert.equal(state.model, '')
+    assert.equal(state.effort, 'low', `${scenario}: sticky high must not leak after recoverDirtyDefault`)
+    assert.equal(state.tempModelDirty, true, `${scenario}: tempModelDirty must remain armed until variant restore succeeds`)
+    assert.equal(state.dirtyTempEffort, 'high', `${scenario}: dirtyTempEffort must remain armed`)
+
+    // Retry completes variant='low' and disarms cleanly.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'retry ordinary turn', supervision_instructions: 'original',
+    })
+    await until('retry turn settled', () => !state.running && !state.queued)
+    assert.equal(state.model, '')
+    assert.equal(state.effort, 'low')
+    assert.equal(state.tempModelDirty, false)
+    assert.equal(state.dirtyTempEffort, '')
+
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase('cancel')
+  await runCase('variantError')
+  await runCase('sameEffortDisarms')
+})

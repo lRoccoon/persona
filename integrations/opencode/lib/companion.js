@@ -2026,7 +2026,7 @@ export function createOpencodeCompanion(options = {}) {
         dirtyCanonical && (!resumedModel || resumedModel === dirtyCanonical || resumedModel === dirtyTempModel),
       )
       const effortIsDirty = Boolean(
-        dirtyTempEffort && !desired.effort && (!hasResConfig || resumedEffort === dirtyTempEffort),
+        dirtyTempEffort && desired.effort !== dirtyTempEffort && (!hasResConfig || resumedEffort === dirtyTempEffort),
       )
       if (modelIsDirty) {
         if (defaultCanonical && defaultCanonical !== resumedModel && defaultCanonical !== dirtyCanonical) {
@@ -2038,7 +2038,7 @@ export function createOpencodeCompanion(options = {}) {
             const afterConfig = Array.isArray(applied?.configOptions)
             const afterEffort = afterConfig ? parseAcpEffortOptions(applied.configOptions).currentEffort : ''
             s.dirtyTempModel = ''
-            if (!dirtyTempEffort || desired.effort || (afterConfig && afterEffort !== dirtyTempEffort)) {
+            if (!dirtyTempEffort || desired.effort === dirtyTempEffort || (afterConfig && afterEffort !== dirtyTempEffort)) {
               s.tempModelDirty = false
               s.dirtyTempEffort = ''
             }
@@ -2065,7 +2065,7 @@ export function createOpencodeCompanion(options = {}) {
         dirtyCanonical && (!resumedModel || resumedModel === dirtyCanonical || resumedModel === dirtyTempModel),
       )
       const effortStillDirty = Boolean(
-        dirtyTempEffort && !desired.effort && (!hasResConfig || resumedEffort === dirtyTempEffort),
+        dirtyTempEffort && desired.effort !== dirtyTempEffort && (!hasResConfig || resumedEffort === dirtyTempEffort),
       )
       if (!modelStillDirty) s.dirtyTempModel = ''
       if (!effortStillDirty) s.dirtyTempEffort = ''
@@ -2222,11 +2222,12 @@ export function createOpencodeCompanion(options = {}) {
           }
         } else {
           modelApplied = true
+          const prevModel = s.model || ''
           const prevEffort = s.effort || ''
           const prevDirtyEffort = s.dirtyTempEffort || ''
           const hasConfig = Array.isArray(res?.configOptions)
           const returnedEffort = hasConfig ? parseAcpEffortOptions(res.configOptions).currentEffort : ''
-          const residualDirtyEffort = Boolean((clearEffortOnModelRestore || !prevEffort) && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
+          const residualDirtyEffort = Boolean(prevDirtyEffort && (clearEffortOnModelRestore || prevEffort !== prevDirtyEffort) && (!hasConfig || returnedEffort === prevDirtyEffort))
           s.dirtyTempModel = ''
           if (residualDirtyEffort) {
             s.tempModelDirty = true
@@ -2244,7 +2245,9 @@ export function createOpencodeCompanion(options = {}) {
           }
           applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true, allowDirtyEffort: true })
           s.model = resolved.id
-          if (clearEffortOnModelRestore || residualDirtyEffort) s.effort = ''
+          if (clearEffortOnModelRestore || residualDirtyEffort) {
+            s.effort = (!clearEffortOnModelRestore && resolved.id === prevModel) ? prevEffort : ''
+          }
           activeModel = s.model
           activeConfigOptionsKnown = s.configOptionsKnown
           activeEffortConfigId = s.effortConfigId
@@ -2261,7 +2264,7 @@ export function createOpencodeCompanion(options = {}) {
       if (!VALID_EFFORTS.has(normalizedEffort)) {
         throw new RpcError(`不支持的思考深度 "${effort}"`, 'bad_request')
       }
-      if (temporaryModel || forceEffort || normalizedEffort !== s.effort) {
+      if (temporaryModel || forceEffort || Boolean(s.dirtyTempEffort) || normalizedEffort !== s.effort) {
         const probeState = temporaryModel
           ? { model: activeModel, configOptionsKnown: activeConfigOptionsKnown, effortConfigId: activeEffortConfigId, acpEfforts: activeAcpEfforts, effortOptionsKnown: activeEffortOptionsKnown }
           : s
