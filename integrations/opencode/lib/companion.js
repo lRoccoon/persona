@@ -2075,7 +2075,7 @@ export function createOpencodeCompanion(options = {}) {
     if (isCancelled?.()) return
     if (s.assistant) {
       try {
-        await applySessionConfig(s, {
+        const cfgRes = await applySessionConfig(s, {
           ...desired,
           forceModel: Boolean(desired.model),
           forceEffort: Boolean(desired.effort),
@@ -2084,7 +2084,7 @@ export function createOpencodeCompanion(options = {}) {
           clearEffortOnModelRestore: wasTempDirty && !desired.effort,
           isCancelled,
         }, acp)
-        finalizeDirtyOwned()
+        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
         assertSessionOpen(s.id)
         if (isCancelled?.()) {
           s.model = desired.model
@@ -2106,7 +2106,7 @@ export function createOpencodeCompanion(options = {}) {
     }
     if (wasTempDirty && (desired.model || desired.effort)) {
       try {
-        await applySessionConfig(s, {
+        const cfgRes = await applySessionConfig(s, {
           model: desired.model,
           effort: desired.effort,
           forceModel: Boolean(desired.model),
@@ -2115,7 +2115,7 @@ export function createOpencodeCompanion(options = {}) {
           clearEffortOnModelRestore: !desired.effort,
           isCancelled,
         }, acp)
-        finalizeDirtyOwned()
+        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
         assertSessionOpen(s.id)
         if (isCancelled?.()) {
           s.model = desired.model
@@ -2183,6 +2183,7 @@ export function createOpencodeCompanion(options = {}) {
     let activeAcpEfforts = s.acpEfforts
     let activeEffortOptionsKnown = s.effortOptionsKnown
     let lastConfigOptions = null
+    let modelApplied = false
     if (model) {
       assertSessionOpen(s.id)
       if (isCancelled?.()) return
@@ -2219,9 +2220,11 @@ export function createOpencodeCompanion(options = {}) {
             activeEffortOptionsKnown = false
           }
         } else {
+          modelApplied = true
           const prevDirtyEffort = s.dirtyTempEffort || ''
-          const returnedEffort = Array.isArray(res?.configOptions) ? parseAcpEffortOptions(res.configOptions).currentEffort : ''
-          const residualDirtyEffort = Boolean(clearEffortOnModelRestore && !effort && prevDirtyEffort && returnedEffort === prevDirtyEffort)
+          const hasConfig = Array.isArray(res?.configOptions)
+          const returnedEffort = hasConfig ? parseAcpEffortOptions(res.configOptions).currentEffort : ''
+          const residualDirtyEffort = Boolean(clearEffortOnModelRestore && !effort && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
           s.dirtyTempModel = ''
           if (residualDirtyEffort) {
             s.tempModelDirty = true
@@ -2276,7 +2279,7 @@ export function createOpencodeCompanion(options = {}) {
             }
           }
           log(`persona: opencode skipping unsupported effort "${normalizedEffort}" for model "${activeModel || 'default'}": ${support.reason}`)
-          return { configOptions: lastConfigOptions }
+          return { configOptions: lastConfigOptions, modelApplied }
         }
         const configId = activeEffortConfigId || 'variant'
         if (temporaryModel && s.temporaryModel) s.temporaryModel.appliedEffort = normalizedEffort
@@ -2304,7 +2307,7 @@ export function createOpencodeCompanion(options = {}) {
               )
             }
             log(`persona: opencode effort "${normalizedEffort}" unsupported via ACP "${configId}" for model "${activeModel || 'default'}": ${err.message}; continuing without setting effort`)
-            return { configOptions: lastConfigOptions }
+            return { configOptions: lastConfigOptions, modelApplied }
           }
           throw new RpcError(`opencode 切换思考深度失败（${normalizedEffort}）：${err.message}`, 'opencode')
         }
@@ -2318,7 +2321,7 @@ export function createOpencodeCompanion(options = {}) {
         }
       }
     }
-    return { configOptions: lastConfigOptions }
+    return { configOptions: lastConfigOptions, modelApplied }
   }
 
   async function start(params = {}, onSessionId) {

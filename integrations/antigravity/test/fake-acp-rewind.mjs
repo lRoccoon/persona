@@ -223,6 +223,11 @@ input.on('line', (line) => {
     setTimeout(wait, 20)
     return
   }
+  if (req.method === 'session/set_model' && !snapshot.emitConfigUpdateOnModel) {
+    currentModelId = req.params?.modelId || ''
+    send({ id: req.id, result: {} })
+    return
+  }
   if (req.method === 'session/set_model' && snapshot.emitConfigUpdateOnModel) {
     const mid = req.params?.modelId || ''
     currentModelId = mid

@@ -412,9 +412,7 @@ func (n *Node) assistantSendCursorACP(ctx context.Context, h *runtimeConn, id, c
 	if err != nil {
 		return "", err
 	}
-	if wrapped := prompts.RenderRuntimeInstructionRemainder(remainder); wrapped != "" {
-		live = joinInstructionRemainderAndPolicy(wrapped, live)
-	}
+	live = joinInstructionRemainderAndPolicy(prompts.RenderRuntimeInstructionRemainder(remainder), live)
 	if startedNew || st.AwaitingFirstMessage {
 		if inst := n.runtimeInstructionsWithTools(cwd, n.memoryForUse(cwd), false); inst != "" {
 			live = strings.TrimSpace(inst + "\n" + live)

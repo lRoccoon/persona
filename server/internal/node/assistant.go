@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
@@ -1278,9 +1279,8 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		execution.Fingerprint = "launcher-default"
 	}
 	execution.IsMain = isMain && guest == nil
-	isSupervision := resume && ctx.Value(supervisionDeliveryKey{}) == true
+	isSupervision, adoptedSupervision := resume && ctx.Value(supervisionDeliveryKey{}) == true, false
 	execution.supervision = isSupervision
-	adoptedSupervision := false
 	requestedFollows, requestedSource := execution.FollowsSetting, execution.Source
 	protected := strictProtectedExecution(execution) || n.recoveryProtected(id)
 	if recovery == nil && id != "" && protected {
@@ -1910,17 +1910,13 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			}
 		}
 	}
-	// Model recovery or adoption of an existing process may have replaced execution above. Carry the manager's origin
-	// and supervision-delivery decisions through that replacement before tool selection, mode tracking, and persistence,
-	// including an explicitly ordinary empty origin and ordinary (non-supervision) sends reusing a busy supervision process.
-	execution.Origin = origin
-	execution.OriginKnown = originKnown || execution.OriginKnown
-	execution.supervision = isSupervision
+	// Carry origin and supervision decisions past model recovery or busy process adoption.
+	execution.Origin, execution.OriginKnown, execution.supervision = origin, originKnown || execution.OriginKnown, isSupervision
 	if adoptedSupervision && !isSupervision {
-		execution.FollowsSetting = requestedFollows
-		execution.Source = requestedSource
+		execution.FollowsSetting, execution.Source = requestedFollows, requestedSource
 	}
-	noteEffort := effectiveNoteEffort(effort, execution)
+	// Display the explicit effort or the one folded into the model ID without sending it twice.
+	noteEffort := cmp.Or(effort, modelswitch.FoldedSpecEffort(execution.Execution))
 	if execution.supervision {
 		noteEffort = ""
 	}
@@ -1937,12 +1933,15 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	hasResumeTranscript := func(agent string) bool {
 		return n.assistantHasResumeTranscript(id, execution.ConfigDir, agent == "claude" && !forceFreshRewind && !round.rewind)
 	}
-	if p != nil && !execution.supervision {
+	if p != nil {
 		p.mu.Lock()
-		if p.model.supervision {
-			p.model.supervision = false
-			p.model.FollowsSetting = execution.FollowsSetting
-			p.model.Source = execution.Source
+		if !execution.supervision {
+			if p.model.supervision {
+				p.model.supervision = false
+				p.model.FollowsSetting, p.model.Source = execution.FollowsSetting, execution.Source
+			}
+		} else if !p.workingLocked() {
+			p.model.supervision = true
 		}
 		p.mu.Unlock()
 	}
@@ -2883,20 +2882,6 @@ func (p *assistantProc) needsRestartForLocked(mode string) bool {
 		return mode != "" && nodekit.ComparableMode(mode) != nodekit.ComparableMode(p.mode)
 	}
 	return p.agent == "claude" && mode == proto.ModeBypass && !p.canBypass
-}
-
-// effectiveNoteEffort is the effort recorded in session display state (modes / AppEffort): the explicit wire effort
-// when present, or the folded suffix effort carried in Exec.Spec.Effort when the wire effort was omitted because the
-// effort was folded into the wire model ID (keeping execution.Effort empty so no redundant --effort or
-// apply_flag_settings is sent to the runtime).
-func effectiveNoteEffort(effort string, execution modelExecution) string {
-	if effort != "" {
-		return effort
-	}
-	if execution.Exec != nil && execution.Exec.WireEffort == "" && execution.Exec.Spec.Effort != "" {
-		return execution.Exec.Spec.Effort
-	}
-	return ""
 }
 
 // effortNeedsRestartLocked: an interactive process takes its effort as a start flag only, so another one needs a new

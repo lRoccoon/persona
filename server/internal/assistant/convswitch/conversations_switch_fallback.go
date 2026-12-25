@@ -253,12 +253,12 @@ type ConversationSwitchMachineFallback struct {
 
 // ConversationSwitchAutoFresh marks a rotation initiated by idle policy or a failed compaction.
 type ConversationSwitchAutoFresh struct {
-	SourceSession string     `json:"source_session,omitempty"`
-	Revision      int64      `json:"revision,omitempty"`
-	ActivityAt    time.Time  `json:"activity_at,omitzero"`
-	Compactions   int        `json:"compactions,omitempty"`
-	Items         int        `json:"items,omitempty"`
-	SettledAt     time.Time  `json:"settled_at,omitzero"`
+	SourceSession  string     `json:"source_session,omitempty"`
+	Revision       int64      `json:"revision,omitempty"`
+	ActivityAt     time.Time  `json:"activity_at,omitzero"`
+	Compactions    int        `json:"compactions,omitempty"`
+	Items          int        `json:"items,omitempty"`
+	SettledAt      time.Time  `json:"settled_at,omitzero"`
 	Reason         string     `json:"reason,omitempty"`
 	Settled        bool       `json:"settled,omitempty"`
 	FollowsDefault bool       `json:"follows_default,omitempty"`

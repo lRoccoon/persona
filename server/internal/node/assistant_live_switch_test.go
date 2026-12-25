@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
@@ -226,67 +227,45 @@ func TestModelStartKeyKeepsConfiguredSmallModelRouteAndLiveSwitches(t *testing.T
 	}
 }
 
-// Switching from a standard-effort model (medium) to a folded-suffix model (gemini-4-neon-high -> gemini-4-neon-xhigh)
-// must update displayed effort (modesOf / sessionInfo) without sending redundant apply_flag_settings to Claude Code.
-func TestFoldedSuffixEffortUpdatesDisplayedEffortWithoutWireControl(t *testing.T) {
+func foldedEffortFixture(t *testing.T, models []string) testkit.FoldedEffortHarness {
 	f := cliTestBash(t)
 	modelProbeCache.Lock()
-	for _, m := range []string{"claude-sonnet-5-5", "gemini-4-neon-high", "gemini-4-neon-xhigh"} {
+	for _, m := range models {
 		modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
 	}
 	modelProbeCache.Unlock()
-	cwd := t.TempDir()
-	id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "medium",
-		modelExecution{Model: "claude-sonnet-5-5", Effort: "medium", UseEffort: true, Fingerprint: "fp-1", ProcFingerprint: "proc"})
-	if err != nil {
-		t.Fatal(err)
+	cwd, id := t.TempDir(), ""
+	var first *assistantProc
+	return testkit.FoldedEffortHarness{
+		Send: func(text, mode, effort, model, specEffort, fp string) error {
+			exec := modelExecution{Model: model, Effort: effort, UseEffort: true, Fingerprint: fp, ProcFingerprint: "proc"}
+			if specEffort != "" {
+				exec = exec.withExec(&proto.ExecTurn{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: specEffort}, WireModel: model})
+			}
+			gotID, err := f.n.assistantSend(context.Background(), id, cwd, "claude", text, nil, mode, effort, exec)
+			if err != nil {
+				return err
+			}
+			id = gotID
+			f.idle(t, id)
+			if first == nil {
+				first = f.proc(id)
+			}
+			return nil
+		},
+		Effort:     func() string { _, eff := f.n.modesOf(id); return eff },
+		ProcEffort: func() string { p := f.proc(id); p.mu.Lock(); defer p.mu.Unlock(); return p.effort },
+		LiveSwitch: func(model, effort, fp string) bool {
+			return f.n.liveSwitch(context.Background(), first, "claude", modelExecution{Model: model, Effort: effort, UseEffort: true, Fingerprint: fp, ProcFingerprint: "proc"})
+		},
+		SameProcess: func() bool { return f.proc(id) == first },
+		Starts:      f.starts,
+		Stdin:       func() string { return f.file("stdin.jsonl") },
 	}
-	f.idle(t, id)
-	if _, eff := f.n.modesOf(id); eff != "medium" {
-		t.Fatalf("initial effort = %q, want medium", eff)
-	}
-	p := f.proc(id)
+}
 
-	// Switch to folded gemini-4-neon-high: wire effort is "" (omitted), Exec.Spec.Effort is "high".
-	beforeFlagCount := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
-	highExec := &proto.ExecTurn{
-		Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "high"},
-		WireModel: "gemini-4-neon-high",
-	}
-	if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "",
-		(modelExecution{Model: "gemini-4-neon-high", Effort: "", UseEffort: true, Fingerprint: "fp-2", ProcFingerprint: "proc"}).withExec(highExec)); err != nil {
-		t.Fatal(err)
-	}
-	f.idle(t, id)
-	if f.proc(id) != p || f.starts() != 1 {
-		t.Fatalf("folded switch restarted process (%d starts)", f.starts())
-	}
-	if _, eff := f.n.modesOf(id); eff != "high" {
-		t.Fatalf("effort after folded high = %q, want high (stale effort must not linger)", eff)
-	}
-	if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlagCount {
-		t.Fatalf("folded model sent extra apply_flag_settings (%d -> %d)", beforeFlagCount, got)
-	}
-
-	// Switch to folded gemini-4-neon-xhigh: displayed effort moves to xhigh, still zero apply_flag_settings and zero restart.
-	xhighExec := &proto.ExecTurn{
-		Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "xhigh"},
-		WireModel: "gemini-4-neon-xhigh",
-	}
-	if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "",
-		(modelExecution{Model: "gemini-4-neon-xhigh", Effort: "", UseEffort: true, Fingerprint: "fp-3", ProcFingerprint: "proc"}).withExec(xhighExec)); err != nil {
-		t.Fatal(err)
-	}
-	f.idle(t, id)
-	if f.proc(id) != p || f.starts() != 1 {
-		t.Fatalf("folded high -> xhigh restarted process (%d starts)", f.starts())
-	}
-	if _, eff := f.n.modesOf(id); eff != "xhigh" {
-		t.Fatalf("effort after folded xhigh = %q, want xhigh", eff)
-	}
-	if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlagCount {
-		t.Fatalf("folded xhigh sent extra apply_flag_settings (%d -> %d)", beforeFlagCount, got)
-	}
+func TestFoldedSuffixEffortUpdatesDisplayedEffortWithoutWireControl(t *testing.T) {
+	testkit.CheckFoldedSuffixEffortUpdatesDisplayedEffortWithoutWireControl(t, foldedEffortFixture(t, []string{"claude-sonnet-5-5", "gemini-4-neon-high", "gemini-4-neon-xhigh"}))
 }
 
 // liveSwitch does not switch a process live (the caller falls back to --resume) for another process's key, a working
@@ -317,106 +296,7 @@ func TestLiveSwitchFallsBackWhereItCannotSwitchLive(t *testing.T) {
 }
 
 func TestLiveSwitchClearsEffortBackToAuto(t *testing.T) {
-	t.Run("explicit effort to default sends effortLevel null and stays idle on repeat", func(t *testing.T) {
-		f := cliTestBash(t)
-		modelProbeCache.Lock()
-		for _, m := range []string{"m1", "m2"} {
-			modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
-		}
-		modelProbeCache.Unlock()
-		cwd := t.TempDir()
-		highExec := modelExecution{Model: "m1", Effort: "high", UseEffort: true, Fingerprint: "fp-high", ProcFingerprint: "proc"}
-		id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "high", highExec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		p := f.proc(id)
-
-		defExec := modelExecution{Model: "m2", Effort: "", UseEffort: true, Fingerprint: "fp-default", ProcFingerprint: "proc"}
-		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "", defExec); err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		if f.proc(id) != p || f.starts() != 1 {
-			t.Fatalf("clearing effort restarted process (%d starts)", f.starts())
-		}
-		stdin := f.file("stdin.jsonl")
-		if !strings.Contains(stdin, `"effortLevel":null`) {
-			t.Fatalf("expected apply_flag_settings effortLevel:null, got:\n%s", stdin)
-		}
-		p.mu.Lock()
-		gotProcEffort := p.effort
-		p.mu.Unlock()
-		if gotProcEffort != effortAuto {
-			t.Fatalf("p.effort = %q, want %q", gotProcEffort, effortAuto)
-		}
-		if _, eff := f.n.modesOf(id); eff != effortAuto {
-			t.Fatalf("modesOf effort = %q, want %q", eff, effortAuto)
-		}
-
-		// Repeating the same default-effort execution must neither re-trigger liveSwitch nor send another control request.
-		if f.n.liveSwitch(context.Background(), p, "claude", defExec) {
-			t.Fatal("repeated default-effort execution redundantly triggered liveSwitch")
-		}
-		beforeFlags := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
-		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "", defExec); err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		if f.proc(id) != p || f.starts() != 1 {
-			t.Fatalf("repeated default-effort turn restarted process (%d starts)", f.starts())
-		}
-		if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlags {
-			t.Fatalf("repeated default-effort turn sent extra apply_flag_settings (%d -> %d)", beforeFlags, got)
-		}
-	})
-
-	t.Run("folded suffix back to non-folded default clears prior wire effort", func(t *testing.T) {
-		f := cliTestBash(t)
-		modelProbeCache.Lock()
-		for _, m := range []string{"claude-sonnet-5-5", "gemini-4-neon-high"} {
-			modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
-		}
-		modelProbeCache.Unlock()
-		cwd := t.TempDir()
-		id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "medium",
-			modelExecution{Model: "claude-sonnet-5-5", Effort: "medium", UseEffort: true, Fingerprint: "fp-1", ProcFingerprint: "proc"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		p := f.proc(id)
-
-		beforeFlags := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
-		folded := &proto.ExecTurn{
-			Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "high"},
-			WireModel: "gemini-4-neon-high",
-		}
-		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "",
-			(modelExecution{Model: "gemini-4-neon-high", Effort: "", UseEffort: true, Fingerprint: "fp-2", ProcFingerprint: "proc"}).withExec(folded)); err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlags {
-			t.Fatalf("folded switch sent unexpected apply_flag_settings (%d -> %d)", beforeFlags, got)
-		}
-
-		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "",
-			modelExecution{Model: "claude-sonnet-5-5", Effort: "", UseEffort: true, Fingerprint: "fp-3", ProcFingerprint: "proc"}); err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
-		if f.proc(id) != p || f.starts() != 1 {
-			t.Fatalf("switching back from folded restarted process (%d starts)", f.starts())
-		}
-		if !strings.Contains(f.file("stdin.jsonl"), `"effortLevel":null`) {
-			t.Fatalf("expected effortLevel:null when leaving folded model for non-folded default:\n%s", f.file("stdin.jsonl"))
-		}
-		if _, eff := f.n.modesOf(id); eff != effortAuto {
-			t.Fatalf("modesOf effort = %q, want %q", eff, effortAuto)
-		}
-	})
+	testkit.CheckLiveSwitchClearsEffortBackToAuto(t, foldedEffortFixture)
 }
 
 func TestConversationModesRespectPendingApproval(t *testing.T) {
@@ -668,4 +548,71 @@ func TestConversationModeRefusedAtSettle(t *testing.T) {
 
 func TestConversationFollowUpDoesNotChangeActiveExecution(t *testing.T) {
 	testkit.CheckConversationFollowUpDoesNotChangeActiveExecution(t, liveClaude)
+}
+
+func TestLiveSwitchAndSameTurnIdleSupervisionReuse(t *testing.T) {
+	f, id, p := liveSwitchStart(t)
+	h := testkit.SupervisionReuseHarness{
+		PrepareBusySupervision: func() {
+			// Keep the first reply from clearing busy while the second send is adopting the process.
+			controlFile(t, f, "hold", "")
+			p.mu.Lock()
+			p.busy, p.model.supervision, p.model.Model, p.model.Exec = true, true, "claude-opus-4-6", &proto.ExecTurn{Spec: proto.ExecutionSpec{Effort: "high"}}
+			p.mu.Unlock()
+			f.n.mu.Lock()
+			delete(f.n.modes, id)
+			f.n.mu.Unlock()
+			f.n.state.update(id, func(st *sessionState) bool { st.FollowsSetting, st.AppEffort = false, ""; return true })
+		},
+		PrepareIdleSupervision: func(model, role, session string) {
+			p.mu.Lock()
+			p.busy, p.model.Model, p.model.supervision, p.model.FollowsSetting, p.model.Source = false, model, true, false, modelhttp.Source{Role: role, Session: session}
+			p.procKey = f.n.processKey("claude", modelExecution{Model: "m1", Fingerprint: "fp-m1", ProcFingerprint: "proc", FollowsSetting: true, Source: modelhttp.Source{Role: role}})
+			p.fingerprint = f.n.executionFingerprint("claude", p.model)
+			p.mu.Unlock()
+		},
+		MarkBusy: func(b bool) { p.mu.Lock(); p.busy = b; p.mu.Unlock() },
+		ClearEffortState: func() {
+			f.n.state.update(id, func(st *sessionState) bool { st.AppEffort = ""; return true })
+			f.n.mu.Lock()
+			delete(f.n.modes, id)
+			f.n.mu.Unlock()
+		},
+		SendRPC: func(payload map[string]any) error {
+			payload["session_id"], payload["launcher"], payload["cwd"] = id, "claude", p.cwd
+			_, err := nodeCall(t, f.n, "assistant.send", payload)
+			return err
+		},
+		SendTurn: func(sup bool, text, model, effort, fp string, follows bool, role, session string) error {
+			ctx := context.Background()
+			if sup {
+				ctx = context.WithValue(ctx, supervisionDeliveryKey{}, true)
+			}
+			_, err := f.n.assistantSend(ctx, id, p.cwd, "claude", text, nil, "default", effort, modelExecution{
+				Model: model, Effort: effort, Fingerprint: fp, ProcFingerprint: "proc", FollowsSetting: follows, Source: modelhttp.Source{Role: role, Session: session},
+			})
+			if err == nil {
+				f.idle(t, id)
+			}
+			return err
+		},
+		RecordEffort: func(effort string) { f.n.recordAssistantMode(p, "effort", effort) },
+		Inspect: func() testkit.SupervisionProcState {
+			cur := f.proc(id)
+			cur.mu.Lock()
+			m := cur.model
+			cur.mu.Unlock()
+			st, _ := f.n.state.get(id)
+			f.n.mu.Lock()
+			noted := f.n.modes[id].Effort
+			f.n.mu.Unlock()
+			return testkit.SupervisionProcState{
+				SameProc: cur == p, Supervision: m.supervision, Protected: strictProtectedExecution(m),
+				FollowsSetting: m.FollowsSetting, SourceRole: m.Source.Role, SourceSession: m.Source.Session,
+				NotedEffort: noted, PersistedFollows: st.FollowsSetting, PersistedEffort: st.AppEffort,
+			}
+		},
+	}
+	testkit.CheckLiveSwitchAndSameTurnIdleSupervisionReuse(t, h)
+	testkit.CheckBusySupervisionProcReuse(t, h)
 }

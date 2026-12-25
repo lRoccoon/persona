@@ -664,3 +664,145 @@ test('raw supervision alias, missing displayDefaultModel, effort-only modes, and
   await runCase('dirtyUnrecovered')
   await runCase('sameAsDefaultWithDirtyEffort')
 })
+
+test('applySessionConfig keeps dirtyTempEffort when setConfigOption(model) omits configOptions and skips stale finalizeDirtyOwned', async (t) => {
+  const runCase = async (scenario) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-omit-cfg-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = 'mock/one'
+      let curEffort = ''
+      const loadedSessions = new Set()
+      return {
+        pid: 9300 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_omit_cfg')
+          return {
+            sessionId: 'ses_omit_cfg',
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          // In staleFinalize, resumeSession reports empty variant (stale) while setConfigOption('model') echoes sticky 'high'.
+          // In omitConfigOptions, resumeSession reports sticky 'high' while setConfigOption('model') omits configOptions.
+          curEffort = scenario === 'staleFinalize' ? '' : 'high'
+          return {
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          if (configId === 'model') {
+            curModel = value
+            if (wid >= 2 && scenario === 'omitConfigOptions') {
+              return {}
+            }
+            if (wid >= 2 && scenario === 'staleFinalize') {
+              curEffort = 'high'
+              return {
+                configOptions: [
+                  { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+                  { id: 'variant', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
+                ],
+              }
+            }
+          }
+          if (configId === 'variant') curEffort = value
+          if (configId === 'mode') {
+            return {
+              configOptions: [
+                { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+                { id: 'variant', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
+                { id: 'mode', category: 'mode', currentValue: value },
+              ],
+            }
+          }
+          return {
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+              { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+            ],
+          }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => [
+        { providerID: 'mock', id: 'one', name: 'One', default: true, variants: { low: {}, high: {} } },
+        { providerID: 'mock', id: 'two', name: 'Two', variants: { low: {}, high: {} } },
+      ],
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const started = await node.peer.call('session.start', {
+      cwd, assistant: true, model: 'mock/one', supervision_instructions: 'original',
+    })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+    assert.equal(state.model, 'mock/one')
+    assert.equal(state.effort, '')
+
+    // Supervision turn sets model=mock/two + effort=high on an effort-less owner session -> marks tempModelDirty.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision check', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('sup turn settled', () => !state.running && !state.queued)
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    // Ordinary turn reloads on worker 2 and restores model=mock/one.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'ordinary turn', supervision_instructions: 'original',
+    })
+    await until('ordinary turn settled', () => !state.running && !state.queued)
+    assert.equal(state.model, 'mock/one')
+    assert.equal(state.effort, '', `${scenario}: sticky supervision effort must not leak on restore`)
+    assert.equal(state.tempModelDirty, true, `${scenario}: tempModelDirty must remain armed for residual effort`)
+    assert.equal(state.dirtyTempEffort, 'high', `${scenario}: dirtyTempEffort must not be cleared prematurely`)
+
+    // Subsequent mode update returning sticky variant='high' must stay shielded.
+    await node.peer.call('session.modes', { session_id: id, permission_mode: 'plan' })
+    assert.equal(state.effort, '', `${scenario}: sticky variant on mode update must stay shielded`)
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase('omitConfigOptions')
+  await runCase('staleFinalize')
+})

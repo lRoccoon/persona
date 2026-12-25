@@ -673,8 +673,8 @@ func TestRelayedMessagesAndTheSupervisorRunOnTheirModel(t *testing.T) {
 		}
 		return f.lastSend(t)
 	}
-	if p := relay("lead"); p["launcher"] != nil || p["follows_setting"] != true {
-		t.Fatalf("a leader without a pick is sent as it was: %v", p)
+	if p := relay("lead"); p["launcher"] != "gw" || p["follows_setting"] != true {
+		t.Fatalf("a leader without a pick follows the assistant default on relay: %v", p)
 	}
 	// Out of gw's managed profile a pick takes a switch with a handoff (#33900); on native claude it is a pick.
 	if r := putPick(t, s, "lead", `{"launcher":"claude","model":"opus"}`); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "explicit_switch_required") {

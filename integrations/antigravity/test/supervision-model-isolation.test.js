@@ -544,3 +544,82 @@ test('applyModel shields residual thought_level from dirty supervision turn and 
   assert.equal(row()?.effort, undefined, 'residual effortOnly shield must block sticky thought_level updates')
   assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-plain')
 })
+
+test('omitted configOptions on set_model keeps tempEffortDirty shield across restoreTemporaryModel and applyModel', async (t) => {
+  const { brain, node, modelCalls, prompts, row } = await setup(t, {
+    records: [
+      { step_index: 0, type: 'USER_INPUT', content: 'Hello', status: 'DONE', created_at: at },
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Hi', model: 'gemini-plain', status: 'DONE', created_at: at },
+    ],
+    promptPlan: [
+      { export: true, reply: 'Warm reply.' },
+      { export: true, reply: 'Sup 1 reply.' },
+      { export: true, reply: 'Sup 2 reply.' },
+      { export: true, reply: 'Normal after applyModel.' },
+    ],
+    snapshotExtra: {
+      // set_model returns {} (omits configOptions), while set_mode emits config_option_update with sticky thought_level.
+      emitConfigUpdateOnModel: false,
+      emitConfigUpdateOnMode: true,
+      stickyThoughtLevel: true,
+      // Second supervision turn's restore fails once so the next normal turn exercises applyModel() with omitted configOptions.
+      failModelsOnce: [],
+      models: [
+        { modelId: 'gemini-plain', name: 'Gemini Plain' },
+        { modelId: 'gemini-helium', name: 'Gemini Helium' },
+      ],
+      resumeDefaults: { model: 'gemini-plain' },
+    },
+    beforeStart: ({ brain: b }) => {
+      writeFileSync(join(b, '.persona-model'), 'gemini-plain\n')
+    },
+  })
+
+  // 1. Warm owner turn on gemini-plain (no default_effort, no explicit effort).
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Warm turn' })
+  await until('warm turn settled', () => prompts().length === 1 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, 'gemini-plain')
+  assert.equal(row()?.effort, undefined)
+
+  // 2. Supervision turn switches model+effort; restoreTemporaryModel calls set_model('gemini-plain') which omits configOptions.
+  await node.peer.call('session.send', {
+    session_id: SESSION,
+    text: SUP_INPUT,
+    model: 'gemini-helium',
+    effort: 'high',
+    temporary_model: true,
+  })
+  await until('sup 1 settled', () => prompts().length === 2 && row()?.status !== 'working', SLOW)
+  await until('owner model restored after sup 1', () => modelCalls().at(-1) === 'gemini-plain', SLOW)
+  assert.equal(row()?.model, 'gemini-plain')
+  assert.equal(row()?.effort, undefined)
+
+  // 3. Subsequent mode change emits sticky thought_level=high -> MUST stay shielded by tempEffortDirty.
+  await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'plan' })
+  await until('plan mode settled after restoreTemporaryModel', () => row()?.permission_mode === 'plan', SLOW)
+  assert.equal(row()?.effort, undefined, 'restoreTemporaryModel must keep tempEffortDirty when set_model omits configOptions')
+
+  // 4. Same-model effort-only supervision turn leaves tempModelDirty -> next normal send runs applyModel('gemini-plain')
+  //    whose set_model also omits configOptions; subsequent sticky config_option_update must still stay shielded.
+  await node.peer.call('session.send', {
+    session_id: SESSION,
+    text: SUP_INPUT,
+    model: 'gemini-plain',
+    effort: 'high',
+    temporary_model: true,
+  })
+  await until('sup 2 settled', () => prompts().length === 3 && row()?.status !== 'working', SLOW)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Normal turn after applyModel' })
+  await until('normal turn settled', () => prompts().length === 4 && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.effort, undefined)
+
+  await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'default' })
+  await until('default mode settled after applyModel', () => row()?.permission_mode !== 'plan', SLOW)
+  assert.equal(row()?.effort, undefined, 'applyModel must keep tempEffortDirty when set_model omits configOptions')
+
+  // 5. Explicit user effort selection clears the shield cleanly.
+  await node.peer.call('session.modes', { session_id: SESSION, effort: 'low' })
+  await until('explicit effort applied', () => row()?.effort === 'low', SLOW)
+  assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-plain')
+})

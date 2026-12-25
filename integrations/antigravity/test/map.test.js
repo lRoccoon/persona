@@ -2117,4 +2117,45 @@ describe('antigravity transcript and tool mapping', () => {
     assert.deepEqual(thinkAndText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['thinking', '#0'], ['text', '#1'], ['tool_use', '#2']])
     assert.equal(thinkAndText[2].id, thinkOnly[1].id)
   })
+
+  it('preserves trailingSupervision and ownerModel across /compact following a supervision turn', () => {
+    const supInput = '<persona-context kind="message-source" title="">\n{"kind":"supervision","relay_id":"r-compact"}\n</persona-context>\nCheck task progress.'
+    const steps = [
+      { step_index: 0, type: 'USER_INPUT', content: 'Owner request', status: 'DONE', created_at: '2026-12-24T10:00:00Z' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Owner reply', model: 'gemini-neon-low', status: 'DONE', created_at: '2026-12-24T10:00:01Z' },
+      { step_index: 2, type: 'USER_INPUT', content: supInput, status: 'DONE', created_at: '2026-12-24T10:01:00Z' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', content: 'Supervision reply', model: 'gemini-helium-high', status: 'DONE', created_at: '2026-12-24T10:01:01Z' },
+      { step_index: 4, type: 'USER_INPUT', content: '/compact', status: 'DONE', created_at: '2026-12-24T10:02:00Z' },
+      { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Compacted summary', model: 'gemini-helium-high', status: 'DONE', created_at: '2026-12-24T10:02:01Z' },
+    ]
+    const full = stepsToItems(steps)
+    assert.equal(full.usage.ownerModel, 'gemini-neon-low')
+    assert.equal(full.usage.hasSupervision, true)
+    assert.equal(full.usage.trailingSupervision, true)
+
+    const summary = stepsToItems(steps, { summaryOnly: true })
+    assert.equal(summary.usage.ownerModel, 'gemini-neon-low')
+    assert.equal(summary.usage.hasSupervision, true)
+    assert.equal(summary.usage.trailingSupervision, true)
+
+    const targeted = stepsToItems(steps, { targetItemId: '5#0' })
+    assert.equal(targeted.usage.ownerModel, 'gemini-neon-low')
+    assert.equal(targeted.usage.hasSupervision, true)
+    assert.equal(targeted.usage.trailingSupervision, true)
+
+    const windowed = stepsToItems(steps, { minSeq: 3 })
+    assert.equal(windowed.usage.ownerModel, 'gemini-neon-low')
+    assert.equal(windowed.usage.hasSupervision, true)
+    assert.equal(windowed.usage.trailingSupervision, true)
+
+    const withNextOwner = [
+      ...steps,
+      { step_index: 6, type: 'USER_INPUT', content: 'Next owner turn', status: 'DONE', created_at: '2026-12-24T10:03:00Z' },
+      { step_index: 7, type: 'PLANNER_RESPONSE', content: 'Next owner reply', model: 'gemini-neon-high', status: 'DONE', created_at: '2026-12-24T10:03:01Z' },
+    ]
+    const afterOwner = stepsToItems(withNextOwner, { summaryOnly: true })
+    assert.equal(afterOwner.usage.ownerModel, 'gemini-neon-high')
+    assert.equal(afterOwner.usage.hasSupervision, true)
+    assert.equal(afterOwner.usage.trailingSupervision, undefined)
+  })
 })

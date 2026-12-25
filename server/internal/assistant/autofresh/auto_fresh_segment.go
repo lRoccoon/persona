@@ -274,11 +274,11 @@ func (s *Component) start(ctx context.Context, ref segmentrotate.Ref, now time.T
 // autoFreshTarget prevents an automatic rotation from freezing a temporary supervision model into the new segment.
 func (s *Component) autoFreshTarget(ctx context.Context, ref segmentrotate.Ref, row proto.Session, seg segmentrotate.ActiveSegment, epoch int64, current models.ConversationExecution) (models.ConversationExecution, bool) {
 	target := current
-	if epoch > 1 || row.RequestedModel != nil || (row.ModelPick != nil && strings.TrimSpace(row.ModelPick.Model) != "") {
+	if epoch > 1 || (row.RequestedModel != nil && strings.TrimSpace(*row.RequestedModel) != "") || (row.ModelPick != nil && strings.TrimSpace(row.ModelPick.Model) != "") {
 		return target, false
 	}
 	dedicatedSup := s.matchesDedicatedSupervisionModel(ctx, current.Launcher, current.Model)
-	items := s.recentItemsForModel(ctx, seg, dedicatedSup)
+	items := s.recentItemsForModel(ctx, seg, dedicatedSup || strings.TrimSpace(current.Model) != "")
 	lastSup := segmentrotate.LastTurnWasSupervision(items)
 	if !lastSup && !dedicatedSup {
 		return target, false

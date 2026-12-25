@@ -27,6 +27,7 @@ type fakeHost struct {
 	attempts                                                     []convswitch.LogicalSwitchRequest
 	beforeDispatch                                               func()
 	*platformtest.FakeBase
+	history  *logicalhistory.Component
 	roles    Roles
 	machines map[string]string // TargetMachine's answers; a conversation not here answers ""
 	rotates  map[string]bool   // Rotates' answers by machine+"/"+sid; a conversation not here answers false
@@ -34,7 +35,7 @@ type fakeHost struct {
 
 func (*fakeHost) HistoryTimeout() time.Duration { return time.Second }
 
-func (*fakeHost) LogicalHistory() *logicalhistory.Component { return nil }
+func (h *fakeHost) LogicalHistory() *logicalhistory.Component { return h.history }
 
 func (*fakeHost) MainAutoCompact() *maincompact.Book { return &maincompact.Book{} }
 

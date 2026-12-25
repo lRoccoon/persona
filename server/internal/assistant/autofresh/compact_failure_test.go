@@ -2,6 +2,7 @@ package autofresh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -590,4 +592,89 @@ func TestAutoFreshSkipsSupervisionModelFromHistoryAndDedicatedBinding(t *testing
 			}
 		})
 	})
+
+	t.Run("default-following session with non-nil empty RequestedModel does not bypass supervision guard", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-helium-high", Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("empty non-nil RequestedModel bypassed supervision guard: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("explicit non-empty RequestedModel is preserved", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-helium-high", Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("gemini-helium-high")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-helium-high" || h.attempts[0].FollowsDefault {
+				t.Fatalf("explicit RequestedModel was unexpectedly overridden: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("empty durable history probes physical tail when dedicated supervision binding was already cleared", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			h.history = logicalhistory.New(autoFreshPhysicalHistoryHost{page: durablehistory.Page{Items: []proto.Item{
+				{Seq: 1, Role: "user", Kind: proto.KindText, Text: "normal"},
+				{Seq: 2, Role: "assistant", Kind: proto.KindText, Model: "gemini-4-neon-xhigh"},
+				{Seq: 3, Role: "user", Kind: proto.KindText, Text: "check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+				{Seq: 4, Role: "assistant", Kind: proto.KindText, Model: "gemini-helium-high", SupervisionUser: true},
+			}}}, nil)
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("physical tail probe failed to recover default execution: %+v", h.attempts)
+			}
+		})
+	})
+}
+
+type autoFreshPhysicalHistoryHost struct {
+	logicalhistory.Host
+	page durablehistory.Page
+}
+
+func (autoFreshPhysicalHistoryHost) HistoryAnswer(context.Context, string, string, json.RawMessage) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
+func (h autoFreshPhysicalHistoryHost) ReadPhysical(context.Context, string, string, any) (json.RawMessage, error) {
+	return json.Marshal(h.page)
 }

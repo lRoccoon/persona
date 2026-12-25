@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 )
 
 // liveSwitch is the L0 switch (docs/assistant/execution-spec.md, "Switch levels"): a send whose process key is the
@@ -69,6 +71,9 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	p.model.Model, p.model.ExplicitModel, p.model.ModelAliases = execution.Model, execution.ExplicitModel, execution.ModelAliases
 	p.model.Effort, p.model.UseEffort = execution.Effort, execution.UseEffort
 	p.model.Exec, p.model.supervision = execution.Exec, execution.supervision
+	if !execution.supervision {
+		p.model.FollowsSetting, p.model.Source = execution.FollowsSetting, execution.Source
+	}
 	p.model.Fingerprint, p.model.ProcFingerprint = execution.Fingerprint, execution.ProcFingerprint // the hub's includes the model
 	model := p.model
 	p.mu.Unlock()
@@ -80,22 +85,4 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	return true
 }
 
-// sameTurn: a and b run the same turn key (the model and effort a turn is sent with).
-func sameTurn(a, b modelExecution) bool {
-	return a.Model == b.Model && a.UseEffort == b.UseEffort &&
-		turnEffort(a) == turnEffort(b) && foldedSpecEffort(a) == foldedSpecEffort(b)
-}
-
-func turnEffort(m modelExecution) string {
-	if m.Effort == effortAuto && foldedSpecEffort(m) == "" {
-		return ""
-	}
-	return m.Effort
-}
-
-func foldedSpecEffort(m modelExecution) string {
-	if m.Exec != nil && m.Exec.WireEffort == "" {
-		return m.Exec.Spec.Effort
-	}
-	return ""
-}
+func sameTurn(a, b modelExecution) bool { return modelswitch.SameTurn(a.Execution, b.Execution) }
