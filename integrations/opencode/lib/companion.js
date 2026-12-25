@@ -2045,10 +2045,12 @@ export function createOpencodeCompanion(options = {}) {
           } catch {}
           return
         }
-        if (defaultCanonical && resumedModel && defaultCanonical === resumedModel && !effortIsDirty) {
-          s.tempModelDirty = false
+        if (defaultCanonical && resumedModel && defaultCanonical === resumedModel) {
           s.dirtyTempModel = ''
-          s.dirtyTempEffort = ''
+          if (!effortIsDirty) {
+            s.tempModelDirty = false
+            s.dirtyTempEffort = ''
+          }
         }
         return
       }

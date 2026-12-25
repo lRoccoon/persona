@@ -1796,3 +1796,124 @@ test('default-model owner with explicit effort keeps dirtyTempEffort across reco
   await runCase('variantError')
   await runCase('sameEffortDisarms')
 })
+
+test('recoverDirtyDefault clears dirtyTempModel when default matches dirtyTempModel so explicit effort disarms without deadlock', async (t) => {
+  const runCase = async ({ ownerEffort }) => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-same-default-deadlock-'))
+    const cwd = join(home, '.persona', 'assistant')
+    mkdirSync(cwd, { recursive: true })
+    const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'] })
+    const store = createSupervisionStore({
+      home,
+      env: process.env,
+      bin: 'fake-probe',
+      directory: join(home, 'policies'),
+      run: async (_, args, { env }) => (args[0] === '--version' ? { stdout: '1.19.6' } : { stdout: env.OPENCODE_CONFIG_CONTENT }),
+      acpFactory: () => ({ ensureStarted: async () => ({ capabilities: {}, agentInfo: { version: '1.19.6' } }), stop: async () => {} }),
+    })
+    let workerSeq = 0
+    const makeFakeAcp = () => {
+      const wid = ++workerSeq
+      let curModel = 'mock/two'
+      let curEffort = ownerEffort
+      const loadedSessions = new Set()
+      const configFor = () => [
+        { id: 'model', category: 'model', currentValue: curModel, options: [{ value: 'mock/one' }, { value: 'mock/two' }] },
+        { id: 'variant', currentValue: curEffort, options: [{ value: 'low' }, { value: 'high' }] },
+      ]
+      return {
+        pid: 9950 + wid,
+        generation: wid,
+        loadedSessions,
+        on() {},
+        async ensureStarted() { return { capabilities: {}, agentInfo: { version: '1.19.6' } } },
+        async newSession() {
+          loadedSessions.add('ses_same_default_deadlock')
+          return { sessionId: 'ses_same_default_deadlock', configOptions: configFor() }
+        },
+        async resumeSession({ sessionId }) {
+          loadedSessions.add(sessionId)
+          curModel = 'mock/two'
+          curEffort = 'high'
+          return { configOptions: configFor() }
+        },
+        async setConfigOption(sessionId, configId, value) {
+          if (configId === 'model') curModel = value
+          if (configId === 'variant') curEffort = value
+          return { configOptions: configFor() }
+        },
+        async prompt() { return { stopReason: 'end_turn' } },
+        cancel() {},
+        async closeSession(sessionId) { loadedSessions.delete(sessionId) },
+        async stop() {},
+      }
+    }
+    const companion = createOpencodeCompanion({
+      home,
+      env: process.env,
+      socketPath: node.path,
+      retryMs: 20,
+      pushDelayMs: 5,
+      policyStore: store,
+      assistantAcpFactory: makeFakeAcp,
+      openDb: async () => ({ all: () => [], close() {} }),
+      discoverModels: async () => [
+        { providerID: 'mock', id: 'two', name: 'Two', default: true, variants: { low: {}, high: {} } },
+        { providerID: 'mock', id: 'one', name: 'One', variants: { low: {}, high: {} } },
+      ],
+    })
+    t.after(async () => { await companion.stop(); rmSync(home, { recursive: true, force: true }) })
+    await companion.start()
+    await node.ready
+
+    const label = ownerEffort ? `ownerEffort=${ownerEffort}` : 'ownerEffort=empty'
+    const started = await node.peer.call('session.start', {
+      cwd, assistant: true, ...(ownerEffort ? { effort: ownerEffort } : {}), supervision_instructions: 'original',
+    })
+    const id = started.session.session_id
+    const state = companion.live.get(id)
+    state.model = ''
+    state.effort = ownerEffort
+
+    // Supervision runs on default model mock/two with effort='high'.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'supervision on default model', model: 'mock/two', effort: 'high', temporary_model: true, supervision_instructions: 'original',
+    })
+    await until('sup turn settled', () => !state.running && !state.queued)
+    assert.equal(state.tempModelDirty, true)
+    assert.equal(state.dirtyTempModel, 'mock/two')
+    assert.equal(state.dirtyTempEffort, 'high')
+
+    // Ordinary turn reloads on worker 2 where resumedModel === defaultCanonical === 'mock/two'.
+    await node.peer.call('session.send', {
+      session_id: id, text: 'ordinary turn on default model', supervision_instructions: 'original',
+    })
+    await until('ordinary turn settled', () => !state.running && !state.queued)
+
+    if (ownerEffort) {
+      assert.equal(state.model, '', `${label}: default-following model must stay empty`)
+      assert.equal(state.effort, 'low', `${label}: explicit owner effort must be restored`)
+      assert.equal(state.tempModelDirty, false, `${label}: tempModelDirty must disarm without deadlock`)
+      assert.equal(state.dirtyTempModel, '', `${label}: dirtyTempModel must be cleared`)
+      assert.equal(state.dirtyTempEffort, '', `${label}: dirtyTempEffort must be cleared`)
+    } else {
+      assert.equal(state.model, '', `${label}: default-following model must stay empty`)
+      assert.equal(state.effort, '', `${label}: sticky supervision effort must stay shielded`)
+      assert.equal(state.dirtyTempModel, '', `${label}: dirtyTempModel must be cleared when model already matches default`)
+      assert.equal(state.tempModelDirty, true, `${label}: tempModelDirty must stay armed while effort is still dirty`)
+      assert.equal(state.dirtyTempEffort, 'high')
+
+      // Explicit effort switch via session.modes must disarm cleanly with no deadlock.
+      await node.peer.call('session.modes', { session_id: id, effort: 'low' })
+      assert.equal(state.effort, 'low')
+      assert.equal(state.tempModelDirty, false, `${label}: explicit modes(effort) must disarm tempModelDirty without deadlock`)
+      assert.equal(state.dirtyTempModel, '')
+      assert.equal(state.dirtyTempEffort, '')
+    }
+
+    await node.peer.call('session.close', { session_id: id })
+  }
+
+  await runCase({ ownerEffort: 'low' })
+  await runCase({ ownerEffort: '' })
+})
