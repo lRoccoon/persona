@@ -354,6 +354,11 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 				return err
 			}
 		}
+		if generationChanged || changed || p.Tail || p.ClearFloorSeq != nil {
+			if err := reconcileReactionsTx(ctx, tx, p, generationChanged, navClearFloor); err != nil {
+				return err
+			}
+		}
 		raw, err := json.Marshal(ranges)
 		if err != nil {
 			return err

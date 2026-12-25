@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="minus1 (反对)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <linearGradient id="minus1_front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#a3eaff"/>
+      <stop offset="27%" stop-color="#4aa7ff"/>
+      <stop offset="72%" stop-color="#3569ee"/>
+      <stop offset="100%" stop-color="#4aa7ff"/>
+    </linearGradient>
+    <linearGradient id="minus1_bevel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff9ea"/>
+      <stop offset="25%" stop-color="#a3eaff"/>
+      <stop offset="74%" stop-color="#3569ee"/>
+      <stop offset="100%" stop-color="#203fa6"/>
+    </linearGradient>
+    <linearGradient id="minus1_side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3569ee"/>
+      <stop offset="64%" stop-color="#203fa6"/>
+      <stop offset="89%" stop-color="#203fa6"/>
+      <stop offset="100%" stop-color="#3569ee"/>
+    </linearGradient>
+  </defs>
+  <path d="M2.29 7.29H13.28C16.26 7.29 16.26 11.67 13.28 11.67H2.29C-.72 11.67-.72 7.29 2.29 7.29Z" fill="url(#minus1_side)" stroke="#203fa6" stroke-width="0.89" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(0 1.26)"/>
+  <path d="M.81 3.98L5.19 .75C7.25-.72 10.17-.1 10.17 2.4V15.48C10.17 18.77 4.79 18.77 4.79 15.48V6.46L3.36 7.45C.68 9.08-1.16 5.62 .81 3.98Z" fill="url(#minus1_side)" stroke="#203fa6" stroke-width="0.89" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(17.61 1.26)"/>
+  <path d="M2.29 7.29H13.28C16.26 7.29 16.26 11.67 13.28 11.67H2.29C-.72 11.67-.72 7.29 2.29 7.29Z" fill="#203fa6" stroke="#203fa6" stroke-width="0.92" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(0 0.29)"/>
+  <path d="M.81 3.98L5.19 .75C7.25-.72 10.17-.1 10.17 2.4V15.48C10.17 18.77 4.79 18.77 4.79 15.48V6.46L3.36 7.45C.68 9.08-1.16 5.62 .81 3.98Z" fill="#203fa6" stroke="#203fa6" stroke-width="0.92" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(17.61 0.29)"/>
+  <path d="M2.29 7.29H13.28C16.26 7.29 16.26 11.67 13.28 11.67H2.29C-.72 11.67-.72 7.29 2.29 7.29Z" fill="url(#minus1_bevel)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(0 0)"/>
+  <path d="M.81 3.98L5.19 .75C7.25-.72 10.17-.1 10.17 2.4V15.48C10.17 18.77 4.79 18.77 4.79 15.48V6.46L3.36 7.45C.68 9.08-1.16 5.62 .81 3.98Z" fill="url(#minus1_bevel)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(17.61 0)"/>
+  <path d="M2.29 7.29H13.28C16.26 7.29 16.26 11.67 13.28 11.67H2.29C-.72 11.67-.72 7.29 2.29 7.29Z" fill="url(#minus1_front)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(0 0.72) translate(.38 0) scale(.945 .951)"/>
+  <path d="M.81 3.98L5.19 .75C7.25-.72 10.17-.1 10.17 2.4V15.48C10.17 18.77 4.79 18.77 4.79 15.48V6.46L3.36 7.45C.68 9.08-1.16 5.62 .81 3.98Z" fill="url(#minus1_front)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(17.61 0.72) translate(.38 0) scale(.945 .951)"/>
+  <path d="M0-2.17Q.28-.33 1.98 0Q.32.27 0 2.17Q-.27.26-1.98 0Q-.32-.31 0-2.17" fill="#fff" opacity="0.96" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.97 1.18) translate(-14.3299 -9) translate(24 2.53)"/>
+</svg>

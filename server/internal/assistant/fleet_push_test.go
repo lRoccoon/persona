@@ -698,3 +698,37 @@ func TestDecorateInventoryOriginsAndSpawnFromLineage(t *testing.T) {
 		t.Fatalf("lineage mismatch: pub=%d task=%+v ext=%+v empty=%s same=%+v cross=%+v(%q) self=%+v node=%+v sub=%+v(%q)", got-n, x, y, raw, a, b, b.ParentMachineID(), c, d, e, e.ParentMachineID())
 	}
 }
+
+func TestReactionSilentFinishedPush(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		promoted bool
+		want     int
+	}{
+		{"silent", false, 0}, {"promoted", true, 1},
+	} {
+		runFleetBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
+			fastDone(ft)
+			ft.f.setItems(
+				proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Source: &proto.MessageSource{Kind: proto.SourceReaction, ReactionID: "wake"}},
+				proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolName: "message_react", ToolUseID: "react"},
+				proto.Item{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "react", Text: `{"disposition":"silent","reaction_id":"wake"}`},
+				proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Done.", SupervisionUser: tc.promoted},
+				proto.Item{Seq: 5, Kind: "turn_duration"},
+			)
+			work := proto.Session{MachineID: "mac", SessionID: "side", Cwd: "/home/u/.persona/assistant", Title: "Check", Assistant: true, Agent: "codex", Status: proto.StatusWorking, Rev: 1}
+			ft.f.setSessions("mac", work)
+			ft.sessions("mac", work)
+			ft.s.conversationAttention().TrackReaction(t.Context(), "mac", "side")
+			done := work
+			done.Status, done.LastText, done.Rev = proto.StatusDone, "Done.", 2
+			ft.f.setSessions("mac", done)
+			ft.sessions("mac", done)
+			if got := ft.pushesOf(assistantwire.NotifyDone, 1, 450*time.Millisecond); len(got) != tc.want {
+				e, ok := ft.s.conversationAttention().CachedVerdict("mac", "side", done.Rev)
+				row, _ := ft.s.decoratedSession("mac", "side")
+				t.Fatalf("finished pushes = %d, want %d; assistant %v verdict %+v (cached %v)", len(got), tc.want, row.Assistant, e, ok)
+			}
+		})
+	}
+}

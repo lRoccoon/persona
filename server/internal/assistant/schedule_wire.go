@@ -460,7 +460,7 @@ func (s *Service) quietTaskTurn(ctx context.Context, machine, session string) bo
 	if !ok {
 		return false
 	}
-	if s.schedule().QuietScheduledInput(ctx, machine, sess) {
+	if s.conversationAttention().SilentReaction(ctx, machine, sess) || s.schedule().QuietScheduledInput(ctx, machine, sess) {
 		return true
 	}
 	if _, quiet := s.schedule().QuietRunTurn(ctx, machine, sess); quiet { // nothing to report (schedule_quiet.go)

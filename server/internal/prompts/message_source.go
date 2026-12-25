@@ -205,13 +205,18 @@ func ItemSource(it proto.Item) *proto.MessageSource {
 		relayID := RelayMessageID(it.Text)
 		if relayID == "" || it.ClientMsgID == proto.SegmentOnceIDPrefix+relayID {
 			if source, _ := sourceMetadata(it.Text); source != nil && (source.Kind == proto.SourceSupervision ||
-				relayID != "" && source.Kind == proto.SourceNotice && source.OwnerSubscribed) {
+				relayID != "" && (source.Kind == proto.SourceNotice && source.OwnerSubscribed || source.Kind == proto.SourceReaction && string(source.ReactionID) == relayID)) {
 				return source
 			}
 		}
 	}
 	if inferText {
 		if source, found := sourceMetadata(it.Text); found {
+			if source != nil && source.Kind == proto.SourceReaction {
+				if id := RelayMessageID(it.Text); id != "" && id != string(source.ReactionID) {
+					return nil
+				}
+			}
 			return source
 		}
 	}

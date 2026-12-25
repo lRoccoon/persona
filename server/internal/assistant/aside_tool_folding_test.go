@@ -4,10 +4,10 @@ package assistant
 
 import (
 	"bytes"
-	"encoding/json"
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery/mcpdiscoverytest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -44,40 +44,6 @@ func asideFoldingService(t *testing.T, folding bool) *Service {
 	return s
 }
 
-// asideDiscovery is one mcp.tools reply as the node asks for it: a side chat's discovery carries tool_set "aside"
-// (node normalizeMCPQuery).
-func asideDiscovery(t *testing.T, s *Service, session string, side bool) assistantwire.MCPToolsReply {
-	t.Helper()
-	query := map[string]any{"assistant": true, "session_id": session}
-	if side {
-		query["tool_set"] = "aside"
-	}
-	b, err := json.Marshal(privacyRequest(t, s, "server", assistantwire.NodeMCPTools, query))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out assistantwire.MCPToolsReply
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatalf("%s discovery: %v", session, err)
-	}
-	return out
-}
-
-// advertisedTools is what personad mcp puts in tools/list from a reply (mcpserver toolSnapshot): with folding the
-// eager core, otherwise every tool, each with the marks the node reads (defer_loading, pinned, work guide).
-func advertisedTools(t *testing.T, reply assistantwire.MCPToolsReply) []byte {
-	t.Helper()
-	tools := reply.Tools
-	if reply.Folding {
-		tools = slices.DeleteFunc(slices.Clone(tools), func(tool proto.Tool) bool { return tool.DeferLoading })
-	}
-	b, err := json.Marshal(tools)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
 // A side chat's tools/list is its source's byte for byte, with folding on and off, so the side's first request reads
 // the prompt cache its source already wrote (#33555). Folding on, the side folds with its source's scene core; folding
 // off, it takes the source's legacy marks. The only tool a side is never given is the main chat's
@@ -103,8 +69,11 @@ func TestAsideToolsListIsItsSourcesByteForByte(t *testing.T) {
 					if got := s.toolFoldingScene(t.Context(), "server", tc.source, true, false, nil); got != tc.scene {
 						t.Fatalf("source %s scene = %v, want %v", tc.source, got, tc.scene)
 					}
-					source := asideDiscovery(t, s, tc.source, false)
-					side := asideDiscovery(t, s, "side-"+tc.source, true)
+					source := mcpdiscoverytest.DiscoverChat(t, s.NodeRequest, "server", tc.source, false)
+					side := mcpdiscoverytest.DiscoverChat(t, s.NodeRequest, "server", "side-"+tc.source, true)
+					if r := s.mcpCallWithOrigin(t.Context(), "server", "side-"+tc.source, "message_react", nil, true, ""); !r.IsError || r.Content[0].Text != "unknown tool message_react" {
+						t.Fatalf("side borrowed reaction authority: %+v", r)
+					}
 					if len(source.Tools) == 0 || len(side.Tools) == 0 {
 						t.Fatalf("empty list: source %d tools, side %d", len(source.Tools), len(side.Tools))
 					}
@@ -121,9 +90,9 @@ func TestAsideToolsListIsItsSourcesByteForByte(t *testing.T) {
 							t.Fatalf("main chat does not list %s", assistantwire.ResourceLaneControlTool)
 						}
 					}
-					if a, b := advertisedTools(t, want), advertisedTools(t, side); !bytes.Equal(a, b) {
+					if a, b := mcpdiscoverytest.AdvertisedTools(t, want), mcpdiscoverytest.AdvertisedTools(t, side); !bytes.Equal(a, b) {
 						t.Fatalf("side tools/list differs from its source's (%d vs %d bytes)\nsource: %v\nside:   %v",
-							len(a), len(b), eagerNames(want), eagerNames(side))
+							len(a), len(b), mcpdiscoverytest.EagerNames(want), mcpdiscoverytest.EagerNames(side))
 					}
 				})
 			}
@@ -142,7 +111,7 @@ func TestAsideStartKeepsBackfillOffItsNewConversation(t *testing.T) {
 		s.devs.(*fleetDevs).setSessions("server", rows)
 		s.SessionsChanged(t.Context(), DeviceSessions{MachineID: "server", Sessions: rows})
 		settleOriginsBackfill(t, s)
-		return asideDiscovery(t, s, id, true)
+		return mcpdiscoverytest.DiscoverChat(t, s.NodeRequest, "server", id, true)
 	}
 	var first assistantwire.MCPToolsReply
 	hub.mu.Lock()
@@ -152,21 +121,11 @@ func TestAsideStartKeepsBackfillOffItsNewConversation(t *testing.T) {
 	if _, err := s.Start(t.Context(), StartParams{Text: "who is blocked?", Origin: OriginAside, OriginRef: "main1"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := asideDiscovery(t, s, "side-main1", true); len(first.Tools) == 0 || !bytes.Equal(advertisedTools(t, first), advertisedTools(t, want)) || !s.isAside(t.Context(), "side-new") {
+	if want := mcpdiscoverytest.DiscoverChat(t, s.NodeRequest, "server", "side-main1", true); len(first.Tools) == 0 || !bytes.Equal(mcpdiscoverytest.AdvertisedTools(t, first), mcpdiscoverytest.AdvertisedTools(t, want)) || !s.isAside(t.Context(), "side-new") {
 		t.Fatalf("the starting side's first discovery (%q) lists %d tools, its source's recorded side %d", first.Error, len(first.Tools), len(want.Tools))
 	}
 	stray := listed("stray")
 	if o, _ := s.originOf(t.Context(), "stray"); o == nil || o.Origin != OriginUser || o.By != originByBackfill || stray.Error == "" || len(stray.Tools) != 0 {
 		t.Fatalf("a conversation no side start is opening: origin %+v, discovery error %q with %d tools", o, stray.Error, len(stray.Tools))
 	}
-}
-
-func eagerNames(reply assistantwire.MCPToolsReply) []string {
-	var out []string
-	for _, tool := range reply.Tools {
-		if !reply.Folding || !tool.DeferLoading {
-			out = append(out, tool.Name)
-		}
-	}
-	return out
 }

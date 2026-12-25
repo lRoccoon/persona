@@ -24,6 +24,7 @@ function sourceMetadata(raw: string): { found: boolean; source?: MessageSource; 
       if (meta.author === "user" || typeof meta.kind !== "string" || !meta.kind.trim()) return { found: true };
       return { found: true, relayId: typeof meta.relay_id === "string" ? meta.relay_id : undefined, source: {
         kind: meta.kind,
+        ...(typeof meta.reaction_id === "string" ? { reaction_id: meta.reaction_id } : {}),
         ...(typeof meta.conversation_id === "string" ? { conversation_id: meta.conversation_id } : {}),
         ...(typeof meta.title === "string" ? { title: meta.title } : {}),
         ...(typeof meta.push === "string" ? { push: meta.push } : {}),
@@ -108,13 +109,17 @@ export function sourceOf(item: Item, injected: Injected | null): MessageSource |
     if (item.client_msg_id.startsWith(SEGMENT_ONCE_RELAY_PREFIX)) {
       const metadata = sourceMetadata(raw);
       if (metadata.found && metadata.source && (!metadata.relayId || item.client_msg_id === `${SEGMENT_ONCE_PREFIX}${metadata.relayId}`)
-          && (metadata.source.kind === "supervision" || Boolean(metadata.relayId) && metadata.source.kind === "notice" && metadata.source.owner_subscribed === true)) {
+          && (metadata.source.kind === "supervision" || Boolean(metadata.relayId) && (
+            metadata.source.kind === "notice" && metadata.source.owner_subscribed === true ||
+            metadata.source.kind === "reaction" && metadata.source.reaction_id === metadata.relayId
+          ))) {
         return metadata.source;
       }
     }
     return sourceFromInjected(item.injected);
   }
   const metadata = sourceMetadata(raw);
+  if (metadata.source?.kind === "reaction" && metadata.relayId && metadata.source.reaction_id !== metadata.relayId) return undefined;
   if (metadata.found) return metadata.source;
   return sourceFromInjected(injected) ?? legacyConversationSource(raw);
 }

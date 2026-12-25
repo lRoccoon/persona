@@ -1,4 +1,6 @@
 {
+  "item_msg_react": "消息表情回应",
+  "item_msg_react_desc": "在助手对话中，将指针悬停在笑脸上或长按消息即可回应。再次选择同一表情可撤回。",
   "adopt_apply_selected": "应用已选 ({count})",
   "adopt_banner_custom_kept_other": "已保留 {count} 项个人自定义",
   "adopt_banner_safe_other": "{count} 项可直接应用",

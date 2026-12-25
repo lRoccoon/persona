@@ -527,9 +527,10 @@ function messageOverflowActions(
 }
 
 /** Menu-only actions and their live disabled reasons load with the existing reply controls, not the transcript. */
-export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, rewindText, messageId, isUser, onDelete, more, onSelectText, onScrollToTop, pick, star, pin, loadStar, ts, beforeCompact, retiredSegment, imageOnly, inPlaceEdit, placements }: {
+export function MessageMenu({ reactionPicker, anchor, onClose, primary: actions, itemId, text, rewindText, messageId, isUser, onDelete, more, onSelectText, onScrollToTop, pick, star, pin, loadStar, ts, beforeCompact, retiredSegment, imageOnly, inPlaceEdit, placements }: {
   anchor: HTMLElement | { x: number; y: number };
   onClose: () => void;
+  reactionPicker?: React.ReactNode;
   primary: Action[];
   itemId?: string;
   text: string;
@@ -684,7 +685,8 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
       onClose={onClose}
       items={items}
       side={more ? "top" : undefined}
-      width={items.some((i) => i.hint) ? 200 : 168}
+      topSlot={reactionPicker}
+      width={reactionPicker ? 328 : items.some((i) => i.hint) ? 200 : 168}
     />
   );
 }

@@ -169,7 +169,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"ask_user", "ask_user_withdraw",
 		"conversation_archive", "conversation_new", "conversation_rename",
 		"conversation_send", "conversation_tags_set", "conversation_unarchive",
-		"inbox_reconcile", "notify_user", "page", "urgent_call", "view_show", "view_update",
+		"inbox_reconcile", "message_react", "notify_user", "page", "urgent_call", "view_show", "view_update",
 		// entries, health, inbox, kb, mail, meeting, personal-todos, places, space
 		"decision_record",
 		"health_intake", "health_strength",

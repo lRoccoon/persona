@@ -61,7 +61,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.pin=more core/message.forward=more core/message.share-image=more core/message.star=more core/message.save-as-prompt=more
 			core/message.edit=pinned core/message.select-text=more core/message.scroll-to-top=pinned core/message.use-as-context=more
-			core/message.rewind-conversation=more core/message.rewind-code=more core/message.rewind-fork=hidden core/message.add-to-outline=hidden
+			core/message.rewind-conversation=more core/message.rewind-code=more core/message.rewind-fork=hidden core/message.add-to-outline=hidden core/message.react=hidden
 			core/message.delete=more`},
 		{"core/message.more", `
 			core/message.read-side-threads=hidden core/message.send-to-parent=hidden core/message.promote-side-question=hidden

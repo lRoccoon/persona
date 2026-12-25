@@ -5,15 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -237,42 +236,6 @@ func (s *Service) refreshToolVisibility(ctx context.Context, reconnect, placemen
 	}
 }
 
-type toolVisibilitySetting struct {
-	ToolVisibility *assistantwire.ToolVisibilityPolicies `json:"tool_visibility"`
-}
-
 func (s *Service) toolVisibilityRoutes() {
-	s.handle("GET "+assistantwire.ToolVisibilityRoute, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-tool_visibility.owner_only"))
-			return
-		}
-		policy, ok := s.toolVisibilityPolicies(r.Context())
-		if !ok {
-			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-tool_visibility.unavailable"))
-			return
-		}
-		apierr.WriteJSON(w, toolVisibilitySetting{ToolVisibility: policy})
-	})
-	s.handle("PUT "+assistantwire.ToolVisibilityRoute, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-tool_visibility.owner_only"))
-			return
-		}
-		policy, invalid, err := foldadapt.DecodeVisibilityRequest(http.MaxBytesReader(w, r.Body, 64<<10))
-		if err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if invalid {
-			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-tool_visibility.invalid"))
-			return
-		}
-		if err := s.saveToolVisibility(r.Context(), policy); err != nil {
-			s.logf("mcp visibility: save: %v", err)
-			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-tool_visibility.unavailable"))
-			return
-		}
-		apierr.WriteJSON(w, toolVisibilitySetting{ToolVisibility: policy})
-	})
+	toolscope.VisibilityRoutes(s.handle, s.toolVisibilityPolicies, s.saveToolVisibility, s.logf)
 }

@@ -241,7 +241,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 // features are the hub's features with those of the extensions serving part of the API.
 func (h *Hub) features() []string {
 	out := append(slices.Clone(proto.Features), proto.FeatureSnapshotPages, featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
-		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsBackgroundUnread, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages", extwire.FeatureExtTerminal)
+		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsBackgroundUnread, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages", "message_reactions", extwire.FeatureExtTerminal)
 	out = append(out, "hub_changelog")
 	if terminalLocalOutputEnabled() {
 		out = append(out, devicewire.CapabilityTerminalOutput, featureTerminalReplay)

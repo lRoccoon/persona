@@ -1113,6 +1113,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		}
 		if _, err := s.withOwnerRelayLater(ctx, p.MachineID, p.SessionID, msg, params, true); err != nil {
 			s.notesOwnerRefused(ctx, carry)
+			s.reactions().Settle(ctx, ConversationSent{MachineID: p.MachineID, SessionID: p.SessionID, ClientMsgID: msg, Outcome: assistantwire.ConversationFailed})
 			s.appSendRefused(p.MachineID, p.SessionID, err)
 			return nil, err
 		}
@@ -1689,11 +1690,13 @@ func (b *BusHub) ServingBuild(ctx context.Context) (string, error) {
 
 // recordNotify keeps a notify_user call beside the other north-star records.
 func (s *Service) recordNotify(ctx context.Context, machine, session, missed string) {
+	s.reactions().Promote(ctx, machine, session)
 	s.northStar().RecordNotify(ctx, machine, session, missed)
 }
 
 // ConversationSent: how an app's message to one of the assistant's conversations went, as the hub sent it.
 func (s *Service) ConversationSent(ctx context.Context, r ConversationSent) {
+	s.reactions().Settle(ctx, r)
 	outcome := northstar.OutcomeFailed
 	switch r.Outcome {
 	case assistantwire.ConversationDelivered:

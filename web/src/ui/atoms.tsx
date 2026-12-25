@@ -489,6 +489,7 @@ export function Menu({
   maxHeight,
   header,
   search,
+  topSlot,
   embedded,
   headerAsWritten = false,
   focusScoped = false,
@@ -507,6 +508,8 @@ export function Menu({
   maxHeight?: number;
   header?: string;
   search?: React.ReactNode;
+  /** Optional interactive content shown above menu rows without suppressing menu focus. */
+  topSlot?: React.ReactNode;
   /** Accessible name for a flat radio group. Its containing sheet owns placement, dismissal and focus. */
   embedded?: string;
   /** The header is or holds a name (a space's, a tab's, a worktree's): drawn as written. A label header is drawn in
@@ -531,6 +534,7 @@ export function Menu({
   const asking = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const loads = useRef(0);
   const rows = useRef<(HTMLElement | null)[][]>([]);
+  const panelEls = useRef<(HTMLDivElement | null)[]>([]);
   // The highlight last moved by a key, not the pointer: a row it lands on past a cut edge is scrolled into view
   const keyed = useRef(false);
   // What had the focus as the menu opened (its button, a row's ⋯), read on the first render, before a row can take it.
@@ -729,11 +733,12 @@ export function Menu({
     const key = (e: KeyboardEvent) => {
       const { levels: ls, actives: act, subs: open, renaming: renamed } = live.current;
       if (composing(e) || renamed) return; // an input in the menu takes its own keys
-      const t = e.target as HTMLElement | null;
+      const t = e.target;
+      const el = t instanceof Element ? t : null;
       if (live.current.embedded) {
         // Leave Tab, activation, typing and dismissal to the surrounding form.
-        if (!t || t.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
-        const index = rows.current[0]?.indexOf(t) ?? -1;
+        if (!el || el.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
+        const index = rows.current[0]?.indexOf(el as HTMLElement) ?? -1;
         const move = keyIntent(e, ls[0], index, 0);
         if (move.type === "move") {
           e.preventDefault();
@@ -741,12 +746,14 @@ export function Menu({
         }
         return;
       }
-      if (focusScoped && t !== anchor && t?.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
-      const typing = Boolean(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+      if (focusScoped && t !== anchor && el?.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
+      const typing = Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable));
       // a field elsewhere on the page keeps its letters and its Backspace
       if (typing && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) return;
       if (t instanceof HTMLInputElement && t.closest("[data-menu-search]") &&
           (e.key === "Home" || e.key === "End" || (e.key === "Escape" && t.value))) return;
+      const inTopSlot = Boolean(el?.closest("[data-menu-top-slot]"));
+      if (inTopSlot && (e.key === "Enter" || e.key === " ")) return;
       const depth = open.length;
       const intent = keyIntent(e, ls[depth], act[depth] ?? -1, depth);
       if (intent.type === "none") return;
@@ -762,9 +769,13 @@ export function Menu({
       if (intent.type === "close") {
         handBack(); // a row the pointer chose to confirm may have it
         onClose();
-      } else if (intent.type === "back") closeSubsTo(depth - 1);
-      else if (intent.type === "move") setActive(depth, intent.index);
-      else choose(depth, intent.index, true);
+      } else if (intent.type === "back") {
+        if (inTopSlot) focusKeepingSelection(panelEls.current[depth] ?? null);
+        closeSubsTo(depth - 1);
+      } else if (intent.type === "move") {
+        if (inTopSlot) focusKeepingSelection(panelEls.current[depth] ?? null);
+        setActive(depth, intent.index);
+      } else choose(depth, intent.index, true);
     };
     addEventListener("pointerdown", down);
     addEventListener("keydown", key, true);
@@ -789,6 +800,10 @@ export function Menu({
     rows: (list: (HTMLElement | null)[]) => {
       rows.current[depth] = list;
     },
+    onPanel: (el: HTMLDivElement | null) => {
+      panelEls.current[depth] = el;
+    },
+    onTopSlotFocus: () => setActive(depth, -1),
     keyed,
     onHover: (i: number) => hover(depth, i),
     onEnter: () => clearTimeout(timer.current),
@@ -809,7 +824,7 @@ export function Menu({
 
   const panels = (
     <>
-      <MenuPanel {...panelProps(0)} embedded={embedded} takeFocus={!embedded && !search && !keepsTyping && subs.length === 0} place={{ anchor, point, align, side, width, maxHeight }} onAnchorLost={closeForDetachedAnchor} header={header} search={search} headerAsWritten={headerAsWritten} />
+      <MenuPanel {...panelProps(0)} embedded={embedded} takeFocus={!embedded && !search && !keepsTyping && subs.length === 0} place={{ anchor, point, align, side, width, maxHeight }} onAnchorLost={closeForDetachedAnchor} header={header} search={search} topSlot={topSlot} headerAsWritten={headerAsWritten} />
       {subs.map((s, i) => (
         <MenuPanel key={`${s.from}-${i}`} {...panelProps(i + 1)} takeFocus={!keepsTyping && i === subs.length - 1} place={{ rect: s.rect, width }} loading={s.loading} loadError={s.error} />
       ))}
@@ -893,7 +908,7 @@ function hasInvalidAnchor(el: HTMLElement, r: DOMRect, hadValidRect: boolean): b
 
 /** One level of a menu: the rows, the highlight gliding under them, a rename input or a failure where they call for it. */
 function MenuPanel({
-  id, depth, inSidePanel, items, active, confirming, renaming, busy, failure, rows: report, keyed, place, onAnchorLost, header, search, embedded, headerAsWritten, loading, loadError,
+  id, depth, inSidePanel, items, active, confirming, renaming, busy, failure, rows: report, onPanel, onTopSlotFocus, keyed, place, onAnchorLost, header, search, topSlot, embedded, headerAsWritten, loading, loadError,
   onHover, onEnter, onLeave, onChoose, onRename, onCancelRename, takeFocus,
 }: {
   id: string;
@@ -906,12 +921,15 @@ function MenuPanel({
   busy: string | null;
   failure?: string;
   rows: (list: (HTMLElement | null)[]) => void;
+  onPanel?: (el: HTMLDivElement | null) => void;
+  onTopSlotFocus?: () => void;
   /** The highlight last moved by a key (Menu's): then a row past a cut edge scrolls into view. */
   keyed: { readonly current: boolean };
   place: Place;
   onAnchorLost?: () => void;
   header?: string;
   search?: React.ReactNode;
+  topSlot?: React.ReactNode;
   embedded?: string;
   headerAsWritten?: boolean;
   loading?: boolean;
@@ -926,6 +944,7 @@ function MenuPanel({
   takeFocus?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const topSlotRef = useRef<HTMLDivElement>(null);
   const els = useRef<(HTMLElement | null)[]>([]);
   const [box, setBox] = useState<{ top: number; height: number } | null>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: "hidden" });
@@ -941,7 +960,7 @@ function MenuPanel({
     if (takeFocus && pos.visibility !== "hidden") focusKeepingSelection(ref.current);
   }, [takeFocus, pos.visibility]);
   // only lines to read (#4054): a popover that explains something, not a menu to choose from
-  const reading = !search && items.length > 0 && items.every((it) => it.note);
+  const reading = !search && !topSlot && items.length > 0 && items.every((it) => it.note);
   const root = place.rect === undefined;
   const liveAnchor = !place.rect && !place.point ? place.anchor : null;
   const anchorRef = useRef<HTMLElement | null>(liveAnchor);
@@ -966,6 +985,14 @@ function MenuPanel({
       if (panel && !embedded && anchorValidRef.current && (!anchor || anchor.isConnected)) leaveAsCopy(panel);
     };
   }, [embedded]);
+
+  const measureMore = () => {
+    const el = ref.current;
+    if (!el) return;
+    const up = el.scrollTop > 0;
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setMore((m) => (m.up === up && m.down === down ? m : { up, down }));
+  };
 
   useLayoutEffect(() => {
     if (embedded) return;
@@ -1016,16 +1043,26 @@ function MenuPanel({
       setPos(maxHeight === undefined ? rest : { ...rest, maxHeight: `${maxHeight}px` });
     };
     reposition();
+    const onTopSlotResize = () => {
+      reposition();
+      measureMore();
+    };
+    let topSlotObserver: ResizeObserver | undefined;
+    if (topSlot && topSlotRef.current && typeof ResizeObserver === "function") {
+      topSlotObserver = new ResizeObserver(onTopSlotResize);
+      topSlotObserver.observe(topSlotRef.current);
+    }
     // An open menu keeps to where it belongs when the window or the visual viewport (a phone keyboard) resizes.
     const vv = window.visualViewport;
     window.addEventListener("resize", reposition);
     vv?.addEventListener("resize", reposition);
     return () => {
+      topSlotObserver?.disconnect();
       window.removeEventListener("resize", reposition);
       vv?.removeEventListener("resize", reposition);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- placed again when what decides its place or height changes
-  }, [embedded, place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, place.maxHeight, items.length, narrow, loading, loadError]);
+  }, [embedded, place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, place.maxHeight, items.length, narrow, loading, loadError, Boolean(topSlot)]);
 
   useLayoutEffect(() => {
     const el = els.current[active];
@@ -1041,19 +1078,15 @@ function MenuPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `keyed` is a ref
   }, [active, renaming]);
 
-  const measureMore = () => {
-    const el = ref.current;
-    if (!el) return;
-    const up = el.scrollTop > 0;
-    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
-    setMore((m) => (m.up === up && m.down === down ? m : { up, down }));
-  };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- measured again once placed, and when its rows change height
   useLayoutEffect(measureMore, [pos, items.length, renaming, failure, loading, loadError]);
 
   return (
     <div
-      ref={ref}
+      ref={(el) => {
+        ref.current = el;
+        onPanel?.(el);
+      }}
       role={embedded ? "radiogroup" : reading ? "dialog" : "menu"}
       tabIndex={-1}
       aria-label={embedded ?? (reading ? (header ?? items[0].label) : undefined)}
@@ -1067,6 +1100,7 @@ function MenuPanel({
     >
       {more.up && <div aria-hidden data-menu-more="up" className="pointer-events-none sticky top-0 z-20 -mb-6 h-6 bg-linear-to-b from-surface to-transparent" />}
       {search && <div data-menu-search className="sticky top-0 z-20 bg-surface p-1">{search}</div>}
+      {topSlot && <div ref={topSlotRef} data-menu-top-slot className="p-1" onFocusCapture={onTopSlotFocus}>{topSlot}</div>}
       {header && <div className={cx("px-2 pt-1.5 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3", !headerAsWritten && "uppercase")}>{header}</div>}
       <div className="relative">
         {/* the highlight and the rows: the menu's 14 px corner less its 4 px padding (10 px), so a lit end row's

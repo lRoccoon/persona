@@ -30,12 +30,18 @@ func isSilentFinishTailNoise(text string) bool {
 
 // silentFinishDisposition inspects a paired tool call and its GENERIC result to
 // report whether it completed a silent or user-visible supervision_finish receipt.
-func silentFinishDisposition(toolName string, toolArgs json.RawMessage, output string, isError bool) string {
+func silentFinishDisposition(toolName string, toolArgs json.RawMessage, output string, isError bool, reactionID string) string {
 	if isError {
 		return ""
 	}
 	name, input := agyTool(toolName, toolArgs)
 	bare, _ := transcript.PersonaToolCall(proto.Item{ToolName: name, ToolInput: input})
+	if bare == "message_react" {
+		if id := transcript.SilentReactionID(bare, proto.Item{Text: agyToolOutput(output)}); id != "" && reactionID == id {
+			return "silent"
+		}
+		return "invalid"
+	}
 	if bare != supervisionFinishBareTool {
 		return ""
 	}
@@ -81,9 +87,11 @@ type silentFinishTracker struct {
 	invalid     bool
 	interjected bool
 	pending     []pendingSilentTool
+	reactionID  string
 }
 
-func (t *silentFinishTracker) reset() {
+func (t *silentFinishTracker) reset(text, clientID string) {
+	t.reactionID = transcript.ReactionWakeID(proto.Item{Role: "user", Kind: proto.KindText, Text: text, ClientMsgID: clientID})
 	t.silent = false
 	t.promoted = false
 	t.toolError = false
@@ -120,6 +128,12 @@ func (t *silentFinishTracker) observePlanner(step AgyStep) {
 		if call == nil {
 			continue
 		}
+		if t.reactionID != "" {
+			name, input := agyTool(call.name, call.args)
+			if transcript.HasOwnerAlertAttempt([]proto.Item{{Kind: proto.KindToolUse, ToolName: name, ToolInput: input}}) {
+				t.promoted = true
+			}
+		}
 		expect := -1
 		if baseIdx >= 0 {
 			expect = baseIdx + 1 + k
@@ -152,7 +166,7 @@ func (t *silentFinishTracker) observeGeneric(step AgyStep) {
 	if isErr {
 		t.toolError = true
 	}
-	switch silentFinishDisposition(call.name, call.args, step.content, isErr) {
+	switch silentFinishDisposition(call.name, call.args, step.content, isErr, t.reactionID) {
 	case "user":
 		t.promoted = true
 		t.silent = false

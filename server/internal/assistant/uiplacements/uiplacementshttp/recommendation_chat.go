@@ -226,6 +226,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/message.rewind-fork", hidden),
 				// "+ Add to outline" (#38708): opt-in, so an upgrade shows nothing new until the owner places it.
 				web("core/message.add-to-outline", hidden),
+				web("core/message.react", hidden),
 				hostedPlacement("core/message.delete", more, "web", "android", "ios"),
 				hostedPlacement("core/message.select-messages", hidden, "android", "ios"),
 				hostedPlacement("core/message.export-image", hidden, "android"),

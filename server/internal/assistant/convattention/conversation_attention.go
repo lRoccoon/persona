@@ -14,8 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// Only the current main conversation's latest completed silent supervision
-// round changes unread state. The audit transcript and full history stay intact.
+// A silent supervision round can change unread state on main. A silent reaction
+// can do so on any assistant chat. Both keep the full audit transcript intact.
 const (
 	conversationAttentionKey = "assistant.conversation_attention.v2"
 	// ScanPages is how many pages of the conversation's tail a scan reads at most before it fails open; the root's
@@ -24,8 +24,11 @@ const (
 )
 
 type conversationAttentionEntry struct {
-	Rev        int64     `json:"rev"`
-	Silent     bool      `json:"silent"`
+	Rev    int64 `json:"rev"`
+	Silent bool  `json:"silent"`
+	// Track is a candidate hint only. Reaction requires proof at exactly Rev.
+	Track      bool      `json:"track_reactions,omitempty"`
+	Reaction   bool      `json:"reaction,omitempty"`
 	HasVisible bool      `json:"has_visible,omitempty"`
 	VisibleAt  time.Time `json:"visible_at,omitzero"`
 	Failed     bool      `json:"failed,omitempty"`
@@ -148,7 +151,14 @@ func (c *Component) putConversationAttention(ctx context.Context, machine, sessi
 	if b.entries == nil || conversationAttentionHasNULKey(b.entries) {
 		b.entries = normalizeConversationAttentionEntries(b.entries)
 	}
-	b.entries[conversationAttentionCacheKey(machine, session)] = entry
+	key := conversationAttentionCacheKey(machine, session)
+	entry.Track = entry.Track || b.entries[key].Track
+	b.entries[key] = entry
+	c.saveAttentionLocked(ctx)
+}
+
+func (c *Component) saveAttentionLocked(ctx context.Context) {
+	b := &c.convAttention
 	if st := c.host.Store(); st != nil {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -224,6 +234,7 @@ func (c *Component) mainConversationAttention(ctx context.Context, machine, sess
 		all = append(append([]proto.Item(nil), page.Items...), all...)
 		rounds := transcript.SupervisionRoundVisibilities(all)
 		silentLatest := false
+		reaction := false
 		if len(rounds) == 0 {
 			if len(page.Items) == 0 || !(page.MoreBefore || page.More || page.HasMore || earliest > 0) {
 				return c.failConversationAttention(machine, session, rev)
@@ -240,9 +251,10 @@ func (c *Component) mainConversationAttention(ctx context.Context, machine, sess
 				return c.finishConversationAttention(machine, session, rev, entry)
 			}
 			silentLatest = true
+			reaction = transcript.LatestSilentReaction(all)
 			for i := len(rounds) - 2; i >= 0; i-- {
 				if !rounds[i].Silent {
-					entry := conversationAttentionEntry{Rev: rev, Silent: true, HasVisible: true, VisibleAt: rounds[i].End}
+					entry := conversationAttentionEntry{Rev: rev, Reaction: reaction, Silent: true, HasVisible: true, VisibleAt: rounds[i].End}
 					return c.finishConversationAttention(machine, session, rev, entry)
 				}
 			}
@@ -256,7 +268,7 @@ func (c *Component) mainConversationAttention(ctx context.Context, machine, sess
 			if !silentLatest {
 				return c.failConversationAttention(machine, session, rev)
 			}
-			entry := conversationAttentionEntry{Rev: rev, Silent: true}
+			entry := conversationAttentionEntry{Rev: rev, Reaction: reaction, Silent: true}
 			return c.finishConversationAttention(machine, session, rev, entry)
 		}
 		if len(page.Items) == 0 {
@@ -280,7 +292,7 @@ func (c *Component) Refresh(sess proto.Session, mainSession, mainMachine string)
 	if sess.Rev == 0 || sess.Starting || sess.Compaction.Running() || (sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle) {
 		return
 	}
-	if sess.SessionID != mainSession || sess.MachineID != mainMachine {
+	if (sess.SessionID != mainSession || sess.MachineID != mainMachine) && (!sess.Assistant || !c.tracksReaction(sess.MachineID, sess.SessionID)) {
 		return
 	}
 	key := conversationAttentionCacheKey(sess.MachineID, sess.SessionID)
@@ -323,10 +335,10 @@ func Candidate(assistant bool, status, state string, starting bool, pending int)
 // Apply reads only the classification already computed by the scans Refresh starts. It never invokes the transcript
 // scanner on the inventory's hot path; a cache miss stays unread rather than guessing.
 func (c *Component) Apply(row *proto.Session, mainSession, mainMachine string) {
-	if row.SessionID != mainSession || row.MachineID != mainMachine {
+	entry, ok := c.conversationAttentionCached(row.MachineID, row.SessionID, row.Rev)
+	if (row.SessionID != mainSession || row.MachineID != mainMachine) && (!ok || !entry.Reaction || !row.Assistant || row.PendingInteractions != 0) {
 		return
 	}
-	entry, ok := c.conversationAttentionCached(row.MachineID, row.SessionID, row.Rev)
 	unseen := entry.HasVisible && (entry.VisibleAt.IsZero() || !fleetstate.SeenFinishedTurn(entry.VisibleAt, row.SeenAt))
 	if row.UnseenResult {
 		// A nonblocking card can outlive a silent supervision round. Wait for
@@ -342,4 +354,43 @@ func (c *Component) Apply(row *proto.Session, mainSession, mainMachine string) {
 		return
 	}
 	row.State = proto.StateIdle
+}
+
+// TrackReaction lets the inventory schedule its existing tail scan on an
+// ordinary assistant chat without reading every conversation at startup.
+// A registered candidate alone never suppresses a notification or an unread.
+func (c *Component) TrackReaction(ctx context.Context, machine, session string) {
+	b := &c.convAttention
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !c.loadConversationAttentionLocked(ctx) {
+		return
+	}
+	key := conversationAttentionCacheKey(machine, session)
+	e := b.entries[key]
+	if e.Track {
+		return
+	}
+	e.Track = true
+	b.entries[key] = e
+	c.saveAttentionLocked(ctx)
+}
+
+func (c *Component) tracksReaction(machine, session string) bool {
+	b := &c.convAttention
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return c.loadConversationAttentionLocked(context.Background()) && b.entries[conversationAttentionCacheKey(machine, session)].Track
+}
+
+// SilentReaction checks push and channel mirrors against the exact revision.
+// If the inventory scan has not finished yet, a sender may read that revision
+// itself. No node RPC runs on the node read loop.
+func (c *Component) SilentReaction(ctx context.Context, machine string, sess proto.Session) bool {
+	if !sess.Assistant || sess.PendingInteractions > 0 || sess.AwaitsReply || sess.State == proto.StateNeedsYou || sess.Starting ||
+		(sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle) || !assistantwire.NormalFinish(sess) || !c.tracksReaction(machine, sess.SessionID) {
+		return false
+	}
+	e, ok := c.mainConversationAttention(ctx, machine, sess.SessionID, sess.Rev)
+	return ok && e.Reaction
 }

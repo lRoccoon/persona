@@ -96,7 +96,7 @@ import { SessionRow, SidebarConversationsPlacementContext } from "./shell/naviga
 import { personaChatOrder } from "./sidebar-persona-order";
 import { sidebarOrderNow } from "./chat/ForwardDialog";
 import { UsageBars } from "./UsageBars";
-import { ConversationTopicsBarRow, RecentChatsRow, SidebarUsageRow } from "./settings/LookSettings";
+import { ConversationTopicsBarRow, MessageReactionsRow, RecentChatsRow, SidebarUsageRow } from "./settings/LookSettings";
 import { CONVERSATION_CHROME_REGION, CONVERSATION_TOPICS_BAR } from "./chat/conversation-chrome-placements";
 import {
   NAV_CONVERSATION_CREATE,
@@ -868,6 +868,30 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(localStorage.getItem("persona.sidebar-row-display")).toBe('{"todoTag":false}');
     await act(async () => tag.click());
     expect(localStorage.getItem("persona.sidebar-row-display")).toBeNull();
+  });
+
+  it("turns on reactions across both web scopes with one appearance edit and hides the switch on older hubs", async () => {
+    const saved = makeSnapshot();
+    const render = () => act(() => root.render(<MessageReactionsRow />));
+    const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]');
+    placementsState.value = saved;
+    render();
+    expect(toggle()).toBeNull();
+    const region_id = uIPlacementRegionID("core/message.footer");
+    const id = uIPlacementID("core/message.react");
+    const footer = { scope: uIPlacementScope("global"), region_id, entries: [webEntry(id, "hidden")] };
+    saved.layout.baseline.push(footer);
+    saved.recommendation.baseline.push(footer);
+    placementsState.patch.mockResolvedValue({ status: "saved", revision: "rev-2" });
+    render();
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle()!.click());
+    expect(placementsState.patch.mock.lastCall![0].operations).toEqual(["web:compact", "web:regular"].map(scope => ({
+      op: "set_visibility", target: { id, scope, region_id }, visibility: "more",
+    })));
+    placementsState.readOnly = true;
+    render();
+    expect(toggle()).toBeNull();
   });
 
   it("reads compact Studio settings, saves only their leaves, and falls back to local values on a read-only connection", async () => {

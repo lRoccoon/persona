@@ -24,6 +24,9 @@ type ToolArgs json.RawMessage
 // MarshalJSON writes the arguments as the JSON they are.
 func (a ToolArgs) MarshalJSON() ([]byte, error) { return json.RawMessage(a).MarshalJSON() }
 
+// MessageReactTool binds one call to its originating conversation.
+const MessageReactTool = "message_react"
+
 // ToolCall is one call of a module's tool: who called, and with what.
 type ToolCall struct {
 	// Machine is the computer the calling session runs on.
@@ -33,6 +36,9 @@ type ToolCall struct {
 	Session wireids.SessionID
 	// Args are the model's arguments, as sent.
 	Args ToolArgs
+	// React executes only this authorized call, with identity and arguments
+	// bound by the host. No other tool receives the capability.
+	React func() (ToolResult, error) `json:"-"`
 }
 
 // ToolResult is what a tool gives back to the model. A failure is the handler's error, not a result.

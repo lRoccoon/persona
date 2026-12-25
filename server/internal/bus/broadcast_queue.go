@@ -312,7 +312,7 @@ func BroadcastCoalesceKey(typ string, canonical []byte) string {
 		"resources", "agents.prefs", "agents.triage", "mail_accounts",
 		"text_lookup_changed", "code_intelligence_changed", "inbox":
 		return typ
-	case "assistant_settings", "assistant_tray", "conversation_topics", "timeline_highlights", "direction_offer",
+	case "assistant_message_reactions", "assistant_settings", "assistant_tray", "conversation_topics", "timeline_highlights", "direction_offer",
 		"assistant_view", "assistant_view_block", "assistant_view_action", "task_plan", "file_transfer",
 		"held_start", "extension_operation", "extension_auth", "extension_ui", "plugin_ui",
 		"subscription", "urgent_call", "launcher_health", "persona_session_filter":
@@ -328,6 +328,7 @@ func BroadcastCoalesceKey(typ string, canonical []byte) string {
 		Plugin       string          `json:"plugin"`
 		Invalidate   bool            `json:"invalidate"`
 		MachineID    string          `json:"machine_id"`
+		SessionID    string          `json:"session_id"`
 		View         struct {
 			ID string `json:"id"`
 		} `json:"view"`
@@ -358,6 +359,10 @@ func BroadcastCoalesceKey(typ string, canonical []byte) string {
 		return ""
 	}
 	switch typ {
+	case "assistant_message_reactions":
+		if p.MachineID != "" && p.SessionID != "" {
+			return typ + "\x00" + p.MachineID + "\x00" + p.SessionID
+		}
 	case "assistant_settings":
 		sb := bytes.TrimSpace(p.Sidebar)
 		if len(sb) > 0 && !bytes.Equal(sb, []byte("null")) {

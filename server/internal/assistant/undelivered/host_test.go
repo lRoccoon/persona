@@ -19,11 +19,16 @@ import (
 // supervisor choice, relay or logical switch behind it, and a record of what the book asked.
 type fakeHost struct {
 	*platformtest.FakeBase
-	mu      *sync.Mutex // the book's lock, as New was handed it
-	record  sync.Mutex
-	claims  []bool // per ClaimSupervisorSettleLocked: whether the book's lock was held
-	drained []string
-	gone    error // what ConversationAvailable says
+	mu        *sync.Mutex // the book's lock, as New was handed it
+	record    sync.Mutex
+	claims    []bool // per ClaimSupervisorSettleLocked: whether the book's lock was held
+	drained   []string
+	gone      error // what ConversationAvailable says
+	reactions []assistantwire.ConversationSent
+
+	withOwnerRelayLater func(context.Context, string, string, string, map[string]any, bool) (func(bool), error)
+	messageParams       func(context.Context, assistantwire.SendParams, bool) (map[string]any, error)
+	hub                 ports.Hub
 
 	disabledMu      sync.Mutex
 	conversationOff bool
@@ -75,7 +80,7 @@ func (h *fakeHost) DrainQueued(machine string, id string) {
 
 func (h *fakeHost) ForgetOwnerRelayLater(context.Context, string, string) {}
 
-func (h *fakeHost) Hub() ports.Hub { return nil }
+func (h *fakeHost) Hub() ports.Hub { return h.hub }
 
 func (h *fakeHost) LogicalOwnerAction(http.ResponseWriter, *http.Request, string, string, bool) bool {
 	return false
@@ -85,7 +90,10 @@ func (h *fakeHost) LogicalSwitchUnderWay(context.Context, string, string) bool {
 
 func (h *fakeHost) MarkSupervisorSettleKept(assistantwire.SessionRef, string, time.Time) {}
 
-func (h *fakeHost) MessageParams(_ context.Context, p assistantwire.SendParams, _ bool) (map[string]any, error) {
+func (h *fakeHost) MessageParams(ctx context.Context, p assistantwire.SendParams, owner bool) (map[string]any, error) {
+	if h.messageParams != nil {
+		return h.messageParams(ctx, p, owner)
+	}
 	return p.Params, nil
 }
 
@@ -93,9 +101,18 @@ func (h *fakeHost) ReapSupervisorSettles(time.Time) {}
 
 func (h *fakeHost) RelayLaterOwnerOutcome(context.Context, string, string, bool) {}
 
+func (h *fakeHost) SettleReaction(_ context.Context, r assistantwire.ConversationSent) {
+	h.record.Lock()
+	h.reactions = append(h.reactions, r)
+	h.record.Unlock()
+}
+
 func (h *fakeHost) VoidHumanSend(string, string) {}
 
-func (h *fakeHost) WithOwnerRelayLater(context.Context, string, string, string, map[string]any, bool) (func(bool), error) {
+func (h *fakeHost) WithOwnerRelayLater(ctx context.Context, machine, sid, mid string, p map[string]any, allowNew bool) (func(bool), error) {
+	if h.withOwnerRelayLater != nil {
+		return h.withOwnerRelayLater(ctx, machine, sid, mid, p, allowNew)
+	}
 	return func(bool) {}, nil
 }
 

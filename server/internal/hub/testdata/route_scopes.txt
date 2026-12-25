@@ -171,6 +171,7 @@ push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/review-shares/{id}/invites/{invite_id}
 -                    DELETE /api/v1/sessions/{mid}/{sid}
 -                    DELETE /api/v1/sessions/{mid}/{sid}/held/{msg}
+-                    DELETE /api/v1/sessions/{mid}/{sid}/reactions
 -                    DELETE /api/v1/subscriptions/{id}
 -                    DELETE /api/v1/task-trust
 -                    DELETE /api/v1/tasks/{id}
@@ -730,6 +731,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/items/{iid}/visualization
 -                    GET /api/v1/sessions/{mid}/{sid}/mode-changes
 -                    GET /api/v1/sessions/{mid}/{sid}/ownership-claim
 -                    GET /api/v1/sessions/{mid}/{sid}/question-reads
+-                    GET /api/v1/sessions/{mid}/{sid}/reactions
 -                    GET /api/v1/sessions/{mid}/{sid}/review
 agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/sessions/{mid}/{sid}/share-catalog
@@ -1692,6 +1694,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/recordings/{id}/speakers/turns
 -                    PUT /api/v1/recordings/{id}/title
 -                    PUT /api/v1/resources
+-                    PUT /api/v1/sessions/{mid}/{sid}/reactions
 -                    PUT /api/v1/settings/account-language
 -                    PUT /api/v1/settings/collab
 -                    PUT /api/v1/settings/collab/lark

@@ -213,7 +213,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	if assistantwire.SupervisedFinish(sess, !end.hold.At.IsZero()) {
 		return
 	}
-	if s.quietBackgroundReply(machine, sess) {
+	if s.conversationAttention().SilentReaction(context.Background(), machine, sess) || s.quietBackgroundReply(machine, sess) {
 		return
 	}
 	if s.fleet.stopSigs.FinishedDuplicate(machine, sess) {

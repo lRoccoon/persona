@@ -340,6 +340,7 @@ func orcaOwnerItemCard(ix proto.Interaction) bool {
 // supervising conversation first (ask_route.go); a question the assistant may answer for the user goes to it first
 // (fleet_delegate.go).
 func (s *Service) announce(ix proto.Interaction) {
+	s.reactions().Promote(context.Background(), ix.MachineID, ix.SessionID)
 	s.noteCardBurstTripped(ix, s.cardBurstTracker().Observe(s.cardBurstScope(context.Background(), ix), ix))
 	s.routeCard(ix) // card_route.go
 }

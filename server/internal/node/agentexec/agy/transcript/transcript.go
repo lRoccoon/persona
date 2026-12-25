@@ -657,7 +657,7 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 				steered := step.steered && !compact
 				if !steered {
 					flushPendingNotice(lastSeq)
-					silentFinish.reset()
+					silentFinish.reset(rawText, step.clientMsgID)
 				} else {
 					silentFinish.noteSteeredInput()
 				}

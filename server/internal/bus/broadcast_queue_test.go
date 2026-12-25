@@ -261,3 +261,13 @@ func TestBroadcastCoalesceKeyTaxonomy(t *testing.T) {
 		}
 	}
 }
+
+func TestReactionBroadcastCoalescesOnlyWithinConversation(t *testing.T) {
+	key := func(m, s string, v int) string {
+		return BroadcastCoalesceKey("assistant_message_reactions", []byte(fmt.Sprintf(`{"machine_id":%q,"session_id":%q,"revision":%d}`, m, s, v)))
+	}
+	a := key("m", "s", 1)
+	if a == "" || a != key("m", "s", 2) || a == key("n", "s", 1) || a == key("m", "t", 1) || key("", "s", 1) != "" || key("m", "", 1) != "" {
+		t.Fatal("invalid reaction coalescing key")
+	}
+}

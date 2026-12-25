@@ -29,7 +29,7 @@ func SupervisionRoundVisibilities(items []proto.Item) []SupervisionRoundVisibili
 	rounds := supervisionRounds(items)
 	out := make([]SupervisionRoundVisibility, 0, len(rounds))
 	for _, round := range rounds {
-		v := SupervisionRoundVisibility{StartSeq: round[0].Seq, Silent: CompletedSilentSupervisionRound(round), Closed: supervisionRoundClosed(round)}
+		v := SupervisionRoundVisibility{StartSeq: round[0].Seq, Silent: CompletedSilentRound(round), Closed: supervisionRoundClosed(round)}
 		for _, it := range round {
 			if it.TS.After(v.End) {
 				v.End = it.TS
@@ -88,7 +88,7 @@ func AssistantReplyDelivery(items []proto.Item, after time.Time, conversation st
 		ordinary := !wake && (source == nil || source.Kind == proto.SourceConversation &&
 			(source.ConversationID == "" || source.ConversationID == conversation))
 		supervision := source != nil && source.Kind == proto.SourceSupervision && inputTS.After(after)
-		if queued || !ordinary && !supervision || CompletedSilentSupervisionRound(round) {
+		if queued || !ordinary && !supervision || CompletedSilentRound(round) {
 			continue
 		}
 		matches := ordinary || turn != "" && source.TaskResultTurnID == turn && source.ConversationID == conversation

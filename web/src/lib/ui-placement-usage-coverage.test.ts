@@ -122,6 +122,7 @@ const CORE_REGION_CLASSIFICATION: Record<
       "core/message.rewind-code",
       "core/message.rewind-fork",
       "core/message.add-to-outline",
+      "core/message.react",
       "core/message.delete",
     ],
     displayOnly: [],

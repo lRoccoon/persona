@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="thumbs_down (点踩)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <radialGradient id="thumbs_down_palm" cx="44%" cy="69%" r="76%">
+      <stop offset="0%" stop-color="#fff4bd"/>
+      <stop offset="39%" stop-color="#ffda83"/>
+      <stop offset="68%" stop-color="#ffbc4e"/>
+      <stop offset="89%" stop-color="#fa8c2b"/>
+      <stop offset="100%" stop-color="#ffb146"/>
+    </radialGradient>
+    <radialGradient id="thumbs_down_pad" cx="43%" cy="73%" r="79%">
+      <stop offset="0%" stop-color="#fff1b7"/>
+      <stop offset="36%" stop-color="#ffdd8c"/>
+      <stop offset="67%" stop-color="#ffbe5a"/>
+      <stop offset="86%" stop-color="#ff9a32"/>
+      <stop offset="100%" stop-color="#ffbb5b"/>
+    </radialGradient>
+    <radialGradient id="thumbs_down_cushion" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff8d1" stop-opacity="0.79"/>
+      <stop offset="49%" stop-color="#fff1a7" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#ffe588" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="thumbs_down_satin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#93deff"/>
+      <stop offset="18%" stop-color="#449bff"/>
+      <stop offset="65%" stop-color="#3372f0"/>
+      <stop offset="89%" stop-color="#2141c4"/>
+      <stop offset="100%" stop-color="#6e91ff"/>
+    </linearGradient>
+  </defs>
+  <path d="M5.57 14.53C9.83 13.93 10.27 12.22 12.37 10.38C14.46 8.53 14.85 6.85 15.11 3.94C15.39 .63 18.66 .51 20.11 3.28C21.46 5.76 20.52 9.39 19.63 11.65L25.96 11.68L24.43 28.75C19.86 29.46 15.37 29.52 11.88 28.21Q9.42 27.29 5.57 27.24Z" fill="url(#thumbs_down_palm)" stroke="#bc551d" stroke-width="0.71" transform="translate(0 32) scale(1 -1)"/>
+  <ellipse cx="12.03" cy="18.81" rx="4.74" ry="5.92" fill="url(#thumbs_down_cushion)" transform="translate(0 32) scale(1 -1)"/>
+  <path d="M19.61 11.49Q18.96 13.75 21.33 15.58Q17.8 16.32 15.71 21.03Q15.61 17.05 18.59 14.79Q17.98 13.38 19.61 11.49" fill="#e88929" opacity="0.62" transform="translate(0 32) scale(1 -1)"/>
+  <path d="M12.07 12.54Q16.32 9.57 16.61 4.42" fill="none" stroke="#fffbe2" stroke-width="1.12" opacity="0.86" transform="translate(0 32) scale(1 -1)"/>
+  <ellipse cx="17.2" cy="3.52" rx="0.93" ry="0.73" fill="#fff" opacity="0.81" transform="translate(0 32) scale(1 -1)"/>
+  <path d="M9.53 25.38Q16.26 28.73 21.74 26.52L23.7 28.57Q17.82 29.42 12.48 28.02L9.53 27.25Z" fill="#fb9f38" opacity="0.84" transform="translate(0 32) scale(1 -1)"/>
+  <path d="M18.05 14Q17.61 16.07 19.49 17.08Q17.29 19.67 19.98 21.6Q17.96 24.1 20.68 25.53Q19.79 27.69 21.73 28.48L24.11 28.75L25.73 13Z" fill="#e07522" opacity="0.44" transform="translate(0 32) scale(1 -1)"/>
+  <path d="M2.2-2.47Q.13-2.31 .08-.1C.02 1.47 .97 2.5 2.76 2.5H7.26C10.97 2.5 11.21-2.43 7.39-2.47Z" fill="url(#thumbs_down_pad)" stroke="#bc551d" stroke-width="0.65" transform="translate(0 32) scale(1 -1) translate(21.65 26.97) scale(0.69 0.87)"/>
+  <path d="M1.58 1Q3.42 1.58 6.97 1.24" fill="none" stroke="#fff" stroke-width="0.67" opacity="0.63" transform="translate(0 32) scale(1 -1) translate(21.65 26.97) scale(0.69 0.87)"/>
+  <path d="M2.2-2.47Q.13-2.31 .08-.1C.02 1.47 .97 2.5 2.76 2.5H7.26C10.97 2.5 11.21-2.43 7.39-2.47Z" fill="url(#thumbs_down_pad)" stroke="#bc551d" stroke-width="0.65" transform="translate(0 32) scale(1 -1) translate(20.53 23.17) scale(0.9 0.92)"/>
+  <path d="M1.58 1Q3.42 1.58 6.97 1.24" fill="none" stroke="#fff" stroke-width="0.67" opacity="0.63" transform="translate(0 32) scale(1 -1) translate(20.53 23.17) scale(0.9 0.92)"/>
+  <path d="M2.2-2.47Q.13-2.31 .08-.1C.02 1.47 .97 2.5 2.76 2.5H7.26C10.97 2.5 11.21-2.43 7.39-2.47Z" fill="url(#thumbs_down_pad)" stroke="#bc551d" stroke-width="0.65" transform="translate(0 32) scale(1 -1) translate(19.92 18.73) scale(1.01 1)"/>
+  <path d="M1.58 1Q3.42 1.58 6.97 1.24" fill="none" stroke="#fff" stroke-width="0.67" opacity="0.63" transform="translate(0 32) scale(1 -1) translate(19.92 18.73) scale(1.01 1)"/>
+  <path d="M2.2-2.47Q.13-2.31 .08-.1C.02 1.47 .97 2.5 2.76 2.5H7.26C10.97 2.5 11.21-2.43 7.39-2.47Z" fill="url(#thumbs_down_pad)" stroke="#bc551d" stroke-width="0.65" transform="translate(0 32) scale(1 -1) translate(19.41 14.11) scale(1.05 1.04)"/>
+  <path d="M1.58 1Q3.42 1.58 6.97 1.24" fill="none" stroke="#fff" stroke-width="0.67" opacity="0.63" transform="translate(0 32) scale(1 -1) translate(19.41 14.11) scale(1.05 1.04)"/>
+  <rect x="-5.3" y="0" width="10.6" height="4.97" rx="1.57" fill="url(#thumbs_down_satin)" stroke="#1e328b" stroke-width="0.71" transform="translate(7.72 11.25) rotate(90) scale(-1.51 1.31)"/>
+  <path d="M-3.68 .91H3.72" fill="none" stroke="#fff1dd" stroke-width="0.51" opacity="0.81" transform="translate(7.72 11.25) rotate(90) scale(-1.51 1.31)"/>
+  <ellipse cx="2.98" cy="2.69" rx="1.06" ry="1.06" fill="#fff5ce" stroke="#1e328b" stroke-width="0.49" transform="translate(7.72 11.25) rotate(90) scale(-1.51 1.31)"/>
+  <ellipse cx="2.77" cy="2.41" rx="0.41" ry="0.41" fill="#fff" transform="translate(7.72 11.25) rotate(90) scale(-1.51 1.31)"/>
+</svg>

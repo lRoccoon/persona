@@ -37,6 +37,7 @@ export const MESSAGE_FOOTER_DEFAULTS: Readonly<Record<MessageFooterEntryID, UIPl
   "core/message.rewind-code": "more",
   "core/message.rewind-fork": "hidden",
   "core/message.add-to-outline": "hidden",
+  "core/message.react": "hidden",
   "core/message.delete": "more",
 };
 

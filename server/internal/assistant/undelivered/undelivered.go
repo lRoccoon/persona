@@ -595,23 +595,44 @@ func (c *Component) undeliveredDrop(sid, id string) bool {
 }
 
 func (c *Component) undeliveredDropMachine(sid, id string) (string, bool) {
+	machine, _, ok := c.undeliveredDropDetails(sid, id)
+	return machine, ok
+}
+
+func (c *Component) undeliveredDropDetails(sid, id string) (string, bool, bool) {
 	b := &c.undelivered
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !c.LoadLocked(context.Background()) {
-		return "", false
+		return "", false, false
 	}
 	q := b.st[sid]
 	i := slices.IndexFunc(q, func(k KeptMessage) bool { return k.ID == id })
 	if i < 0 {
-		return "", false
+		return "", false, false
 	}
 	machine := q[i].Machine
+	inDoubt := !q[i].TriedAt.IsZero()
 	b.st[sid] = slices.Delete(slices.Clone(q), i, i+1)
 	if err := c.saveUndeliveredLocked(); err != nil {
 		c.host.Logf("save undelivered messages: %v", err)
 	}
-	return machine, true
+	return machine, inDoubt, true
+}
+
+type reactionSettlerHost interface {
+	SettleReaction(ctx context.Context, r assistantwire.ConversationSent)
+}
+
+func (c *Component) settleReaction(ctx context.Context, machine, sid, mid, outcome string) {
+	if settler, ok := c.host.(reactionSettlerHost); ok {
+		settler.SettleReaction(ctx, assistantwire.ConversationSent{
+			MachineID:   machine,
+			SessionID:   sid,
+			ClientMsgID: mid,
+			Outcome:     outcome,
+		})
+	}
 }
 
 func (c *Component) wakeUndelivered() {
@@ -1075,6 +1096,7 @@ func (c *Component) undeliveredLook(ctx context.Context, id string, k KeptMessag
 	landed := c.undeliveredLanded(k)
 	if landed {
 		c.host.RelayLaterOwnerOutcome(ctx, id, k.ID, true)
+		c.settleReaction(ctx, k.Machine, id, k.ID, assistantwire.ConversationDelivered)
 	}
 	// A transcript read can still settle a prior try when the hub is unreachable.
 	var revoked bool
@@ -1182,6 +1204,7 @@ func paramString(p map[string]any, key string) string {
 func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool, resolvedLauncher string, err error) {
 	if !k.TriedAt.IsZero() && c.undeliveredLanded(k) {
 		c.host.RelayLaterOwnerOutcome(ctx, k.Session, k.ID, true)
+		c.settleReaction(ctx, k.Machine, k.Session, k.ID, assistantwire.ConversationDelivered)
 		return false, "", nil
 	}
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Minute) // a cold start on a busy computer can take minutes
@@ -1207,7 +1230,11 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 			delete(keptParams, "migrate_auth_mode")
 		}
 	}
-	params, err := c.host.MessageParams(withLauncherNoteDiscarded(sctx), assistantwire.SendParams{MachineID: k.Machine, SessionID: k.Session,
+	paramCtx := withLauncherNoteDiscarded(sctx)
+	if !k.TriedAt.IsZero() {
+		paramCtx = agentdelivery.WithNoNewReactionCarry(paramCtx)
+	}
+	params, err := c.host.MessageParams(paramCtx, assistantwire.SendParams{MachineID: k.Machine, SessionID: k.Session,
 		Params: keptParams, Lang: k.Lang, Human: k.Human, OriginDeviceID: k.OriginDeviceID}, true)
 	if err != nil {
 		return false, "", err // nothing was sent
@@ -1223,6 +1250,9 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 	}
 	laterDone, err := c.host.WithOwnerRelayLater(sctx, k.Machine, k.Session, k.ID, params, k.TriedAt.IsZero())
 	if err != nil {
+		if k.TriedAt.IsZero() {
+			c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationFailed)
+		}
 		return false, resolvedLauncher, err // nothing was sent
 	}
 	laterSettled := false
@@ -1236,6 +1266,9 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 	c.undelivered.mu.Unlock()
 	if revoked {
 		c.host.VoidHumanSend(k.Session, k.ID)
+		if k.TriedAt.IsZero() {
+			c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationFailed)
+		}
 		return false, resolvedLauncher, errKeptSignedOut
 	}
 	tried := time.Now()
@@ -1243,14 +1276,19 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 	if err == nil {
 		laterSettled = true
 		laterDone(true)
+		c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationDelivered)
 		return false, resolvedLauncher, nil
 	}
 	if !supervisequeue.RelayInDoubt(err) && sctx.Err() == nil {
+		if k.TriedAt.IsZero() {
+			c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationFailed)
+		}
 		return false, resolvedLauncher, err
 	}
 	if c.undeliveredLandedSince(k, tried) {
 		laterSettled = true
 		laterDone(true)
+		c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationDelivered)
 		return false, resolvedLauncher, nil
 	}
 	return true, resolvedLauncher, err
@@ -1343,14 +1381,22 @@ func (c *Component) RoutesOn(routes platform.Routes) {
 		if !ok {
 			return
 		}
+		var inDoubt bool
 		undeliveredbg.HandleDelete(w, r, c.host.Lang(r.Context()), sid, mid, func(sid string) bool {
 			c.undelivered.mu.Lock()
 			defer c.undelivered.mu.Unlock()
 			return c.undelivered.sending[sid]
-		}, c.undeliveredDropMachine, func() bool {
+		}, func(sid, mid string) (string, bool) {
+			machine, doubtful, ok := c.undeliveredDropDetails(sid, mid)
+			inDoubt = doubtful
+			return machine, ok
+		}, func() bool {
 			return c.host.LogicalOwnerAction(w, r, sid, mid, false) || c.heldAction(w, r, sid, mid, false)
 		}, func(ctx context.Context, machine string) {
 			c.host.ForgetOwnerRelayLater(ctx, sid, mid)
+			if !inDoubt && machine != "" {
+				c.settleReaction(ctx, machine, sid, mid, assistantwire.ConversationFailed)
+			}
 			c.host.Publish(ctx)
 			if machine != "" && !c.HasWaiting(sid) {
 				c.host.DrainQueued(machine, sid)

@@ -664,6 +664,9 @@ const (
 // TaskResultTurnID is the receipt identity of a specific task's completed Agent turn.
 type TaskResultTurnID string
 
+// ReactionID identifies a single manager-issued reaction wake.
+type ReactionID string
+
 // MessageSource preserves an input's provenance without changing the model's role.
 // ConversationID is a stable session id, never a peer's display name (Item.From).
 type MessageSource struct {
@@ -677,6 +680,8 @@ type MessageSource struct {
 	Push string `json:"push,omitempty"`
 	// ScheduleRunID correlates a reference-only prompt with the run that sent it.
 	ScheduleRunID string `json:"schedule_run_id,omitempty"`
+	// ReactionID binds an idle reaction wake to the manager's durable delivery.
+	ReactionID ReactionID `json:"reaction_id,omitempty"`
 	// TaskResultTurnID is present on a dedicated result wake in its originating conversation.
 	TaskResultTurnID TaskResultTurnID `json:"task_result_turn_id,omitempty"`
 	// OwnerSubscribed marks a source the owner asked to hear from (a routine, follow-up or watch), or a notice that
@@ -697,6 +702,7 @@ const (
 	SourceFollowup      = "followup"
 	SourceAutoContinue  = "auto-continue" // an automatic continuation of existing work, including after a non-owner refusal
 	SourceSupervision   = "supervision"
+	SourceReaction      = "reaction"
 	SourceNotice        = "notice"         // a notice relayed by Persona
 	SourceScheduledTask = "scheduled_task" // a scheduler outside Persona, e.g. a Codex heartbeat, a run Orca started
 	// SourceMeeting is a batch of a recorded meeting the session attends (docs/assistant/meeting-minutes.md "Feeding

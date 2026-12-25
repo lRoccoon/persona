@@ -1581,7 +1581,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }),
     [parentChat, draftKey, title, session?.manager, session?.cwd, canSideQuestion, openSelectionSide, promoteSelectionSide, mainCache?.manager, canCompose, canFork, viewingHistory, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, mid, sid, assistant, persona.name, forwardFrom, picker],
   );
-  const chat = useMemo<ChatActions>(() => ({ ...actions, rewind, publishReview: canPublishReview ? actions.publishReview : undefined }), [actions, rewind, canPublishReview]);
+  const chat = useMemo<ChatActions>(() => ({ ...actions, history: live.history, rewind, publishReview: canPublishReview ? actions.publishReview : undefined }), [actions, live.history, rewind, canPublishReview]);
   // the assistant works on any computer, so its @ menu offers workspaces too
   const skillLauncher = usePickedLauncher(conversationKey(mid, sid));
   const legacyModel = usePickedModel(conversationKey(mid, sid));

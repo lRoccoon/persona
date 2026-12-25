@@ -2762,7 +2762,7 @@
   },
   {
     "name": "secret_run",
-    "description": "Run commands on one of the user's computers with a password only the user knows, for sudo or one-off LAN/CLI auth. Never ask in chat or ask_user. The card lists the computer, purpose and commands verbatim and needs a fresh password and Run every time (no remembered/quick approval or Watch). The node runs only those commands in order with /bin/sh -c in the home directory and PATH=/usr/bin:/bin:/usr/sbin:/sbin (other tools need absolute paths). Commands are printable ASCII; the first failure stops.\n\ndelivery=stdin (default): only a command running one sudo -S gets the password and a newline on stdin; every other command gets empty stdin. Write sudo as `sudo -S -k -p '' …`, never after a pipe or without -S. With NOPASSWD, sudo does not read stdin and its command may read the password instead, so give that command no stdin reader.\n\ndelivery=env: explicit one-off non-sudo authentication. Every command gets the password in its PERSONA_SECRET environment and empty stdin, never in argv. The card warns that encoded output can evade literal redaction, so every command must be safe for the user to trust with the secret. Env requires the node's secret_run_env capability; an older node refuses during preflight before the user types anything. Not on Windows.\n\nNever print, store or send the password; you never see it. Result JSON: status (ran, failed, declined, expired or refused), computer, message and, for ran/failed, each exit_code, timed_out and clipped output. Literal password in output withholds it whole (output_withheld). A timeout may leave a root process: check before retrying. Declined, expired and refused mean nothing ran: tell the user and retry only if wanted.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Run password-gated commands on a user computer (sudo or one-off LAN/CLI auth); never ask in chat/ask_user. Card shows computer, purpose, commands verbatim; needs fresh password + Run each time (no remember/quick/Watch). Runs via /bin/sh -c in $HOME, PATH=/usr/bin:/bin:/usr/sbin:/sbin (else absolute paths); printable ASCII; stops on first failure.\ndelivery=stdin (default): only one `sudo -S` gets password+\\n on stdin (others empty); use `sudo -S -k -p '' …`, never piped or without -S; under NOPASSWD avoid stdin readers.\ndelivery=env: one-off non-sudo auth; sets PERSONA_SECRET env + empty stdin, never argv; encoded output can evade redaction so commands must be safe; needs node secret_run_env (preflight refuses older nodes); not on Windows.\nNever print/store/send password. Result: status (ran/failed/declined/expired/refused), computer, message; ran/failed adds exit_code, timed_out, clipped output (output_withheld on leak). Check root processes after timeout. Declined/expired/refused ran nothing; retry only if asked.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2773,11 +2773,11 @@
       "properties": {
         "machine": {
           "type": "string",
-          "description": "the computer to run on: its id or name, as agent_start takes it"
+          "description": "computer id or name"
         },
         "purpose": {
           "type": "string",
-          "description": "one sentence the card shows: why the password is needed"
+          "description": "one-sentence card reason"
         },
         "commands": {
           "type": "array",
@@ -2786,7 +2786,7 @@
           },
           "minItems": 1,
           "maxItems": 5,
-          "description": "1 to 5 one-line shell commands of printable ASCII, at most 1000 characters each, run in order"
+          "description": "1-5 printable ASCII lines, \u003c=1000 chars each"
         },
         "delivery": {
           "type": "string",
@@ -2799,7 +2799,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1800,
-          "description": "for the whole run, default 300"
+          "description": "default 300"
         }
       },
       "additionalProperties": false
@@ -7117,6 +7117,48 @@
     },
     "defer_loading": true,
     "work_guide_tool": true,
+    "access": "write"
+  },
+  {
+    "name": "message_react",
+    "description": "React using history, item_id, key, source_fingerprint, expected_item_revision (0 if absent); reuse op_id on retry. Silent wake close: silent + reaction_id.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op_id"
+      ],
+      "properties": {
+        "op_id": {
+          "type": "string"
+        },
+        "history": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "source_fingerprint": {
+          "type": "string"
+        },
+        "expected_item_revision": {
+          "type": "integer"
+        },
+        "remove": {
+          "type": "boolean"
+        },
+        "silent": {
+          "type": "boolean"
+        },
+        "reaction_id": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
     "access": "write"
   },
   {

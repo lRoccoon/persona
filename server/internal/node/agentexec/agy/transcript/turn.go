@@ -130,14 +130,14 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 				inCompactTurn = true
 				input, final, turnErrStep, promptErrStep, cancelledSeq = step, nil, nil, nil, 0
 				afterWork, turnErrAfterWork = false, false
-				silentFinish.reset()
+				silentFinish.reset(text, step.clientMsgID)
 				clearActivity()
 				continue
 			}
 			inCompactTurn = false
 			input, reply, final, turnErrStep, promptErrStep, cancelledSeq = nil, nil, nil, nil, nil, 0
 			afterWork, turnErrAfterWork = false, false
-			silentFinish.reset()
+			silentFinish.reset(text, step.clientMsgID)
 			clearActivity()
 			if explicit {
 				input = step

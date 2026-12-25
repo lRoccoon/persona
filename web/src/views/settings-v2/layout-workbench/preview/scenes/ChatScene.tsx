@@ -244,6 +244,8 @@ export function ChatScene({
   const composerPinned = [
     ...composer.inComposer,
     ...hidden.filter(({ slot, id }) => slot === "in-composer" && !isMenuAction(id)),
+    // Older catalogs expose one drop zone, even when the resolver has split the slots.
+    ...hidden.filter(({ slot, id }) => (slot === "in-composer-left" || slot === "in-composer-right") && !isMenuAction(id)),
   ].filter(hasCatalogEntry) as ComposerEntry[];
   const leftEntries = [
     ...composer.inComposerLeft,

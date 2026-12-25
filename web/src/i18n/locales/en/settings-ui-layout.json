@@ -1,4 +1,6 @@
 {
+  "item_msg_react": "Message reactions",
+  "item_msg_react_desc": "Hover over the smile or press and hold a message in Assistant chats to react. Choose the same reaction again to remove it.",
   "adopt_apply_selected": "Apply selected ({count})",
   "adopt_banner_custom_kept_one": "{count} custom setting kept",
   "adopt_banner_custom_kept_other": "{count} custom settings kept",

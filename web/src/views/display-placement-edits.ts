@@ -76,10 +76,10 @@ export function clearLegacyDisplayPrefs(operations: readonly UIPlacementEdit[]) 
 
 export async function saveDisplayEdits(layout: DisplayLayout, edits: readonly UIPlacementEdit[]) {
   const { base, formFactor } = layout;
-  const buckets = effectiveUIPlacements(base, webUIPlacementScope(formFactor));
   const confirmed = edits.flatMap((edit) => {
     if (edit.op !== "set_visibility") return [];
     const { region_id, id } = edit.target;
+    const buckets = effectiveUIPlacements(base, edit.target.scope ?? webUIPlacementScope(formFactor));
     const live = buckets.find((bucket) => bucket.region_id === region_id)?.entries?.some((entry) => entry.id === id);
     return live ? [] : [{ target: edit.target, leaf: "binding" as const }];
   });

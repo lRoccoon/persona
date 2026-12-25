@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="finger_heart (比心)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <radialGradient id="finger_heart_palm" cx="44%" cy="31%" r="76%">
+      <stop offset="0%" stop-color="#fff4bd"/>
+      <stop offset="39%" stop-color="#ffda83"/>
+      <stop offset="68%" stop-color="#ffbc4e"/>
+      <stop offset="89%" stop-color="#fa8c2b"/>
+      <stop offset="100%" stop-color="#ffb146"/>
+    </radialGradient>
+    <radialGradient id="finger_heart_pad" cx="43%" cy="23%" r="79%">
+      <stop offset="0%" stop-color="#fff1b7"/>
+      <stop offset="36%" stop-color="#ffdd8c"/>
+      <stop offset="67%" stop-color="#ffbe5a"/>
+      <stop offset="86%" stop-color="#ff9a32"/>
+      <stop offset="100%" stop-color="#ffbb5b"/>
+    </radialGradient>
+    <radialGradient id="finger_heart_ruby" cx="37%" cy="23%" r="80%">
+      <stop offset="0%" stop-color="#ffada0"/>
+      <stop offset="20%" stop-color="#ff7074"/>
+      <stop offset="48%" stop-color="#ff364f"/>
+      <stop offset="73%" stop-color="#ed1042"/>
+      <stop offset="90%" stop-color="#c90840"/>
+      <stop offset="100%" stop-color="#ff4862"/>
+    </radialGradient>
+    <linearGradient id="finger_heart_gleam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff" stop-opacity="0.94"/>
+      <stop offset="55%" stop-color="#fff1db" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#ffc8ba" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="finger_heart_rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff866a" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#ff725c" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffad84" stop-opacity="0.72"/>
+    </linearGradient>
+  </defs>
+  <path d="M12.31 18.62L8.64 13.13C7.07 10.1 10.47 8.12 12.74 10.31L19.85 17.63Z" fill="url(#finger_heart_pad)" stroke="#bc551d" stroke-width="0.75"/>
+  <path d="M9.85 11.82Q10.05 10.56 11.39 11.25" fill="none" stroke="#fff" stroke-width="0.7" opacity="0.83"/>
+  <path d="M7.33 25.48Q6.28 23.09 8.92 18.77L16.94 11.33C19.86 8.48 23.29 11.33 21.33 14.31L18.87 16.45Q23.48 16.1 24.78 20.7L24.08 25.99C23.77 29.42 20.89 31.35 16.71 30.52C12.32 29.63 8.64 28.43 7.33 25.48Z" fill="url(#finger_heart_palm)" stroke="#bc551d" stroke-width="0.74"/>
+  <path d="M9.94 19.63L18.16 11.94" fill="none" stroke="#fff7db" stroke-width="1.13" opacity="0.87"/>
+  <path d="M18.42 14.83Q14.1 17.57 12.58 23.38Q14.36 21.65 16.42 23.98L20.74 26.62L23.21 21.73Z" fill="#d96621" opacity="0.58"/>
+  <rect x="-4.07" y="-2.16" width="8.14" height="4.32" rx="2.16" fill="url(#finger_heart_pad)" stroke="#bc551d" stroke-width="0.75" transform="translate(21.49 23.09) rotate(-14) scale(0.84)"/>
+  <path d="M-2.46-.62Q-1.99-1.13-.22-1.04" fill="none" stroke="#fff" stroke-width="0.77" opacity="0.74" transform="translate(21.49 23.09) rotate(-14) scale(0.84)"/>
+  <rect x="-4.07" y="-2.16" width="8.14" height="4.32" rx="2.16" fill="url(#finger_heart_pad)" stroke="#bc551d" stroke-width="0.75" transform="translate(20.26 19.55) rotate(-29) scale(0.96)"/>
+  <path d="M-2.46-.62Q-1.99-1.13-.22-1.04" fill="none" stroke="#fff" stroke-width="0.77" opacity="0.74" transform="translate(20.26 19.55) rotate(-29) scale(0.96)"/>
+  <rect x="-4.07" y="-2.16" width="8.14" height="4.32" rx="2.16" fill="url(#finger_heart_pad)" stroke="#bc551d" stroke-width="0.75" transform="translate(17.9 16.54) rotate(-48) scale(1)"/>
+  <path d="M-2.46-.62Q-1.99-1.13-.22-1.04" fill="none" stroke="#fff" stroke-width="0.77" opacity="0.74" transform="translate(17.9 16.54) rotate(-48) scale(1)"/>
+  <path d="M12.1 25.73Q12.98 22.57 15.83 22.25Q12.24 21.33 12.1 25.73" fill="#db7629"/>
+  <path d="M16 7.52C21.27 .11 31.09 3.82 30.84 12.28C30.65 19.27 23.25 25.28 17.44 28.83Q16 29.75 14.56 28.83C8.75 25.28 1.35 19.27 1.16 12.28C.91 3.82 10.73 .11 16 7.52Z" fill="url(#finger_heart_ruby)" stroke="#c3143d" stroke-width="0.64" transform="translate(10.35 -.47) rotate(-9 5.7 5.7) scale(.344)"/>
+  <path d="M3.54 11.75C3.07 8.07 7.52 4.15 11.48 5.59C12.81 6.09 12.21 7.52 10.82 7.83C6.46 8.79 6.23 13.35 4.46 12.84Q3.69 12.65 3.54 11.75Z" fill="url(#finger_heart_gleam)" transform="translate(10.35 -.47) rotate(-9 5.7 5.7) scale(.344)"/>
+  <path d="M17.23 8.86C19.33 4.46 25.86 3.29 28.44 9.25C25.21 6.02 20.68 6.42 17.23 8.86Z" fill="url(#finger_heart_gleam)" opacity="0.58" transform="translate(10.35 -.47) rotate(-9 5.7 5.7) scale(.344)"/>
+  <path d="M4.46 17.14Q7.59 22.78 15.13 27.86Q16.04 28.51 17.33 27.59Q25.66 21.8 27.93 16.48Q21.86 23.27 16 23.72Q9.42 23.27 4.46 17.14Z" fill="url(#finger_heart_rim)" transform="translate(10.35 -.47) rotate(-9 5.7 5.7) scale(.344)"/>
+  <ellipse cx="6.71" cy="7.64" rx="1.44" ry="0.8" fill="#fff" opacity="0.8" transform="translate(10.35 -.47) rotate(-9 5.7 5.7) scale(.344) rotate(-36 6.71 7.64)"/>
+</svg>

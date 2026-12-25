@@ -843,8 +843,8 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			fleetstate.ApplyStaleTurnSuppression(cutoff, &list[i], settledAt)
 		}
 		archiveread.Settle(&list[i])
-		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine &&
-			(list[i].UnseenResult || convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions)) {
+		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine && list[i].UnseenResult ||
+			convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions) {
 			s.conversationAttention().Apply(&list[i], mainSession, mainMachine)
 		}
 		suggestnext.Decorate(&list[i], suggested, func(t string) bool { return risky(t) })

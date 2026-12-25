@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func readOnlyFakeNode(t *testing.T, baseTS time.Time) *Machine {
@@ -167,34 +168,7 @@ func (s *readOnlyTestStore) insertRawToken(tok string, dt db.DeviceToken) {
 	s.tokensByHash[hashToken(tok)] = dt
 }
 
-func doReadOnlyReq(t *testing.T, handler http.Handler, method, path, tok, body, remoteAddr string, headers map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
-	t.Helper()
-	var rBody io.Reader
-	if body != "" {
-		rBody = strings.NewReader(body)
-	}
-	req := httptest.NewRequest(method, path, rBody)
-	if remoteAddr != "" {
-		req.RemoteAddr = remoteAddr
-	} else {
-		req.RemoteAddr = "127.0.0.1:43210"
-	}
-	if tok != "" {
-		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
-	}
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	for _, ck := range cookies {
-		req.AddCookie(ck)
-	}
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return rec
-}
+var doReadOnlyReq = testkit.ReadOnlyRequest
 
 func mintReadOnlySession(t *testing.T, handler http.Handler, masterTok, body string) readOnlySessionCreated {
 	t.Helper()
@@ -972,6 +946,7 @@ func TestReadOnlySuppressesFiveSideEffectsAndFiltersData(t *testing.T) {
 	noScopeClient := &client{hub: h, role: roleReadOnly}
 	healthScopeClient := &client{hub: h, role: roleReadOnly, scopes: []string{readOnlyScopeHealth}}
 	for _, dropped := range []string{
+		`{"type":"assistant_message_reactions","machine_id":"m1","session_id":"sh"}`,
 		`{"type":"tool_call","call_id":"1"}`,
 		`{"type":"notify","title":"x"}`,
 		`{"type":"extension_ui_stream","request_id":"1"}`,
@@ -1005,6 +980,7 @@ func TestReadOnlySuppressesFiveSideEffectsAndFiltersData(t *testing.T) {
 	}
 	// Allowlisted core view events pass unchanged, and sessions_list strips any changed/since keys.
 	for _, allowed := range []string{
+		`{"type":"assistant_message_reactions","machine_id":"m1","session_id":"s1"}`,
 		`{"type":"todos"}`,
 		`{"type":"directions"}`,
 		`{"type":"inbox"}`,
@@ -1380,5 +1356,29 @@ func TestReadOnlyWebSocketDefaultDenyCustomExtensionEventsLiveAndReplay(t *testi
 		if slices.Contains(roReplayTypes, forbidden) {
 			t.Fatalf("readonly replay WS received forbidden event %q: got %v", forbidden, roReplayTypes)
 		}
+	}
+}
+
+func TestReactionOwnerOriginAndReadOnlyVisibility(t *testing.T) {
+	h := newTestHub(t)
+	mux := http.NewServeMux()
+	h.assistantRoutesRelayed(mux)
+	for _, p := range []principal{
+		{Role: roleFull}, {Role: roleFull, ID: "master"}, {Role: roleFull, PairHash: "pair", ID: "paired", registeredDevice: true},
+		{Role: roleFull, ID: "ext", registeredDevice: true, Extension: "example"}, {Role: roleExtension, ID: "ext"}, {Role: roleReadOnly, ID: "guest", registeredDevice: true},
+	} {
+		for _, method := range []string{"PUT", "DELETE"} {
+			req := httptest.NewRequest(method, "/api/v1/sessions/m1/s1/reactions", nil)
+			req.Header.Set(assistantwire.RoleHeader, roleFull)
+			req.Header.Set(assistantwire.DeviceIDHeader, "spoofed")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req.WithContext(context.WithValue(t.Context(), principalKey{}, p)))
+			if w.Code != 403 {
+				t.Fatal(method, p.Role, w.Code)
+			}
+		}
+	}
+	if !userDeviceWrite(principal{Role: roleFull, ID: "phone", registeredDevice: true}) || !managerMessageTypes["assistant_message_reactions"] {
+		t.Fatal("reaction admission missing")
 	}
 }

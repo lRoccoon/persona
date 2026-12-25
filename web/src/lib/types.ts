@@ -1157,7 +1157,8 @@ export interface ModelRestore {
 
 /** Message provenance supplied by the assistant, not a group-chat member or a model role. */
 export interface MessageSource {
-  kind: "conversation" | "patrol" | "followup" | "supervision" | "extension" | (string & {});
+  kind: "conversation" | "patrol" | "followup" | "supervision" | "reaction" | "extension" | (string & {});
+  reaction_id?: string;
   conversation_id?: string;
   title?: string;
   /** A scheduled input's delivery mode, persisted with it (proto.MessageSource.Push): "asked" suppresses that run's

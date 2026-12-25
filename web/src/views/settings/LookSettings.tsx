@@ -20,6 +20,10 @@ import {
   setReplyHighlight, useReplyHighlight,
 } from "../../ui/look";
 import { saveDisplayEdits, useDisplayLayout, useRecentChatsSetting, useTopicsBarSetting, visibilityEdit } from "../display-placement-edits";
+import { PHONE } from "../../lib/viewport";
+import { webUIPlacementScope } from "../../lib/ui-placements-projection";
+import { uIPlacementID } from "../../lib/ui-placements-wire";
+import { MESSAGE_FOOTER_REGION, resolveMessageFooterPlacements } from "../chat/message-footer-placements";
 import { NAV_SIDEBAR_USAGE, projectSidebarFooter, SIDEBAR_FOOTER_REGION } from "../sidebar-placements";
 import { setChatComposerWidth, setChatWidth, useChatComposerWidth, useChatWidth } from "../../ui/look-chat";
 import { useSidebarConversationTreeEnabled, writeSidebarConversationTreeEnabled } from "../../lib/sidebar-conversation-tree";
@@ -834,6 +838,29 @@ export function AssistantTokenSpeedRow() {
       anchor="assistant-token-speed"
     >
       <Switch on={shown} onChange={setAssistantTokenSpeedShown} label={label} describedBy={hintId} />
+    </Row>
+  );
+}
+
+export function MessageReactionsRow() {
+  const layout = useDisplayLayout(PHONE);
+  const [saving, setSaving] = useState(false);
+  const hintId = useId();
+  const entry = "core/message.react";
+  if (!layout?.base.recommendation.baseline.some(bucket => bucket.region_id === MESSAGE_FOOTER_REGION &&
+    bucket.entries?.some(item => item.id === entry && item.binding?.hosts.includes("web")))) return null;
+  const label = t("settings-ui-layout.item_msg_react");
+  const shown = resolveMessageFooterPlacements(layout.base, layout.formFactor).visibility[entry] !== "hidden";
+  const save = (show: boolean) => {
+    setSaving(true);
+    void saveDisplayEdits(layout, (["compact", "regular"] as const).map(form => ({
+      op: "set_visibility", target: { scope: webUIPlacementScope(form), region_id: MESSAGE_FOOTER_REGION, id: uIPlacementID(entry) },
+      visibility: show ? "more" : "hidden",
+    }))).finally(() => setSaving(false));
+  };
+  return (
+    <Row label={label} hint={t("settings-ui-layout.item_msg_react_desc")} hintId={hintId} wrapHint wrapLabel anchor="message-reactions">
+      <Switch on={shown} onChange={save} disabled={saving} label={label} describedBy={hintId} />
     </Row>
   );
 }

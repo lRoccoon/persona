@@ -27,6 +27,7 @@ import {
   legacyFoldMayHideOwnerAlert,
   ownerVisibleBackgroundRound,
   receiptOf,
+  silentReactionFinish,
   recognizedAutomatedClientId,
   strictInternalEscalate,
   strictInternalReview,
@@ -1531,6 +1532,7 @@ function stripSilentFinishTailNoise(lines: ChatLine[], ordered: Item[], silentSe
 }
 
 function hasCompletedSilentFinishLine(line: ChatLine): boolean {
+  if (line.kind === "supervision" && line.source?.kind === "reaction" && line.activity) return true;
   const segs = line.kind === "supervision"
     ? line.lines.flatMap((child) => (child.kind === "segment" ? [child.seg] : []))
     : line.kind === "segment" ? [line.seg] : [];
@@ -1631,7 +1633,7 @@ export function buildBlocks(items: readonly Item[], background = false, wide = f
         while (j >= 0 && !isUserInput(cur.ordered[j]) && cur.ordered[j].kind === "tool_result" && sameEntry(cur.ordered[j])) j--;
         sameMessage = j >= 0 && isUserInput(cur.ordered[j]) && sameEntry(cur.ordered[j]);
       }
-      const supervision = isSupervisionInput(it, strictDetach) || (background && (wide ? fullFoldSource(it) : backgroundSource(it)) !== undefined);
+      const supervision = isSupervisionInput(it, strictDetach) || sourceOf(it, null)?.kind === "reaction" || (background && (wide ? fullFoldSource(it) : backgroundSource(it)) !== undefined);
       const supervising = supervisionRound;
       if (cur && (sameMessage || (it.queued && !supervision && !supervising))) {
         cur.users.push(it);
@@ -2037,9 +2039,19 @@ export function projectChatLines(items: Item[], input: ChatLinesOptions) {
         pendingOwnerExchange = false;
       }
     }
-    if (effectiveFullFold && !terminalError && !round.ownerVisible && !answersOwner && !(detachMain && round.absorbed) && !waitingOnOwner && !needsAttention && disposition !== "user") {
-      // Undefined for anything fail-visible: such a round stays open (and in detachMain fails open to user-visible).
-      const fold = backgroundFoldCategory(
+    const reactionWake = round.source?.kind === "reaction";
+    if (reactionWake) {
+      for (const line of round.lines) {
+        if (line.kind === "segment" && line.seg.user?.source?.kind === "reaction") line.seg.user.promptHidden = true;
+      }
+      disposition = "user";
+    }
+    const quietReaction = reactionWake && !round.live && !round.absorbed && !roundCut &&
+      silentReactionFinish(round.ordered, roundResults, roundAmbiguous, opts.activePending) >= 0;
+    const quietBackground = effectiveFullFold && !answersOwner && !(detachMain && round.absorbed) && disposition !== "user";
+    if ((quietReaction || quietBackground) && !terminalError && !round.ownerVisible && !waitingOnOwner && !needsAttention) {
+      // Only a paired, unpromoted receipt can fold a reaction wake.
+      const fold = quietReaction ? "notice" : backgroundFoldCategory(
         { items: round.ordered, source: round.source, results: roundResults, ambiguous: roundAmbiguous, active: opts.activePending },
         leaderFold ? { leaderFocused: true } : detachMain ? { strictDetach: true } : undefined,
       );
@@ -2124,7 +2136,8 @@ export function projectChatLines(items: Item[], input: ChatLinesOptions) {
         return isOwnerInjected(inj) || !it.source && !it.injected && !inj && !sourceOf(it, inj);
       });
       const supervision = !turnHasOwner && b.turn.users.some((it) => isSupervisionInput(it, detachMain));
-      const source = !turnHasOwner && !supervision && (background || detachMain)
+      const wake = sourceOf(b.turn.users[0], null);
+      const source = !turnHasOwner && wake?.kind === "reaction" ? wake : !turnHasOwner && !supervision && (background || detachMain)
         ? (effectiveFullFold || fullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
       // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is

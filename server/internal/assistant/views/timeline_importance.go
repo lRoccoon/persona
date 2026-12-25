@@ -732,7 +732,7 @@ func extractTimelineImportanceTurns(items []proto.Item) []timelineTurnMaterial {
 			}
 		}
 		turnItems := items[sp.start:end]
-		if transcript.CompletedSilentSupervisionRound(turnItems) {
+		if transcript.CompletedSilentRound(turnItems) {
 			continue
 		}
 		ask, answer, card := extractTurnPayload(turnItems)

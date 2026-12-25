@@ -281,3 +281,22 @@ func asciiSessionKey(k string) bool {
 	}
 	return true
 }
+
+// ReactionHandler trusts only the authenticated principal. A full-role master
+// credential can read but cannot speak for the owner.
+func ReactionHandler(principal func(*http.Request) (string, bool), public func(string, string) bool, owner func(string, string) string, forward func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		role, registered := principal(r)
+		m, s := r.PathValue("mid"), r.PathValue("sid")
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if role != tokenRoleFull && (role != tokenRoleReadOnly || !public(m, s)) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		} else if !registered {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		forward(w, r, owner(m, s))
+	}
+}

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="joy (笑哭)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <radialGradient id="joy_sun" cx="43%" cy="27%" r="75%">
+      <stop offset="0%" stop-color="#fff9b2"/>
+      <stop offset="28%" stop-color="#ffeb77"/>
+      <stop offset="55%" stop-color="#ffda3d"/>
+      <stop offset="77%" stop-color="#ffb41b"/>
+      <stop offset="92%" stop-color="#f78517"/>
+      <stop offset="100%" stop-color="#ffbb32"/>
+    </radialGradient>
+    <radialGradient id="joy_light" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff" stop-opacity="0.86"/>
+      <stop offset="48%" stop-color="#fff9dd" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="joy_bounce" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffb01c" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#fff266" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="joy_mouth" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#40182a"/>
+      <stop offset="52%" stop-color="#65142a"/>
+      <stop offset="100%" stop-color="#bc3333"/>
+    </linearGradient>
+    <linearGradient id="joy_teeth" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffdcd1"/>
+      <stop offset="46%" stop-color="#fff"/>
+      <stop offset="100%" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="joy_tongue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff9092"/>
+      <stop offset="50%" stop-color="#ff5766"/>
+      <stop offset="100%" stop-color="#f82950"/>
+    </linearGradient>
+    <radialGradient id="joy_tear" cx="38%" cy="26%" r="77%">
+      <stop offset="0%" stop-color="#b1fbff"/>
+      <stop offset="37%" stop-color="#55e5ff"/>
+      <stop offset="69%" stop-color="#12b4ff"/>
+      <stop offset="91%" stop-color="#1470ee"/>
+      <stop offset="100%" stop-color="#4ac3ff"/>
+    </radialGradient>
+    <radialGradient id="joy_blush" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff5947" stop-opacity="0.96"/>
+      <stop offset="39%" stop-color="#ff7258" stop-opacity="0.77"/>
+      <stop offset="75%" stop-color="#ff624b" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#ff623c" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="16" cy="15.72" rx="13.46" ry="13.6" fill="url(#joy_sun)" stroke="#e98718" stroke-width="0.59"/>
+  <ellipse cx="12.0966" cy="6.336" rx="6.9992" ry="2.72" fill="url(#joy_light)" transform="rotate(-21 12.0966 6.3360)"/>
+  <path d="M-10 0Q0 6.3 10 0Q0 10 -10 0Z" fill="url(#joy_bounce)" transform="translate(16 22.9280) scale(1.0354 1.1333)"/>
+  <path d="M5.85 15.65Q16 18.03 26.15 15.65C25.25 30.05 6.75 30.05 5.85 15.65Z" fill="url(#joy_mouth)" stroke="#8e381f" stroke-width="0.65"/>
+  <path d="M6.24 15.88Q16 18.15 25.76 15.88L24.65 18.98Q16 21.06 7.35 18.98Z" fill="url(#joy_teeth)"/>
+  <path d="M10.54 24.42Q12.84 22.05 16 22.92Q19.16 22.05 21.46 24.42Q16 28.58 10.54 24.42Z" fill="url(#joy_tongue)"/>
+  <ellipse cx="5.8" cy="15.66" rx="3.57" ry="2.6418" fill="url(#joy_blush)"/>
+  <ellipse cx="5.19" cy="15.26" rx="0.56" ry="0.31" fill="#fff8c9" opacity="0.82"/>
+  <path d="M6.4 9.88C7.6 6.46 11.2 6.02 11.71 7.46Q11.86 8.19 10.75 8.24Q8.8 8.09 6.4 9.88" fill="#a4481b"/>
+  <path d="M6.47 13.65Q9.56 8.03 14.02 12.88Q14.94 14.34 13.22 14.51Q9.68 12.43 7.12 14.51Q6.14 14.87 6.47 13.65" fill="#502136"/>
+  <path d="M6.56 14.73C3.83 15.38 .69 18.46 .65 20.91C.6 24.63 5.36 25.01 6.79 22.08C7.89 19.97 6.78 17.61 7.33 15.42Q7.52 14.64 6.56 14.73Z" fill="url(#joy_tear)" stroke="#1075d8" stroke-width="0.49"/>
+  <path d="M2.33 20.28Q2.76 18.42 5.48 16.71" fill="none" stroke="#fff" stroke-width="0.98" opacity="0.86"/>
+  <ellipse cx="26.2" cy="15.66" rx="3.57" ry="2.6418" fill="url(#joy_blush)"/>
+  <ellipse cx="25.59" cy="15.26" rx="0.56" ry="0.31" fill="#fff8c9" opacity="0.82"/>
+  <path d="M6.4 9.88C7.6 6.46 11.2 6.02 11.71 7.46Q11.86 8.19 10.75 8.24Q8.8 8.09 6.4 9.88" fill="#a4481b" transform="translate(32 0) scale(-1 1)"/>
+  <path d="M6.47 13.65Q9.56 8.03 14.02 12.88Q14.94 14.34 13.22 14.51Q9.68 12.43 7.12 14.51Q6.14 14.87 6.47 13.65" fill="#502136" transform="translate(32 0) scale(-1 1)"/>
+  <path d="M6.56 14.73C3.83 15.38 .69 18.46 .65 20.91C.6 24.63 5.36 25.01 6.79 22.08C7.89 19.97 6.78 17.61 7.33 15.42Q7.52 14.64 6.56 14.73Z" fill="url(#joy_tear)" stroke="#1075d8" stroke-width="0.49" transform="translate(32 0) scale(-1 1)"/>
+  <path d="M2.33 20.28Q2.76 18.42 5.48 16.71" fill="none" stroke="#fff" stroke-width="0.98" opacity="0.86" transform="translate(32 0) scale(-1 1)"/>
+</svg>

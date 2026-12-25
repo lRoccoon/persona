@@ -129,6 +129,7 @@ task_gates
 task_links
 task_decisions
 task_external_run
+message_react
 subscription_list
 subscription_get
 subscription_sources

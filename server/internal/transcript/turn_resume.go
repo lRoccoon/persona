@@ -304,7 +304,11 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 	answerEnded := false
 	continuationAnswered := false
 	silentFinish := false
-	for _, it := range items[ownerIndex+1:] {
+	reactionFinish := -1
+	if systemTurn {
+		reactionFinish = silentReactionIndex(items[ownerIndex:])
+	}
+	for offset, it := range items[ownerIndex+1:] {
 		if phase != phaseInserted && it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
 			if ownerAnswered || continuationAnswered || silentFinish {
 				// A short-circuit cancel/interrupt emitted after a completed silent
@@ -407,7 +411,7 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 				}
 				results[it.ToolUseID] = it
 				if use, ok := uses[it.ToolUseID]; systemTurn && ok {
-					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) {
+					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) || offset+1 == reactionFinish {
 						silentFinish = true
 					}
 				}
@@ -434,7 +438,7 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 				}
 			case proto.KindToolResult:
 				if use, ok := contUses[it.ToolUseID]; systemTurn && ok {
-					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) {
+					if name, _ := supervisionToolCall(use); silentSupervisionFinish(name, it) || offset+1 == reactionFinish {
 						silentFinish = true
 					}
 				}

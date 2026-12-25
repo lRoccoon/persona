@@ -622,7 +622,7 @@ func conversationTopicClip(raw string, limit int) (string, bool) {
 }
 
 func conversationTopicMaterials(items []proto.Item) ([]ConversationTopicMaterial, bool, int) {
-	if len(items) == 0 || transcript.CompletedSilentSupervisionRound(items) {
+	if len(items) == 0 || transcript.CompletedSilentRound(items) {
 		return nil, false, 0
 	}
 	toolResults := map[string]proto.Item{}

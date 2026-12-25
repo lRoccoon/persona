@@ -530,7 +530,7 @@ func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bo
 	return false
 }
 
-var supervisionTools = []string{"notify_user", "ask_user", "urgent_call", "supervision_finish", "task_review", "ask_escalate"}
+var supervisionTools = []string{"notify_user", "ask_user", "urgent_call", "supervision_finish", "task_review", "ask_escalate", "message_react"}
 
 // ToolUseMayAffectSupervision reports whether a call can affect a supervision
 // round's visibility, including a dispatcher call with an incomplete stored item.

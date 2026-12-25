@@ -170,6 +170,7 @@ function makeMessageFooterSnapshot(opts?: {
     webEntry("core/message.rewind-fork", "hidden"),
     // Placed in More so rewind-fork stays the fixture's one hidden row.
     webEntry("core/message.add-to-outline", "more"),
+    webEntry("core/message.react", "more"),
     webEntry("core/message.delete", "more"),
   ];
   return {

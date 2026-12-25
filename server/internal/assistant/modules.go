@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -24,7 +24,6 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The built-in feature modules (docs/architecture/core-and-modules.md): the assistant reaches them only through its
@@ -139,37 +138,13 @@ func (s *Service) moduleFeatures() []string {
 	return healthhost.ProjectModuleFeatures(features, s.healthProjection(s.runCtx(), true))
 }
 
-// moduleTools are the loaded modules' MCP definitions. Off modules and unavailable tools contribute none.
 func (s *Service) moduleTools(ctx context.Context) []proto.Tool {
-	var out []proto.Tool
-	for _, tool := range s.moduleKernel(ctx).MCPTools() {
-		if !healthhost.LegacyToolAvailable(tool.Name, s.legacyHealthOn()) || tool.Available != nil && !tool.Available(ctx) {
-			continue
-		}
-		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: json.RawMessage(tool.InputSchema)})
-	}
+	out := toolscope.ModuleTools(ctx, s.moduleKernel(ctx), s.legacyHealthOn())
 	return append(out, s.origins.publishing.Tools(ctx)...)
 }
 
-// runModuleTool dispatches a loaded module's tool; ok is false for an off, unavailable, or unknown tool. The caller's bare machine
-// and session strings become the contract's ID types here, once, and the module's result becomes the text every
-// tool returns.
-func (s *Service) runModuleTool(ctx context.Context, machine, self, name string, args json.RawMessage) (out string, err error, ok bool) {
-	if webpublishadapt.IsTool(name) {
-		if _, ok := s.origins.publishing.Tool(ctx, name); !ok {
-			return "", nil, false
-		}
-		tooltelemetry.RecognizeTool(ctx, name)
-		out, err := s.origins.publishing.Call(ctx, machine, self, name, args)
-		return out, err, true
-	}
-	tool, ok := s.moduleKernel(ctx).MCPTool(name)
-	if !healthhost.LegacyToolAvailable(name, s.legacyHealthOn()) || !ok || (tool.Available != nil && !tool.Available(ctx)) {
-		return "", nil, false
-	}
-	tooltelemetry.RecognizeTool(ctx, name)
-	res, err := tool.Run(ctx, modapi.ToolCall{Machine: wireids.MachineID(machine), Session: wireids.SessionID(self), Args: modapi.ToolArgs(args)})
-	return res.Text, err, true
+func (s *Service) runModuleTool(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error, bool) {
+	return toolscope.RunModuleTool(ctx, s.moduleKernel(ctx), s.origins.publishing, s.legacyHealthOn(), machine, self, name, args, s.reactions().Tool)
 }
 
 type moduleValue = settings.ModuleValue

@@ -214,7 +214,7 @@ func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool
 			keepNotification := !result.IsError && name == "notify_user"
 			keepPlan := !result.IsError && alertName == "task_plan"
 			keepQuiet := alertName == "schedule_run_quiet"
-			return !keepNotification && !keepPlan && !keepQuiet && !silentSupervisionFinish(name, *result) && use.ToolName != claudeDesktopWrapUp &&
+			return !keepNotification && !keepPlan && !keepQuiet && !IsSilentRoundReceipt(name, *result) && use.ToolName != claudeDesktopWrapUp &&
 				(use.ToolName != claudeDesktopPlan || taskObject(use.ToolInput)["items"] != nil)
 		}
 		return false

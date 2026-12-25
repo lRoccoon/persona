@@ -233,7 +233,7 @@ func isQueuedOwnerInput(it proto.Item) bool {
 
 func isAutomatedBackgroundSourceKind(kind string) bool {
 	switch kind {
-	case proto.SourceSupervision, proto.SourceConversation, proto.SourcePatrol, proto.SourceFollowup,
+	case proto.SourceReaction, proto.SourceSupervision, proto.SourceConversation, proto.SourcePatrol, proto.SourceFollowup,
 		proto.SourceScheduledTask, proto.SourceNotice, proto.SourceExtension:
 		return true
 	}
@@ -305,6 +305,8 @@ func classifyBackgroundSource(group []proto.Item) (proto.FoldBackgroundCategory,
 			return "", false
 		}
 		switch src.Kind {
+		case proto.SourceReaction:
+			return proto.FoldCategoryNotice, silentReactionIndex(group) >= 0
 		case proto.SourceSupervision:
 			return proto.FoldCategorySupervision, true
 		case proto.SourceConversation:
@@ -452,7 +454,7 @@ func roundBoundaryFacts(group []proto.Item, pending, plans map[string]bool) time
 			continue
 		}
 	}
-	silentFinishIdx := -1
+	silentFinishIdx := silentReactionIndex(group)
 	if CompletedSilentSupervisionRound(group) {
 		silentFinishIdx = silentSupervisionFinishIndex(group, pairedToolUses(group))
 	}

@@ -13,6 +13,7 @@
 // While the chat picks messages to forward at once (#3838, Forward to's Select messages…), a message with a Forward has a
 // checkbox over it (Picking.tsx PickRow, which comes with Forward to): a click anywhere on it picks it or unpicks it, the
 // tick before it; its menus and bars are off. Not picking, the row is drawn as it always was.
+import { MESSAGE_REACT, projectMessageReactions } from "../../chat/message-reaction-placements";
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { withUse, wrapUseItem } from "../../../lib/ui-placement-activation";
 import { t } from "../../../i18n";
@@ -21,6 +22,7 @@ import { sendDraft, type QuotedTask } from "../../../lib/drafts";
 import type { ForwardPick } from "../../../lib/forward";
 import { useDirectionOutlineLab } from "../../../lib/labs";
 import { addContext, newContext } from "../../../lib/links";
+import { useReactionCanWrite } from "../../../lib/message-reactions";
 import type { StarOrigin } from "../../../lib/starred-rows";
 import type { MessagePinSource } from "../../../lib/message-pins";
 import type { UserMessage } from "../../../lib/turns";
@@ -58,6 +60,7 @@ const MessageMenu = lazyOverlay(() => replyBar().then((m) => m.MessageMenu));
 const ReplyTranslationView = lazy(loadTranslationView);
 const ReplyTranslationStatus = lazy(() => loadTranslationView().then((m) => ({ default: m.ReplyTranslationStatus })));
 // "+ Add to outline" (#38708, `core/message.add-to-outline`, hidden until placed): its code loads once it is placed.
+const MessageReactionForm = lazy(() => import("../../chat/MessageReactions").then(m => ({ default: m.MessageReactionForm })));
 const MessageOutlineSlot = lazy(() => import("../../chat/MessageOutlineSlot").then((m) => ({ default: m.MessageOutlineSlot })));
 
 
@@ -295,6 +298,14 @@ export function MessageActions({
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
   const picker = interactive && chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);
+  const reactions = projectMessageReactions(footerPlacements);
+  const reactionSource = reactions.visible && interactive && !picking && chat?.assistant && !chat.viewingHistory ? starSource : undefined;
+  const canWriteReactions = useReactionCanWrite(reactionSource, chat?.history, chat?.sourceManager, Boolean(chat?.canCompose));
+  const reactionForm = (menuClose?: () => void) => reactions.visible && reactionSource ? (
+    <Suspense fallback={null}>
+      <MessageReactionForm placementId={MESSAGE_REACT} source={reactionSource} footer={footerPlacements} menuClose={menuClose} />
+    </Suspense>
+  ) : undefined;
   // whether the bar's usage has a cost card (TurnUsage), for the words above it: undefined until the bar says
   const [priced, setPriced] = useState<boolean | undefined>(undefined);
   const card: ReplyCard = !(interactive && !picking && bar && usage && turnUsageVisible) ? "none" : priced === undefined ? "pending" : priced ? "card" : "none";
@@ -415,8 +426,9 @@ export function MessageActions({
   return (
     <div
       ref={rootRef}
+      data-reaction-message={reactionSource ? "" : undefined}
       data-message-overlay={interactive && (menu || selecting) ? "" : undefined}
-      className={cx("group/msg", (side || corner || PickRow || (interactive && (starAvailable || Boolean(pinSource)))) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
+      className={cx("group/msg", (side || corner || reactionSource || PickRow || (interactive && (starAvailable || Boolean(pinSource)))) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
       onPointerEnter={interactive && side ? (e) => e.pointerType !== "touch" && placeBar(e.currentTarget) : undefined}
       onFocus={interactive && side ? (e) => placeBar(e.currentTarget) : undefined}
     >
@@ -479,6 +491,7 @@ export function MessageActions({
           ) : <MarkdownOverride.Provider value={interactive ? translation.override : null}>{children}</MarkdownOverride.Provider>}
         </ReplyCardContext.Provider>
       </div>
+      {reactionForm()}
       {interactive && canTranslate && translation.entry && <Suspense fallback={null}><ReplyTranslationStatus entry={translation.entry} /></Suspense>}
       {interactive && canTranslate && translation.error && <p role="alert" className="mt-1 text-xs text-red">{translation.error}</p>}
       {interactive && canTranslate && translation.notice && <p role="status" className="mt-1 text-xs text-ink-3">{translation.notice}</p>}
@@ -612,6 +625,7 @@ export function MessageActions({
         </Suspense>
       )}
       {interactive && menu && !picking && <MessageMenu
+        reactionPicker={canWriteReactions ? reactionForm(close) : undefined}
         anchor={menu.anchor} onClose={close} primary={actions} more={menu.more}
         itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
         beforeCompact={userMessage?.beforeCompact} retiredSegment={userMessage?.retiredSegment} imageOnly={imageOnly} inPlaceEdit={inPlaceEdit}

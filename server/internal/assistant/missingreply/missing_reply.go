@@ -59,7 +59,7 @@ func (c *Component) Recover(ctx context.Context, machine string, sess proto.Sess
 	}
 	// A silent supervision finish legitimately ends the round quietly (#34570); never nudge it. The exchange
 	// already rejects sourced/background inputs, but this explicit disposition covers a finish inside the page.
-	if transcript.CompletedSilentSupervisionRound(page.Items) {
+	if transcript.CompletedSilentRound(page.Items) {
 		return
 	}
 	if c.host.HeldBy(ctx, machine, sid) != nil {

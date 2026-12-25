@@ -34,6 +34,7 @@ type undeliveredPorts struct {
 	MessageParams               func(ctx context.Context, p assistantwire.SendParams, owner bool) (map[string]any, error)
 	ReapSupervisorSettles       func(now time.Time)
 	RelayLaterOwnerOutcome      func(ctx context.Context, sid string, clientMsgID string, delivered bool)
+	SettleReaction              func(ctx context.Context, r assistantwire.ConversationSent)
 	VoidHumanSend               func(session string, id string)
 	WithOwnerRelayLater         func(ctx context.Context, machine string, sid string, clientMsgID string, p map[string]any, allowNewCarry bool) (func(bool), error)
 }
@@ -59,6 +60,12 @@ type conversationDisabledHost interface {
 }
 
 var _ conversationDisabledHost = undeliveredHost{}
+
+type reactionSettlerHost interface {
+	SettleReaction(ctx context.Context, r assistantwire.ConversationSent)
+}
+
+var _ reactionSettlerHost = undeliveredHost{}
 
 func (h undeliveredHost) AppLang(ctx context.Context, lang string) i18n.Lang {
 	return h.undeliveredPorts.AppLang(ctx, lang)
@@ -110,6 +117,12 @@ func (h undeliveredHost) ReapSupervisorSettles(now time.Time) {
 
 func (h undeliveredHost) RelayLaterOwnerOutcome(ctx context.Context, sid string, clientMsgID string, delivered bool) {
 	h.undeliveredPorts.RelayLaterOwnerOutcome(ctx, sid, clientMsgID, delivered)
+}
+
+func (h undeliveredHost) SettleReaction(ctx context.Context, r assistantwire.ConversationSent) {
+	if h.undeliveredPorts.SettleReaction != nil {
+		h.undeliveredPorts.SettleReaction(ctx, r)
+	}
 }
 
 func (h undeliveredHost) VoidHumanSend(session string, id string) {

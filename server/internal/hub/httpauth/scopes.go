@@ -108,6 +108,7 @@ var readOnlyRoutes = map[string]string{
 	"GET /api/v1/sessions":                                       "",
 	"GET /api/v1/sessions/{mid}/{sid}/info":                      "",
 	"GET /api/v1/sessions/{mid}/{sid}/swarm":                     "",
+	"GET /api/v1/sessions/{mid}/{sid}/reactions":                 "",
 	"GET /api/v1/sessions/{mid}/{sid}/items":                     "",
 	"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full":          "",
 	"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/image":         "",
@@ -159,4 +160,22 @@ func ReadOnlyAccess(mux *http.ServeMux, request *http.Request, scopes []string) 
 		return false, scope
 	}
 	return true, ""
+}
+
+// AuthorizeReadOnly applies the exact route policy to a guest request.
+func AuthorizeReadOnly(w http.ResponseWriter, r *http.Request, mux *http.ServeMux, scopes []string) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		WriteReadOnlyError(w, http.StatusForbidden, "readonly_forbidden", "this read-only session allows GET and HEAD only", "")
+		return false
+	}
+	allowed, missing := ReadOnlyAccess(mux, r, scopes)
+	if allowed {
+		return true
+	}
+	if missing != "" {
+		WriteReadOnlyError(w, http.StatusForbidden, "readonly_scope_required", "this read-only session lacks the required scope", missing)
+	} else {
+		WriteReadOnlyError(w, http.StatusForbidden, "readonly_forbidden", "this read-only session cannot access this route", "")
+	}
+	return false
 }

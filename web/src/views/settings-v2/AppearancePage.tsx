@@ -17,6 +17,7 @@ import {
   AgentIconStyleRows,
   ChatWidthRows,
   ConversationTopicsBarRow,
+  MessageReactionsRow,
   DirectionsCountRow,
   DirectionsOrderRow,
   FontRows,
@@ -118,6 +119,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
         <div>
           <CompactRowHints.Provider value={false}>
             <ConversationTopicsBarRow />
+            <MessageReactionsRow />
             <NavRailSideRow />
           </CompactRowHints.Provider>
           <ConversationPreview />

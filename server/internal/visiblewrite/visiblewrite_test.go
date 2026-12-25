@@ -799,3 +799,10 @@ func TestWorkspaceForkPolicyIsMachineOrAdmin(t *testing.T) {
 		t.Fatalf("workspace_fork should skip human-external visible-write observation, got checked=%v obs=%+v", res.Checked(), res.Observations())
 	}
 }
+
+func TestReactionVisibleWriteAudience(t *testing.T) {
+	policy, ok := LookupBuiltin("message_react")
+	if !ok || policy.Audience() != AudienceOwnerInternal || len(policy.VisibleTextFields()) != 0 {
+		t.Fatalf("message_react must stay in the owner conversation without external prose: %+v", policy)
+	}
+}

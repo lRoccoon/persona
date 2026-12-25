@@ -1,4 +1,6 @@
 {
+  "item_msg_react": "メッセージへのリアクション",
+  "item_msg_react_desc": "アシスタントとの会話で笑顔にカーソルを合わせるか、メッセージを長押ししてリアクションできます。同じリアクションをもう一度選ぶと取り消せます。",
   "adopt_apply_selected": "選択を適用 ({count})",
   "adopt_banner_custom_kept_other": "{count} 件のカスタム設定を保護",
   "adopt_banner_safe_other": "{count} 件を適用可能",

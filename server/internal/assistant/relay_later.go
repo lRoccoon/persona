@@ -559,6 +559,9 @@ func (s *Service) keptMessages() *undelivered.Component {
 		MessageParams:            s.messageParams,
 		ReapSupervisorSettles:    s.reapSupervisorSettles,
 		RelayLaterOwnerOutcome:   s.relayLaterOwnerOutcome,
+		SettleReaction: func(ctx context.Context, r ConversationSent) {
+			s.reactions().Settle(ctx, r)
+		},
 		VoidHumanSend: func(session, id string) {
 			s.humanSent.voidSend(session, id)
 		},

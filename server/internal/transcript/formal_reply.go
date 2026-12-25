@@ -34,7 +34,7 @@ func lastFormalReply(round []proto.Item) int {
 		case it.Kind == proto.KindFold:
 			reply = -1
 		case it.Kind == proto.KindToolUse:
-			if name, _ := PersonaToolCall(it); name != "supervision_finish" && name != "schedule_run_quiet" {
+			if name, _ := PersonaToolCall(it); name != "supervision_finish" && name != "schedule_run_quiet" && name != "message_react" {
 				reply = -1
 			}
 		}
@@ -45,6 +45,9 @@ func lastFormalReply(round []proto.Item) int {
 // silentFinishRecorded returns the index of the last receipt that recorded a silent finish, or -1. A no-op or
 // downgraded receipt recorded no silent disposition, and a failed one never does.
 func silentFinishRecorded(round []proto.Item) int {
+	if reactionWakeID(round) != "" {
+		return silentReactionIndex(round)
+	}
 	uses := pairedToolUses(round)
 	for i, it := range slices.Backward(round) {
 		if it.Kind != proto.KindToolResult || it.ToolUseID == "" {

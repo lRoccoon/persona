@@ -18,6 +18,7 @@ export interface ChatActions {
   /** The composer can send here: "Quote" / "Use as context" / "Edit" / "Edit image" are offered only then. */
   canCompose: boolean;
   source?: { mid: string; sid: string };
+  history?: string;
   sideQuestion?: (quote: DraftQuote) => void;
   promoteSideQuestion?: () => void;
   /** Who the replies are from, for "Quote"'s "Quote Persona · 16:45" (the assistant's name, or the agent). */

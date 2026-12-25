@@ -78,6 +78,13 @@ func (h *Hub) authorizeProjectTodo(ctx context.Context, tok string) (principal, 
 // caller's role goes with them); while it is not connected they are answered 503 assistant_offline.
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
+		if slices.Contains(assistantwire.ReactionRoutes, pattern) {
+			api.HandleFunc(pattern, httpauth.ReactionHandler(func(r *http.Request) (string, bool) {
+				p := principalOf(r.Context())
+				return p.Role, userDeviceWrite(p)
+			}, h.scopedPublicSession, h.sessionOwner, h.forwardHTTP))
+			continue
+		}
 		if httpauth.PTCRouteAllowed(pattern) { // an integration route: a ptc_ principal, to the manager that vouched for it
 			api.HandleFunc(pattern, httpauth.PTCOnly(func(r *http.Request) (string, bool) { p := principalOf(r.Context()); return p.Manager, p.ptc != nil }, h.forwardHTTP))
 			continue
