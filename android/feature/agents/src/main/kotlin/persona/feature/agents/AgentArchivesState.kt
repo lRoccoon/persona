@@ -46,6 +46,7 @@ internal class AgentArchivesState(
     fun restore(session: Session) = change(session, archived = false)
 
     private fun change(session: Session, archived: Boolean) {
+        if (session.unlisted) return
         if (mutable.value.loading || mutable.value.busy != null || !api.supports(session.key)) return
         mutable.value = mutable.value.copy(busy = session.key, error = null)
         scope.launch {
@@ -81,7 +82,7 @@ internal val Session.isUnanswerableExternalClaude: Boolean
 internal val Session.canArchiveAgent: Boolean
     get() {
         val unanswerable = isUnanswerableExternalClaude
-        return !assistant && !archived && !starting &&
+        return !unlisted && !assistant && !archived && !starting &&
             status != "working" && state != "working" &&
             (unanswerable || (status != "blocked" && state != "needs_you")) &&
             !awaitsReply && pendingInteractions == 0 && backgroundWorking != true &&

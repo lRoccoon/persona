@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.SessionLinkLookup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 
@@ -28,7 +29,7 @@ class ChildSessionHomeTest {
         val reads = mutableListOf<SessionKey>()
         val home = resolveChildSessionHome(child.key, window) { key ->
             reads += key
-            listOf(child, parent).firstOrNull { it.key == key }
+            SessionLinkLookup(listOf(child, parent).firstOrNull { it.key == key })
         }
         assertEquals(parent.key, home.key)
         assertEquals("child", home.childSessionId)
@@ -56,7 +57,7 @@ class ChildSessionHomeTest {
     @Test fun wrongMachineLookupCannotRedirectAndClosingCancelsTheLookup() = runTest {
         val key = SessionKey("m", "child")
         assertEquals(ChildSessionHome(key), resolveChildSessionHome(key, emptyList()) {
-            Session("other", "child", foldedUnder = "parent")
+            SessionLinkLookup(Session("other", "child", foldedUnder = "parent"))
         })
         try {
             resolveChildSessionHome(key, emptyList()) { throw CancellationException("Closed") }
@@ -77,10 +78,27 @@ class ChildSessionHomeTest {
 
         // Cold direct subagent lookup fetches child metadata without redirecting to parent.
         val direct = resolveChildSessionHome(child.key, emptyList(), directSubagent = true) { target ->
-            listOf(child, parent).firstOrNull { it.key == target }
+            SessionLinkLookup(listOf(child, parent).firstOrNull { it.key == target })
         }
         assertEquals(child.key, direct.key)
         assertNull(direct.childSessionId)
         assertEquals(listOf(child), direct.rows)
+    }
+
+    @Test fun unconfirmedMissOrUnreadableResponseNeverRetargetsToSamePrefixArchive() = runTest {
+        val archived = Session("desk", "abcd1234-long", archived = true)
+        val key = SessionKey("desk", "abcd1234")
+        var archiveReads = 0
+        for (failure in listOf(false, true)) {
+            val home = resolveChildSessionHome(key, emptyList(), listArchived = {
+                archiveReads++
+                listOf(archived)
+            }) {
+                if (failure) throw java.io.IOException("truncated")
+                SessionLinkLookup()
+            }
+            assertEquals(ChildSessionHome(key), home)
+        }
+        assertEquals(0, archiveReads)
     }
 }

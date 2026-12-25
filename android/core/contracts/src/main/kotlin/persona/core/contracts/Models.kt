@@ -10,6 +10,7 @@ import persona.core.contracts.generated.AgentView
 import persona.core.contracts.generated.VoiceLintEditReason
 import persona.core.contracts.generated.VoiceLintReport
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.json.Json
@@ -995,6 +996,8 @@ data class Session(
     @SerialName("execution_machine_id") val executionMachineId: String? = null,
     /** Optional driver capability descriptor for this session's family; omitted by older hubs. */
     @SerialName("driver") val driver: DriverDescriptorWire? = null,
+    /** Read-only history returned by /info. Local to an open page, never a list row or a wire flag. */
+    @Transient val unlisted: Boolean = false,
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
     /** True for an archived non-assistant Agent session kept outside the active list. */
@@ -1167,7 +1170,7 @@ data class Session(
      * "Delete conversation" is offered: not running (offline, finished, seen or unknown), not still starting, not the assistant's (those
      * archive). The hub accepts and then hides exactly these (server/internal/hub/deleted_sessions.go `stillDeleted`).
      */
-    val canDelete: Boolean get() = !assistant && !starting && status in setOf("offline", "done", "idle", "unknown", "interrupted")
+    val canDelete: Boolean get() = !unlisted && !assistant && !starting && status in setOf("offline", "done", "idle", "unknown", "interrupted")
     val updated: Instant? get() = parseTime(updatedAt)
     /**
      * Its workflows still running, newest first. On a summary row (`summary=1`, one with [waiting]) its [workflowProgress],

@@ -349,6 +349,7 @@ class AgentShareDefaultHubUiTest {
             ),
         )
         val usePinned = mutableStateOf(false)
+        val unlisted = mutableStateOf(false)
         rule.setContent {
             PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
                 CompositionLocalProvider(
@@ -357,9 +358,9 @@ class AgentShareDefaultHubUiTest {
                     val scope = androidx.compose.runtime.rememberCoroutineScope()
                     val chromeState = remember { ChatChromeState(rule.activity.resources, null, scope, {}, {}) }
                     ChatHeader(
-                        session = session,
+                        session = session.copy(unlisted = unlisted.value),
                         machine = machine,
-                        sessions = listOf(session),
+                        sessions = listOfNotNull(session.takeUnless { unlisted.value }),
                         state = chromeState,
                         connection = ConnectionState.Online,
                         readOnly = false,
@@ -394,6 +395,10 @@ class AgentShareDefaultHubUiTest {
         // When pinned via Interface Layout, Share button renders directly in the header for Persona conversations too.
         usePinned.value = true
         rule.waitForIdle()
+        rule.onNodeWithContentDescription("Share conversation").assertExists()
+        rule.runOnIdle { unlisted.value = true }
+        rule.onNodeWithContentDescription("Share conversation").assertDoesNotExist()
+        rule.runOnIdle { unlisted.value = false }
         rule.onNodeWithContentDescription("Share conversation").assertExists()
     }
 

@@ -212,4 +212,32 @@ class OptimisticKeptChatTest {
             .withOptimisticUndelivered(sessions.optimisticUndelivered.value[key].orEmpty())
         assertEquals(listOf("m1", "m2"), effective.undelivered?.map { it.id })
     }
+
+    @Test fun historyPreservesHeldMessagesAndCannotConfirmASwitch() = runBlocking {
+        val listed = Session(key.machineId, key.sessionId)
+        val sessions = FakeOptimisticSessions(emptyList())
+        val held = HeldAgentMessage("held", "waiting", state = "waiting", reason = UndeliveredReason.QUEUED)
+        sessions.addOptimistic(key, held)
+        val observations = SessionDetailObservations(key)
+        var response = listed.copy(unlisted = true)
+        val actions = object : ChatActions {
+            override suspend fun isMuted(session: Session) = false
+            override suspend fun execute(session: Session, action: ChatAction) = error("unused")
+            override suspend fun verify(session: Session, action: ChatAction) = error("unused")
+            override suspend fun completeRow(session: Session): Session = response
+        }
+        observations.read(listed, actions, trackSwitch = true, sessions)
+        assertEquals(response, observations.completeRow)
+        assertEquals(null, observations.switch)
+        assertEquals(listOf(held), sessions.optimisticUndelivered.value[key])
+        response = listed
+        observations.read(listed, actions, trackSwitch = true, sessions)
+        assertEquals(listed, observations.completeRow)
+        assertEquals(1L, observations.switch?.version)
+        assertTrue(sessions.optimisticUndelivered.value.isEmpty())
+        response = listed.copy(unlisted = true)
+        observations.read(listed, actions, trackSwitch = true, sessions)
+        assertEquals(listed, observations.completeRow)
+        assertEquals(1L, observations.switch?.version)
+    }
 }

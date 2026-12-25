@@ -33,6 +33,16 @@ class SummaryRowsTest {
         effort = "high", model = "sonnet", compaction = SessionCompaction("done"), modelPick = ModelPick("team", "sonnet"),
         pendingSwitch = PendingSwitch("work"), runtime = "agentsdk")
 
+    @Test fun listedSummaryReplacesHistoryOrigin() {
+        val summary = Session("mac", "c1", waiting = false)
+        val history = full.copy(unlisted = true)
+        assertSame(summary, summary.keepingDetails(history))
+        val hidden = summary.copy(hiddenInAgents = true).keepingDetails(history)
+        assertFalse(hidden.unlisted)
+        assertTrue(hidden.hiddenInAgents)
+        assertFalse(summary.keepingDetails(hidden).hiddenInAgents)
+    }
+
     @Test fun aSummaryKeepsTheChatsDetailsAndBringsItsOwnPick() {
         val summary = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, model = "opus", effort = "low",
             modelPick = ModelPick("claude", "opus"))
@@ -301,7 +311,7 @@ class SummaryRowsTest {
             // Identity, ownership, host, and capabilities
             "machineId", "sessionId", "manager", "executionMachineId", "host", "driver",
             "capabilities", "attached", "canFork", "startedByPersona", "assistant",
-            "hiddenByDirectory", "hiddenInAgents", "archived", "archiveChangedAt", "archiveSource", "deleted",
+            "hiddenByDirectory", "hiddenInAgents", "unlisted", "archived", "archiveChangedAt", "archiveSource", "deleted",
             "space", "origin", "originRef", "openedBy", "readOnlyReason",
             // Display, workspace, and grouping
             "title", "cwd", "workspaceCwd", "repoRoot", "worktree", "branch",

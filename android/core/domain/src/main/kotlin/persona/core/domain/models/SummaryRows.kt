@@ -11,7 +11,7 @@ import persona.core.contracts.Session
  * does carry (the model, the effort, `model_pick`) is the summary's.
  */
 fun Session.keepingDetails(old: Session?): Session {
-    if (waiting == null || old == null || old.key != key) return this
+    if (waiting == null || old == null || old.unlisted || old.key != key) return this
     return copy(
         launcher = launcher ?: old.launcher,
         requestedModel = requestedModel ?: old.requestedModel,

@@ -168,7 +168,7 @@ class NoHomePageShotsTest {
         var dark by mutableStateOf(false)
         var round by mutableIntStateOf(0)
         var hub by mutableStateOf(Hub(main))
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                 val configuration = Configuration(LocalConfiguration.current).apply {
                     uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or

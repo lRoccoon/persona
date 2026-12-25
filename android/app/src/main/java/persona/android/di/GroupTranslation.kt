@@ -404,6 +404,9 @@ internal fun ChatActions.inGroup(names: GroupNames): ChatActions {
         override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) =
             source.stopBackgroundAndSendUndelivered(names.rawSession(session), messageId)
         override suspend fun info(session: Session) = source.info(names.rawSession(session))
+        override suspend fun lookupLink(session: Session) = source.lookupLink(names.rawSession(session)).let {
+            it.copy(row = it.row?.let(names::session))
+        }
         override suspend fun completeRow(session: Session) = source.completeRow(names.rawSession(session))?.let(names::session)
         override suspend fun completeRow(session: Session, includeArchived: Boolean) =
             source.completeRow(names.rawSession(session), includeArchived)?.let(names::session)

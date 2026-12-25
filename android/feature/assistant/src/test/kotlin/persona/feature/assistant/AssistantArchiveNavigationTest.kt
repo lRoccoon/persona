@@ -58,7 +58,7 @@ class AssistantArchiveNavigationTest {
     private fun show(active: Session = main): Hub {
         val hub = Hub()
         val error = mutableStateOf("")
-        rule.setContent {
+        rule.setFlatSidebarContent {
             CompositionLocalProvider(LocalAppFeedback provides object : AppFeedback {
                 override fun failure(failure: Throwable, operation: Boolean): Boolean {
                     error.value = failure.message.orEmpty()

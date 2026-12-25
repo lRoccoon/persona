@@ -571,6 +571,7 @@ internal fun routedChatActions(
     override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) =
         of(session.machineId).stopBackgroundAndSendUndelivered(session, messageId)
     override suspend fun info(session: Session) = of(session.machineId).info(session)
+    override suspend fun lookupLink(session: Session) = of(session.machineId).lookupLink(session)
     override suspend fun completeRow(session: Session) = of(session.machineId).completeRow(session)
     override suspend fun completeRow(session: Session, includeArchived: Boolean) =
         of(session.machineId).completeRow(session, includeArchived)

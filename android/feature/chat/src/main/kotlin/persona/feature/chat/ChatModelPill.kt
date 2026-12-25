@@ -355,6 +355,7 @@ internal fun AgentModelPill(
     onOpenHandled: () -> Unit = {},
     onConfigure: (() -> Unit)? = null,
 ) {
+    if (session.unlisted) return
     val res = LocalResources.current
     val features = LocalHubFeatures.current
     val scope = rememberCoroutineScope()
@@ -621,6 +622,7 @@ fun PersonaModelPill(
     /** Sends a standalone live `POST …/modes {service_tier}` on a running Assistant session. */
     onServiceTier: ((String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
+    if (session?.unlisted == true) return
     val res = LocalResources.current
     val features = LocalHubFeatures.current
     val scope = rememberCoroutineScope()
@@ -710,9 +712,7 @@ fun PersonaModelPill(
     val catalog = lists.assistantCatalog(machineId, main = isMain)
     val info = (catalog as? JLoadable.Loaded)?.value
     val setup = PersonaModelPanel.setup(chat, info)
-    LaunchedEffect(management, machineId, setup.provider) {
-        readModels(setup.provider)
-    }
+    LaunchedEffect(management, machineId, setup.provider) { readModels(setup.provider) }
     LaunchedEffect(open, management, machineId, info) {
         if (open) info?.launchers.orEmpty().forEach { readModels(it.name, again = true) }
     }

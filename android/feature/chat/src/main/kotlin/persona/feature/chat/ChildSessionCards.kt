@@ -87,10 +87,13 @@ internal suspend fun resolveChildSessionHome(
     side: Boolean = false,
     directSubagent: Boolean = false,
     listArchived: (suspend (String) -> List<Session>)? = null,
-    lookup: suspend (SessionKey) -> Session?,
+    lookup: suspend (SessionKey) -> SessionLinkLookup?,
 ): ChildSessionHome {
+    var confirmedMissing = false
     suspend fun row(target: SessionKey): Session? = rows.firstOrNull { it.key == target } ?: if (!connected) null else try {
-        lookup(target)?.takeIf { it.key == target }
+        val result = lookup(target)
+        if (target == key) confirmedMissing = result?.confirmedMissing == true && result.row == null
+        result?.row?.takeIf { it.key == target }
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { null }
     if (directSubagent) {
@@ -103,7 +106,7 @@ internal suspend fun resolveChildSessionHome(
         )
     }
     val child = row(key)
-    if (child == null && connected && listArchived != null && isShortArchivedSessionPrefix(key.sessionId)) {
+    if (child == null && confirmedMissing && listArchived != null && isShortArchivedSessionPrefix(key.sessionId)) {
         val archived = try {
             listArchived(key.machineId)
         } catch (cancelled: CancellationException) {
@@ -120,7 +123,7 @@ internal suspend fun resolveChildSessionHome(
             )
         }
     }
-    if (child?.isArchivedAgent == true) {
+    if (child != null && (child.isArchivedAgent || child.unlisted)) {
         return ChildSessionHome(
             key = child.key,
             rows = listOf(child).filter { found -> rows.none { it.key == found.key } },
@@ -154,16 +157,16 @@ fun rememberChildSessionHome(
         actions != null && ("sessions_lookup" in features || AgentArchives.FEATURE in features || listed == null) ||
             (listed == null && archives?.supported == true && isShortArchivedSessionPrefix(key.sessionId))
         )
-    var lookedUp by remember(key, actions, archives, listed?.foldedUnder, listed?.foldedUnderMachineId, side, directSubagent) {
+    var lookedUp by remember(key, actions, archives, listed != null, listed?.foldedUnder, listed?.foldedUnderMachineId, side, directSubagent) {
         mutableStateOf<ChildSessionHome?>(null)
     }
-    LaunchedEffect(key, listed?.foldedUnder, listed?.foldedUnderMachineId, needsLookup, actions, archives, features, side, directSubagent) {
+    LaunchedEffect(key, listed != null, listed?.foldedUnder, listed?.foldedUnderMachineId, needsLookup, actions, archives, features, side, directSubagent) {
         if (needsLookup) {
             val archiveList: (suspend (String) -> List<Session>)? = archives?.takeIf { it.supported }?.let { api ->
                 { machineId -> api.list(machineId) }
             }
             lookedUp = resolveChildSessionHome(key, rows, connected, side, directSubagent, listArchived = archiveList) { target ->
-                actions?.completeRow(Session(target.machineId, target.sessionId), includeArchived = true)
+                actions?.lookupLink(Session(target.machineId, target.sessionId))
             }
         }
     }

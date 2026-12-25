@@ -3532,7 +3532,7 @@ internal fun ConversationRow(
     /** Uses consolidated Pin/Unpin + Direction… menu semantics when orthogonal pins are supported (#32533). */
     orthogonalPins: Boolean = false,
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(session.unlisted) { mutableStateOf(false) }
     // What opened an automatic chat takes precedence; a user's own chat keeps its latest message's channel mark (#5196).
     val source = automaticConversationOrigin(origin)
     // The extension that opened it, whose own icon its mark draws once it is there (#10358).
@@ -3566,11 +3566,11 @@ internal fun ConversationRow(
     // A hub title's day and kind ("1101 | Fix | ") in the quiet ink across every style, so the topic is what the eye finds.
     val dated = ConversationTitle.parse(title)
     val resources = androidx.compose.ui.platform.LocalResources.current
-    val swipe = onArchive?.takeIf { menuEnabled && !leader }?.let {
+    val swipe = onArchive?.takeIf { !session.unlisted && menuEnabled && !leader }?.let {
         SwipeAction(stringResource(R.string.assistant_archive), PersonaIcons.archive, Status.Working, it)
     }
     val deliveryHint = if (said == null) assistantDeliveryHint(session) else null
-    val openMenu: (() -> Unit)? = if (menuEnabled) ({ menu = true }) else null
+    val openMenu: (() -> Unit)? = if (!session.unlisted && menuEnabled) ({ menu = true }) else null
     if (compact) {
         val dotStatus = compactConversationDotStatus(ownStatus, working, showState)
         val emphasized = selected || (showState && (ownStatus == Status.Unread || ownStatus == Status.NeedsYou))

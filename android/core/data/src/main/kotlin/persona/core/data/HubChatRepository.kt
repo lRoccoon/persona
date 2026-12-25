@@ -492,6 +492,7 @@ class HubChatRepository(
         override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) =
             delegate.stopBackgroundAndSendUndelivered(session, messageId)
         override suspend fun info(session: Session) = delegate.info(session)
+        override suspend fun lookupLink(session: Session) = delegate.lookupLink(session)
         override suspend fun completeRow(session: Session) = delegate.completeRow(session)
         override suspend fun completeRow(session: Session, includeArchived: Boolean) =
             delegate.completeRow(session, includeArchived)

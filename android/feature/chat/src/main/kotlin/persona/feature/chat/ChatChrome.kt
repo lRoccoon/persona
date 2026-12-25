@@ -139,7 +139,7 @@ internal fun ChatHeader(
 ) {
     var menu by menuOpen
     var developerMenu by remember { mutableStateOf(false) }
-    var sharing by remember(session?.key, agentShares) { mutableStateOf<AgentShares?>(null) }
+    var sharing by remember(session?.key, session?.unlisted, agentShares) { mutableStateOf<AgentShares?>(null) }
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var scrollToSubagents by rememberSaveable { mutableStateOf(false) }
     var reopenOverviewOnReturn by rememberSaveable { mutableStateOf(false) }
@@ -187,7 +187,7 @@ internal fun ChatHeader(
     val subagentOpener = onOpenSubagent ?: onOpenSession
     val linkTitle = connectionTitle(connection)
     val online = connection == null || connection == ConnectionState.Online
-    val canAct = state.available && online && machine?.online != false && !readOnly && session != null
+    val canAct = session?.unlisted != true && state.available && online && machine?.online != false && !readOnly && session != null
     // Renaming changes the terminal tab and Claude's /rename; a session without a terminal renames where its node says it
     // can (a runtime's title, #6294).
     val canRename = state.canRename && online && machine?.online != false && !readOnly && session != null && session.canRename
@@ -217,7 +217,7 @@ internal fun ChatHeader(
     val subagentsShown = subagentRollup != null && session?.assistant != true
     val swarmPresent = (swarmProbe as? SwarmProbeState.Present)?.takeIf { onOpenSwarmBoard != null }
     val swarmShown = swarmPresent != null
-    val terminalInHeader = onTerminal ?: onTerminalHelp
+    val terminalInHeader = (onTerminal ?: onTerminalHelp).takeUnless { session?.unlisted == true }
     val legacyTerminalButton = terminalInHeader != null && ChatTerminalPlaces.inHeader(PersonaTheme.style) &&
         header.choice(HeaderAction.Terminal) == UIPlacementVisibility.More && header.target(HeaderAction.Terminal)?.hasOverride != true
     val openOverview = { scrollToSubagents = false; dialog = "info" }
@@ -226,14 +226,14 @@ internal fun ChatHeader(
         put(HeaderAction.Overview, JAction(stringResource(HeaderAction.Overview.label), HeaderAction.Overview.icon,
             enabled = session != null, onClick = openOverview))
         onFiles?.let { put(HeaderAction.Files, JAction(stringResource(HeaderAction.Files.label), PhIcons.FolderSimple, onClick = it)) }
-        if (session != null) {
+        if (session != null && !session.unlisted) {
             put(HeaderAction.Share, JAction(stringResource(HeaderAction.Share.label), HeaderAction.Share.icon,
                 enabled = agentShares != null && online) {
                 try { sharing = agentShares?.invoke() } catch (_: Exception) { state.notice = shareFailure }
             })
         }
         onSearch?.let { put(HeaderAction.Find, JAction(stringResource(HeaderAction.Find.label), HeaderAction.Find.icon, onClick = it)) }
-        put(HeaderAction.Rename, JAction(stringResource(HeaderAction.Rename.label), HeaderAction.Rename.icon, enabled = canRename) {
+        if (session?.unlisted != true) put(HeaderAction.Rename, JAction(stringResource(HeaderAction.Rename.label), HeaderAction.Rename.icon, enabled = canRename) {
             title = session!!.title; tabName = session.slotName.orEmpty(); dialog = "rename"
         })
         if (session?.assistant == true && topicsBadge.shown) {
@@ -330,7 +330,7 @@ internal fun ChatHeader(
             add(JAction(stringResource(R.string.chat_chrome_todo, todo.title), PhIcons.ListChecks) { onOpenTodo?.invoke(todo.id) })
         }
         // iOS's first item after the to-do: the terminal comes up over the chat.
-        if (onTerminal != null && header.inMore(HeaderAction.Terminal, pinned)) {
+        if (session?.unlisted != true && onTerminal != null && header.inMore(HeaderAction.Terminal, pinned)) {
             add(JAction(stringResource(HeaderAction.Terminal.label), HeaderAction.Terminal.icon, onClick = onTerminal))
         }
         // Resume in Terminal (#5565): offered for a stopped Agent; disabled with why where its computer has no terminal engine.
@@ -373,7 +373,7 @@ internal fun ChatHeader(
             PersonaIcons.sideSessions, subtitle = if (sideRollup.needsYou) stringResource(R.string.chat_side_sessions_needs_you) else null) {
             dialog = "sides"
         })
-        if (onForkSession != null && session != null) {
+        if (onForkSession != null && session != null && !session.unlisted) {
             val turnRunning = session.agentState == AgentState.Working || session.agentState == AgentState.NeedsYou
             add(JAction(
                 stringResource(R.string.chat_menu_fork),
@@ -390,7 +390,7 @@ internal fun ChatHeader(
             })
         }
         more(HeaderAction.Rename)?.let(::add)
-        add(JAction(stringResource(if (state.muted == true) R.string.chat_chrome_unmute else R.string.chat_chrome_mute), enabled = canAct && state.muted != null) {
+        if (session?.unlisted != true) add(JAction(stringResource(if (state.muted == true) R.string.chat_chrome_unmute else R.string.chat_chrome_mute), enabled = canAct && state.muted != null) {
             state.run(session!!, ChatAction.Mute(state.muted != true))
         })
         // Developer-only items fold into one Developer submenu (DESIGN_SYSTEM.md §4.9).
@@ -398,7 +398,7 @@ internal fun ChatHeader(
             add(JAction(stringResource(R.string.chat_chrome_developer), PersonaIcons.agents) { developerMenu = true })
         }
         // The modules' session actions (#13847), after the session's own and before closing it.
-        addAll(ConversationMenuSlots.sessionActions(session?.key).asMenuActions { menu = false })
+        if (session?.unlisted != true) addAll(ConversationMenuSlots.sessionActions(session?.key).asMenuActions { menu = false })
         // Persona's conversations are not agents in a pane; a session without a terminal closes where its node says it can
         // (a runtime's, #6294).
         if (session?.assistant != true && session?.canClose != false)
@@ -707,4 +707,4 @@ internal fun workedMinutes(since: java.time.Instant?, now: java.time.Instant): L
     since?.let { java.time.Duration.between(it, now).toMinutes() }?.takeIf { it >= 1 }
 
 /** Background-only sessions have no foreground turn to interrupt (aligned with Web #17647 / #17656). */
-internal fun showChatInterruptAction(session: Session?): Boolean = session?.isBackgroundOnly() != true
+internal fun showChatInterruptAction(session: Session?): Boolean = session?.unlisted != true && session?.isBackgroundOnly() != true

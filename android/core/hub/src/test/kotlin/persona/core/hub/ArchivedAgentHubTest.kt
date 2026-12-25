@@ -135,7 +135,7 @@ class ArchivedAgentHubTest {
             assertNull(api.completeRow(Session("box-1", "live-legacy"), includeArchived = true))
             assertEquals("/api/v1/sessions/box-1/live-legacy/info", server.takeRequest().path)
 
-            // Archived /info response omitting session_id fills the requested session ID safely.
+            // An archive without a session id cannot prove it belongs to the requested conversation.
             server.enqueue(
                 MockResponse().setBody(
                     """{
@@ -147,9 +147,7 @@ class ArchivedAgentHubTest {
             )
             val recovered = api.completeRow(Session("box-1", "arch-no-id"), includeArchived = true)
             assertEquals("/api/v1/sessions/box-1/arch-no-id/info", server.takeRequest().path)
-            assertEquals(SessionKey("box-1", "arch-no-id"), recovered?.key)
-            assertTrue(recovered?.isArchivedAgent == true)
-            assertEquals("user", recovered?.archiveSource?.kind)
+            assertNull(recovered)
 
             // Malformed or unexpected field types in /info degrade cleanly to null.
             server.enqueue(MockResponse().setBody("""{"archived":"not-a-boolean"}"""))

@@ -11,10 +11,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -40,11 +42,13 @@ import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Interaction
 import persona.core.contracts.Item
 import persona.core.contracts.Machine
+import persona.core.contracts.ModelPick
 import persona.core.contracts.Resolution
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.designsystem.AppStyle
+import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.ReadinessActionId
 import persona.core.designsystem.Tokens
@@ -238,6 +242,53 @@ class TurnErrorFixTest {
         assertEquals("team-relay", repaired)
     }
 
+    @Test fun unlistedAssistantShowsTheErrorWithoutAModelRouteFix() {
+        showTurnErrorChat(AppStyle.Brief, mainConversation = "main", history = true)
+        rule.onNodeWithText("400").assertIsDisplayed()
+        rule.onNodeWithText("Fix it").assertDoesNotExist()
+        rule.onNodeWithText("Follow default").assertDoesNotExist()
+    }
+
+    @Test fun modelRouteCannotClearAPickUntilTheRowIsListedAndWritable() {
+        val row = Session("box", "chat", assistant = true, status = "offline",
+            turnErrorCode = "model_route", modelPick = ModelPick("team", "sonnet"))
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow(emptyList<Machine>())
+            override val sessions = MutableStateFlow(emptyList<Session>())
+            override suspend fun refresh() = Unit
+        }
+        val flags = ChatPageFlags()
+        val chrome = ChatChromeBindings(assistantManagement = pickerManagement, onFixModel = { _, _, _ -> })
+        var unlisted by mutableStateOf(true)
+        var readOnly by mutableStateOf(false)
+        var switches by mutableStateOf(false)
+        lateinit var actions: ChatPageModelActions
+        rule.setContent {
+            CompositionLocalProvider(LocalHubFeatures provides setOf("assistant_model_pick")) {
+                actions = rememberChatPageModelActions(
+                    chrome, row.copy(unlisted = unlisted), switches, glass = false, assistantChat = true,
+                    readOnly = readOnly, canSend = false, turnFix = TurnErrorFix.ModelRoute, flags = flags,
+                    notice = remember { mutableStateOf(null) }, res = LocalResources.current, scope = rememberCoroutineScope(),
+                    sessions = sessions,
+                )
+            }
+        }
+        rule.runOnIdle {
+            assertNull(actions.turnModelActions)
+            unlisted = false
+            readOnly = true
+        }
+        rule.runOnIdle {
+            assertNull(actions.turnModelActions)
+            readOnly = false
+            switches = true
+        }
+        rule.runOnIdle {
+            requireNotNull(actions.turnModelActions?.clearPick).invoke()
+            assertTrue(flags.clearModelPick.value)
+        }
+    }
+
     @Test fun modelRouteOpensOnlyTheChatsOwnUnifiedPickerOnBrief() {
         val fixed = mutableListOf<ReadinessActionId>()
         showTurnErrorChat(AppStyle.Brief, mainConversation = "main", onFix = fixed::add)
@@ -317,11 +368,13 @@ class TurnErrorFixTest {
     }
 
     private fun showTurnErrorChat(style: AppStyle, mainConversation: String, sessionId: String = "main",
-        withManagement: Boolean = true, code: String? = "model_route", text: String = "API Error: 400 model_route",
+        withManagement: Boolean = true, history: Boolean = false, code: String? = "model_route", text: String = "API Error: 400 model_route",
         onFix: (ReadinessActionId) -> Unit = {}, onSend: (String) -> Unit = {}) {
         val key = SessionKey("box", sessionId)
-        val row = Session(machineId = key.machineId, sessionId = key.sessionId, assistant = true, status = "idle", state = "idle",
-            launcher = "claude", turnError = text, turnErrorCode = code)
+        val status = if (history) "offline" else "idle"
+        val row = Session(machineId = key.machineId, sessionId = key.sessionId, assistant = true, status = status, state = status,
+            launcher = "claude", turnError = text, turnErrorCode = code, unlisted = history,
+            modelPick = if (history) ModelPick("team", "sonnet") else null)
         val chats = object : ChatRepository {
             override fun observe(session: SessionKey) = MutableStateFlow(ChatSnapshot(items = listOf(
                 Item("e#0", 1, role = "assistant", kind = "text", text = text)), loading = false))
@@ -330,7 +383,7 @@ class TurnErrorFixTest {
         }
         val sessions = object : SessionsRepository {
             override val machines = MutableStateFlow(emptyList<Machine>())
-            override val sessions = MutableStateFlow(listOf(row))
+            override val sessions = MutableStateFlow(if (history) emptyList() else listOf(row))
             override suspend fun refresh() = Unit
         }
         val sender = object : MessageSender {
@@ -345,6 +398,7 @@ class TurnErrorFixTest {
         rule.setContent {
             PersonaTheme(reduceMotion = true, style = style) {
                 ChatScreen(key, chats, sender, interactions, sessions, onBack = {}, renderStyle = ChatRenderStyle.Assistant,
+                    historyReadOnly = history, historySession = row.takeIf { history },
                     chrome = ChatChromeBindings(assistantManagement = pickerManagement.takeIf { withManagement },
                         mainConversation = mainConversation, onFixModel = { action, _, _ -> onFix(action) }))
             }

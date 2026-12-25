@@ -143,7 +143,7 @@ internal fun rememberChatRowActionPreparation(
         else (projection.lines.lastOrNull() as? ChatLine.ApiError)
             ?.takeIf { it.info.toolSearchUnsupported }?.let { TurnErrorFix.ToolSearchUnsupported }
     }
-    val turnFix = if (tailCompactKind == null && renderStyle == ChatRenderStyle.Assistant) {
+    val turnFix = if (!readOnly && session?.unlisted != true && tailCompactKind == null && renderStyle == ChatRenderStyle.Assistant) {
         if (session?.turnErrorCode.isNullOrBlank()) rawTurnFix else TurnErrorFix.of(session.turnErrorCode)
     } else null
     val exhausted = remember(projection.lines, session?.modelFallback, tailCompactKind) {

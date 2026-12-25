@@ -503,7 +503,7 @@ class HttpAssistantManagement private constructor(
             )
         } catch (failure: HubFailure) {
             // Another device already deleted it: authoritative tombstone, never inferred from a generic 404.
-            if (failure.code == "conversation_deleted") return
+            if (failure.infoOutcome(session) == InfoOutcome.Deleted) return
             val code = failure.code
             if ((failure.status == 400 || failure.status == 409) && !code.isNullOrBlank()) {
                 throw AssistantRefused(code, failure.message)
@@ -512,7 +512,7 @@ class HttpAssistantManagement private constructor(
         }
         val ok = (answer["ok"] as? JsonPrimitive)?.booleanOrNull == true
         val deleted = (answer["deleted"] as? JsonPrimitive)?.booleanOrNull == true
-        if (!ok || !deleted) {
+        if (!answer.matchesSession(session) || !ok || !deleted) {
             throw HubFailure(HubError.Protocol, "hub did not confirm conversation deletion", retryable = false)
         }
     }

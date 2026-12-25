@@ -403,7 +403,7 @@ class LeaderArchiveGuardTest {
 
     @Test fun assistantScreenHostProtectsLeaderAndKeepsOrdinarySwipeAndDirectMenuArchive() {
         val hub = ScreenHub()
-        rule.setContent {
+        rule.setFlatSidebarContent {
             AssistantScreen(
                 navigator = navigator,
                 repository = hub,

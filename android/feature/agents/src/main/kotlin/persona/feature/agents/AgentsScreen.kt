@@ -1136,6 +1136,7 @@ internal fun agentStoppedSessionMenuItems(
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentRow)
     // A stopped session must still open even when every optional tool is hidden.
     val openReadOnly = JAction(stringResource(R.string.agents_action_open_read_only), onClick = onOpen)
+    if (row.session.unlisted) return listOf(openReadOnly)
     return placement.menu(buildList {
         shareAction?.let { add(placement.bind(AgentShare, agentShareAction(enabled = !busy && hubOnline, onClick = it))) }
         add(null to openReadOnly)
@@ -1859,6 +1860,7 @@ internal fun AgentSessionMenuItems(
     nested: Boolean = false,
     archive: JAction? = null,
 ): List<JAction> {
+    if (row.session.unlisted) return emptyList()
     val copy = rememberCopy()
     val session = row.session
     val compareHost = persona.feature.agents.compareruns.LocalCompareRunsHost.current

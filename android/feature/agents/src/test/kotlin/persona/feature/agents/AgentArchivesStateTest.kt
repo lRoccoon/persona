@@ -10,6 +10,16 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentArchives
 
 class AgentArchivesStateTest {
+    @Test fun historyDoesNotOfferOrStartAnArchiveWrite() = runTest {
+        val api = ArchiveFake()
+        val state = AgentArchivesState(api, this) { _, _ -> error("unexpected archive") }
+        val history = api.source.first().copy(unlisted = true)
+        assertFalse(history.canArchiveAgent)
+        state.archive(history)
+        advanceUntilIdle()
+        assertEquals(0, api.writes)
+    }
+
     @Test fun bothSourcesArchiveAndRestoreWithoutChangingTheirIdentity() = runTest {
         val api = ArchiveFake()
         val changed = mutableListOf<Pair<SessionKey, Boolean>>()

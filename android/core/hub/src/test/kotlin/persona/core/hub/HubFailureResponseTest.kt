@@ -13,6 +13,14 @@ class HubFailureResponseTest {
         .request(Request.Builder().url("http://hub.example.com/api/v1/ws").build())
         .protocol(Protocol.HTTP_1_1).code(code).message("refused").body(body.toResponseBody()).build()
 
+    @Test fun codeWithoutDisplayTextSurvivesBothListAndDetailErrors() {
+        for (status in listOf(404, 410, 500)) {
+            val failure = HubFailure.from(response(status, """{"code":"conversation_deleted"}"""))
+            assertEquals("conversation_deleted", failure.code)
+            assertEquals("HTTP $status", failure.message)
+        }
+    }
+
     @Test fun plaintextFromAPublicSourceIsTlsRequired() {
         assertEquals(HubError.TlsRequired, HubFailure.from(response(403, """{"error":"tls","code":"tls_required"}""")).kind)
     }

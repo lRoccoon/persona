@@ -60,6 +60,7 @@ class HttpChatActions internal constructor(
     override suspend fun isMuted(session: Session): Boolean = muted(getMutes(), session)
 
     override suspend fun execute(session: Session, action: ChatAction): ChatActionResult = lock.withLock {
+        if (session.unlisted) return@withLock ChatActionResult.Failed(CoreText.of(Key.ActionNotDone))
         val key = session.key to kind(action)
         uncertain[key]?.let { previous ->
             if (!verifyLocked(session, previous).isDone) return@withLock ChatActionResult.Unknown
@@ -413,72 +414,86 @@ class HttpChatActions internal constructor(
     override suspend fun info(session: Session): SessionInfo =
         request(api("sessions", session.machineId, session.sessionId, "info"), "GET", null).use {
             if (!it.isSuccessful) throw HubFailure.from(it)
-            JsonCodec.decodeFromString<SessionInfo>(it.body!!.string())
+            val obj = JsonCodec.parseToJsonElement(it.body!!.string()).jsonObject
+            if (!obj.matchesSession(session.key) || obj.isDeletedSession())
+                throw HubFailure(HubError.Protocol, retryable = false)
+            JsonCodec.decodeFromJsonElement<SessionInfo>(obj)
         }
 
     override suspend fun completeRow(session: Session): Session? = completeRow(session, includeArchived = false)
 
-    override suspend fun completeRow(session: Session, includeArchived: Boolean): Session? {
-        if (sessionsLookup()) {
-            val url = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/sessions")
-                .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
-                .addQueryParameter("machine_id", session.machineId).addQueryParameter("session_id", session.sessionId)
-                .apply {
-                    if (includeArchived && agentSessionArchives()) addQueryParameter("include_archived", "1")
-                }.build()
-            val row = try {
-                request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use {
-                    if (!it.isSuccessful) throw HubFailure.from(it)
-                    JsonCodec.decodeFromString<SessionsResponse>(it.body!!.string()).sessions
-                        .firstOrNull { candidate ->
-                            candidate.sessionId == session.sessionId &&
-                                (candidate.machineId.isEmpty() || candidate.machineId == session.machineId)
-                        }?.copy(machineId = session.machineId)
+    override suspend fun completeRow(session: Session, includeArchived: Boolean): Session? =
+        if (includeArchived) lookupLink(session).row else exactRow(session, includeArchived = false)
+
+    private suspend fun exactRow(session: Session, includeArchived: Boolean): Session? {
+        if (!sessionsLookup()) return null
+        val url = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/sessions")
+            .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
+            .addQueryParameter("machine_id", session.machineId).addQueryParameter("session_id", session.sessionId)
+            .apply {
+                if (includeArchived && agentSessionArchives()) addQueryParameter("include_archived", "1")
+            }.build()
+        return request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use {
+            if (!it.isSuccessful) throw HubFailure.from(it)
+            JsonCodec.decodeFromString<SessionsResponse>(it.body!!.string()).sessions
+                .firstOrNull { candidate ->
+                    !candidate.deleted && candidate.sessionId == session.sessionId &&
+                        (candidate.machineId.isEmpty() || candidate.machineId == session.machineId)
+                }?.copy(machineId = session.machineId)
+        }
+    }
+
+    override suspend fun lookupLink(session: Session): SessionLinkLookup {
+        try {
+            exactRow(session, includeArchived = true)?.let { return SessionLinkLookup(it) }
+        } catch (failure: HubFailure) {
+            // Some older hubs refuse the exact filter. Hidden or ambiguous 404s never authorize a redirect.
+            val unsupported = failure.status in setOf(405, 501) ||
+                (failure.status != 404 && failure.code in setOf("unsupported", "unsupported_feature", "not_supported"))
+            if (!unsupported) {
+                when (failure.infoOutcome(session.key)) {
+                    InfoOutcome.NonDetail -> return SessionLinkLookup()
+                    InfoOutcome.NotFound -> Unit
+                    else -> throw failure
                 }
-            } catch (failure: HubFailure) {
-                if (!includeArchived || !isLookupUnsupported(failure)) throw failure
-                null
             }
-            if (row != null) return row
         }
-        if (!includeArchived) return null
-        return archivedSessionInfo(session)
+        try {
+            return request(api("sessions", session.machineId, session.sessionId, "info"), "GET", null).use { response ->
+                if (!response.isSuccessful) throw HubFailure.from(response)
+                SessionLinkLookup(decodeSessionDetail(response.body!!.string(), session.key, sessionsLookup()).row)
+            }
+        } catch (failure: HubFailure) {
+            return when (failure.infoOutcome(session.key)) {
+                InfoOutcome.NotFound -> SessionLinkLookup(confirmedMissing = true)
+                InfoOutcome.NonDetail -> if (failure.status == 405 || failure.status == 501)
+                    SessionLinkLookup(legacyRow(session)) else SessionLinkLookup()
+                else -> throw failure
+            }
+        }
     }
 
-    private fun isLookupUnsupported(failure: HubFailure): Boolean =
-        failure.status in setOf(404, 405, 501) ||
-            failure.code in setOf("unsupported", "unsupported_feature", "not_supported")
-
-    private suspend fun archivedSessionInfo(session: Session): Session? = try {
-        request(api("sessions", session.machineId, session.sessionId, "info"), "GET", null).use { response ->
-            if (!response.isSuccessful) throw HubFailure.from(response)
-            decodeArchivedSessionInfo(response.body!!.string(), session)
-        }
-    } catch (failure: HubFailure) {
-        if (failure.status in setOf(404, 405, 501)) null else throw failure
-    }
-
-    private fun decodeArchivedSessionInfo(body: String, session: Session): Session? = try {
-        val obj = JsonCodec.parseToJsonElement(body) as? JsonObject ?: return null
-        if (obj["archived"]?.jsonPrimitive?.booleanOrNull != true) return null
-        val normalized = if (obj["session_id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
-            JsonObject(obj + ("session_id" to JsonPrimitive(session.sessionId)))
-        } else {
-            obj
-        }
-        val row = JsonCodec.decodeFromJsonElement<Session>(normalized)
-        if (row.isArchivedAgent &&
-            (row.sessionId.isEmpty() || row.sessionId == session.sessionId) &&
-            (row.machineId.isEmpty() || row.machineId == session.machineId)
-        ) {
-            row.copy(machineId = session.machineId, sessionId = session.sessionId)
-        } else {
-            null
-        }
-    } catch (_: SerializationException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
+    /** Hubs without /info can ignore session_id. Follow their cursors, accepting only the full key. */
+    private suspend fun legacyRow(session: Session): Session? {
+        val cursors = mutableSetOf<String>()
+        var cursor: String? = null
+        do {
+            val url = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/sessions")
+                .addQueryParameter("summary", "0").addQueryParameter("limit", "50")
+                .addQueryParameter("machine_id", session.machineId)
+                .apply {
+                    if (agentSessionArchives()) addQueryParameter("include_archived", "1")
+                    cursor?.let { addQueryParameter("cursor", it) }
+                }.build()
+            val page = request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use {
+                if (!it.isSuccessful) throw HubFailure.from(it)
+                JsonCodec.decodeFromString<SessionListPage>(it.body!!.string())
+            }
+            page.sessions.firstOrNull { it.key == session.key && !it.deleted }?.let { return it }
+            if (!page.hasMore) return null
+            cursor = page.nextCursor?.takeIf { it.isNotBlank() && cursors.add(it) }
+                ?: throw HubFailure(HubError.Protocol, retryable = false)
+        } while (true)
     }
 
     override suspend fun childRows(session: Session): List<Session> = childPage(session).sessions
@@ -582,6 +597,7 @@ class HttpChatActions internal constructor(
     }
 
     override suspend fun verify(session: Session, action: ChatAction): ChatActionResult = lock.withLock {
+        if (session.unlisted) return@withLock ChatActionResult.Failed(CoreText.of(Key.ActionNotDone))
         verifyLocked(session, uncertain[session.key to kind(action)] ?: action)
     }
 

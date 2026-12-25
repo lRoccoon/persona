@@ -61,7 +61,7 @@ class ConversationTagsScreenTest {
 
     private fun show(hub: HistoryHub): HistoryHub {
         val requested = hub.assistant.value.mainSession
-        rule.setContent {
+        rule.setFlatSidebarContent {
             CompositionLocalProvider(LocalAppFeedback provides object : AppFeedback {
                 override fun failure(failure: Throwable, operation: Boolean): Boolean {
                     notices += failure.message.orEmpty()

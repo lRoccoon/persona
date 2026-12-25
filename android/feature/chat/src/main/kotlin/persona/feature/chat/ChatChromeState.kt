@@ -85,6 +85,7 @@ internal class ChatChromeState(
         tabName: String?,
         canRenameTab: Boolean = session.canRenameTab(),
     ) {
+        if (session.unlisted) return
         val service = renamer ?: return
         val edit = SessionRename.changes(session, title, tabName, canRenameTab = canRenameTab)
         if (!canRename || !edit.changed) return
@@ -103,6 +104,7 @@ internal class ChatChromeState(
         name: String,
         canRenameTab: Boolean = session.canRenameTab(),
     ) {
+        if (session.unlisted) return
         val service = renamer ?: return
         val edit = SessionRename.unifiedChanges(session, name, canRenameTab = canRenameTab)
         if (!canRename || !edit.changed) return
@@ -135,6 +137,7 @@ internal class ChatChromeState(
     }
 
     suspend fun loadMute(session: Session) {
+        if (session.unlisted) return
         try { muted = actions?.isMuted(session) }
         catch (error: CancellationException) { throw error }
         catch (_: Exception) { muted = null }
@@ -143,7 +146,7 @@ internal class ChatChromeState(
     /** [onFinish]: called once the action ran, with whether it went through; not called when nothing was sent. */
     fun run(session: Session, action: ChatAction, verify: Boolean = false, onFinish: (Boolean) -> Unit = {}) {
         val service = actions ?: return
-        if (busy || (!verify && pending != null)) return
+        if (session.unlisted || busy || (!verify && pending != null)) return
         busy = true
         var done = false
         scope.launch {

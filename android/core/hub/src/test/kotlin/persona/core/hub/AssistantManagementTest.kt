@@ -339,6 +339,20 @@ class AssistantManagementTest {
             api.deleteConversation(target)
             server.takeRequest()
 
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"code":"conversation_deleted"}"""))
+            api.deleteConversation(target)
+            server.takeRequest()
+            for ((status, body) in listOf(
+                500 to """{"code":"conversation_deleted"}""",
+                410 to """{"code":"conversation_deleted","machine_id":"other"}""",
+                404 to """{"code":"conversation_deleted","session_id":"other"}""",
+                200 to """{"ok":true,"deleted":true,"session_id":"other"}""",
+            )) {
+                server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+                assertTrue(runCatching { api.deleteConversation(target) }.exceptionOrNull() is HubFailure)
+                server.takeRequest()
+            }
+
             // A 404 without conversation_deleted stays a real HubFailure.
             server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
             assertEquals(404, (runCatching { api.deleteConversation(target) }.exceptionOrNull() as HubFailure).status)
@@ -361,9 +375,10 @@ class AssistantManagementTest {
             server.takeRequest()
 
             // Stale pairing guard stops requests before sending.
+            val beforeRefusal = server.requestCount
             current = false
             assertTrue(runCatching { api.deleteConversation(target) }.exceptionOrNull() is CancellationException)
-            assertEquals(6, server.requestCount)
+            assertEquals(beforeRefusal, server.requestCount)
         }
     }
 

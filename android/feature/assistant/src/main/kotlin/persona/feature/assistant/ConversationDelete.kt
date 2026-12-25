@@ -47,7 +47,7 @@ internal fun conversationDeleteAllowed(
 ): Boolean {
     if (!supported) return false
     if (session.machineId.isBlank() || session.sessionId.isBlank()) return false
-    if (session.deleted) return false
+    if (session.unlisted || session.deleted) return false
     if (main != null && (session.key == main || session.sessionId == main.sessionId)) return false
     if (!builtIn.isNullOrBlank() && session.sessionId == builtIn) return false
     if (pinned || leader) return false

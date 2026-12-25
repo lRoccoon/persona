@@ -20,7 +20,7 @@ import persona.core.contracts.isTraeCliId
 
 val Session.hasSource: Boolean get() = !sourceKind.isNullOrEmpty()
 val Session.canRead: Boolean get() = !hasSource || capabilities?.read == true
-val Session.canSend: Boolean get() = !isArchivedAgent && !isStoppedAgent && (!hasSource || capabilities?.send == true)
+val Session.canSend: Boolean get() = !unlisted && !isArchivedAgent && !isStoppedAgent && (!hasSource || capabilities?.send == true)
 /**
  * Working only because background work (tasks, subagents, workflows, or waiting commands) outlived the foreground turn:
  * there is no active foreground turn to interrupt or queue behind (aligned with Web #17647 / #17656).
@@ -34,8 +34,8 @@ val Session.isForegroundWorking: Boolean
     get() = status == "working" && !isBackgroundOnly()
 
 val Session.canInterrupt: Boolean
-    get() = !isStoppedAgent && !isBackgroundOnly() && (!hasSource || capabilities?.interrupt == true)
-val Session.canApprove: Boolean get() = !isStoppedAgent && (!hasSource || capabilities?.approve == true)
+    get() = !unlisted && !isStoppedAgent && !isBackgroundOnly() && (!hasSource || capabilities?.interrupt == true)
+val Session.canApprove: Boolean get() = !unlisted && !isStoppedAgent && (!hasSource || capabilities?.approve == true)
 
 /** A desktop Codex (or app-server/driver-declared) async question is answered by sending a message to its owning window. */
 fun Session.canAnswerInteraction(request: Interaction): Boolean {
@@ -53,7 +53,7 @@ fun Session.canAnswerInteraction(request: Interaction): Boolean {
 }
 
 /** A pane in a terminal engine: the terminal and its keys; closing and renaming where the node says nothing else ([canClose], [canRename]). */
-val Session.canTerminal: Boolean get() = !hasSource || capabilities?.terminal == true
+val Session.canTerminal: Boolean get() = !unlisted && (!hasSource || capabilities?.terminal == true)
 /**
  * Close the agent: the node's capabilities.close where it says (a runtime's session closes without a terminal, #6294),
  * else a terminal's, as before.
@@ -134,7 +134,8 @@ val Session.canChangeModes: Boolean get() = isLive && canSend && (capabilities?.
  */
 val Session.stoppedClaudeModes: Boolean
     get() {
-        if (assistant || isArchivedAgent || starting || hasSource || agentSurface == "desktop") return false
+        if (!canTerminal || capabilities?.terminal == false || assistant || isArchivedAgent ||
+            starting || hasSource || agentSurface == "desktop") return false
         if (!isClaude) return false
         if (capabilities?.modes == false && capabilities?.model == false) return false
         return isStoppedAgent || agentState == AgentState.Offline || !isLive

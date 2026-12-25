@@ -51,7 +51,7 @@ val Session.isStoppedAgent: Boolean
 
 /** Whether the chat's ⋯ offers to bring [session] back in a terminal on [machine]. */
 fun terminalResume(session: Session?, machine: Machine?): TerminalResume {
-    if (session == null || session.assistant || session.starting) return TerminalResume.Hidden
+    if (session == null || session.unlisted || session.assistant || session.starting) return TerminalResume.Hidden
     if (session.status != "offline" && session.status != "interrupted") return TerminalResume.Hidden
     val agentRow = (session.sourceKind.isNullOrEmpty() || session.sourceKind == "codex_history") &&
         (session.agent.isNullOrEmpty() || session.agent == "claude" || session.agent == "codex" || session.agent == "traex")

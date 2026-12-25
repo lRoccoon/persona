@@ -347,7 +347,7 @@ class AssistantSidebarContentTest {
             }
         }
         var active by mutableStateOf(first.key)
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
                 CompositionLocalProvider(LocalAssistantHost provides testBindings(management, repository)) {
                     Box(Modifier.width(400.dp).height(1200.dp)) {
@@ -398,7 +398,7 @@ class AssistantSidebarContentTest {
         val management = object : AssistantManagement by testManagement(emptyList()) {
             override fun forManager(manager: String?): AssistantManagement = this
         }
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
                 Box(Modifier.width(400.dp).height(1200.dp)) {
                     AssistantSidebarContent(snapshot, repository, first.key, operations, demo = false,

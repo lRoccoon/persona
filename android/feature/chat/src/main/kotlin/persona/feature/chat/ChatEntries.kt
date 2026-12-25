@@ -248,6 +248,7 @@ fun ChatDestination(
     val session = home.key
     val shownMetadata = metadata + home.rows
     val shownSession = shownMetadata.firstOrNull { it.key == session }
+    val historyOnly = historyReadOnly || shownSession?.unlisted == true
     val managerChoice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val managerId = shownSession?.manager ?: managerChoice.shown
     val assistantManagement = remember(wiring?.assistantManagement, managerId) {
@@ -272,10 +273,10 @@ fun ChatDestination(
         shownMetadata.any { it.key == session && it.assistant }) ChatRenderStyle.Assistant else ChatRenderStyle.Agent
     val untitledDirection = stringResource(R.string.chat_mention_direction_untitled)
     val directionMentions = remember(
-        historyReadOnly, style, sameAssistantHub, assistantSnapshot, session, roleSession?.manager, roleSession?.space,
+        historyOnly, style, sameAssistantHub, assistantSnapshot, session, roleSession?.manager, roleSession?.space,
         machines, managerId, shownMetadata, untitledDirection,
     ) {
-        if (historyReadOnly || style != ChatRenderStyle.Assistant || !sameAssistantHub || !roleSession?.space.isNullOrBlank()) {
+        if (historyOnly || style != ChatRenderStyle.Assistant || !sameAssistantHub || !roleSession?.space.isNullOrBlank()) {
             emptyList()
         } else {
             assistantSnapshot.directionMentionsForChat(
@@ -296,7 +297,7 @@ fun ChatDestination(
             sharingManager?.let { owner -> { provider.forSession(session, owner, sharingKind) } }
         }
     }
-    val editor = rememberChatDraftEditor(if (historyReadOnly) null else wiring, session)
+    val editor = rememberChatDraftEditor(if (historyOnly) null else wiring, session)
     val composer by (editor?.composer ?: remember { MutableStateFlow<ChatComposerState?>(null) }).collectAsStateWithLifecycle()
     val error by (editor?.error ?: remember { MutableStateFlow<Int?>(null) }).collectAsStateWithLifecycle()
     ComposerFocusAskEffect(session, composer)
@@ -325,8 +326,8 @@ fun ChatDestination(
     }
     fun close() { openedFileMachine = null; openedPath = null; openedLine = null }
     // The next card another chat waits on you with, after answering here (Persona's conversation in the Assistant tab).
-    val elsewhere = LocalWaitingElsewhere.current.takeUnless { historyReadOnly }
-    val activeReview = resolveChatReviewApi(wiring?.review, LocalReviewApi.current, historyReadOnly)
+    val elsewhere = LocalWaitingElsewhere.current.takeUnless { historyOnly }
+    val activeReview = resolveChatReviewApi(wiring?.review, LocalReviewApi.current, historyOnly)
     val translationSettings = wiring?.translationSettings
     val translationPrefs = translationSettings?.prefs?.collectAsStateWithLifecycle()?.value
     val managerGroup = persona.core.designsystem.LocalManagerGroup.current
@@ -373,23 +374,23 @@ fun ChatDestination(
                 onTerminal = onTerminal ?: { navigator.navigate(TerminalRoute(it.machineId, it.sessionId)) },
                 onResumeInTerminal = { navigator.navigate(TerminalRoute(it.machineId, it.sessionId, resume = true)) },
                 chrome = ChatChromeBindings(covered = openedPath != null,
-                    actions = wiring?.actions.takeUnless { historyReadOnly },
-                    forkActions = wiring?.actions,
-                    takeoverActions = wiring?.actions,
+                    actions = wiring?.actions.takeUnless { historyOnly },
+                    forkActions = wiring?.actions.takeUnless { shownSession?.unlisted == true },
+                    takeoverActions = wiring?.actions.takeUnless { shownSession?.unlisted == true },
                     connection = wiring?.connection,
                     childSessionId = home.childSessionId.takeIf { landedSide == null },
                     lookupRows = home.rows,
-                    worktrees = wiring?.worktrees.takeUnless { historyReadOnly },
+                    worktrees = wiring?.worktrees.takeUnless { historyOnly },
                     onOpenSession = {
                         if (historyReadOnly) onHistoryBack?.invoke()
                         navigator.navigate(ChatRoute(it.machineId, it.sessionId))
                     },
                     decisionSource = route.decisionSource,
-                    onOpenDecisionSource = if (historyReadOnly) null else ({ chat, toolUseId ->
+                    onOpenDecisionSource = if (historyOnly) null else ({ chat, toolUseId ->
                         navigator.navigate(ChatRoute(chat.machineId, chat.sessionId, persona.core.navigation.ConversationKind.Agent,
                             subagentDetail = true, decisionSource = persona.core.navigation.DecisionSource(toolUseId)))
                     }),
-                    onOpenSide = if (historyReadOnly) null else ({ navigator.navigate(ChatRoute(it.machineId, it.sessionId,
+                    onOpenSide = if (historyOnly) null else ({ navigator.navigate(ChatRoute(it.machineId, it.sessionId,
                         persona.core.navigation.ConversationKind.Agent, side = true)) }),
                     onOpenAssistant = {
                         if (historyReadOnly) onHistoryBack?.invoke()
@@ -407,7 +408,7 @@ fun ChatDestination(
                     files = wiring?.files, hubScope = wiring?.scope?.path.orEmpty(), ports = wiring?.ports,
                     onOpenPath = if (canOpenFilePath) ({ path, line -> open(path, line) }) else null,
                     onOpenMachineFile = if (canOpenMachineFile) ({ machineId, path -> openMachineFile(machineId, path) }) else null,
-                    tasks = wiring?.tasks?.takeIf { style == ChatRenderStyle.Assistant && !historyReadOnly },
+                    tasks = wiring?.tasks?.takeIf { style == ChatRenderStyle.Assistant && !historyOnly },
                     handoffTasks = wiring?.tasks,
                     handoffManager = managerId.orEmpty(),
                     assistantManagement = assistantManagement,
@@ -417,23 +418,23 @@ fun ChatDestination(
                     execution = executionConfig,
                     mainConversation = assistantSnapshot.mainSession?.sessionId,
                     leaderConversations = assistantSnapshot.leaders.toSet(),
-                    agentShares = sharing,
+                    agentShares = sharing.takeUnless { historyOnly },
                     inboxTrays = services.inboxTrays(), inboxScope = wiring?.scope?.path,
                     waiting = elsewhere?.waiting.orEmpty(), onOpenRequest = elsewhere?.open,
-                    review = wiring?.review.takeUnless { historyReadOnly },
+                    review = wiring?.review.takeUnless { historyOnly },
                     translation = wiring?.translation,
-                    skillCatalog = wiring?.skillCatalog.takeUnless { historyReadOnly },
+                    skillCatalog = wiring?.skillCatalog.takeUnless { historyOnly },
                     swarmBoard = wiring?.swarmBoard,
                     directionMentions = directionMentions,
                     replyTranslationMode = translationPrefs?.replyMode ?: ReplyTranslationMode.Bilingual,
                     onReplyTranslationModeChange = translationSettings?.let { settings ->
                         { mode -> settings.update { it.copy(replyMode = mode) } }
                     },
-                    terminalPanes = (terminalPanes ?: wiring?.terminalPanes).takeUnless { historyReadOnly },
-                    onOpenHomeTerminal = if (historyReadOnly) null else ({ mid, tid ->
+                    terminalPanes = (terminalPanes ?: wiring?.terminalPanes).takeUnless { historyOnly },
+                    onOpenHomeTerminal = if (historyOnly) null else ({ mid, tid ->
                         navigator.navigate(HomeTerminalRoute(machineId = mid, terminal = tid))
                     }),
-                    onOpenTerminal = if (historyReadOnly) null else { key ->
+                    onOpenTerminal = if (historyOnly) null else { key ->
                         val hubNamespace = GroupKeys.namespaceOf(session.machineId) ?: managerGroup
                         val scoped = if (hubNamespace.isNullOrBlank() || GroupKeys.namespaceOf(key.machineId) != null) key
                             else GroupKeys.key(key, hubNamespace)
@@ -442,7 +443,7 @@ fun ChatDestination(
                     },
                     // Ask in the owning direction chat (#33365): carry the decision quote into the leader
                     // conversation's composer without sending, then open it; the card stays pending.
-                    onAskDecisionInChat = if (historyReadOnly) null else { targetSid, quote ->
+                    onAskDecisionInChat = if (historyOnly) null else { targetSid, quote ->
                         val targetMachine = assistantSnapshot.conversations.firstOrNull { it.sessionId == targetSid }?.machineId
                             ?.takeIf { it.isNotBlank() }
                             ?: metadata.firstOrNull { it.sessionId == targetSid }?.machineId?.takeIf { it.isNotBlank() }
@@ -458,11 +459,11 @@ fun ChatDestination(
                     }),
                 renderStyle = style,
                 embedded = embedded, showTopBar = showTopBar,
-                historyReadOnly = historyReadOnly, historyFooter = historyFooter, historySession = historySession,
+                historyReadOnly = historyOnly, historyFooter = historyFooter, historySession = historySession,
                 healthChat = healthChat,
                 composerState = composer, onDraftChanged = editor?.let { it::changed },
-                composerService = wiring?.composer.takeUnless { historyReadOnly },
-                statusBindings = ChatStatusBindings(recovery = wiring?.recovery.takeUnless { historyReadOnly }, draftSaveError = error?.let { stringResource(it) }),
+                composerService = wiring?.composer.takeUnless { historyOnly },
+                statusBindings = ChatStatusBindings(recovery = wiring?.recovery.takeUnless { historyOnly }, draftSaveError = error?.let { stringResource(it) }),
                 onContextCleared = { navigator.navigate(ChatRoute(it.machineId, it.sessionId)) },
                 onLatestItemChanged = onLatestItemChanged)
             if (openedPath != null && (canOpenFilePath || (openedFileMachine != null && canOpenMachineFile))) {

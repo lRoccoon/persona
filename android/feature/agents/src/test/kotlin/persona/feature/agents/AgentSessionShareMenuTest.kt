@@ -35,6 +35,31 @@ import persona.core.moduleapi.SecondaryAction.AgentShare
 class AgentSessionShareMenuTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun historyOnlyMenusNeverOfferPinMuteArchiveDeleteOrFork() {
+        val row = AgentSession(Session("desk", "history", status = "offline", unlisted = true))
+        var live: List<JAction>? = null
+        var stopped: List<JAction>? = null
+        var opened = false
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                live = AgentSessionMenuItems(
+                    row, pinned = false, muted = false, busy = false, onOpen = {}, onPin = {}, onMute = {},
+                    onRead = {}, onRename = {}, onStopLoop = {}, onHandoff = {}, onClose = {}, onDelete = {},
+                    archive = JAction("Archive") {},
+                )
+                stopped = agentStoppedSessionMenuItems(
+                    row, shareAction = {}, hubOnline = true, forkOnline = true, busy = false,
+                    takeoverActions = emptyList(), forkAction = {}, archiveAction = JAction("Archive") {},
+                    showDelete = true, onOpen = { opened = true }, onDelete = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        assertTrue(live!!.isEmpty())
+        stopped!!.single().onClick()
+        assertTrue(opened)
+    }
+
     @Test fun shareConversationIsFirstInLiveAndStoppedAgentMenus() {
         val liveSession = Session(
             machineId = "mac",

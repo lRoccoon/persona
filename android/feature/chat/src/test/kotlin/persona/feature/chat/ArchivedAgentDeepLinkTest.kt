@@ -33,6 +33,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionInfo
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.SessionLinkLookup
 import persona.core.contracts.api.AgentArchives
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
@@ -59,7 +60,7 @@ class ArchivedAgentDeepLinkTest {
             key = archived.key,
             rows = emptyList(),
             connected = true,
-        ) { target -> if (target == archived.key) archived else null }
+        ) { target -> if (target == archived.key) SessionLinkLookup(archived) else null }
         assertEquals(archived.key, exact.key)
         assertEquals(listOf(archived), exact.rows)
 
@@ -70,7 +71,7 @@ class ArchivedAgentDeepLinkTest {
             rows = emptyList(),
             connected = true,
             listArchived = { machine -> if (machine == "mac-1") listOf(archived) else emptyList() },
-        ) { null }
+        ) { SessionLinkLookup(confirmedMissing = true) }
         assertEquals(archived.key, shortResolved.key)
         assertEquals(listOf(archived), shortResolved.rows)
         assertEquals("item-99", MessageJumps.take("mac-1", archived.sessionId))
@@ -82,7 +83,7 @@ class ArchivedAgentDeepLinkTest {
             rows = emptyList(),
             connected = true,
             listArchived = { listOf(archived, second) },
-        ) { null }
+        ) { SessionLinkLookup(confirmedMissing = true) }
         assertEquals(SessionKey("mac-1", "arch1234"), ambiguous.key)
         assertTrue(ambiguous.rows.isEmpty())
     }

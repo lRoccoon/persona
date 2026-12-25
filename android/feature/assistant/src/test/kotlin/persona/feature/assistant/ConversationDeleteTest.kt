@@ -185,7 +185,7 @@ class ConversationDeleteTest {
 
     @Test fun mainSupervisorAndWorkingChatsNeverShowDelete() {
         val hub = DeleteHub(main, first, busy, supervisor, builtInSupervisor = supervisor.sessionId)
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(reduceMotion = true, style = AppStyle.Brief) {
                 CompositionLocalProvider(LocalHubFeatures provides setOf(ConversationDeleteFeature)) {
                     AssistantScreen(

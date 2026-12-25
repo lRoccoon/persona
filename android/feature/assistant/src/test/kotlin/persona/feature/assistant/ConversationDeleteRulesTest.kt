@@ -66,6 +66,7 @@ class ConversationDeleteRulesTest {
 
         assertFalse(conversationDeleteAllowed(side, supported = false, main = mainKey))
         assertTrue(conversationDeleteAllowed(side, supported = true, main = mainKey))
+        assertFalse(conversationDeleteAllowed(side.copy(unlisted = true), supported = true, main = mainKey))
         assertTrue(conversationDeleteAllowed(side.copy(archived = true), supported = true, main = mainKey))
         assertFalse(conversationDeleteAllowed(side, supported = true, main = mainKey, pinned = true))
         assertFalse(conversationDeleteAllowed(side, supported = true, main = mainKey, leader = true))

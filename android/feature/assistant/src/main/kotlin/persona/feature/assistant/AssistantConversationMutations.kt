@@ -56,6 +56,7 @@ internal class AssistantConversationMutations(
         interaction: ConversationArchiveCoordinator.Interaction,
     ) {
         // No hub management (demo / unavailable): keep the old silent no-op instead of showing an Undo notice.
+        if (session.unlisted) return
         management ?: return
         archiveCoordinator.archive(session.key, archivedWords, undoWords, interaction)
     }
@@ -67,6 +68,7 @@ internal class AssistantConversationMutations(
     }
 
     fun togglePin(session: Session, currentlyPinned: Boolean, currentPins: List<ConversationPin>) {
+        if (session.unlisted) return
         val api = management ?: return
         val nextPins = if (currentlyPinned) {
             currentPins.filterNot { it.conversationId == session.sessionId }
@@ -97,6 +99,7 @@ internal class AssistantConversationMutations(
     }
 
     fun setLeader(session: Session, leaders: List<String>) {
+        if (session.unlisted) return
         val api = management ?: return
         val leader = session.sessionId in leaders
         scope.launch {
@@ -115,6 +118,7 @@ internal class AssistantConversationMutations(
     }
 
     fun endDirectionAndPin(session: Session) {
+        if (session.unlisted) return
         val api = management ?: return
         scope.launch {
             try {
@@ -131,6 +135,7 @@ internal class AssistantConversationMutations(
     }
 
     fun fileToDirection(session: Session, directionId: String, directionName: String?) {
+        if (session.unlisted) return
         val api = management ?: return
         scope.launch {
             try {

@@ -667,7 +667,7 @@ class HubSessionsRepository(
         if (optimistic.isEmpty()) rows else rows.map(::applyOptimistic)
 
     private fun clearOptimisticForRow(row: Session, upToVersion: Long? = null): Boolean {
-        if (row.waiting != null) return false
+        if (row.unlisted || row.waiting != null) return false
         val existing = optimistic[row.key] ?: return false
         val authoritativeIds = row.undelivered.orEmpty().mapTo(HashSet()) { it.id.lowercase() }
         val remaining = existing.filterNot { entry ->
@@ -760,7 +760,7 @@ class HubSessionsRepository(
         lock.withLock {
             var changed = false
             for (row in rows) {
-                if (row.waiting != null) continue
+                if (row.unlisted || row.waiting != null) continue
                 val existing = optimistic[row.key] ?: continue
                 val authoritativeIds = row.undelivered.orEmpty().mapTo(HashSet()) { it.id.lowercase() }
                 val remaining = existing.filterNot { entry ->

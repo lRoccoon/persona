@@ -219,6 +219,9 @@ class OptimisticUndeliveredTest {
                 HeldAgentMessage(retryOpId, "retry compact msg", state = "waiting", reason = UndeliveredReason.QUEUED),
             ),
         )
+        val history = authoritative.copy(unlisted = true, undelivered = null)
+        sessionsRepo.reconcileUndelivered(listOf(history), sessionsRepo.optimisticUndeliveredVersion())
+        assertEquals(3, sessionsRepo.optimisticUndelivered.value[sessionKey]?.size)
         connection.events.emit(SessionRowEvent(authoritative))
         runCurrent()
         assertEquals(3, sessionsRepo.sessions.value.single().undelivered?.size)

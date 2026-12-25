@@ -10,6 +10,8 @@ import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLPeerUnverifiedException
 import okhttp3.Response
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 enum class HubError {
     AddressNotFound, ConnectionRefused, Unreachable, Timeout, CertificateMismatch,
@@ -88,14 +90,21 @@ class HubFailure(
                 if (error.contentLength() > MaxErrorBodyBytes)
                     throw HubFailure(HubError.Protocol, status = response.code)
                 error.string()
-            } else runCatching { response.peekBody(MaxErrorBodyBytes).string() }.getOrNull()
+            } else runCatching {
+                response.peekBody(MaxErrorBodyBytes + 1).use { if (it.contentLength() <= MaxErrorBodyBytes) it.string() else null }
+            }.getOrNull()
             val body = raw?.let { runCatching { JsonCodec.decodeFromString<ErrorBody>(it) }.getOrNull() }
+            // A structured refusal may omit display text. Keep its code before classifying the status.
+            val wireCode = body?.code ?: raw?.let {
+                val obj = runCatching { JsonCodec.parseToJsonElement(it) as? JsonObject }.getOrNull()
+                (obj?.get("code") as? JsonPrimitive)?.takeIf { code -> code.isString }?.content
+            }
             val path = response.request.url.encodedPath
             val knowledge = path == "/api/v1/kb" || path.startsWith("/api/v1/kb/") || path == "/api/v1/kb-search" ||
                 path == "/api/v1/recordings" || path.startsWith("/api/v1/recordings/")
             // Pre-code hubs returned this exact internal refusal. No substring matching or unrelated routes.
             val code = if (knowledge && response.code == 503 && body?.code == "internal" && body.detail == "the knowledge base is off")
-                "kb_disabled" else body?.code
+                "kb_disabled" else wireCode
             val kind = when {
                 code == "tls_required" -> HubError.TlsRequired
                 // A coded 403 refuses this request (a read-only device, a grant, `declined`, an expired install preview's

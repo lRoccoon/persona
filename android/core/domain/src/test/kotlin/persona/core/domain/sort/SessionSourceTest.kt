@@ -27,6 +27,16 @@ import org.junit.Test
 class SessionSourceTest {
     private fun session(json: String) = JsonCodec.decodeFromString<Session>(json)
 
+    @Test fun offlineClaudeModesRespectExplicitTerminalDenialButKeepLegacySupport() {
+        val old = Session("desk", "chat", agent = "claude", status = "offline")
+        assertTrue(old.stoppedClaudeModes)
+        val denied = old.copy(capabilities = SessionCapabilities(read = true, send = false))
+        assertTrue(denied.canTerminal)
+        assertFalse(denied.stoppedClaudeModes)
+        assertFalse(denied.canConfigureStoppedClaudeModes)
+        assertTrue(old.copy(capabilities = SessionCapabilities(read = true, terminal = true)).stoppedClaudeModes)
+    }
+
     @Test fun legacyAndMissingMetadataDoNotInventASource() {
         val old = session("""{"session_id":"aabbccdd","status":"working"}""")
         assertTrue(old.canRead && old.canSend && old.canInterrupt && old.canApprove && old.canTerminal)

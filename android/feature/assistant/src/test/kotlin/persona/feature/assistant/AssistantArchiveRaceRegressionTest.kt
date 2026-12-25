@@ -272,7 +272,7 @@ class AssistantArchiveRaceRegressionTest {
             phoneToolsAvailable = false, machines = emptyList(), conversations = repository, mainSender = mainSender,
             chatContent = { _, _ -> },
         )
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
                 CompositionLocalProvider(
                     LocalAssistantHost provides bindings,
@@ -378,7 +378,7 @@ class AssistantArchiveRaceRegressionTest {
             phoneToolsAvailable = false, machines = emptyList(), conversations = repository, mainSender = mainSender,
             chatContent = { _, _ -> },
         )
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
                 CompositionLocalProvider(
                     LocalAssistantHost provides bindings,
@@ -476,7 +476,7 @@ class AssistantArchiveRaceRegressionTest {
             phoneToolsAvailable = false, machines = emptyList(), conversations = repository, mainSender = mainSender,
             chatContent = { _, _ -> },
         )
-        rule.setContent {
+        rule.setFlatSidebarContent {
             PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
                 CompositionLocalProvider(
                     LocalAssistantHost provides bindings,

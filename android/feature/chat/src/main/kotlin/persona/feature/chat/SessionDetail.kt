@@ -24,8 +24,8 @@ internal fun readOnlySessionMetadata(key: SessionKey, historyReadOnly: Boolean, 
  */
 internal fun sessionWithDetail(row: Session, previous: Session?, info: SessionInfo?, complete: Session? = null): Session {
     if (row.waiting == null) return row
-    val held = previous?.takeIf { it.key == row.key }
-    val read = complete?.takeIf { it.key == row.key && it.waiting == null }
+    val held = previous?.takeIf { it.key == row.key && !it.unlisted }
+    val read = complete?.takeIf { it.key == row.key && !it.unlisted && it.waiting == null }
     val queuedSource = when {
         row.queued != null -> row
         read != null -> read
@@ -94,7 +94,7 @@ internal class SessionDetailObservations(private val key: SessionKey) {
     }
 
     fun pushed(row: Session, trackSwitch: Boolean = true) {
-        if (row.key != key || row.waiting != null) return
+        if (row.key != key || row.waiting != null || row.unlisted) return
         // A push arriving after an HTTP read started takes precedence over that read.
         request++
         completeRow = row
@@ -106,6 +106,11 @@ internal class SessionDetailObservations(private val key: SessionKey) {
         val optimisticBefore = sessions?.optimisticUndeliveredVersion(row.machineId) ?: 0L
         val complete = actions.completeRow(row, includeArchived = true) ?: return
         if (request != ticket || complete.key != key || complete.waiting != null) return
+        // Page-only history has no delivery queue or switch authority. Keep any newer listed observation.
+        if (complete.unlisted) {
+            if (completeRow == null || completeRow?.unlisted == true) completeRow = complete
+            return
+        }
         completeRow = complete
         if (trackSwitch) acceptSwitch(complete)
         sessions?.reconcileUndelivered(listOf(complete), optimisticBefore)

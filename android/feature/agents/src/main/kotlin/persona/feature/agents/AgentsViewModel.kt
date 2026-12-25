@@ -843,8 +843,14 @@ internal class AgentsViewModel(
             }
         }
     }
-    fun pin(row: AgentSession) = change(row.session.machineId) { it.preference(pin = true, space = false, key = row.id, onWrite = ::stampState) }
-    fun mute(row: AgentSession) = change(row.session.machineId) { it.preference(pin = false, space = false, key = row.id, spaceKey = row.spacePreferenceKey, onWrite = ::stampState) }
+    fun pin(row: AgentSession) {
+        if (row.session.unlisted) return
+        change(row.session.machineId) { it.preference(pin = true, space = false, key = row.id, onWrite = ::stampState) }
+    }
+    fun mute(row: AgentSession) {
+        if (row.session.unlisted) return
+        change(row.session.machineId) { it.preference(pin = false, space = false, key = row.id, spaceKey = row.spacePreferenceKey, onWrite = ::stampState) }
+    }
     fun spacePin(session: Session) = change(session.machineId) { it.preference(true, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
     fun spaceMute(session: Session) = change(session.machineId) { it.preference(false, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
     fun rename(
@@ -853,6 +859,7 @@ internal class AgentsViewModel(
         tab: String?,
         canRenameTab: Boolean = session.canRenameTab(),
     ) {
+        if (session.unlisted) return
         val edit = SessionRename.changes(session, title, tab, canRenameTab = canRenameTab)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
@@ -865,6 +872,7 @@ internal class AgentsViewModel(
         name: String,
         canRenameTab: Boolean = session.canRenameTab(),
     ) {
+        if (session.unlisted) return
         val edit = SessionRename.unifiedChanges(session, name, canRenameTab = canRenameTab)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
@@ -878,14 +886,20 @@ internal class AgentsViewModel(
         change(session.machineId, R.string.agents_notice_renamed) { it.renameSpace(session, trimmed) }
     }
     /** [onDone]: after it went through (the worktree cleanup, #4532). */
-    fun close(session: Session, onDone: () -> Unit = {}) = change(session.machineId, onDone = onDone) {
-        it.session(session, AgentSessionEdit(closed = true))
-        bindings?.onSessionClosed?.invoke(session.key)
+    fun close(session: Session, onDone: () -> Unit = {}) {
+        if (session.unlisted) return
+        change(session.machineId, onDone = onDone) {
+            it.session(session, AgentSessionEdit(closed = true))
+            bindings?.onSessionClosed?.invoke(session.key)
+        }
     }
     /** "Delete chat": out of every app's list (the transcript stays); a chat open on it goes. */
-    fun delete(session: Session, onDone: () -> Unit = {}) = change(session.machineId, R.string.agents_notice_deleted, onDone) {
-        it.session(session, AgentSessionEdit(deleted = true))
-        bindings?.onSessionClosed?.invoke(session.key)
+    fun delete(session: Session, onDone: () -> Unit = {}) {
+        if (session.unlisted) return
+        change(session.machineId, R.string.agents_notice_deleted, onDone) {
+            it.session(session, AgentSessionEdit(deleted = true))
+            bindings?.onSessionClosed?.invoke(session.key)
+        }
     }
     /** Still not running (not started again elsewhere since the confirmation opened). */
     fun deletable(session: Session): Boolean = page.value.sessions.firstOrNull { it.key == session.key }?.canDelete
