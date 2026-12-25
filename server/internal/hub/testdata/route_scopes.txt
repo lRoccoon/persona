@@ -91,6 +91,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/assistant/external-source-bindings/{id}
 -                    DELETE /api/v1/assistant/followups/{id}
 -                    DELETE /api/v1/assistant/health/intake/{id}
+-                    DELETE /api/v1/assistant/health/offline-cache
 agents.control       DELETE /api/v1/assistant/live-calls/{id}
 -                    DELETE /api/v1/assistant/memory/{name}
 -                    DELETE /api/v1/assistant/overview-outline/nodes/{id}/ack
@@ -328,6 +329,7 @@ health.archive.read  GET /api/v1/assistant/health/history/samples/export
 -                    GET /api/v1/assistant/health/intake
 -                    GET /api/v1/assistant/health/intake/changes
 -                    GET /api/v1/assistant/health/items
+-                    GET /api/v1/assistant/health/offline-cache/settings
 -                    GET /api/v1/assistant/history
 -                    GET /api/v1/assistant/inbox-automation
 -                    GET /api/v1/assistant/integrations
@@ -1551,6 +1553,8 @@ assistant.dispatch_policy PUT /api/v1/assistant/dispatch-policy
 -                    PUT /api/v1/assistant/feishu/companions
 -                    PUT /api/v1/assistant/health/archive/settings
 -                    PUT /api/v1/assistant/health/items
+-                    PUT /api/v1/assistant/health/offline-cache/settings
+-                    PUT /api/v1/assistant/health/offline-cache/summary
 -                    PUT /api/v1/assistant/history
 agents.control       PUT /api/v1/assistant/live-calls/{id}
 -                    PUT /api/v1/assistant/memory/settings
