@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // HealthLayer is a deterministic healthhost.Layer double: it records the core's calls and returns canned results
@@ -57,6 +58,12 @@ func (f *HealthLayer) Routes(func(string, http.HandlerFunc)) {}
 func (f *HealthLayer) Tool(context.Context, healthhost.ToolCall) (string, error) { return "", nil }
 
 func (f *HealthLayer) ReminderLoop(context.Context) {}
+
+func (f *HealthLayer) OfflineCacheFallback(context.Context, assistantwire.HealthOfflineFallbackRequest) (proto.ToolResult, bool) {
+	return proto.ToolResult{}, false
+}
+
+func (f *HealthLayer) CredentialRevoked(context.Context, string) {}
 
 var _ healthhost.Layer = (*HealthLayer)(nil)
 

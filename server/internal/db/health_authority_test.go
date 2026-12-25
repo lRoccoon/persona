@@ -96,7 +96,7 @@ func TestHealthAuthorityAllLegacyWritesBlockedOutsideLegacy(t *testing.T) {
 				}
 			}
 			keys := []string{"health.intake", "health.items", "health.intake.water_reminder",
-				"health.intake.water_import", "health.archive", "health.training_chat", "health.main_chat",
+				"health.intake.water_import", "health.archive", "health.offline_cache", "health.training_chat", "health.main_chat",
 				"health.workout.receipt.00000000-0000-4000-8000-000000000001"}
 			for _, key := range keys {
 				if _, err := d.pool.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, 'true')`, key); err == nil ||

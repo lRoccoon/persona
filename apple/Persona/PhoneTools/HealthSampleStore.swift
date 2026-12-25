@@ -217,6 +217,9 @@ final class HealthSampleWatcher {
         refreshSummary: @MainActor () async -> Bool = {
             await HealthTool.refreshSnapshot(allowPrompt: false) != nil
         },
+        syncOfflineCache: @MainActor () async -> Void = {
+            await HealthOfflineCacheSync.syncCurrentSnapshot()
+        },
         markLockedWake: (@MainActor (_ summary: Bool, _ sampleTypes: [String]) async -> Void)? = nil
     ) async {
         guard isLoaded() else { return }
@@ -249,6 +252,7 @@ final class HealthSampleWatcher {
         // The summary's locked-phone snapshot too; throttled and coalesced inside HealthTool.
         if await refreshSummary() {
             await pendingStore.clear(summary: true)
+            await syncOfflineCache()
         } else if !isDataAvailable() {
             await recordLockedWake(true, [])
         }

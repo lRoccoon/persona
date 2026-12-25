@@ -1001,6 +1001,7 @@ extension AppModel {
         guard registry.members(hub.group).count > 1 else { removeGroup(hub.group); return }
         #if os(iOS)
         HealthBackgroundEligibility.shared.forgetGroups([hub.group], removingHubID: hub.hubID)
+        HealthOfflineCacheSync.shared.forgetGroups([hub.group], removingHubID: hub.hubID)
         HealthSummaryObserver.shared.sync()
         HealthSampleWatcher.shared.start()
         workoutReports.forgetGroups([hub.group], model: self, removing: hub)

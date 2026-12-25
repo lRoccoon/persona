@@ -153,6 +153,11 @@ func (c *fakeCore) ArchiveStore() healthArchiveStore {
 	return st
 }
 
+func (c *fakeCore) OfflineCacheStore() healthOfflineCacheStore {
+	st, _ := c.store().(healthOfflineCacheStore)
+	return st
+}
+
 func (c *fakeCore) ImportStore() healthWaterImportStore {
 	st, _ := c.store().(healthWaterImportStore)
 	return st

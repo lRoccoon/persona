@@ -16,10 +16,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	healthhistory "github.com/nwverse/persona/server/internal/healthhost/history"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The compiled Health module is reached only through healthhost; authority gates keep CLAIMED from reviving it.
@@ -66,6 +68,23 @@ func (s *Service) healthWriteDisabled(ctx context.Context, machine, sid string) 
 func (s *Service) healthReminders(ctx context.Context) {
 	if s.legacyHealthOn() {
 		s.healthMod.ReminderLoop(ctx)
+	}
+}
+
+func (s *Service) healthOfflineCacheFallback(ctx context.Context, machine, session, name string, args json.RawMessage, origin string, assistant bool, visitor string, callerGuest bool, guestErr error, meta *assistantwire.PhoneFallbackMeta) (proto.ToolResult, bool) {
+	if meta == nil || name != "phone_health_summary" || !s.legacyHealthOn() {
+		return proto.ToolResult{}, false
+	}
+	space, known := s.callerSpaceKnown(ctx, machine, session, false)
+	return s.healthMod.OfflineCacheFallback(ctx, assistantwire.HealthOfflineFallbackRequest{Tool: name, Args: args, Fallback: meta, Caller: assistantwire.HealthOfflineCaller{
+		Assistant: assistant, Guest: callerGuest, GuestErr: guestErr != nil, Visitor: visitor, Room: s.isRoom(session),
+		InboxModelCall: s.isInboxModelCall(ctx, machine, session, origin), WebBundleReview: extwire.IsWebBundleReviewSession(session),
+		PageRoutine: s.isPageRoutineConversation(ctx, machine, session), Aside: ctx.Value(asideCallerKey{}) != nil, CallerSpace: space, CallerSpaceKnown: known,
+	}})
+}
+func (s *Service) healthCredentialRevoked(ctx context.Context, credID string) {
+	if credID != "" && s.legacyHealthOn() {
+		s.healthMod.CredentialRevoked(ctx, credID)
 	}
 }
 
@@ -119,6 +138,9 @@ func (h healthHost) ImportStore() healthhost.ImportStore {
 }
 func (h healthHost) ArchiveStore() healthhost.ArchiveStore {
 	return healthAs[healthhost.ArchiveStore](h.s.store())
+}
+func (h healthHost) OfflineCacheStore() healthhost.OfflineCacheStore {
+	return healthAs[healthhost.OfflineCacheStore](h.s.store())
 }
 func (h healthHost) StrengthStore() healthhost.StrengthStore {
 	return healthAs[healthhost.StrengthStore](h.s.store())

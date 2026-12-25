@@ -1213,6 +1213,12 @@ func (h *Hub) fleetAppCall(ctx context.Context, from string, p assistantwire.App
 		} else {
 			out = h.callPhoneWithWaitAutonomous(ctx, a.Name, a.Args, h.mcpWaitReporter(from, a.MachineID, callID), a.Autonomous)
 		}
+	case assistantwire.AppPhone + " " + assistantwire.PhoneCallV2:
+		if a.Name == runtimeCLITool || !strings.HasPrefix(a.Name, "phone_") {
+			out = assistantwire.PhoneCallResponse{Result: proto.TextResult("unknown tool "+a.Name, true)}
+		} else {
+			out = h.callPhoneWithWaitAutonomousV2(ctx, a.Name, a.Args, h.mcpWaitReporter(from, a.MachineID, callID), a.Autonomous)
+		}
 	default:
 		return nil, false, nil
 	}

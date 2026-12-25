@@ -21,10 +21,11 @@ type CompatTransport interface {
 type compatRoute struct {
 	method string
 	// path is the exact public path, or a prefix ending in "/" for routes with one escaped path id.
-	path   string
-	prefix bool
-	access int
-	query  []string
+	path                 string
+	prefix               bool
+	access               int
+	query                []string
+	forwardDeviceHeaders bool
 	// waterImport runs the legacy Water snapshot/disable sequence before forwarding the validated import.
 	waterImport bool
 }
@@ -42,7 +43,7 @@ const (
 // workouts are deliberately absent: history is permanently owned by R, and workouts pass through the legacy upload
 // validator and durable task path before the plugin receipt is committed.
 func CompatRoutes() []compatRoute {
-	return slices.Concat(intakeCompatRoutes(), archiveCompatRoutes(), strengthCompatRoutes())
+	return slices.Concat(intakeCompatRoutes(), archiveCompatRoutes(), strengthCompatRoutes(), offlineCacheCompatRoutes())
 }
 
 // Compat serves an enumerated CLAIMED Health route without the legacy Water migration adapter.
@@ -92,7 +93,7 @@ func CompatWithWater(w http.ResponseWriter, r *http.Request, projection func() P
 	out := r.Clone(r.Context())
 	out.URL = cloneURL(r.URL)
 	out.URL.RawQuery = compatQuery(r.URL.Query(), route.query)
-	out.Header = make(http.Header, 3)
+	out.Header = make(http.Header, 6)
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		out.Header.Set("Content-Type", ct)
 	}
@@ -114,6 +115,9 @@ func CompatWithWater(w http.ResponseWriter, r *http.Request, projection func() P
 				out.Header.Set(compatWaterEnabledHeader, "1")
 			}
 		}
+	}
+	if route.forwardDeviceHeaders {
+		copyVerifiedDeviceHeaders(r, out.Header)
 	}
 	if err := dispatchCompat(transport, w, out, suffix); err != nil {
 		// extmgr writes 503 itself when the plugin failed before producing a response. Once response bytes have been

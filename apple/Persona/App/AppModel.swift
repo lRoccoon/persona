@@ -2081,6 +2081,7 @@ final class AppModel {
         syncCountsPairings()
         #if os(iOS)
         HealthBackgroundEligibility.shared.forgetAll()
+        HealthOfflineCacheSync.shared.forgetAll()
         HealthSummaryObserver.shared.stop()
         HealthSampleWatcher.shared.start()
         Task { await HealthPendingRefreshStore.shared.clearAll() }
@@ -4654,6 +4655,9 @@ final class AppModel {
         toolResults.flush(group: group, on: link.live)
         // Items the Handle Notification shortcut kept while this hub could not be reached (#3848).
         if let api = api(group) { Task { await ShortcutItemFlow.flush(api) } }
+        #if os(iOS)
+        if group == hub?.group { Task { _ = await HealthOfflineCacheSync.shared.retryPending(model: self) } }
+        #endif
         // The hub resumed its broadcasts (docs/operations/hub-restart.md): what this app missed follows the hello, and the
         // connection's snapshot (machines, sessions, pending interactions) is whole: nothing to fetch again, no Updating….
         let plan = ReconnectPlan(resumed: link.live.resumed)
@@ -5343,6 +5347,7 @@ final class AppModel {
                 }
                 workoutReports.handleHello(model: self)
                 Task { await HealthIntakeSync.shared.refresh(model: self) }
+                Task { _ = await HealthOfflineCacheSync.shared.retryPending(model: self) }
             }
             #endif
             refoldSides() // this hub may fold side sessions now, or no longer (#7944)
@@ -7839,6 +7844,7 @@ final class AppModel {
         #if os(iOS)
         LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
         HealthBackgroundEligibility.shared.forgetGroups(gone)
+        HealthOfflineCacheSync.shared.forgetGroups(gone)
         HealthSummaryObserver.shared.sync()
         HealthSampleWatcher.shared.start()
         workoutReports.forgetGroups(gone, model: self)

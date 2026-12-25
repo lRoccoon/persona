@@ -185,6 +185,9 @@ enum HealthBackgroundRefreshTask {
         refreshSummary: @MainActor () async -> Bool = {
             await HealthTool.refreshSnapshot(allowPrompt: false) != nil
         },
+        syncOfflineCache: @MainActor () async -> Void = {
+            await HealthOfflineCacheSync.syncCurrentSnapshot()
+        },
         catchUpSample: @MainActor (String) async -> Bool = { name in
             await HealthSampleWatcher.shared.catchUp(name)
         },
@@ -213,6 +216,7 @@ enum HealthBackgroundRefreshTask {
             }
             if await refreshSummary() {
                 await store.clear(summary: true)
+                await syncOfflineCache()
             }
         }
 

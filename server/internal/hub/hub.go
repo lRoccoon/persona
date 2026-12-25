@@ -12,18 +12,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/hubttft"
+	"github.com/nwverse/persona/server/internal/hub/phonefallback"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hubedge"
@@ -744,51 +745,85 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 }
 
 // phoneToolAutonomousEligible is the hub's independent secondary check for autonomous phone writes.
-// OS permission sheets (phone_health_request_access), secret clipboard files (phone_clipboard_set with file),
-// and physical home-security controls (locks/doors/garage/security systems) always stay owner-confirmed.
 func phoneToolAutonomousEligible(name string, args json.RawMessage) bool {
-	read := func(in any) bool { return len(args) == 0 || json.Unmarshal(args, in) == nil }
-	switch name {
-	case "phone_health_request_access":
-		return false
-	case "phone_clipboard_set":
-		var in struct{ File string }
-		return read(&in) && strings.TrimSpace(in.File) == ""
-	case "phone_home_control":
-		var in struct{ Control string }
-		guarded := []string{"lock", "door", "garage_door", "security_system"}
-		return read(&in) && !slices.Contains(guarded, strings.ToLower(strings.TrimSpace(in.Control)))
+	return phonefallback.AutonomousEligible(name, args, phoneConfirmedTools)
+}
+
+func (h *Hub) activeIOSFallbackCreds(ctx context.Context, hints phoneDeviceHints) ([]string, bool) {
+	var tokens []db.DeviceToken
+	hasStore := h.store != nil
+	if hasStore {
+		tctx, cancel := context.WithTimeout(ctx, phoneToolsTimeout)
+		var err error
+		tokens, err = h.store.DeviceTokens(tctx)
+		cancel()
+		if err != nil {
+			return nil, false
+		}
 	}
-	return phoneConfirmedTools[name]
+	h.mu.Lock()
+	regs := make([]db.PhoneToolRegistration, 0, len(h.phoneTools))
+	for _, r := range h.phoneTools {
+		regs = append(regs, r)
+	}
+	clientOS := make(map[string]string, len(h.clientOS))
+	for k, v := range h.clientOS {
+		clientOS[k] = v
+	}
+	var connected []phonefallback.DeviceRecord
+	for c := range h.clients {
+		select {
+		case <-c.done:
+			continue
+		default:
+		}
+		if !c.phone || c.device == "" {
+			continue
+		}
+		offersHealth := false
+		for tool := range c.phoneToolNames {
+			if isPhoneHealthTool(tool) {
+				offersHealth = true
+				break
+			}
+		}
+		connected = append(connected, phonefallback.NewDeviceRecord(
+			c.device, "", false, false, h.clientOSLocked(c, hints), h.isClientIPadLocked(c, hints), offersHealth,
+		))
+	}
+	h.mu.Unlock()
+	records := phonefallback.CollectDeviceRecords(tokens, hasStore, time.Now(), h.isDeviceRevoked, clientOS, hints.appsOS, hints.pushPad, regs, connected)
+	return phonefallback.ActiveIOSFallbackCreds(records), true
 }
 
 func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) proto.ToolResult {
+	return h.callPhoneWithWaitAutonomousV2(ctx, name, args, report, autonomous).Result
+}
+
+func (h *Hub) callPhoneWithWaitAutonomousV2(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) assistantwire.PhoneCallResponse {
 	if isPhoneHealthTool(name) && h.healthModuleDisabled() {
-		return proto.TextResult("Health plugin is disabled; enable Health in Settings › Integrations to use phone health tools.", true)
+		return phonefallback.DisabledResponse("Health plugin is disabled; enable Health in Settings › Integrations to use phone health tools.")
 	}
 	if result, handled := h.phoneWriteTool(ctx, name, args); handled {
-		return result
+		return phonefallback.Response(result, nil)
 	}
 	args, queue, err := phoneQueueOption(name, args)
 	if err != nil {
-		return proto.TextResult(err.Error(), true)
+		return phonefallback.Response(proto.TextResult(err.Error(), true), nil)
 	}
 	if queue && h.store != nil {
 		lookupCtx, cancel := context.WithTimeout(ctx, phoneToolsTimeout)
 		existing, err := h.store.FindQueuedPhoneWrite(lookupCtx, name, args)
 		cancel()
 		if err != nil {
-			return proto.TextResult(err.Error(), true)
+			return phonefallback.Response(proto.TextResult(err.Error(), true), nil)
 		}
 		if existing != nil {
 			h.wakePhoneWrites()
 			go h.requestPhoneWake(name)
-			return phoneWriteResult(existing)
+			return phonefallback.Response(phoneWriteResult(existing), nil)
 		}
 	}
-	// Which device takes it (docs/apple/phone-tools.md "Which device takes a call"): the primary device the owner chose
-	// while it offers the tool, else the automatic order (phone_primary.go). Health and workout tools skip iPadOS and
-	// prefer iOS (phone_health_route.go).
 	hints := h.phoneDeviceHints()
 	primary, primaryName, offers := h.primaryPhoneForWithHints(name, hints)
 	wakeFor := ""
@@ -797,18 +832,18 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 	}
 	c := h.phoneClientPreferringWithHints(name, wakeFor, hints)
 	attemptedWake := false
-	if c == nil || (offers && c.device != primary) { // nobody connected takes it, or the primary device is not connected
+	if c == nil || (offers && c.device != primary) {
 		switch {
-		case queue: // waits for the phone: with a primary device, for that one, even while another is connected
-			return h.enqueuePhoneWrite(ctx, name, args)
-		case phoneOnScreenTools[name]: // never woken for (#4192); a connected device stands in
+		case queue:
+			return phonefallback.Response(h.enqueuePhoneWrite(ctx, name, args), nil)
+		case phoneOnScreenTools[name]:
 			if c == nil {
 				if isPhoneHealthTool(name) {
 					if ipadName, onlyIPad := h.onlyIPadConnectedForHealth(); onlyIPad {
-						return proto.TextResult(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}), true)
+						return phonefallback.NoIOSDeviceResponse(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}))
 					}
 				}
-				return proto.TextResult(phoneNotOnScreen, true)
+				return phonefallback.Response(proto.TextResult(phoneNotOnScreen, true), nil)
 			}
 		default:
 			c = nil
@@ -817,31 +852,29 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 			if woken != nil {
 				c = woken
 			} else if offers && ctx.Err() == nil {
-				// The primary device did not come: another connected device answers, unless the caller has gone
-				// meanwhile (a write would ask on that device for a call nobody waits for).
 				c = h.phoneClientPreferring(name, wakeFor)
 			}
 		}
 	}
 	if c == nil && offers {
-		return proto.TextResult(prompts.RenderPhonePrimaryOffline(prompts.PhonePrimaryOffline{Primary: primaryName}), true)
+		creds, auth := h.activeIOSFallbackCreds(ctx, hints)
+		return phonefallback.PrimaryOfflineResponse(prompts.RenderPhonePrimaryOffline(prompts.PhonePrimaryOffline{Primary: primaryName}), primary, creds, auth)
 	}
 	if c == nil {
 		if !attemptedWake {
 			if device, connected := h.connectedPhoneWithout(name); connected {
-				// A phone is connected and answers its other tools, but its app does not offer this one: the data source
-				// is off or not allowed there. "Not connected" sent the user to open an app that was already open.
-				return proto.TextResult(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}), true)
+				return phonefallback.NotOfferedResponse(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}))
 			}
 			if isPhoneHealthTool(name) {
 				if ipadName, onlyIPad := h.onlyIPadConnectedForHealth(); onlyIPad {
-					return proto.TextResult(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}), true)
+					return phonefallback.NoIOSDeviceResponse(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}))
 				}
 			}
 		}
-		return proto.TextResult(phoneNotConnected, true)
+		creds, auth := h.activeIOSFallbackCreds(ctx, hints)
+		return phonefallback.OfflineResponse(phoneNotConnected, creds, auth)
 	}
-	standIn := primary != "" && c.device != primary // a primary device is chosen, and another one answers
+	standIn := primary != "" && c.device != primary
 	id := randomHex(8)
 	ch := make(chan proto.ToolResult, 1)
 	h.mu.Lock()
@@ -858,7 +891,6 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 		wireCall["autonomous"] = true
 	}
 	c.sendJSON(wireCall)
-	// A playlist asks on a card too, but is not in phoneConfirmedTools: it never runs without its card nor queues (#38337).
 	wait, confirmed := phoneCallWait, phoneConfirmedTools[name] || name == "phone_music_create_playlist"
 	if confirmed {
 		wait = phoneConfirmWait
@@ -873,8 +905,6 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 	case r := <-ch:
 		r = compat.AnnotateHealthSnapshot(name, r)
 		if !r.IsError && (name == "phone_calendar_create_event" || name == "phone_reminders_create") {
-			// A completed quick-result write came from this selected connection. Queued receipts returned above have
-			// no executing device, and older clients leave whichever identity fields they do not supply absent.
 			h.mu.Lock()
 			r.SourceDeviceName = c.name
 			h.mu.Unlock()
@@ -885,80 +915,35 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 		if standIn {
 			r = withStandInNote(r, h.standInName(c), primaryName)
 		}
-		return r
+		return phonefallback.Response(r, nil)
 	case <-ctx.Done():
-		if confirmed {
-			return proto.TextResult("Timed out waiting for the user to approve this on the phone. The approval may still be "+
-				"open there, or the change may already be saved: check first (list the events / reminders / alarms / contacts, or "+
-				"ask the user about a playlist) and do not just call it again.", true)
+		creds, auth := h.activeIOSFallbackCreds(context.WithoutCancel(ctx), hints)
+		timeoutPrimary := ""
+		if primary != "" && (offers || !standIn) {
+			timeoutPrimary = primary
 		}
-		if phoneMediaActs(name, args) {
-			return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?). It may have been done "+
-				"already: check what is playing first (phone_media_control with action status) and do not just call it again.", true)
-		}
-		return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?).", true)
+		return phonefallback.TimeoutResponse(name, args, confirmed, timeoutPrimary, creds, auth)
 	}
 }
 
-// phoneCallWait is how long the hub waits for the phone to answer a call; phoneConfirmWait the same for a write the
-// user approves on the phone first (as long as an ask_user question): the phone may be in a pocket, and an approval
-// that comes after the hub stopped waiting is still carried out on iOS, so a short wait made the agent ask again
-// and save the same thing twice (#4427).
 var (
 	phoneCallWait    = 2 * time.Minute
 	phoneConfirmWait = 30 * time.Minute
 )
 
-// phoneMediaActs says whether a call changes what plays (play, pause, next, previous) and does not only read it: past
-// its wait it may have been done, and "next" done again skips two songs (#38337).
 func phoneMediaActs(name string, args json.RawMessage) bool {
-	var in struct{ Action string }
-	_ = json.Unmarshal(args, &in)
-	return name == "phone_media_play" || name == "phone_media_control" && in.Action != "status"
+	return phonefallback.PhoneMediaActs(name, args)
 }
 
-// phoneConfirmedTools are the phone's tools that wait for the user before they finish (docs/apple/phone-tools.md
-// "Confirmation flow"): writes approved on a card, and the ones the user finishes in a system sheet (a message they
-// send themselves, #2279).
-var phoneConfirmedTools = map[string]bool{
-	"phone_calendar_create_event": true,
-	"phone_calendar_update_event": true, // #2276
-	"phone_calendar_delete_event": true,
-	"phone_reminders_create":      true,
-	"phone_reminders_complete":    true,
-	"phone_reminders_update":      true,
-	"phone_reminders_delete":      true,
-	"phone_health_write_sample":   true,
-	"phone_alarm_create":          true, // #2278
-	"phone_timer_start":           true,
-	"phone_alarm_cancel":          true,
-	"phone_messages_compose":      true, // #2279: the user sends or cancels in the compose sheet
-	"phone_call_start":            true, // #2280
-	"phone_shortcuts_register":    true, // #2283
-	"phone_home_control":          true, // #2285
-	"phone_home_run_scene":        true,
-	"phone_contacts_create":       true, // #2286
-	"phone_contacts_update":       true,
-}
+var (
+	phoneConfirmedTools = phonefallback.ConfirmedTools
+	phoneOnScreenTools  = phonefallback.OnScreenTools
+)
 
-// phoneOnScreenTools work only while Persona is the app on the phone's screen (docs/apple/phone-tools.md
-// "Foreground restrictions"): iOS gives an app in the background no clipboard, so a silent push would wake Persona for a
-// call it can only refuse (#4192). With no phone connected that offers one, the hub answers at once instead, as it
-// already does for an Android phone, which stops offering them when Persona leaves the screen (and is never woken by
-// push). A phone connected in the background still gets the call and refuses it itself.
-var phoneOnScreenTools = map[string]bool{
-	"phone_clipboard_get": true,
-	"phone_clipboard_set": true,
-	// The system's Health permission screen shows only over the app on screen (#13740).
-	"phone_health_request_access": true,
-}
-
-// phoneNotOnScreen is the answer to a phoneOnScreenTools call no connected phone can take.
-const phoneNotOnScreen = "Persona is not open on the user's phone, and the phone lets only the app on screen use the " +
-	"clipboard or ask for Health access: ask the user to open Persona, then retry."
-
-// phoneNotConnected is a phone call's answer when no phone is connected and none woke up in the background.
-const phoneNotConnected = "The user's iPhone is not connected and did not wake up in the background: ask them to open the Persona app, then retry."
+const (
+	phoneNotOnScreen  = phonefallback.NotOnScreenMessage
+	phoneNotConnected = phonefallback.NotConnectedMessage
+)
 
 // connectedPhoneWithout is the connected phone a call would pick were it not for the tool (real devices before
 // simulators, skipping iPadOS and preferring iOS for Health/workout tools, then the one active last): its name ("" when

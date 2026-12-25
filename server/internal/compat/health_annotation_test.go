@@ -49,6 +49,30 @@ func TestAnnotateHealthSnapshot(t *testing.T) {
 		}
 	})
 
+	t.Run("hub_cache answer gets an offline-cache plain-text note first", func(t *testing.T) {
+		hubCacheJSON := `{
+			"start": "2026-12-18T00:00:00+08:00",
+			"end": "2026-12-24T08:15:00+08:00",
+			"days": 7,
+			"metrics": ["sleep", "steps"],
+			"data": [{"date": "2026-12-24", "sleep": 6.8, "steps": 1420, "partial": true}],
+			"source": "hub_cache",
+			"as_of": "2026-12-24T08:15:00+08:00",
+			"cached_device": "Owner's iPhone"
+		}`
+		got := AnnotateHealthSnapshot("phone_health_summary", proto.TextResult(hubCacheJSON, false))
+		if got.IsError || len(got.Content) != 2 {
+			t.Fatalf("expected offline-cache note plus original JSON, got %+v", got)
+		}
+		if !strings.Contains(got.Content[0].Text, "offline cache") ||
+			!strings.Contains(got.Content[0].Text, "as_of=2026-12-24T08:15:00+08:00") {
+			t.Fatalf("note missing offline-cache wording or as_of: %q", got.Content[0].Text)
+		}
+		if got.Content[1].Text != hubCacheJSON {
+			t.Fatalf("original hub_cache JSON must be preserved unchanged")
+		}
+	})
+
 	t.Run("live answer is untouched", func(t *testing.T) {
 		live := proto.TextResult(`{"data":[],"source":"live"}`, false)
 		got := AnnotateHealthSnapshot("phone_health_summary", live)

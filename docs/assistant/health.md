@@ -928,3 +928,35 @@ the phone and the hub is never a rejection. The assistant stores a
 workout UUID receipt in PostgreSQL so retries, restarts, and deletion of an old task
 do not recreate it. Turning the switch off clears the local pending uploads; already
 accepted reports may still complete. Re-enabling starts a new consent window.
+
+## Offline daily summary cache
+
+Settings → Health → Offline health summary cache is off by default and available only on iPhone
+(iPadOS, macOS, and visionOS never upload). When opted in for a paired hub (`HubScope`), Persona
+uploads the iPhone's 90-day daily summary snapshot (the 12 `phone_health_summary` metrics, at most
+256 KiB per upload) to the Manager's Health module PostgreSQL table (`health_offline_snapshots`,
+keyed by `(credential_id, kind)`) with a hard 48-hour TTL and SHA-256 deduplication.
+
+- **Authority and routes**: The four routes (`GET/PUT /api/v1/assistant/health/offline-cache/settings`,
+  `PUT /api/v1/assistant/health/offline-cache/summary`, `DELETE /api/v1/assistant/health/offline-cache`)
+  are registered via `assistantwire/health_offline_cache.go`, require the `full` role (writes also
+  require a non-empty Hub-verified paired device credential and reject master tokens and non-iPhone
+  platform hints), and sit inside the `health_authority` v3 write fence (`LEGACY` read/write,
+  `FROZEN` write rejection with 503 and fail-closed fallback reads, `CLAIMED` compat forwarding).
+- **Atomic disable and revocation**: Switching the setting from `true` to `false` purges all cached
+  snapshots in the same advisory-locked PostgreSQL transaction. Turning off Apple Health on the iPhone
+  sends `DELETE /api/v1/assistant/health/offline-cache?credential_id=self`. Revoking a device credential
+  deletes its snapshots immediately on `EventCredentialRevoked` and is double-checked on every read
+  against the Hub's live active iOS full-role allowlist (`ActiveIOSFallbackCreds`), with lazy cleanup
+  of any leftover rows.
+- **Fail-closed SpaceHealth isolation**: Live phone calls remain first (`phone.call.v2` carries offline
+  classification and the allowlist inside a private Hub-to-Manager envelope that never modifies
+  `proto.ToolResult`). Fallback reads succeed only when all eight fail-closed caller gates pass
+  (assistant conversation, non-guest with no `guestOf` error, no visitor link, no meeting room,
+  no Inbox or WebBundleReview session, no dashboard page routine, no aside side chat, and explicit
+  `SpaceHealth` with known caller space). Older nodes missing first-turn directory evidence and
+  cross-machine offline logical placeholders safely degrade to the original offline error. When a
+  primary phone is configured (`phone.primary`) and goes offline or times out, fallback only matches
+  that primary credential and never crosses to a secondary iPhone. Hits are projected with
+  `"source": "hub_cache"`, `"as_of"`, `"partial": true` on the final day, and a sanitized
+  `"cached_device"`, annotated by `compat.AnnotateHealthSnapshot`.

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ModuleID is the Health module's id (its module.json): the modules row switches it off by this name.
@@ -47,6 +48,10 @@ type Layer interface {
 	Tool(ctx context.Context, call ToolCall) (string, error)
 	// ReminderLoop sends the water reminders the owner switched on until ctx ends.
 	ReminderLoop(ctx context.Context)
+	// OfflineCacheFallback attempts to answer an offline phone_health_summary call from the transient cache.
+	OfflineCacheFallback(ctx context.Context, req assistantwire.HealthOfflineFallbackRequest) (proto.ToolResult, bool)
+	// CredentialRevoked immediately deletes any cached offline snapshots belonging to a revoked device credential.
+	CredentialRevoked(ctx context.Context, credentialID string)
 }
 
 // Settings is the core's settings rows (the settings table).
@@ -100,6 +105,16 @@ type ArchiveStore = interface {
 	HealthArchiveStatus(context.Context) (assistantwire.HealthArchiveStatus, error)
 }
 
+// OfflineCacheStore keeps the transient 48h offline daily health summary cache in Manager PostgreSQL.
+type OfflineCacheStore = interface {
+	GetHealthOfflineCacheSettings(context.Context) (assistantwire.HealthOfflineCacheSettings, []assistantwire.HealthOfflineCacheDeviceMeta, error)
+	SetHealthOfflineCacheSettings(context.Context, bool, int64) (assistantwire.HealthOfflineCacheSettings, int64, error)
+	UpsertHealthOfflineSnapshot(context.Context, assistantwire.HealthOfflineSnapshotRecord) (bool, error)
+	SelectHealthOfflineSummary(context.Context, string, string, []string, time.Time) (*assistantwire.HealthOfflineSnapshotRecord, []string, error)
+	DeleteHealthOfflineSnapshots(context.Context, string) (int64, error)
+	PruneExpiredHealthOfflineSnapshots(context.Context, time.Time) (int64, error)
+}
+
 // WaterExtensions exposes only the legacy water extension's migration, never arbitrary extension files.
 type WaterExtensions = interface {
 	WaterExtension(ctx context.Context, withState bool) (*assistantwire.WaterExtension, error)
@@ -122,6 +137,8 @@ type Host interface {
 	ImportStore() ImportStore
 	// ArchiveStore is nil when the manager's store keeps no Health archive.
 	ArchiveStore() ArchiveStore
+	// OfflineCacheStore is nil when the manager's store keeps no Health offline cache.
+	OfflineCacheStore() OfflineCacheStore
 	// WaterExtensions is nil when the hub offers no water extension migration.
 	WaterExtensions() WaterExtensions
 	// Event sends an event to the open apps.

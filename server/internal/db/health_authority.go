@@ -217,7 +217,7 @@ func (d *DB) InstallHealthAuthorityGuards(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE OR DELETE ON `+tableName+
-			` FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v2()`); err != nil {
+			` FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v3()`); err != nil {
 			return err
 		}
 		truncateName := pgx.Identifier{healthTruncateTriggerName(table)}.Sanitize()
@@ -233,7 +233,7 @@ func (d *DB) InstallHealthAuthorityGuards(ctx context.Context) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `CREATE TRIGGER health_authority_settings_guard BEFORE INSERT OR UPDATE OR DELETE ON settings
-		FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v2()`); err != nil {
+		FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v3()`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS health_authority_settings_truncate_guard ON settings`); err != nil {
@@ -309,6 +309,7 @@ var healthLegacyTables = []string{
 	"health_archive_samples",
 	"health_archive_batches",
 	"health_archive_progress",
+	"health_offline_snapshots",
 }
 
 var healthProtectedSettings = map[string]bool{
@@ -317,6 +318,7 @@ var healthProtectedSettings = map[string]bool{
 	"health.intake.water_reminder": true,
 	"health.intake.water_import":   true,
 	"health.archive":               true,
+	"health.offline_cache":         true,
 	"health.training_chat":         true,
 	"health.main_chat":             true,
 }
@@ -731,7 +733,7 @@ func (d *DB) CheckHealthAuthorityStartup(ctx context.Context) error {
 		AND (
 			((c.relname = ANY($1) OR c.relname = 'settings')
 				AND t.tgname = 'health_authority_' || c.relname || '_guard'
-				AND p.proname = 'health_authority_write_guard_v2'
+				AND p.proname = 'health_authority_write_guard_v3'
 				AND (t.tgtype & 4) <> 0 AND (t.tgtype & 8) <> 0 AND (t.tgtype & 16) <> 0)
 			OR ((c.relname = ANY($1) OR c.relname = 'settings')
 				AND t.tgname = 'health_authority_' || c.relname || '_truncate_guard'

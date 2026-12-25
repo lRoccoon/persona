@@ -35,6 +35,7 @@ final class HealthSummaryObserver {
     private let deliversInBackground: () -> Bool
     private let isDataAvailable: @Sendable () -> Bool
     private let refreshSummary: @MainActor () async -> Bool
+    private let syncOfflineCache: @MainActor () async -> Void
     private let drainPending: @MainActor () async -> Void
     private let scheduleBackgroundRefresh: @Sendable () -> Void
     private let registersObservers: Bool
@@ -63,6 +64,9 @@ final class HealthSummaryObserver {
         refreshSummary: @escaping @MainActor () async -> Bool = {
             await HealthTool.refreshSnapshot(allowPrompt: false) != nil
         },
+        syncOfflineCache: @escaping @MainActor () async -> Void = {
+            await HealthOfflineCacheSync.syncCurrentSnapshot()
+        },
         drainPending: @escaping @MainActor () async -> Void = {
             _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
         },
@@ -79,6 +83,7 @@ final class HealthSummaryObserver {
         self.deliversInBackground = deliversInBackground
         self.isDataAvailable = isDataAvailable
         self.refreshSummary = refreshSummary
+        self.syncOfflineCache = syncOfflineCache
         self.drainPending = drainPending
         self.scheduleBackgroundRefresh = scheduleBackgroundRefresh
         self.registersObservers = registersObservers
@@ -167,6 +172,7 @@ final class HealthSummaryObserver {
         let refreshed = await refreshSummary()
         if refreshed {
             await pendingStore.clear(summary: true)
+            await syncOfflineCache()
         } else if !isDataAvailable() {
             await pendingStore.markPending(summary: true, now: now)
             scheduleBackgroundRefresh()

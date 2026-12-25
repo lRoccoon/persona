@@ -199,3 +199,59 @@ func TestMediaStaysOnLegacyReadOnlyHandler(t *testing.T) {
 		t.Fatal("catalog media must use the narrow legacy token handler, not the plugin command table")
 	}
 }
+
+func TestCompatOfflineCacheRoutesAndVerifiedHeaders(t *testing.T) {
+	// LEGACY passes through untouched.
+	tr := &recordingCompatTransport{}
+	w, handled := serveCompatTest(t, AuthorityLegacy, "full", http.MethodPut,
+		assistantwire.RouteHealthOfflineCacheSummary, nil, false, true, tr)
+	if handled || w.Code != http.StatusOK || tr.calls != 0 {
+		t.Fatalf("LEGACY offline-cache summary must fall through: handled=%v code=%d calls=%d", handled, w.Code, tr.calls)
+	}
+
+	// FROZEN rejects with 503.
+	w, handled = serveCompatTest(t, AuthorityFrozen, "full", http.MethodPut,
+		assistantwire.RouteHealthOfflineCacheSettings, nil, false, true, tr)
+	if !handled || w.Code != http.StatusServiceUnavailable || tr.calls != 0 {
+		t.Fatalf("FROZEN offline-cache settings must return 503: handled=%v code=%d calls=%d", handled, w.Code, tr.calls)
+	}
+
+	// Non-full roles (answer, scoped, extension, readonly) are forbidden in CLAIMED.
+	for _, role := range []string{"answer", "scoped", "extension", "readonly"} {
+		w, handled = serveCompatTest(t, AuthorityClaimed, role, http.MethodGet,
+			assistantwire.RouteHealthOfflineCacheSettings, []string{extwire.ScopeHealthArchiveRead}, true, true, tr)
+		if !handled || w.Code != http.StatusForbidden {
+			t.Errorf("CLAIMED offline-cache settings role %q: handled=%v code=%d want 403", role, handled, w.Code)
+		}
+	}
+
+	// CLAIMED forwards verified Hub headers on PUT summary and DELETE (with credential_id query) and ignores forged X-Persona-Device.
+	tr = &recordingCompatTransport{}
+	r := compatRequest("full", http.MethodPut, assistantwire.RouteHealthOfflineCacheSummary, nil, false, true)
+	r.Header.Set(assistantwire.DeviceIDHeader, "dev_verified_1")
+	r.Header.Set(extwire.HeaderDevice, "forged_client_device")
+	r.Header.Set(assistantwire.DeviceNameHeader, "Owner iPhone")
+	r.Header.Set(assistantwire.ClientHeader, "ios-app/3.0+400")
+	w = httptest.NewRecorder()
+	if !Compat(w, r, func() Projection { return Projection{Authority: AuthorityClaimed} }, tr) || w.Code != http.StatusOK {
+		t.Fatalf("CLAIMED PUT summary failed: code=%d", w.Code)
+	}
+	if tr.suffix != "/assistant/health/offline-cache/summary" ||
+		tr.header.Get(assistantwire.DeviceIDHeader) != "dev_verified_1" ||
+		tr.header.Get(extwire.HeaderDevice) != "dev_verified_1" ||
+		tr.header.Get(extwire.HeaderDeviceName) != "Owner iPhone" ||
+		tr.header.Get(extwire.HeaderClient) != "ios-app/3.0+400" {
+		t.Fatalf("unexpected compat headers: suffix=%q headers=%+v", tr.suffix, tr.header)
+	}
+
+	tr = &recordingCompatTransport{}
+	r = compatRequest("full", http.MethodDelete, assistantwire.RouteHealthOfflineCache+"?credential_id=self&ignored=1", nil, false, true)
+	r.Header.Set(assistantwire.DeviceIDHeader, "dev_verified_1")
+	w = httptest.NewRecorder()
+	if !Compat(w, r, func() Projection { return Projection{Authority: AuthorityClaimed} }, tr) || w.Code != http.StatusOK {
+		t.Fatalf("CLAIMED DELETE failed: code=%d", w.Code)
+	}
+	if tr.query != "credential_id=self" || tr.header.Get(extwire.HeaderDevice) != "dev_verified_1" {
+		t.Fatalf("unexpected DELETE compat forward: query=%q headers=%+v", tr.query, tr.header)
+	}
+}

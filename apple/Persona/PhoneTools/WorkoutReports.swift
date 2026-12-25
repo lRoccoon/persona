@@ -442,6 +442,9 @@ final class WorkoutReports {
         refreshSummarySnapshot: @MainActor () async -> Bool = {
             await HealthTool.refreshSnapshot(allowPrompt: false) != nil
         },
+        syncOfflineCache: @MainActor () async -> Void = {
+            await HealthOfflineCacheSync.syncCurrentSnapshot()
+        },
         drainPending: @MainActor () async -> Void = {
             _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
         },
@@ -492,6 +495,7 @@ final class WorkoutReports {
         }
         if await refreshSummarySnapshot() {
             await pendingStore.clear(summary: true)
+            await syncOfflineCache()
         } else if !isDataAvailable() {
             await recordLockedWake()
             return

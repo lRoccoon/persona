@@ -181,8 +181,11 @@ struct PersonaApp: App {
                 // Refresh the health summary snapshot while unlocked, so a locked-phone phone_health_summary
                 // call later can serve it instead of HealthKit's inaccessible-database error.
                 Task {
-                    _ = await HealthTool.refreshSnapshot(allowPrompt: true)
+                    if let snapshot = await HealthTool.refreshSnapshot(allowPrompt: true) {
+                        _ = await HealthOfflineCacheSync.shared.syncIfNeeded(snapshot)
+                    }
                     _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
+                    _ = await HealthOfflineCacheSync.shared.retryPending(model: model)
                 }
                 // And the watched health types' sample snapshots (phone_health_watch, #13740); throttled.
                 Task { await HealthSampleWatcher.shared.foreground() }
@@ -640,7 +643,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let intakeSync = Task { await HealthIntakeSync.shared.refresh(model: .shared) }
         let summaryRefresh = Task {
             guard HealthDataLock.isProtectedDataAvailable() else { return }
-            _ = await HealthTool.refreshSnapshot(allowPrompt: false)
+            if let snapshot = await HealthTool.refreshSnapshot(allowPrompt: false) {
+                _ = await HealthOfflineCacheSync.shared.syncIfNeeded(snapshot)
+            }
             _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
         }
         #endif

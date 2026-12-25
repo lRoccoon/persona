@@ -122,7 +122,8 @@ func (h *healthTestHost) PageLink(_ context.Context, ui, state string) string {
 	return h.pageBase + "/extension/-health-intake/" + ui + "?state=" + url.QueryEscape(state)
 }
 func (h *healthTestHost) ImportStore() healthhost.ImportStore         { return h.d }
-func (h *healthTestHost) ArchiveStore() healthhost.ArchiveStore       { return h.d }
+func (h *healthTestHost) ArchiveStore() healthhost.ArchiveStore           { return h.d }
+func (h *healthTestHost) OfflineCacheStore() healthhost.OfflineCacheStore { return h.d }
 func (h *healthTestHost) WaterExtensions() healthhost.WaterExtensions { return h.water }
 func (h *healthTestHost) Event(context.Context, map[string]any)       {}
 func (h *healthTestHost) Lang(ctx context.Context) i18n.Lang          { return i18n.From(ctx).Or(i18n.En) }

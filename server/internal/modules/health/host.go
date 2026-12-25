@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modules/health/offlinecache"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The core's types the module names, as the seam (internal/healthhost) declares them.
@@ -40,6 +42,7 @@ type (
 		HealthArchiveSamples(context.Context, assistantwire.HealthArchiveSampleQuery) (assistantwire.HealthArchiveSamplePage, error)
 		HealthArchiveStatus(context.Context) (assistantwire.HealthArchiveStatus, error)
 	}
+	healthOfflineCacheStore = offlinecache.Store
 	waterExtensions = interface {
 		WaterExtension(ctx context.Context, withState bool) (*assistantwire.WaterExtension, error)
 		DisableWaterExtension(w http.ResponseWriter, r *http.Request, storageKey string) bool
@@ -60,6 +63,7 @@ type Host interface {
 	PageLink(context.Context, string, string) string
 	ImportStore() healthWaterImportStore
 	ArchiveStore() healthArchiveStore
+	OfflineCacheStore() healthOfflineCacheStore
 	WaterExtensions() waterExtensions
 	Event(ctx context.Context, ev map[string]any)
 	Lang(ctx context.Context) i18n.Lang
@@ -80,13 +84,14 @@ type Service struct {
 	strengthMu sync.Mutex
 	catalog    *offlineCatalog
 	// archiveMu serializes the Health archive's switch.
-	archiveMu sync.Mutex
+	archiveMu    sync.Mutex
+	offlineCache *offlinecache.Service
 }
 
 // New makes the module's layer on h. freeBytes reads the space left on the filesystem holding a directory, false when
 // it cannot (the composition root hands it sysmon.AvailableBytes); the offline library checks it before a download.
 func New(h Host, freeBytes func(dir string) (int64, bool)) *Service {
-	s := &Service{h: h}
+	s := &Service{h: h, offlineCache: offlinecache.New(h)}
 	if dir := h.CatalogDirectory(); dir != "" {
 		s.catalog = newOfflineCatalog(dir)
 		s.catalog.freeBytes = freeBytes
@@ -98,6 +103,7 @@ func New(h Host, freeBytes func(dir string) (int64, bool)) *Service {
 func (s *Service) Routes(handle func(pattern string, fn http.HandlerFunc)) {
 	s.intakeRoutes(handle)
 	s.archiveRoutes(handle)
+	s.offlineCache.Routes(handle)
 	handle(assistantwire.RouteHealthCatalogMedia, s.healthCatalogMedia)
 	handle("GET /api/v1/assistant/health/items", s.getHealthItems)
 	handle("PUT /api/v1/assistant/health/items", s.putHealthItems)
@@ -114,8 +120,21 @@ func (s *Service) Tool(ctx context.Context, call assistantwire.HealthToolCall) (
 	return "", errors.New("unknown Health tool")
 }
 
-// ReminderLoop sends the water reminders until ctx ends.
-func (s *Service) ReminderLoop(ctx context.Context) { s.waterReminderLoop(ctx) }
+// ReminderLoop sends the water reminders and prunes expired offline cache rows until ctx ends.
+func (s *Service) ReminderLoop(ctx context.Context) {
+	go s.offlineCache.PruneLoop(ctx)
+	s.waterReminderLoop(ctx)
+}
+
+// OfflineCacheFallback attempts to answer an offline phone_health_summary call from the transient cache.
+func (s *Service) OfflineCacheFallback(ctx context.Context, req assistantwire.HealthOfflineFallbackRequest) (proto.ToolResult, bool) {
+	return s.offlineCache.Fallback(ctx, req)
+}
+
+// CredentialRevoked deletes any cached offline snapshots belonging to a revoked device credential.
+func (s *Service) CredentialRevoked(ctx context.Context, credentialID string) {
+	s.offlineCache.CredentialRevoked(ctx, credentialID)
+}
 
 func (s *Service) logf(format string, args ...any) { s.h.Logf(format, args...) }
 

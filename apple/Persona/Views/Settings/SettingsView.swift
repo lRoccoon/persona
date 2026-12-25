@@ -923,6 +923,7 @@ struct PhoneDataView: View {
             #if os(iOS)
             if s == .health {
                 HealthBackgroundEligibility.shared.revokeActiveScope()
+                Task { await HealthOfflineCacheSync.shared.handleHealthSourceDisabled(model: model) }
             }
             #endif
             return

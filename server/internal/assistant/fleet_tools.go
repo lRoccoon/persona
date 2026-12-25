@@ -568,27 +568,15 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 				return proto.TextResult(justMeNotice(s.lang(ctx)), false)
 			}
 			// Local phone notifications follow the same privacy, push_cap, and decision-rights rules as notify_user.
-			var a map[string]any
-			if err := json.Unmarshal(args, &a); err != nil {
-				return proto.TextResult(err.Error(), true)
-			}
-			title, _ := a["title"].(string)
-			body, _ := a["body"].(string)
-			pushLevel, _ := a["push_level"].(string)
-			ownerQuote, _ := a["owner_quote"].(string)
-			switch pushLevel {
-			case "", assistantwire.LevelP0, assistantwire.LevelP1:
-			default:
-				return proto.TextResult("push_level must be P0 or P1", true)
+			title, body, pushLevel, ownerQuote, a, errMsg := phonetools.ParsePhoneNotifyArgs(args)
+			if errMsg != "" {
+				return proto.TextResult(errMsg, true)
 			}
 			space, _ := s.selfSpace(ctx, session)
 			redacted := false
-			if s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
-				if a != nil {
-					title, body = s.redactedNotice(ctx, s.lang(ctx), space)
-					a["title"], a["body"] = title, body
-					redacted = true
-				}
+			if s.exitPolicy(ctx, title+"\n"+body, session, space).Redact && a != nil {
+				title, body = s.redactedNotice(ctx, s.lang(ctx), space)
+				a["title"], a["body"], redacted = title, body, true
 			}
 			phoneNotifyTitle, phoneNotifyBody, phoneNotifySpace = title, body, space
 			allow, heldReason, decision := s.evaluatePhoneNotifyGate(ctx, machine, session, space, pushLevel, ownerQuote, time.Now())
@@ -609,33 +597,22 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 				return proto.TextResult(notifygate.HeldText(s.lang(ctx), heldReason), false)
 			}
 			phoneNotifyDecision = decision
-			stripped := false
-			if a != nil {
-				for _, key := range []string{"push_level", "owner_quote", "related_key", "hush"} {
-					if _, has := a[key]; has {
-						delete(a, key)
-						stripped = true
-					}
-				}
-				if phoneNotifyDecision.Hush {
-					// Hush is server-owned: the model can neither force nor cancel it.
-					a["hush"] = true
-					stripped = true
-				}
-				if redacted || stripped {
-					args, _ = json.Marshal(a)
-				}
-			}
+			args = phonetools.StripPhoneNotifyGateFields(a, phoneNotifyDecision.Hush, redacted, args)
 		}
-		var res proto.ToolResult
 		params := map[string]any{"name": name, "args": args}
 		autoPhone, autoPhoneOK := s.tryAutonomousPhoneWrite(ctx, machine, session, name, args)
 		if autoPhoneOK {
 			params["autonomous"] = true
 		}
 		mcpwaitreport.Params(ctx, params)
-		if err := s.appCall(ctx, assistantwire.AppPhone, assistantwire.PhoneCall, params, &res); err != nil {
+		res, fbMeta, err := phonetools.CallPhone(ctx, s.appCall, name, params)
+		if err != nil {
 			return proto.TextResult(err.Error(), true)
+		}
+		if res.IsError && fbMeta != nil {
+			if cached, ok := s.healthOfflineCacheFallback(ctx, machine, session, name, args, origin, assistant, visitor, callerGuest, guestErr, fbMeta); ok {
+				return cached
+			}
 		}
 		if autoPhoneOK {
 			s.autonomyEngine().RecordPhone(ctx, s.store(), autoPhone, res.IsError)
