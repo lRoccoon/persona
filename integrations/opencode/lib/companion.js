@@ -2084,7 +2084,6 @@ export function createOpencodeCompanion(options = {}) {
           clearEffortOnModelRestore: wasTempDirty && !desired.effort,
           isCancelled,
         }, acp)
-        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
         assertSessionOpen(s.id)
         if (isCancelled?.()) {
           s.model = desired.model
@@ -2093,6 +2092,7 @@ export function createOpencodeCompanion(options = {}) {
           s.loadedGeneration = 0
           return
         }
+        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
         s.loadedGeneration = acp.generation
         rt.assistantPid(s.id, acp.pid)
         return
@@ -2115,7 +2115,6 @@ export function createOpencodeCompanion(options = {}) {
           clearEffortOnModelRestore: !desired.effort,
           isCancelled,
         }, acp)
-        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
         assertSessionOpen(s.id)
         if (isCancelled?.()) {
           s.model = desired.model
@@ -2124,6 +2123,7 @@ export function createOpencodeCompanion(options = {}) {
           s.loadedGeneration = 0
           return
         }
+        if (!cfgRes?.modelApplied) finalizeDirtyOwned()
       } catch (err) {
         s.model = desired.model
         s.effort = desired.effort
@@ -2221,10 +2221,11 @@ export function createOpencodeCompanion(options = {}) {
           }
         } else {
           modelApplied = true
+          const prevEffort = s.effort || ''
           const prevDirtyEffort = s.dirtyTempEffort || ''
           const hasConfig = Array.isArray(res?.configOptions)
           const returnedEffort = hasConfig ? parseAcpEffortOptions(res.configOptions).currentEffort : ''
-          const residualDirtyEffort = Boolean(clearEffortOnModelRestore && !effort && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
+          const residualDirtyEffort = Boolean((clearEffortOnModelRestore || !prevEffort) && !effort && prevDirtyEffort && (!hasConfig || returnedEffort === prevDirtyEffort))
           s.dirtyTempModel = ''
           if (residualDirtyEffort) {
             s.tempModelDirty = true
@@ -2242,7 +2243,7 @@ export function createOpencodeCompanion(options = {}) {
           }
           applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true, allowDirtyEffort: !residualDirtyEffort })
           s.model = resolved.id
-          if (clearEffortOnModelRestore && !effort) s.effort = ''
+          if ((clearEffortOnModelRestore || residualDirtyEffort) && !effort) s.effort = ''
           activeModel = s.model
           activeConfigOptionsKnown = s.configOptionsKnown
           activeEffortConfigId = s.effortConfigId
