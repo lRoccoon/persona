@@ -221,10 +221,18 @@ func answer(method string, params json.RawMessage) (any, error) {
 	case method == extwire.MethodAuthorize:
 		return extwire.Authorized{OK: true, Extension: "bx", Name: "BX", Scopes: []string{extwire.ScopeAgentsRead, extwire.ScopeAgentsControl}}, nil
 	case strings.Contains(string(params), `"session.info"`):
-		if strings.Contains(string(params), `"b3"`) {
+		var call struct {
+			Params struct {
+				SessionID string `json:"session_id"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(params, &call); err != nil {
+			return nil, err
+		}
+		if call.Params.SessionID == "b3" {
 			return nil, errors.New("the computer is off")
 		}
-		return map[string]any{"session_id": "b", "task_id": toldA, "cwd": "/work/project"}, nil
+		return map[string]any{"session_id": call.Params.SessionID, "task_id": toldA, "cwd": "/work/project"}, nil
 	case strings.Contains(string(params), `"session.start"`):
 		started := proto.Session{SessionID: "b9", Cwd: "/work/project", Agent: "claude"}
 		started.SetCreationID(toldA)

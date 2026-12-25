@@ -172,7 +172,9 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	row, listed := m.session(sid)
-	out, err = sessioncache.ResolveInfo(out, err, row, listed, mid, sid, h.machineOwner(mid), h.deletedAt(mid))
+	// The archive overlay and the offline fallback both use the hub row.
+	told := h.toldTo(r)
+	out, err = sessioncache.ResolveInfo(out, err, told.Row(mid, row), listed, mid, sid, h.machineOwner(mid), h.deletedAt(mid))
 	if status, code, msgKey, ok := sessioncache.InfoHTTPError(err); ok {
 		writeErrCode(w, status, code, i18n.Err(msgKey))
 		return
@@ -183,7 +185,7 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 		}
 		return
 	}
-	writeRawJSON(w, h.toldTo(r).Info(out))
+	writeRawJSON(w, told.Info(out))
 }
 
 // The catalog of a paged runtime list (catalog=1, featureSessionsCatalog): the projects and the spaces its sessions
