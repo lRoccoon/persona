@@ -39,10 +39,12 @@ final class SendIDTests: XCTestCase {
         let rt = LoomRuntime(document: doc, libraries: libs, trust: .app)
         rt.set("params", .record(["mid": .string("laptop"), "sid": .string("s-1")]))
 
+        rt.set("listed", .bool(true))
         rt.set("draft", .string("first"))
         XCTAssertTrue(rt.handle("send"))
         spin { posts.count == 1 }
         spin { rt.value(of: "sending") == .bool(false) }
+        rt.set("listed", .bool(true))
         rt.set("draft", .string("second"))
         XCTAssertTrue(rt.handle("send"))
         spin { posts.count == 2 }
@@ -93,6 +95,7 @@ final class SendIDTests: XCTestCase {
                 if screen == "persona" {
                     rt.set("selected", .record(["machine_id": .string("m"), "session_id": .string("s")]))
                 } else {
+                    rt.set("listed", .bool(true))
                     rt.set("params", .record(["mid": .string("m"), "sid": .string("s")]))
                 }
                 if hasQuestion { rt.set("cards", .list([.record(["kind": .string("question")])])) }

@@ -242,6 +242,7 @@ nonisolated enum ConversationNotesLogic {
         assistant: Bool,
         deleted: Bool = false,
         archived: Bool = false,
+        unlisted: Bool = false,
         space: String? = nil,
         origin: String? = nil,
         isSpaceSupervisor: Bool = false,
@@ -249,7 +250,7 @@ nonisolated enum ConversationNotesLogic {
         backgroundSupervisor: String?
     ) -> Bool {
         let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard assistant, !deleted, !archived, !trimmed.isEmpty,
+        guard assistant, !deleted, !archived, !unlisted, !trimmed.isEmpty,
               trimmed != mainID, trimmed != backgroundSupervisor else { return false }
         if let space {
             let cleanSpace = space.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -272,6 +273,7 @@ nonisolated enum ConversationNotesLogic {
             assistant: row.assistant,
             deleted: row.deleted == true,
             archived: row.archived == true,
+            unlisted: row.unlisted,
             space: row.assistantSpace,
             origin: row.origin,
             isSpaceSupervisor: isSpaceSupervisor,
@@ -306,7 +308,7 @@ nonisolated enum ConversationNotesLogic {
                   seen.insert(trimmed).inserted else { return }
             let info = leaderInfoByID[trimmed]
             if info?.external == true { return }
-            if let chat = conversationByID[trimmed], chat.deleted == true || chat.archived == true { return }
+            if let chat = conversationByID[trimmed], chat.unlisted || chat.deleted == true || chat.archived == true { return }
             let resolvedTitle: String = {
                 if let name = directionNames[trimmed]?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                     return name

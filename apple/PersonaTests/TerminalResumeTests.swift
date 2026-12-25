@@ -27,6 +27,15 @@ import PersonaWire
 
     private let stoppedCaps = #","capabilities":{"read":true,"terminal":true},"read_only_reason":"stopped""#
 
+    @Test func readOnlyHistoryCannotResume() {
+        var row = session(#","capabilities":{"read":true,"send":false}"#)
+        #expect(!row.isStopped)
+        #expect(row.terminalResume(on: nil) == .hidden)
+        #expect(row.terminalResume(on: machine("[]")) == .noEngine)
+        row.unlisted = true
+        #expect(row.terminalResume(on: machine("[]")) == .hidden)
+    }
+
     @Test func aStoppedAgentIsOffered() {
         let herdr = machine(#"["herdr"]"#)
         #expect(session(stoppedCaps).terminalResume(on: herdr) == .available)

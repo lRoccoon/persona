@@ -898,7 +898,7 @@ struct ChatView: View {
             assistantPanel = nil
             exhaustedAccount = nil
         }) {
-            if let assistantPanel, assistantPanel.key == key {
+            if let assistantPanel, assistantPanel.key == key, session?.unlisted != true {
                 AssistantModelSheet(session: model.session(key), panel: assistantPanel, exhaustedAccount: exhaustedAccount)
             }
         }
@@ -910,7 +910,7 @@ struct ChatView: View {
         }
         #endif
         .sheet(isPresented: $sharingAgentSession) {
-            if let s = session, !s.assistant {
+            if let s = session, !s.assistant, !s.unlisted {
                 AgentSharingSheet(session: s)
                     .presentationDetents([.large])
             }
@@ -1921,7 +1921,7 @@ struct ChatView: View {
     }
     /// Every Persona conversation can keep its own model pick; its remedy and composer open this same sheet.
     private var assistantModelPickAvailable: Bool {
-        AssistantModelChoice.pickerAvailable(assistant: isAssistantConversation,
+        session?.unlisted != true && AssistantModelChoice.pickerAvailable(assistant: isAssistantConversation,
                                              keepsPick: model.keepsConversationModelPick(key.group))
     }
     private var openAssistantModel: (() -> Void)? {
@@ -1932,7 +1932,7 @@ struct ChatView: View {
     /// Every Persona conversation's model-route remedy opens its own picker. The new turn-error code gates this remedy;
     /// the older saved-pick feature gates only the way back, not the choice of a working model.
     private var openConversationModel: (() -> Void)? {
-        guard isAssistantConversation else { return nil }
+        guard isAssistantConversation, session?.unlisted != true else { return nil }
         return { showAssistantModel = true }
     }
 
@@ -1946,7 +1946,7 @@ struct ChatView: View {
     /// the fix to show instead of Claude Code's 「Not logged in」 as an answer. Persona's conversations only, as the web;
     /// the page that opened the conversation does not decide this.
     private func turnFix(raw: String? = nil, status: Int? = nil) -> TurnErrorFix? {
-        guard isAssistantConversation else { return nil }
+        guard isAssistantConversation, session?.unlisted != true else { return nil }
         if let fix = TurnErrorFix(code: session?.turnErrorCode, launcher: session?.launcher) { return fix }
         // A hub that did not code the turn still gets the web's narrow tool-search fallback; any coded kind wins.
         guard session?.turnErrorCode == nil, let raw else { return nil }
@@ -3904,6 +3904,8 @@ struct ChatView: View {
             footerSubagent(a)
         } else if editBranches.viewingHistory {
             footerHistory()
+        } else if session?.unlisted == true {
+            footerMissingReason(String(localized: "This session is view-only"))
         } else if showsArchivedNotice {
             footerArchived()
         } else {
@@ -5555,7 +5557,7 @@ struct ChatView: View {
 
     @ViewBuilder private var moreMenuItems: some View {
         // Manual mark as read (#7356): opening the chat left it Unread; this is how it stops being
-        if model.manualRead(in: key.group), session?.state == .unread {
+        if model.manualRead(in: key.group), session?.unlisted != true, session?.state == .unread {
             Button { model.markSeen(key) } label: { Label("Mark as Read", systemImage: Theme.Icon.success).lineLimit(1) }
                 .accessibilityIdentifier("chat-mark-read")
         }
@@ -5573,7 +5575,7 @@ struct ChatView: View {
             AnyView(AgentActionMenuReader(session: session, currentPane: pane, hosted: host != nil, showsSpace: openSpace != nil,
                                           showsLinkedTodo: host?.showsLinkedTodo ?? true,
                                           sides: sides, usesHeaderPlacements: true, handlers: agentMenuHandlers)).stackSegment()
-            if !session.assistant, model.features(session.group).contains(CrossModelReviewWire.sessionReviewFeature) {
+            if !session.assistant, !session.unlisted, model.features(session.group).contains(CrossModelReviewWire.sessionReviewFeature) {
                 AnyView(SessionReviewMenu(session: session, interactions: model.interactions(for: key), reviewModel: sessionReview)).stackSegment()
             }
         } else if session?.canAttach == true {
@@ -5639,14 +5641,14 @@ struct ChatView: View {
                     Button { open(nil) } label: { Label("Review Changes", systemImage: Theme.Icon.reviewChanges).lineLimit(1) }
                 }
                 #endif
-                if let session, !session.assistant, model.features(session.group).contains(CrossModelReviewWire.sessionReviewFeature) {
+                if let session, !session.assistant, !session.unlisted, model.features(session.group).contains(CrossModelReviewWire.sessionReviewFeature) {
                     SessionReviewMenu(session: session, interactions: model.interactions(for: key), reviewModel: sessionReview)
                 }
                 if canPreview {
                     Button { previewing = true } label: { Label("Preview", systemImage: Theme.Icon.servedPage).lineLimit(1) }
                         .accessibilityIdentifier("chat-preview")
                 }
-                if !model.isDemo, let s = session, !s.assistant {
+                if !model.isDemo, let s = session, !s.assistant, !s.unlisted {
                     Button { sharingAgentSession = true } label: { Label("Share", systemImage: Theme.Icon.share).lineLimit(1) }
                         .accessibilityIdentifier("agent-share")
                 }
@@ -5677,7 +5679,7 @@ struct ChatView: View {
             if style == .dev, let s = session, s.canRename {
                 Button { renaming = s } label: { Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) }
             }
-            if style == .dev {
+            if style == .dev, session?.unlisted != true {
                 Button { model.toggleMute(key) } label: {
                     Label(model.isMuted(key) ? String(localized: "Unmute [Chat View 3834f9]") : String(localized: "Mute"), systemImage: model.isMuted(key) ? Theme.Icon.unmute : Theme.Icon.mute)
                 }
@@ -5738,7 +5740,7 @@ struct ChatView: View {
             case .space:
                 if let space = session?.spaceKey { openSpace?(space) }
             case .share:
-                if session?.assistant != true { sharingAgentSession = true }
+                if session?.assistant != true, session?.unlisted != true { sharingAgentSession = true }
             }
         }
         handlers.rename = { renaming = $0 }
@@ -6928,7 +6930,7 @@ struct ChatView: View {
                 Task {
                     for _ in 0..<40 where session == nil { try? await Task.sleep(for: .milliseconds(250)) }
                     try? await Task.sleep(for: .seconds(1))
-                    if session?.assistant != true { sharingAgentSession = true }
+                    if session?.assistant != true, session?.unlisted != true { sharingAgentSession = true }
                 }
             }
             if let u = UserDefaults.standard.string(forKey: "openLinkURL").flatMap(URL.init(string:)) { // `-openLinkURL <url>`
@@ -7199,7 +7201,7 @@ struct ChatView: View {
             }
         }
         menu.edit = putIntoComposer
-        menu.viewingHistory = { [editBranches] in editBranches.viewingHistory }
+        menu.viewingHistory = { [editBranches, model, key] in editBranches.viewingHistory || model.latest(key)?.unlisted == true }
         let eligibility: (Item, [Item], ChatStore) -> RewindEditEligibility = { [model, key] item, items, chatStore in
             // Sending now (or rewinding) is Working; a message waiting in this phone's outbox is Queued (#22457, the web's rule).
             let localSending = chatStore.pending.contains { $0.state == .sending } || model.rewinding.contains(key)
@@ -8237,7 +8239,7 @@ struct Composer: View, Equatable {
     private var isMainAssistantChat: Bool { model.assistantMain == key }
     /// The hub keeps a conversation's own model pick (#5033); an older hub keeps nothing and the row stays read-only.
     private var assistantModelPickAvailable: Bool {
-        AssistantModelChoice.pickerAvailable(
+        model.session(key)?.unlisted != true && AssistantModelChoice.pickerAvailable(
             assistant: AssistantModelChoice.isAssistantSession(isMain: isMainAssistantChat,
                                                                sessionAssistant: model.session(key)?.assistant == true),
             keepsPick: model.keepsConversationModelPick(key.group))

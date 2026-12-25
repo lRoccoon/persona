@@ -772,7 +772,7 @@ final class AssistantModelPanelModel {
                          isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) -> Deps {
             let usesMain = rule.usesMainPurpose
             func switchClient(_ key: SessionKey) -> APIClient? {
-                guard isCurrent(), var client = AppModel.shared.api(key.group) else { return nil }
+                guard isCurrent(), AppModel.shared.latest(key)?.unlisted != true, var client = AppModel.shared.api(key.group) else { return nil }
                 if let wait = client.requestRoute {
                     client.requestRoute = {
                         let route = try await wait()
@@ -1172,7 +1172,7 @@ final class AssistantModelPanelModel {
 
     /// Claim the tap synchronously. The system dismisses the dialog independently of this operation.
     func confirmSwitch(session: Session?) -> Task<SwitchSave?, Never>? {
-        guard isCurrent, let pick = switchPick, busyLauncher == nil else { return nil }
+        guard isCurrent, session?.unlisted != true, let pick = switchPick, busyLauncher == nil else { return nil }
         if AgyAccountChoice.matches(pick.launcher) {
             guard session?.executionMachineRef == machine,
                   switchUncertain || agyProfiles.accounts.canSelect(pick.launcher, excluding: nil) else { return nil }

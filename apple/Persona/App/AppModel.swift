@@ -258,9 +258,9 @@ final class AppModel {
                 index[s.key] = s.preservingDetails(from: sessionIndex[s.key])
             }
         }
-        // Active list refreshes don't carry the archive. Keep its open details in the same per-chat index.
-        for key in Array(subscribers.keys) + [openChat, visibleSession].compactMap({ $0 }) where index[key] == nil {
-            if let row = sessionIndex[key], row.isArchivedAgent { index[key] = row }
+        // Keep open history in the page index only. Any real list row wins.
+        for key in Array(subscribers.keys) + [openChat, visibleSession, currentStore].compactMap({ $0 }) where index[key] == nil {
+            if let row = sessionIndex[key], row.isArchivedAgent || row.unlisted { index[key] = row }
         }
         sessionIndex = index
         #if os(iOS)
@@ -640,6 +640,7 @@ final class AppModel {
                 sideLanding = SideLanding(parent: parent, side: sideFold.chat[k] ?? k)
                 openChat = parent
             }
+            if let oldValue, oldValue != openChat { releaseUnheldDetail(oldValue) }
             if openChat != nil { agentsNavigationRevision += 1 }
         }
     }
@@ -677,7 +678,12 @@ final class AppModel {
     var latestAnswerFor: SessionKey?
     /// A hub link's message to land on once its chat shows (HubPageRouting, #2696); taken by that chat.
     var messageJump: MessageJump?
-    @ObservationIgnored var archivedLinkLookup: Task<Void, Never>?
+    /// A link resolves before its page subscribes. A newer row or removal invalidates
+    /// that result without cancelling the user's request to open the exact key.
+    @ObservationIgnored var resolvingLink: SessionKey?
+    @ObservationIgnored var archivedLinkLookup: Task<Void, Never>? {
+        didSet { if archivedLinkLookup == nil { resolvingLink = nil } }
+    }
 
     private func openingExactStar(_ key: SessionKey) -> Bool {
         #if os(iOS)
@@ -779,6 +785,7 @@ final class AppModel {
             if heldInList != visibleSession { heldInList = nil; heldJustFinished = false }
             // the recently opened conversations: the home screen menu's (#2191)
             if visibleSession != oldValue {
+                if let oldValue { releaseUnheldDetail(oldValue) }
                 visibleSessionGeneration &+= 1
                 RecentChatsStore.shared.shown(visibleSession)
             }
@@ -947,6 +954,7 @@ final class AppModel {
         set {
             let old = currentStore
             currentStore = newValue
+            if let old, newValue != old { releaseUnheldDetail(old) }
             if newValue != old, newValue != nil {
                 #if DEBUG
                 if dictationRequest != nil { ShellTrace.shared.note("dictation request cleared by a conversation") }
@@ -2514,10 +2522,17 @@ final class AppModel {
         return assistantConfig?.machineID ?? ""
     }
 
+    /// Assistant mutations address the conversation by id only, even after it moved computers.
+    private func isUnlistedConversation(_ id: String) -> Bool {
+        guard let group = hub?.group else { return false }
+        return heldSessionKeys(group: group).contains { $0.sessionID == id && latest($0)?.unlisted == true }
+    }
+
     /// Pins a conversation for navigation (#31269, #32533). When `conversationPinsOrthogonal == true`, active
     /// conversation-backed direction leads can be pinned identically to ordinary chats without altering supervision.
     /// Applies optimistic state scoped to the selected manager and rolls back on failure.
     func pinConversation(_ id: String, machineID: String? = nil) async {
+        guard !isUnlistedConversation(id) else { return }
         guard let api, conversationPinsSupported, !id.isEmpty,
               id != assistantConfig?.main, !isBackgroundSupervisor(id),
               conversationPinsOrthogonal || !assistantLeaders.contains(id) else { return }
@@ -2546,6 +2561,7 @@ final class AppModel {
 
     /// Removes an ordinary conversation pin (#31269). Applies immediately and rolls back on failure.
     func unpinConversation(_ id: String) async {
+        guard !isUnlistedConversation(id) else { return }
         guard let api, conversationPinsSupported, !id.isEmpty else { return }
         let scope = conversationOrderScope
         let token = conversationPinsPending.begin(.unpin, id: id, in: scope)
@@ -2569,6 +2585,7 @@ final class AppModel {
     /// Ends a conversation-backed direction and keeps it pinned atomically (`POST …/directions/{id}/end-and-pin`).
     /// Never falls back to legacy `/end` when the hub/manager refuses or lacks support (#31269).
     func endDirectionAndPin(_ id: String, machineID: String? = nil) async {
+        guard !isUnlistedConversation(id) else { return }
         guard let api, conversationPinsSupported, !id.isEmpty,
               id != assistantConfig?.main, !isBackgroundSupervisor(id) else { return }
         let scope = conversationOrderScope
@@ -2613,6 +2630,7 @@ final class AppModel {
     /// and an error is shown as it is. In orthogonal mode, promoting a non-pinned chat defaults to pinning it
     /// optimistically while ending a direction preserves its current pin state.
     func setDirectionLead(_ id: String, _ lead: Bool) async {
+        guard !isUnlistedConversation(id) else { return }
         guard let api else { return }
         let scope = conversationOrderScope
         let orthogonal = conversationPinsOrthogonal
@@ -3173,7 +3191,7 @@ final class AppModel {
             openChat = key
             // A push / Inbox / link can open another manager's Agent while the filtered list never lands its row
             // (#8748): fetch that one row now, not only once the chat subscribes on a paged hub.
-            if sessionIndex[key] == nil { Task { await refreshSessionDetail(key) } }
+            if sessionIndex[key] == nil { Task { if openChat == key { await refreshSessionDetail(key) } } }
         }
     }
 
@@ -3281,6 +3299,21 @@ final class AppModel {
         if let cell = sessionLineCells[key], !Session.sameApartFromTicks(cell.value, row) { cell.value = row }
     }
 
+    private func releaseUnheldDetail(_ key: SessionKey) {
+        guard !isSubscribed(key), openChat != key, visibleSession != key, currentStore != key else { return }
+        endDetailSubscription(key)
+        if sessionIndex[key]?.unlisted == true { publishSessionDetail(nil, for: key) }
+    }
+
+    func holdHistory(_ row: Session) {
+        let key = row.key
+        guard row.unlisted, !isDeletedConversation(key), sessionIndex[key]?.unlisted != false,
+              pendingSessions[key.machineRef]?.contains(where: { $0.key == key }) != true else { return }
+        retainedSessionKeys.remove(key)
+        clearMissingSessionDetail(key)
+        publishSessionDetail(row, for: key)
+    }
+
     /// An archive row can be shown as soon as it is opened, outside the active list and its counts.
     func holdArchivedAgent(_ row: Session) {
         clearMissingSessionDetail(row.key)
@@ -3288,6 +3321,7 @@ final class AppModel {
     }
 
     func restoreArchivedAgent(_ key: SessionKey) async {
+        guard latest(key)?.unlisted != true else { return }
         guard let api = api(key.group) else { return }
         do {
             try await api.unarchiveAgent(key)
@@ -3405,8 +3439,33 @@ final class AppModel {
     /// Chat views on screen, newest last: `visibleSession` is the top one.
     @ObservationIgnored private var shown: [(owner: UUID, key: SessionKey)] = []
     @ObservationIgnored private var filling = Set<SessionKey>()
-    /// A detail or children lookup already running. The latest hint that arrived during it runs once it ends.
-    @ObservationIgnored private var detailHints: [SessionKey: FetchHint] = [:]
+    /// A new subscription owns a new gate. A newer list landing invalidates only
+    /// the outstanding answer, leaving the next queued hint with its owner.
+    private final class DetailRead {
+        var gate = FetchHint()
+        var listGeneration = 0
+    }
+    @ObservationIgnored private var detailReads: [SessionKey: DetailRead] = [:]
+
+    private func endDetailSubscription(_ key: SessionKey) {
+        if resolvingLink == key { resolvingLink = nil }
+        detailReads[key] = nil
+        detailAt[key] = nil
+    }
+
+    /// A merged page can carry unchanged rows from other managers. Only a
+    /// change to this exact key supersedes its outstanding detail request.
+    private func invalidateDetails(on ref: MachineRef, from previous: [Session], to rows: [Session]) {
+        if let key = resolvingLink, key.machineRef == ref, rows.contains(where: { $0.key == key }) {
+            resolvingLink = nil
+        }
+        for (key, read) in detailReads where key.machineRef == ref {
+            if previous.first(where: { $0.key == key }) != rows.first(where: { $0.key == key }) {
+                read.listGeneration &+= 1
+                detailAt[key] = nil
+            }
+        }
+    }
     /// The revision each held chat's last exact row answer stands at (`sessions_lookup`): a hint that starts there and
     /// does not name the chat leaves that row as it was (#9479).
     @ObservationIgnored private var detailAt: [SessionKey: String] = [:]
@@ -3450,47 +3509,51 @@ final class AppModel {
         let missing = sessionIndex[key] == nil
         let retained = retainedSessionKeys.contains(key)
         let archived = sessionIndex[key]?.isArchivedAgent == true
-        guard force || paged || missing || retained || archived else { return }
-        var hint: String? = listHint
+        guard force || paged || missing || retained || archived || sessionIndex[key]?.unlisted == true else { return }
+        let read = detailReads[key] ?? DetailRead()
+        detailReads[key] = read
+        var hint = listHint
         while let api = api(key.group) {
-            var gate = detailHints[key] ?? FetchHint()
-            guard gate.start(hint) else {
-                detailHints[key] = gate
-                return
-            }
-            detailHints[key] = gate
-            await loadSessionDetail(key, api: api, listHint: hint)
-            gate = detailHints[key] ?? FetchHint()
-            switch gate.finish() {
-            case .none:
-                detailHints[key] = gate
-                return
-            case .hint(let next):
-                detailHints[key] = gate
-                hint = next
-            }
+            guard read.gate.start(hint) else { return }
+            await loadSessionDetail(key, api: api, listHint: hint, read: read)
+            guard detailReads[key] === read else { return }
+            guard case .hint(let next) = read.gate.finish() else { break }
+            hint = next
         }
+        detailReads[key] = nil
     }
 
-    private func loadSessionDetail(_ key: SessionKey, api: APIClient, listHint: String?) async {
+    private func loadSessionDetail(_ key: SessionKey, api: APIClient, listHint: String?, read: DetailRead) async {
+        let generation = read.listGeneration
+        func current() -> Bool {
+            !Task.isCancelled && detailReads[key] === read && generation == read.listGeneration
+                && self.api(key.group)?.config.url == api.config.url && !isDeletedConversation(key)
+        }
         #if canImport(PersonaAgentSwitch)
         let switchEpoch = agentSwitch.currentEpoch(for: key)
         #else
         let switchEpoch: UInt64 = 0
         #endif
         do {
-            // Not in the list: there is no detail to add. This runs on its own whenever a chat opens, so a session the
-            // list does not have (hidden from it, or gone) is not a chat error. A transcript that cannot be read is
-            // still reported, by the read of the transcript itself. The composer still needs a reason when the row
-            // stays missing (#8748). A retained row the hub no longer has must leave the index so that reason shows.
+            // Only a listed row can participate in delivery and switch reconciliation.
+            // An open history page may still display metadata without entering the list.
             let answer = try await api.sessionListDetailAnswer(key, title: latest(key)?.title ?? "", includingArchived: true)
+            guard current() else { return }
             detailAt[key] = answer.revision
             guard let full = answer.row else {
-                if retainedSessionKeys.contains(key) { dropRetainedSessionRow(key) }
+                if answer.hidden || answer.confirmedMissing, sessionIndex[key]?.unlisted == true {
+                    publishSessionDetail(nil, for: key)
+                } else if retainedSessionKeys.contains(key) {
+                    dropRetainedSessionRow(key)
+                }
                 noteMissingSessionDetail(key)
                 return
             }
-            guard self.api(key.group)?.config.url == api.config.url else { return }
+            if full.unlisted {
+                if retainedSessionKeys.contains(key) { dropRetainedSessionRow(key) }
+                if isSubscribed(key) || openChat == key || visibleSession == key || currentStore == key { holdHistory(full) }
+                return
+            }
             guard keepingUndeletedConversations([full]).first != nil else { return }
             clearMissingSessionDetail(key)
             if full.isArchivedAgent {
@@ -3502,6 +3565,7 @@ final class AppModel {
                 childIndex.hold(full)
                 childRowsRead(parentKey)
                 if let parent = await parentRow(parentKey, api: api) {
+                    guard current() else { return }
                     if session(parent.key) == nil {
                         applySessions([parent.machineRef: Self.replacing(parent, in: sessionsByMachine[parent.machineRef] ?? [])])
                     }
@@ -3512,13 +3576,26 @@ final class AppModel {
                     return
                 }
             }
+            guard current() else { return }
             // In its place: the same row again must leave the list equal, or every reader of the sessions redraws
             // for nothing (#4683). A child whose parent is gone is a row of its own.
             applySessions([key.machineRef: Self.replacing(full, in: sessionsByMachine[key.machineRef] ?? [])], observeAgentSwitch: false)
+            detailAt[key] = answer.revision
             observeAgentSwitchDetail(full, for: key, expectedEpoch: switchEpoch)
             await refreshOpenChildren(key, hint: listHint)
         } catch {
+            guard current() else { return }
             detailAt[key] = nil
+            if let failure = error as? APIError {
+                if failure.sessionFailure(for: key) == .deleted {
+                    landDeletedConversation(key)
+                    return
+                }
+                if failure.status == 404, failure.code == "session_hidden",
+                   failure.sessionFailure(for: key) == .nonDetail, sessionIndex[key]?.unlisted == true {
+                    publishSessionDetail(nil, for: key)
+                }
+            }
             if sessionIndex[key] == nil { noteMissingSessionDetail(key) }
             if isSubscribed(key), !error.isQuiet { chat(key).error = error.localizedDescription }
         }
@@ -3530,7 +3607,7 @@ final class AppModel {
     /// reads as before. Folded children keep their own gate.
     func passesOver(_ key: SessionKey, revision: String, changes: SessionListChanges?) -> Bool {
         guard let changes, let at = detailAt[key], at == changes.since, !changes.names(key),
-              detailHints[key]?.isRunning != true else { return false }
+              detailReads[key]?.gate.isRunning != true else { return false }
         detailAt[key] = revision
         return true
     }
@@ -3714,7 +3791,7 @@ final class AppModel {
         if UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
         #endif
         forgetAgentLive(key) // a delta that crossed the last unsubscribe
-        Task { await refreshSessionDetail(key) }
+        Task { if isSubscribed(key) { await refreshSessionDetail(key) } }
         socket(key.group)?.send(subscribeMessage(key))
         if (socket(key.group)?.state != .connected && (!store.loadedOnce || !store.anchored))
             || (!store.anchored && store.pageErrorKind != nil) {
@@ -3736,7 +3813,7 @@ final class AppModel {
         #if os(iOS)
         pendingSpeechBacklog.remove(key)
         #endif
-        detailAt[key] = nil
+        endDetailSubscription(key)
         forgetAgentLive(key)
         liveRetryCells[key] = nil
         liveCompactionCells[key] = nil
@@ -3744,7 +3821,7 @@ final class AppModel {
             clearMissingSessionDetail(key)
             retainedSessionKeys.remove(key)
         }
-        if sessionIndex[key]?.isArchivedAgent == true { publishSessionDetail(nil, for: key) }
+        if let row = sessionIndex[key], row.isArchivedAgent || row.unlisted { publishSessionDetail(nil, for: key) }
         socket(key.group)?.send(["type": "unsubscribe", "machine_id": key.machineID, "session_id": key.sessionID])
     }
 
@@ -4300,7 +4377,7 @@ final class AppModel {
             ChatTrace.shared.note(key, "items failed: \(ChatTrace.failure(error))" + (isAutoRetry ? " (auto retry)" : ""))
             #endif
             guard !Task.isCancelled, itemsLoadGenerations[key] == generation else { return }
-            if (error as? APIError)?.code == "conversation_deleted" {
+            if (error as? APIError)?.sessionFailure(for: key) == .deleted {
                 landDeletedConversation(key)
                 return
             }
@@ -5022,6 +5099,8 @@ final class AppModel {
         }
         retainedSessionKeys.remove(key)
         clearMissingSessionDetail(key)
+        endDetailSubscription(key)
+        if sessionIndex[key]?.unlisted == true { publishSessionDetail(nil, for: key) }
         assistantItemManagers[key] = nil
         if let list = sessionsByMachine[ref], list.contains(where: { $0.key == key }) {
             sessionsByMachine[ref] = list.filter { $0.key != key }
@@ -5123,6 +5202,7 @@ final class AppModel {
         for (machineID, list) in byMachine {
             let old = lists[machineID] ?? []
             guard old != list else { continue } // the same rows again: no transition, nothing new for AgentSync (#4683)
+            invalidateDetails(on: machineID, from: old, to: list)
             lists[machineID] = list
             olds.append((old, list))
         }
@@ -5257,6 +5337,7 @@ final class AppModel {
         var keys = Set(subscribers.keys.filter { $0.group == group })
         if let open = openChat, open.group == group { keys.insert(open) }
         if let visible = visibleSession, visible.group == group { keys.insert(visible) }
+        if let currentStore, currentStore.group == group { keys.insert(currentStore) }
         for shown in shown where shown.key.group == group { keys.insert(shown.key) }
         return keys
     }
@@ -5278,9 +5359,8 @@ final class AppModel {
                 retainedSessionKeys.remove(key)
                 continue
             }
-            guard let row = sessionIndex[key] ?? sessionsByMachine[key.machineRef]?.first(where: { $0.sessionID == key.sessionID })
-            else { continue }
-            guard let rowManager = row.manager, !rowManager.isEmpty, rowManager != filter else {
+            guard let row = sessionsByMachine[key.machineRef]?.first(where: { $0.sessionID == key.sessionID }),
+                  !row.unlisted, let rowManager = row.manager, !rowManager.isEmpty, rowManager != filter else {
                 retainedSessionKeys.remove(key)
                 continue
             }
@@ -5461,6 +5541,7 @@ final class AppModel {
         case .sessionsList(let revision, let changes, let spaceOrder):
             sessionLists.invalidate(group, revision: revision, spaceOrder: spaceOrder)
             cardSessionsListChanged(group, changes)
+            if let key = resolvingLink, key.group == group, changes?.names(key) != false { resolvingLink = nil }
             if isHub {
                 followNeedsYou()
                 if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
@@ -5469,7 +5550,8 @@ final class AppModel {
                 if passesOver(key, revision: revision, changes: changes) {
                     Task { await refreshOpenChildren(key, hint: revision) }
                 } else {
-                    Task { await refreshSessionDetail(key, listHint: revision) }
+                    if changes?.names(key) != false { detailReads[key]?.listGeneration &+= 1 }
+                    Task { if isSubscribed(key) { await refreshSessionDetail(key, listHint: revision) } }
                 }
             }
         case .sessions(let machineID, let list):
@@ -5478,14 +5560,28 @@ final class AppModel {
             let ref = MachineRef(group: group, id: machineID)
             let list = keepingUndeletedConversations(list)
             let old = pendingSessions[ref] ?? sessionsByMachine[ref] ?? []
-            pendingSessions[ref] = SessionPatch.snapshot(list, over: old, deltaHub: features(group).contains(SessionPatch.feature))
+            let snapshot = SessionPatch.snapshot(list, over: old, deltaHub: features(group).contains(SessionPatch.feature))
+            invalidateDetails(on: ref, from: old, to: snapshot)
+            pendingSessions[ref] = snapshot
             scheduleSessionsFlush()
         case .sessionsDelta(let machineID, let upsert, let remove):
             // Over the newest the app has: a list still waiting for the flush, or what is shown.
             let ref = MachineRef(group: group, id: machineID)
             let upsert = keepingUndeletedConversations(upsert)
+            for id in remove {
+                let key = SessionKey(group: group, machineID: machineID, sessionID: id)
+                if resolvingLink == key { resolvingLink = nil }
+                detailReads[key]?.listGeneration &+= 1
+                detailAt[key] = nil
+                if sessionIndex[key]?.unlisted == true {
+                    publishSessionDetail(nil, for: key)
+                    noteMissingSessionDetail(key)
+                }
+            }
             let base = pendingSessions[ref] ?? sessionsByMachine[ref] ?? []
-            pendingSessions[ref] = SessionPatch.apply(base, upsert: upsert, remove: remove)
+            let next = SessionPatch.apply(base, upsert: upsert, remove: remove)
+            invalidateDetails(on: ref, from: base, to: next)
+            pendingSessions[ref] = next
             scheduleSessionsFlush()
         case .conversationDeleted(let key):
             landDeletedConversation(key)
@@ -6733,6 +6829,7 @@ final class AppModel {
     }
 
     private func seen(_ key: SessionKey, manual: Bool) {
+        guard latest(key)?.unlisted != true else { return }
         sendSeen(key, manual: manual)
         // The rows keep the state the hub gave them until its next list says they are seen: an optimistic update never
         // invents a state (docs/plans/plan-typed-core.md 2.4). Only the place a row was shown in is held here.
@@ -6828,6 +6925,7 @@ final class AppModel {
     /// unread one not taken within `SeenOutbox.confirmWithin` goes again over HTTP (#1588).
     /// `manual`: the user's Mark as read; a resend reads it from the outbox's mark.
     private func deliverSeen(_ key: SessionKey, overHTTP: Bool = false, manual: Bool? = nil) {
+        guard latest(key)?.unlisted != true else { return }
         let manual = manual ?? seenOutbox.isManual(key)
         // A recorded mark is settling for other lists, not waiting to be sent again (#12770). With no mark, an
         // already-seen chat keeps the existing direct send on return.
@@ -6867,7 +6965,7 @@ final class AppModel {
     /// with the ones already seen there (#12514): a batch says the user is done with them.
     func markSeen(_ keys: [SessionKey]) {
         releaseSeen(keys)
-        let unread = keys.filter { key in sessionIndex[key].map { $0.needsSeen(muted: isMuted($0)) } == true }
+        let unread = keys.filter { key in sessionIndex[key].map { !$0.unlisted && $0.needsSeen(muted: isMuted($0)) } == true }
         guard !unread.isEmpty else { return }
         batchSeenPending.formUnion(unread)
         for key in unread { sendSeen(key, manual: true) }
@@ -7105,6 +7203,7 @@ final class AppModel {
 
     /// Takes the resume notice away (POST …/modes {"ultracode_dismiss_lost": true}): gone at once, back if the hub says no.
     func dismissUltracodeLost(_ key: SessionKey) async {
+        guard latest(key)?.unlisted != true else { return }
         guard let api = api(key.group), let before = latest(key)?.ultracodeLostAt else { return }
         patchSession(key) { $0.ultracodeLostAt = nil }
         do {
@@ -7137,6 +7236,7 @@ final class AppModel {
     /// Returns the new session's key; an Agents chat switches to it itself (it changes agents in place, the path does not).
     @discardableResult
     func fork(_ key: SessionKey, at itemID: String) async -> SessionKey? {
+        guard latest(key)?.unlisted != true else { return nil }
         guard let api = api(key.group), forking.insert(key).inserted else { return nil } // one at a time per session
         defer { forking.remove(key) }
         do {
@@ -7180,6 +7280,7 @@ final class AppModel {
     /// as it is. Returns the new session's key; the Agents chat switches to it itself.
     @discardableResult
     func continueInNewChat(_ key: SessionKey) async -> SessionKey? {
+        guard latest(key)?.unlisted != true else { return nil }
         guard let api = api(key.group), forking.insert(key).inserted else { return nil } // one at a time per session
         defer { forking.remove(key) }
         let opID = continuing[key] ?? UUID()
@@ -7205,6 +7306,7 @@ final class AppModel {
     /// session; triggers a silent branch overlay refresh so `tail_branches` appear live without waiting for manual reload.
     @discardableResult
     func rewind(_ key: SessionKey, items: [Item], at itemID: String, text: String, restore: Rewind.Restore) async -> Bool {
+        guard latest(key)?.unlisted != true else { return false }
         guard let api = api(key.group), rewinding.insert(key).inserted else { return false }
         defer { rewinding.remove(key) }
         toast = Toast(String(localized: "Rewinding…"))
@@ -7263,6 +7365,9 @@ final class AppModel {
     /// Phase 1 of in-place edit (#18238): rewinds conversation-only to before `itemID` and waits for terminal draft
     /// settle on Claude terminal sessions (never on Assistant / Codex / Antigravity / runtime sessions).
     func rewindForInPlaceEdit(_ key: SessionKey, items: [Item], at itemID: String) async throws -> InPlaceEditRewindOutcome {
+        guard latest(key)?.unlisted != true else {
+            throw APIError(status: 403, message: String(localized: "This session is view-only"))
+        }
         guard let api = api(key.group) else {
             throw APIError(status: 503, message: String(localized: "Can't reach the hub"))
         }
@@ -7417,6 +7522,7 @@ final class AppModel {
 
     @discardableResult
     func deleteSession(_ key: SessionKey) async -> Bool {
+        guard latest(key)?.unlisted != true else { return false }
         guard let api = api(key.group) else {
             toast = Toast(String(localized: "Not connected to this chat's hub. Nothing was deleted."), style: .error)
             return false
@@ -7533,6 +7639,7 @@ final class AppModel {
     /// `.handoffRequired`, so the caller confirms that switch.
     @discardableResult
     func keepConversationModel(_ key: SessionKey, pick: ModelPick, canSwitch: Bool = false) async -> ConversationModelKeep {
+        guard latest(key)?.unlisted != true else { return .failed }
         guard let api = api(key.group) else { return .failed }
         let before = session(key)?.modelPick
         var next = pick
@@ -7560,6 +7667,7 @@ final class AppModel {
     /// re-sending the model. Drawn optimistically and reverted if the hub refuses.
     @discardableResult
     func keepConversationModelPin(_ key: SessionKey, pinned: Bool) async -> Bool {
+        guard latest(key)?.unlisted != true else { return false }
         guard let api = api(key.group), let before = session(key)?.modelPick else { return false }
         var next = before
         next.pinned = pinned ? true : nil
@@ -7579,6 +7687,7 @@ final class AppModel {
     /// The conversation follows Model configuration › Main chat again (DELETE …/conversations/{id}/model, #5033).
     @discardableResult
     func dropConversationModel(_ key: SessionKey) async -> Bool {
+        guard latest(key)?.unlisted != true else { return false }
         guard let api = api(key.group) else { return false }
         let before = session(key)?.modelPick
         patchSession(key) { $0.modelPick = nil }
@@ -8204,6 +8313,7 @@ final class AppModel {
         if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
     }
     func togglePin(_ k: SessionKey) {
+        guard latest(k)?.unlisted != true else { return }
         pinsStore(k.group)?.togglePin(session: Self.pinKey(session: k))
         if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
     }
@@ -8295,6 +8405,7 @@ final class AppModel {
         if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
     }
     func toggleMute(_ k: SessionKey) {
+        guard latest(k)?.unlisted != true else { return }
         pinsStore(k.group)?.toggleMute(session: Self.pinKey(session: k), space: spaceKey(k))
         if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
     }
@@ -8404,7 +8515,8 @@ final class AppModel {
     @discardableResult
     func autoRenameAgent(_ session: Session, fromWorktreeSubmenu: Bool = false) -> Task<Void, Never>? {
         let key = session.key
-        guard !session.assistant, features(key.group).contains(APIClient.agentAutonameFeature),
+        guard !session.assistant, !session.unlisted, latest(key)?.unlisted != true,
+              features(key.group).contains(APIClient.agentAutonameFeature),
               let api = api(key.group), !self[naming: key] else { return nil }
         self[naming: key] = true
         if fromWorktreeSubmenu {
@@ -8444,6 +8556,7 @@ final class AppModel {
 
     /// Archives an assistant conversation or brings it back: shown at once, the hub's push confirms it.
     func archiveConversation(_ k: SessionKey, _ archived: Bool) async {
+        guard latest(k)?.unlisted != true else { return }
         guard session(k)?.isHealth != true || link(k.group)?.loadsHealth == true else { return }
         guard !isDeletedConversation(k), !deletingConversations.contains(k), let api = api(k.group) else { return }
         guard !archived || k != assistantMain else { return } // the hub refuses the main one too
@@ -8476,7 +8589,7 @@ final class AppModel {
                 : Toast(String(localized: "Unarchived"), style: .success)
         } catch {
             guard !isDeletedConversation(k) else { return }
-            if (error as? APIError)?.code == "conversation_deleted" {
+            if (error as? APIError)?.sessionFailure(for: k) == .deleted {
                 landDeletedConversation(k)
                 return
             }
@@ -8539,7 +8652,7 @@ final class AppModel {
     func deleteAssistantConversation(_ row: Session) async throws {
         let key = row.key
         if isDeletedConversation(key) { return }
-        guard let link = link(key.group), canDeleteAssistantConversation(latest(key) ?? row) else {
+        guard !row.unlisted, let link = link(key.group), canDeleteAssistantConversation(latest(key) ?? row) else {
             throw RemovalError.conversationUnavailable
         }
         deletingConversations.insert(key)

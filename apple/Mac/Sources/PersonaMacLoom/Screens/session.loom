@@ -11,6 +11,8 @@ func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%",
 func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
 
 state params = ["mid": "", "sid": ""]
+state listed = false
+state generation = 0
 state info = ["cwd": ""]
 state title = ""
 state items = []
@@ -37,20 +39,34 @@ func ownCard(c) = c.session_id == params.sid && c.machine_id == params.mid
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
+    generation = generation + 1
+    let read = generation
     hub.watch(params.mid, params.sid)
+    // Older hubs lack /info. Only the exact list row determines the actions.
+    var detail = ["cwd": ""]
     try {
-        let r = await all(hub.get(base() + "/info"), hub.get(base() + "/items?turns=2&limit=80&lazy_images=1&fold_work=1"), hub.get("/api/v1/interactions"),
+        detail = await hub.get(base() + "/info")
+    } catch _ {}
+    if read != generation { return }
+    try {
+        let r = await all(hub.get(base() + "/items?turns=2&limit=80&lazy_images=1&fold_work=1"), hub.get("/api/v1/interactions"),
                           hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))"))
-        info = r[0]
+        if read != generation { return }
+        let matches = (detail.session_id == nil || detail.session_id == params.sid) && ((detail.machine_id ?? "") == "" || detail.machine_id == params.mid)
+        info = matches && detail.deleted != true && detail.status != "deleted" ? detail : ["cwd": ""]
         // /info carries no title for a live session (the hub adds one only to an archived one's): the list has it
-        let row = first(filter(r[3].sessions ?? [], s => s.session_id == params.sid && s.machine_id == params.mid))
-        if row != nil { app.selectPromptConversation(params.mid, params.sid, row.manager ?? "") }
+        let row = first(filter(r[2].sessions ?? [], s => s.session_id == params.sid && s.machine_id == params.mid))
+        // Only an exact live list row enables actions. A history snapshot never grants permission.
+        listed = row != nil && row.deleted != true && row.status != "deleted" && row.archived != true
+        if listed { app.selectPromptConversation(params.mid, params.sid, row.manager ?? "") }
         title = row?.title ?? info.title ?? ""
-        items = filter(r[1].items ?? [], it => bubble(it))
-        cards = filter(r[2].interactions ?? [], c => ownCard(c))
+        items = filter(r[0].items ?? [], it => bubble(it))
+        cards = filter(r[1].interactions ?? [], c => ownCard(c))
         error = ""
         scroll.to("items", "bottom")
     } catch err {
+        if read != generation { return }
+        listed = false
         error = str(err)
     }
 }
@@ -61,6 +77,7 @@ on hubEvent(type, event) {
 }
 
 exclusive on resolve(id, allow) {
+    if !listed { return }
     try {
         let r = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["allow": allow])
         cards = filter(cards, c => c.id != id)
@@ -78,7 +95,7 @@ on fillSavedPrompt(choice) {
 
 exclusive on send() {
     let text = trim(draft)
-    if text != "" {
+    if listed && text != "" {
         sending = true
         let steer = hub.followUpSteer(params.mid, params.sid, text, count(cards) > 0)
         let id = hub.clientID()
@@ -97,9 +114,9 @@ exclusive on send() {
 Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info.cwd ?? "")") {
     slot actions {
         HStack(spacing: 8) {
-            if terminalPlacement == "pinned" {
+            if listed && terminalPlacement == "pinned" {
                 Button(l10n("Session.Terminal")) { app.open(terminalPath()) }.id("terminal")
-            } else if terminalPlacement == "more" {
+            } else if listed && terminalPlacement == "more" {
                 Button(l10n("Settings.More")) {
                     app.openTerminalMenu(terminalPath())
                 }.accessibilityLabel(l10n("Session.MoreActions")).id("session-more")
@@ -112,7 +129,7 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
         HStack(spacing: 8) {
             Pill(text: l10n("Card.Permission"), tone: "orange")
             Text(c.summary ?? c.tool_name ?? "").lineLimit(2).grow()
-            if quickPermission(c) {
+            if listed && quickPermission(c) {
                 Button(l10n("Card.Allow")) { emit("resolve", c.id, true) }.id("allow-\(c.id)")
                 Button(l10n("Card.Deny")) { emit("resolve", c.id, false) }.id("deny-\(c.id)")
             } else {
@@ -132,10 +149,12 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
             }
         }.padding(v: 10)
     }.grow().id("items")
-    SavedPromptStrip(choices: savedPromptChoices, draft: draft)
-    HStack(spacing: 8, alignment: .bottom) {
-        TextField(l10n("Session.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
-            .padding(h: 4).background(.surface).cornerRadius(10).grow().id("composer")
-        Button(l10n("Action.Send")) { emit("send") }.disabled(trim(draft) == "" || sending).id("send")
-    }.padding(12).background(.card)
+    if listed {
+        SavedPromptStrip(choices: savedPromptChoices, draft: draft)
+        HStack(spacing: 8, alignment: .bottom) {
+            TextField(l10n("Session.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
+                .padding(h: 4).background(.surface).cornerRadius(10).grow().id("composer")
+            Button(l10n("Action.Send")) { emit("send") }.disabled(trim(draft) == "" || sending).id("send")
+        }.padding(12).background(.card)
+    }
 }

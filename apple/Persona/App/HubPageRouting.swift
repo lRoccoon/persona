@@ -79,7 +79,7 @@ extension AppModel {
     func linkedSession(_ group: String, machine: String, session: String) -> SessionKey {
         let sessions = sessionsByMachine[MachineRef(group: group, id: machine)] ?? []
         if !sessions.contains(where: { $0.sessionID == session }) {
-            let matches = sessions.filter { $0.sessionID.hasPrefix(session) }
+            let matches = sessions.filter { !$0.isArchivedAgent && $0.sessionID.hasPrefix(session) }
             if session.count >= Self.sessionPrefixMinimum, matches.count == 1 { return SessionKey(group: group, machineID: machine, sessionID: matches[0].sessionID) }
         }
         return SessionKey(group: group, machineID: machine, sessionID: session)
@@ -95,18 +95,19 @@ extension AppModel {
             return
         }
         archivedLinkLookup?.cancel()
+        resolvingLink = key
         archivedLinkLookup = Task {
-            var row: Session?
-            if api.sessionLookup {
-                row = try? await api.sessionListDetailAnswer(key, title: "", includingArchived: true).row
-            }
-            if row == nil, !Task.isCancelled,
+            let answer = try? await api.sessionListDetailAnswer(key, title: "", includingArchived: true)
+            var row = answer?.row
+            if resolvingLink == key, answer?.confirmedMissing == true, row == nil, latest(key) == nil, !Task.isCancelled,
                let archives = try? await api.archivedAgents(machine: key.machineID) {
                 row = Self.archivedLinkMatch(key, in: archives)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.api(key.group)?.config.url == api.config.url else { return }
+            if resolvingLink != key || latest(key) != nil { row = latest(key) }
             archivedLinkLookup = nil
             if let row, row.isArchivedAgent { holdArchivedAgent(row) }
+            if let row, row.unlisted { holdHistory(row) }
             openLinked(row?.key ?? key, item: item)
         }
     }

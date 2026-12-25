@@ -592,6 +592,9 @@ import PersonaWire
     @Test func aChatOnAnUnlistedSessionShowsNoError() async throws {
         let hub = FakeHub()
         hub.on("GET", "/api/v1/sessions", json: #"{"sessions":[],"total":0}"#)
+        hub.on("GET", "/api/v1/sessions/demo/gone/info") { _ in
+            throw APIError(status: 404, message: "", rawBody: Data("{}".utf8))
+        }
         let key = SessionKey(group: "detail-fixture", machineID: "demo", sessionID: "gone")
         let model = await chatModel(hub, key: key, subscriber: UUID())
         await eventually { hub.sent("GET", "/api/v1/sessions").count >= 1 }
@@ -736,6 +739,9 @@ import PersonaWire
         #expect(hub.sent("GET", "/api/v1/sessions").count > beforeStop)
 
         payload = #"{"sessions":[]}"#
+        hub.on("GET", "/api/v1/sessions/macbook/\(id)/info") { _ in
+            throw APIError(status: 404, message: "", rawBody: Data("{}".utf8))
+        }
         model.handle(.sessionsList(revision: "r-gone"), group: key.group)
         await eventually { model.latest(key) == nil && model.missingSessionReason(key) != nil }
         #expect(model.missingSessionReason(key) == String(localized: "This conversation isn't available"))

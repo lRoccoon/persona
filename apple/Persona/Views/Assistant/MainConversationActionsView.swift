@@ -6,19 +6,19 @@ import SwiftUI
 extension AppModel {
     /// Compact context is offered in any open Assistant conversation, when its hub can.
     func canCompact(_ key: SessionKey?) -> Bool {
-        guard let key else { return false }
+        guard let key, session(key)?.unlisted != true else { return false }
         return features(key.group).contains(MainConversationActions.compactFeature)
     }
 
     /// New Main Chat… is offered: on the main conversation, when its hub can.
     func canStartNewMain(_ key: SessionKey?) -> Bool {
-        guard let key, key == assistantMain else { return false }
+        guard let key, key == assistantMain, session(key)?.unlisted != true else { return false }
         return features(key.group).contains(MainConversationActions.newMainFeature)
     }
 
     /// Clear context is offered: on the main conversation, when its hub can.
     func canClearMain(_ key: SessionKey?) -> Bool {
-        guard let key, key == assistantMain else { return false }
+        guard let key, key == assistantMain, session(key)?.unlisted != true else { return false }
         return MainConversationActions.offersClear(isMain: true, features: features(key.group))
     }
 
@@ -37,7 +37,7 @@ extension AppModel {
     /// Asks the hub to compact `key`; its progress comes on the session (`compaction`). A refusal (already answering, already compacting…)
     /// is the hub's own words.
     func compactConversation(_ key: SessionKey) async {
-        guard let api = api(key.group) else { return }
+        guard latest(key)?.unlisted != true, let api = api(key.group) else { return }
         compactionRequests[key] = Date()
         Haptics.tap()
         do {
@@ -52,7 +52,7 @@ extension AppModel {
     /// Archives the main conversation and leaves none: back on the empty main page, the next message starts the new
     /// one (with the old one's summary in front of it when `carry`). False when the hub refused (the toast says why).
     func startNewMain(carry: Bool) async -> Bool {
-        guard let main = assistantMain, let api = api(main.group) else { return false }
+        guard let main = assistantMain, latest(main)?.unlisted != true, let api = api(main.group) else { return false }
         do {
             let r = try await api.newMainConversation(carry: carry, expect: main.sessionID)
             await toEmptyMain()
@@ -90,7 +90,7 @@ extension AppModel {
     /// in the middle). The UI asks first when [mainClearNeedsConfirmation] says the chat is risky. True when `/clear` is
     /// used up, including a second one while the first is on its way. False when it failed: the caller puts `/clear` back.
     func clearMainContext() async -> Bool {
-        guard let main = assistantMain, let api = api(main.group),
+        guard let main = assistantMain, latest(main)?.unlisted != true, let api = api(main.group),
               MainConversationActions.offersClear(isMain: true, features: features(main.group)) else { return false }
         var state = mainClear
         guard state.begin(group: main.group, manager: assistantManagerID ?? "", sessionID: main.sessionID) else { return true }

@@ -47,15 +47,19 @@ struct ArchivedAgentTests {
         #expect(app.session(key)?.archiveSource?.kind == .user)
     }
 
-    @Test func aColdShortLinkResolvesOnItsOwnMachineBeforeOpening() async throws {
+    @Test(arguments: [true, false])
+    func aColdShortLinkResolvesOnItsOwnMachineBeforeOpening(lookup: Bool) async throws {
         let hub = FakeHub()
         hub.on("GET", sessions, json: #"{"sessions":[],"total":0,"revision":"r1","has_more":false}"#)
+        hub.on("GET", sessions + "/example/a0bc1234/info") { _ in
+            throw APIError(status: 404, message: "", rawBody: Data(#"{"code":"not_found"}"#.utf8))
+        }
         hub.on("GET", sessions + "/archived") { request in
             #expect(request.query["machine_id"] == self.key.machineID)
             let other = self.row.replacingOccurrences(of: #""machine_id":"example""#, with: #""machine_id":"other""#)
             return Data(#"{"sessions":[\#(other),\#(self.row)]}"#.utf8)
         }
-        let app = try makeApp(hub)
+        let app = try makeApp(hub, exactLookup: lookup)
         let url = try #require(URL(string: "persona://session/example/a0bc1234?at=m1"))
         #expect(app.openOwnLink(url) == .opened)
         await app.archivedLinkLookup?.value

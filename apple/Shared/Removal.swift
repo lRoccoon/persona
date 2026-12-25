@@ -35,7 +35,7 @@ nonisolated enum RemovalRules {
         pinnedIDs: Set<String> = [],
         leaderIDs: Set<String> = []
     ) -> Bool {
-        guard features.contains(conversationFeature), row.assistant, row.deleted != true,
+        guard features.contains(conversationFeature), row.assistant, !row.unlisted, row.deleted != true,
               !row.machineID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !row.sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               row.sessionID != mainID, row.sessionID != backgroundSupervisor,

@@ -36,6 +36,9 @@ extension AppModel {
         model pickedModel: String?,
         effort: String?
     ) async -> AgentSwitchStore.PickOutcome {
+        guard !session.unlisted, latest(key)?.unlisted != true else {
+            return .refused(String(localized: "This session is view-only"))
+        }
         guard let api = api(key.group) else {
             return .refused(String(localized: "Can't reach the hub"))
         }

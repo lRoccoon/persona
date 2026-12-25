@@ -105,10 +105,24 @@ test "ids are escaped as one path segment and one query value" {
 
 test "the session's saved prompt fills without sending" {
     set(params: ["mid": "laptop", "sid": "s-1"])
+    set(listed: true)
     set(savedPromptChoices: [["id": "p1", "name": "Plan", "pinned": true, "machine": "laptop", "session": "s-1"]])
     tap("saved-prompt-p1")
     expect(state("draft") == "Review the plan.")
     expectCall("hub.post", count: 0)
     handle("fillSavedPrompt", args: [["id": "p1", "machine": "laptop", "session": "s-2"]])
     expectCall("app.savedPromptDraft", count: 1)
+}
+
+test "history without a list row cannot post or open a terminal" {
+    set(params: ["mid": "laptop", "sid": "other"])
+    handle("appear")
+    advance(20)
+    expect(!state("listed") && state("info").session_id == nil)
+    expect(!element("composer").exists && !element("terminal").exists)
+    set(draft: "keep")
+    handle("send")
+    handle("resolve", args: ["p1", true])
+    advance(20)
+    expectCall("hub.post", count: 0)
 }

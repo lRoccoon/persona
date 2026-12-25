@@ -189,7 +189,7 @@ extension AppModel {
     func sendPending(_ key: SessionKey, _ msg: PendingMessage, clearDraft: String? = nil) async -> SendOutcome {
         noteFailure(key, msg.id, nil)
         // Restored outbox entries wait for metadata; opaque IDs do not identify a writable source.
-        guard let session = latest(key) else { return .waiting }
+        guard let session = latest(key), !session.unlisted else { return .waiting }
         if let effort = effortRequests[key] ?? session.pendingEffort {
             holdForEffort(key, msg.id, effort: effort)
             return .effortWaiting

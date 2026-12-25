@@ -1510,6 +1510,21 @@ nonisolated enum SessionStatus: String, Codable, Sendable {
 /// New sources opt in to every operation; a partial capability object never grants missing permissions.
 /// `modes` alone is optional: an older hub omits it and the client keeps its agent-based fallback.
 nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
+    static let history = SessionCapabilities()
+    private init() {
+        read = true
+        modes = false
+        close = false
+        rename = false
+        model = false
+        rewind = false
+        rewindCode = false
+        editInPlace = false
+        queueSendNow = false
+        queueEdit = false
+        modelQueue = false
+    }
+
     var read = false
     var send = false
     var interrupt = false
@@ -2242,6 +2257,8 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var canRead: Bool { !hasSource || capabilities?.read == true }
     // An Agent's own row with capabilities is one the node says what it can do (a stopped Agent: read and terminal only,
     // #4754); without them it can do everything, as before.
+    /// Local provenance, never read from the hub or encoded into a list snapshot.
+    var unlisted = false
     var isArchivedAgent: Bool { !assistant && archived == true }
     var canSend: Bool { !isArchivedAgent && (capabilities.map(\.send) ?? !hasSource) }
     var canInterrupt: Bool { capabilities.map(\.interrupt) ?? !hasSource }
@@ -2288,12 +2305,12 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var isStopped: Bool {
         // "interrupted" (cut off by a restart) reads as unknown here; only the node's stopped rows carry capabilities.
         guard !assistant, let c = capabilities, !c.send, status == .offline || status == .unknown else { return false }
-        return !hasSource || (sourceKind == "codex_history" && c.terminal)
+        return c.terminal && (!hasSource || sourceKind == "codex_history")
     }
     var canAttach: Bool { hasSource && capabilities?.attach == true && attached != true }
     /// Delete Chat (docs/protocol/protocol.md `DELETE /sessions`) only for one that is not running: offline, finished (seen or not) or unknown,
     /// not still starting, and not the assistant's (those archive). What the hub hides once deleted (`stillDeleted`).
-    var canDelete: Bool { !assistant && starting != true && (status == .offline || status == .done || status == .idle || status == .unknown) }
+    var canDelete: Bool { !unlisted && !assistant && starting != true && (status == .offline || status == .done || status == .idle || status == .unknown) }
     var sourceLabel: String? {
         switch sourceKind {
         case "codex_app_server": String(localized: "Codex live")
@@ -2529,7 +2546,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// Resume in Terminal (#5521): whether the chat's ⋯ offers to bring it back in a terminal on its computer
     /// (`TerminalResume`); `machine` is its computer.
     func terminalResume(on machine: Machine?) -> TerminalResume {
-        guard !assistant, starting != true, status == .offline || status == .unknown else { return .hidden }
+        guard !unlisted, !assistant, starting != true, status == .offline || status == .unknown else { return .hidden }
         let agentRow = (!hasSource || sourceKind == "codex_history") && (isClaude || isCodex || isTraex)
         if agentRow && agentSurface != "desktop" && machine?.engineHosts?.isEmpty == true { return .noEngine }
         return isStopped ? .available : .hidden
@@ -3566,7 +3583,7 @@ nonisolated extension Session {
     /// subagents, background tasks, workflows, queued messages, loop prompt, modes) stay intact from an earlier full
     /// row instead of being wiped when a summary list or child-list refresh lands.
     func preservingDetails(from old: Session?) -> Session {
-        guard listWaiting != nil, let old else { return self }
+        guard listWaiting != nil, let old, !old.unlisted else { return self }
         var row = self
         row.background = old.background
         row.subagents = old.subagents
@@ -3609,7 +3626,7 @@ nonisolated extension Session {
     }
 
     /// True when the row is a complete snapshot rather than a `summary=1` list summary.
-    nonisolated var isCompleteRow: Bool { listWaiting == nil }
+    nonisolated var isCompleteRow: Bool { !unlisted && listWaiting == nil }
 
     /// Projection of this row onto the wire contract consumed by `PersonaAgentSwitch`.
     nonisolated var agentSwitchFields: AgentSwitchSessionFields {

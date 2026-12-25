@@ -249,7 +249,7 @@ extension AppModel {
     }
 
     private func outboxCanFlush(_ key: SessionKey, _ store: ChatStore) -> Bool {
-        guard let firstWaiting = store.pending.first(where: { $0.state == .waiting }),
+        guard latest(key)?.unlisted != true, let firstWaiting = store.pending.first(where: { $0.state == .waiting }),
               effortRequests[key] == nil, latest(key)?.pendingEffort == nil,
               !agentSwitch.blocksOutboxFlush(for: key, firstWaitingID: firstWaiting.id) else { return false }
         return !store.pending.contains { $0.state == .sending && $0.requiredEffort != nil }

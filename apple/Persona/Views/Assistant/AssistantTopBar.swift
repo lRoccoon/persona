@@ -22,8 +22,10 @@ nonisolated enum AssistantSessionAction: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var accessibilityID: String { "assistant-session-\(rawValue)" }
 
-    static func available(hasCompactionEndpoint: Bool, takesContextCommands: Bool, canInterrupt: Bool) -> [Self] {
-        allCases.filter { action in
+    static func available(hasCompactionEndpoint: Bool, takesContextCommands: Bool, canInterrupt: Bool,
+                          unlisted: Bool = false) -> [Self] {
+        if unlisted { return [.info, .copyID] }
+        return allCases.filter { action in
             switch action {
             case .compact: hasCompactionEndpoint || takesContextCommands
             case .viewContext: takesContextCommands
@@ -108,7 +110,7 @@ struct AssistantTopBar: View {
 
     private var session: Session? { key.flatMap { model.session($0) } }
     private var machineID: String { model.assistantMachineID(key) }
-    private var canShare: Bool { key != nil && !model.isDemo }
+    private var canShare: Bool { key != nil && session?.unlisted != true && !model.isDemo }
 
     #if os(iOS)
     private var shellPlacements: AppleShellPlacements {
@@ -201,7 +203,7 @@ struct AssistantTopBar: View {
                 assistantModelPanel?.cancelSwitch()
                 assistantModelPanel = nil
             }) {
-                if let assistantModelPanel, assistantModelPanel.key == key {
+                if let assistantModelPanel, assistantModelPanel.key == key, session?.unlisted != true {
                     AssistantModelSheet(session: session, panel: assistantModelPanel)
                 }
             }
@@ -218,14 +220,14 @@ struct AssistantTopBar: View {
             }
             // "Other Model…" (#1644): an ID typed by hand for the next message; the IDs typed before can be forgotten
             // there, so the submenus are read again when it closes.
-            .sheet(isPresented: Binding(get: { typingFor != nil && key != nil }, set: { if !$0 { typingFor = nil } }),
+            .sheet(isPresented: Binding(get: { typingFor != nil && key != nil && session?.unlisted != true }, set: { if !$0 { typingFor = nil } }),
                    onDismiss: { Task { await loadModelOptions() } }) {
                 if let l = typingFor {
                     TypedModelSheet(machine: model.hubRef(machineID), launcher: l, purpose: "assistant", initial: typedPick(l),
                                     note: String(localized: "This chat uses it from the next message.")) { id in pick(l, model: id) }
                 }
             }
-            .sheet(isPresented: Binding(get: { showShare && key != nil }, set: { showShare = $0 })) {
+            .sheet(isPresented: Binding(get: { showShare && canShare }, set: { showShare = $0 })) {
                 if let key {
                     AgentSharingSheet(
                         assistantKey: key,
@@ -656,7 +658,7 @@ struct AssistantTopBar: View {
     /// Whether `launcher` can be sent directly as a per-message override on `session` without an explicit segment switch.
     nonisolated static func canPickDirectly(_ launcher: Launcher, for session: Session?) -> Bool {
         guard let session else { return true }
-        if AssistantModelChoice.switchNeeded(session: session, target: launcher) { return false }
+        if session.unlisted || AssistantModelChoice.switchNeeded(session: session, target: launcher) { return false }
         // This menu is for hubs that keep no pick, and those do not check another local Antigravity command either.
         if session.sourceInstanceID == "agy", AssistantModelChoice.sessionActualLauncher(session) != launcher.name { return false }
         return !AssistantModelChoice.isOtherEngine(
@@ -666,7 +668,7 @@ struct AssistantTopBar: View {
     }
 
     private func pick(_ launcher: String, model picked: String?) {
-        guard let key else { return }
+        guard let key, model.latest(key)?.unlisted != true else { return }
         model.assistantLaunchers[key] = launcher
         model.assistantModels[key] = picked
         Haptics.tap()
@@ -681,7 +683,7 @@ struct AssistantTopBar: View {
     }
 
     private func pickDefault() {
-        guard let key else { return }
+        guard let key, model.latest(key)?.unlisted != true else { return }
         model.assistantLaunchers[key] = nil
         model.assistantModels[key] = nil
         Haptics.tap()
@@ -768,7 +770,8 @@ struct AssistantTopBar: View {
         let actions = AssistantSessionAction.available(
             hasCompactionEndpoint: model.canCompact(key),
             takesContextCommands: current?.isClaude == true && current?.canSend == true,
-            canInterrupt: current?.status.isActive == true && current?.canInterrupt == true
+            canInterrupt: current?.status.isActive == true && current?.canInterrupt == true,
+            unlisted: current?.unlisted == true
         )
         ForEach(actions) { action in
             if action != .info || headerVisibility(.overview) != .hidden {
@@ -855,9 +858,9 @@ struct AssistantTopBar: View {
                 .accessibilityIdentifier("assistant-share")
             }
             // A leader conversation's first item: the page of everything under its direction (#11516).
-            DirectionPageMenuItem(key: key, showsPermissions: $showDefaultPermissions)
+            if session?.unlisted != true { DirectionPageMenuItem(key: key, showsPermissions: $showDefaultPermissions) }
             #if os(iOS)
-            if let key, let store = model.existingChat(key), model.assistantLeaders.contains(key.sessionID),
+            if let key, session?.unlisted != true, let store = model.existingChat(key), model.assistantLeaders.contains(key.sessionID),
                model.features(key.group).contains(DirectionClearAction.feature) {
                 DirectionClearMenu(action: store.directionClear)
             }
@@ -915,7 +918,7 @@ struct AssistantTopBar: View {
             }
             #else
             Section {
-                modelPickerMenu(key, title: String(localized: "Launcher: \(launcher)"))
+                if session?.unlisted != true { modelPickerMenu(key, title: String(localized: "Launcher: \(launcher)")) }
                 if session?.status.isActive == true { interruptMenuItem(key) }
             }
             #endif

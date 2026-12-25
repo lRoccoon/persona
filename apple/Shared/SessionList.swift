@@ -166,6 +166,29 @@ nonisolated extension SessionListCounts {
     }
 }
 
+nonisolated struct SessionDetailAnswer: Sendable {
+    var row: Session?
+    var revision: String?
+    var confirmedMissing = false
+    var hidden = false
+    var unsupported = false
+}
+
+nonisolated extension APIError {
+    func sessionFailure(for key: SessionKey) -> SessionInfoResolution {
+        // The local transport can supply decoded fields instead of HTTP bytes.
+        let body: JSONValue?
+        if let rawBody {
+            body = details ?? (try? JSON.decoder.decode(JSONValue.self, from: rawBody))
+        } else {
+            body = details ?? (fields["code"] == nil ? nil : .object(fields.mapValues(JSONValue.string)))
+        }
+        if let body, case .object = body,
+           !SessionInfoResolution.matches(body, machine: key.machineID, session: key.sessionID) { return .error }
+        return SessionInfoResolution.failure(status: status, body: body)
+    }
+}
+
 extension APIClient {
     func sessionListPage(_ query: SessionListQuery, cursor: String? = nil, since: String? = nil) async throws -> SessionListPage<Session> {
         var parameters = query.wireParameters(hierarchy: sessionsHierarchy, crossMachineHierarchy: sessionsCrossMachineHierarchy)
@@ -202,23 +225,29 @@ extension APIClient {
 
     /// `sessionListDetail`, with the revision the hub's exact answer stands at (`sessions_lookup` only; nil from the paged
     /// fallback, whose pages are no baseline for one row): what a later hint's `since` is compared with (#9479).
-    func sessionListDetailAnswer(_ key: SessionKey, title: String, includingArchived: Bool = false) async throws -> (row: Session?, revision: String?) {
+    func sessionListDetailAnswer(_ key: SessionKey, title: String, includingArchived: Bool = false) async throws -> SessionDetailAnswer {
         func decode(_ data: Data) async throws -> SessionListPage<Session> {
             try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(SessionListPage<Session>.self, from: data) }.value
         }
         func match(_ page: SessionListPage<Session>) -> Session? {
             page.sessions.first(where: { $0.machineID == key.machineID && $0.sessionID == key.sessionID }).map { stamp($0) }
         }
+        var answer = SessionDetailAnswer()
         if sessionLookup {
-            // The exact form takes no `since` or `cursor`, and answers with at most the one row (a `limit` is not needed).
             var query = ["summary": "0", "machine_id": key.machineID, "session_id": key.sessionID]
             if includingArchived && agentSessionArchives { query["include_archived"] = "1" }
             let page = try await decode(try await request("GET", "/api/v1/sessions", query: query))
-            if let row = match(page) { return (row, page.revision) }
-            if includingArchived, let row = try await archivedSessionInfo(key) { return (row, nil) }
-            return (nil, page.revision)
+            if let row = match(page) { return SessionDetailAnswer(row: row, revision: page.revision) }
+            guard includingArchived else { return SessionDetailAnswer(revision: page.revision) }
+            answer = try await sessionInfoDetail(key)
+            if !answer.unsupported {
+                if answer.row == nil { answer.revision = page.revision }
+                return answer
+            }
+        } else if includingArchived {
+            answer = try await sessionInfoDetail(key)
+            if answer.row != nil || answer.hidden { return answer }
         }
-        if includingArchived, let row = try await archivedSessionInfo(key) { return (row, nil) }
         let prefix = String(title.unicodeScalars.prefix(256))
         // A title is mutable. If it changed before the hint's HTTP request, retry by stable machine/id rather than
         // reporting that an existing chat disappeared. Each lookup still uses bounded pages and discards other rows.
@@ -227,13 +256,13 @@ extension APIClient {
             query["summary"] = "0"
             for _ in 0..<160 {
                 let page = try await decode(try await request("GET", "/api/v1/sessions", query: query))
-                if let row = match(page) { return (row, nil) }
+                if let row = match(page) { return SessionDetailAnswer(row: row) }
                 guard page.hasMore == true, let cursor = page.nextCursor else { break }
                 query["cursor"] = cursor
                 try Task.checkCancellation()
             }
         }
-        return (nil, nil)
+        return answer
     }
 
     /// One bounded page of the hub's ranked Agent search, including history it has archived.
