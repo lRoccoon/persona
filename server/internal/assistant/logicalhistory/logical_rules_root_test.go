@@ -65,6 +65,20 @@ func TestLogicalHandoffExecution(t *testing.T) {
 	if got := logicalhistory.EarlyHandoffTailLimit(proto.Session{Launcher: "agy", Model: "gemini-helium-high"}, c); got == 0 {
 		t.Fatalf("unpinned epoch-1 row.Model should require tail probe, got 0")
 	}
+	// Default-following Persona-started sessions report non-nil RequestedModel == &"" from decorateState / SetStartModel.
+	emptyReq := ""
+	defaultFollowRow := proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "claude", Model: "gemini-helium-high", RequestedModel: &emptyReq}
+	if got := logicalhistory.EarlyHandoffTailLimit(defaultFollowRow, c); got == 0 {
+		t.Fatalf("default-following epoch-1 session (RequestedModel=&\"\") should require tail probe, got 0")
+	}
+	_, model = logicalHandoffExecution(defaultFollowRow, c, supItems)
+	if model != "gemini-4-neon-xhigh" {
+		t.Fatalf("default-following epoch-1 handoff with trailing supervision got %q, want gemini-4-neon-xhigh", model)
+	}
+	_, model = logicalHandoffExecution(defaultFollowRow, c, supItems[2:])
+	if model != "" {
+		t.Fatalf("default-following epoch-1 handoff with supervision-only tail got %q, want empty", model)
+	}
 	pinned := "gemini-4-neon-xhigh"
 	if got := logicalhistory.EarlyHandoffTailLimit(proto.Session{Launcher: "agy", Model: "gemini-helium-high", RequestedModel: &pinned}, c); got != 0 {
 		t.Fatalf("explicit RequestedModel does not need supervision tail probe, got %d", got)

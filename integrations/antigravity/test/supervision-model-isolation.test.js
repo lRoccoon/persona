@@ -302,7 +302,7 @@ test('tempModelDirty shields modes permission change and restores non-explicit s
 
   // 1. Warm owner turn sets sessionModels without persisting .persona-model.
   await node.peer.call('session.send', { session_id: SESSION, text: 'Warm turn' })
-  await until('warm turn settled', () => prompts().length === 1 && row()?.status !== 'working', SLOW)
+  await until('warm turn settled', () => prompts().length === 1 && row()?.last_text === 'Owner reply.' && row()?.status !== 'working', SLOW)
   assert.equal(existsSync(join(brain, '.persona-model')), false)
 
   // 2. Effort-only temporary turn leaves loaded.tempModelDirty = true.
@@ -313,7 +313,7 @@ test('tempModelDirty shields modes permission change and restores non-explicit s
     effort: 'high',
     temporary_model: true,
   })
-  await until('sup turn settled', () => prompts().length === 2 && row()?.status !== 'working', SLOW)
+  await until('sup turn settled', () => prompts().length === 2 && row()?.last_text === 'Sup reply.' && row()?.status !== 'working', SLOW)
   const afterSupModels = modelCalls().length
 
   // 3. Permission-only session.modes while tempModelDirty restores gemini-plain on ACP without writing .persona-model.
@@ -367,6 +367,67 @@ test('consecutive queued temporary supervision turns do not continue without run
   release('release-sup-1')
   await until('both sup prompts settled', () => prompts().length === 2 && row()?.status !== 'working', SLOW)
   await until('owner model restored after second sup turn', () => modelCalls().at(-1) === 'gemini-neon-low', SLOW)
+  assert.equal(row()?.model, 'gemini-neon-low')
+  assert.equal(row()?.effort, 'low')
+  assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-neon-low')
+})
+
+test('swallowed restored_model failure keeps tempModelDirty so later config_option_update cannot leak supervision model', async (t) => {
+  const { brain, node, modelCalls, prompts, row } = await setup(t, {
+    records: [
+      { step_index: 0, type: 'USER_INPUT', content: 'Hello', status: 'DONE', created_at: at },
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Hi', model: 'gemini-neon-low', status: 'DONE', created_at: at },
+    ],
+    promptPlan: [
+      { export: true, reply: 'Sup reply.' },
+      { export: true, reply: 'Owner reply after failed restore.' },
+      { export: true, reply: 'Owner reply after clean restore.' },
+    ],
+    snapshotExtra: {
+      emitConfigUpdateOnModel: true,
+      emitConfigUpdateOnMode: true,
+      // 1st fail: post-supervision restoreTemporaryModel fails -> sets tempModelDirty = true, worker stays on gemini-helium-high.
+      // 2nd fail: modes(permission_mode='plan') restored_model fails and is swallowed -> MUST keep tempModelDirty = true!
+      // 3rd fail: runSetup restored_model on normal send fails and is swallowed -> MUST keep tempModelDirty = true!
+      // 4th call: next normal send succeeds and clears tempModelDirty inside applyModel before sessionConfiguration.
+      failModelsOnce: ['gemini-neon-low', 'gemini-neon-low', 'gemini-neon-low'],
+      resumeDefaults: { model: 'gemini-neon-low' },
+    },
+    beforeStart: ({ brain: b }) => {
+      writeFileSync(join(b, '.persona-model'), 'gemini-neon-low\n')
+    },
+  })
+
+  // 1. Temporary supervision turn switches worker to gemini-helium-high; post-turn restore fails -> tempModelDirty=true.
+  await node.peer.call('session.send', {
+    session_id: SESSION,
+    text: SUP_INPUT,
+    model: 'gemini-helium-high',
+    effort: 'high',
+    temporary_model: true,
+  })
+  await until('sup turn settled', () => prompts().length === 1 && row()?.last_text === 'Sup reply.' && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, 'gemini-neon-low')
+
+  // 2. Permission-only modes() tries to restore gemini-neon-low, fails (swallowed), then set_mode emits
+  // config_option_update with gemini-helium-high/high. tempModelDirty MUST remain true and shield sessionModels/sessionModes.
+  await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'plan' })
+  await until('plan mode applied', () => row()?.permission_mode === 'plan', SLOW)
+  assert.equal(row()?.model, 'gemini-neon-low', 'swallowed restore failure in modes() must not clear tempModelDirty')
+  assert.notEqual(row()?.effort, 'high')
+
+  // 3. First normal send also hits a transient restore failure (swallowed) and still keeps owner state unpolluted.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'First normal turn' })
+  await until('first normal turn settled', () => prompts().length === 2 && row()?.last_text === 'Owner reply after failed restore.' && row()?.status !== 'working', SLOW)
+  assert.equal(row()?.model, 'gemini-neon-low')
+  assert.notEqual(row()?.effort, 'high')
+
+  // 4. Subsequent normal send retries restore (because tempModelDirty stayed true) and succeeds cleanly.
+  const beforeSuccess = modelCalls().length
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Second normal turn' })
+  await until('second normal turn settled', () => prompts().length === 3 && row()?.last_text === 'Owner reply after clean restore.' && row()?.status !== 'working', SLOW)
+  assert.equal(modelCalls().length, beforeSuccess + 1, 'tempModelDirty must stay armed until applyModel actually succeeds')
+  assert.equal(modelCalls().at(-1), 'gemini-neon-low')
   assert.equal(row()?.model, 'gemini-neon-low')
   assert.equal(row()?.effort, 'low')
   assert.equal(readFileSync(join(brain, '.persona-model'), 'utf8').trim(), 'gemini-neon-low')

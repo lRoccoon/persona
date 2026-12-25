@@ -155,6 +155,7 @@ const input = createInterface({ input: process.stdin })
 let prompts = 0
 let heldPrompt
 let pendingPermission
+let currentModelId = ''
 input.on('line', (line) => {
   const req = JSON.parse(line)
   appendFileSync(calls, JSON.stringify({ worker: process.pid, ...req }) + '\n')
@@ -204,6 +205,12 @@ input.on('line', (line) => {
     writeFileSync(`${directory}/trajectory.json`, JSON.stringify(snapshot))
     process.exit(1)
   }
+  if (req.method === 'session/set_model' && Array.isArray(snapshot.failModelsOnce) && snapshot.failModelsOnce[0] === req.params?.modelId) {
+    snapshot.failModelsOnce.shift()
+    writeFileSync(`${directory}/trajectory.json`, JSON.stringify(snapshot))
+    send({ id: req.id, error: { code: -32603, message: `Transient model switch failure: ${req.params.modelId}` } })
+    return
+  }
   if (req.method === 'session/set_model' && Array.isArray(snapshot.rejectModels) && snapshot.rejectModels.includes(req.params?.modelId)) {
     send({ id: req.id, error: { code: -32000, message: `Unknown model ID: ${req.params.modelId}` } })
     return
@@ -217,16 +224,32 @@ input.on('line', (line) => {
   }
   if (req.method === 'session/set_model' && snapshot.emitConfigUpdateOnModel) {
     const mid = req.params?.modelId || ''
-    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : 'medium'
+    currentModelId = mid
+    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
     const configOptions = [
       { id: 'model', category: 'model', currentValue: mid },
-      { id: 'thought_level', currentValue: eff },
+      ...(eff ? [{ id: 'thought_level', currentValue: eff }] : []),
     ]
     send({
       method: 'session/update',
       params: { sessionId: req.params?.sessionId, update: { sessionUpdate: 'config_option_update', configOptions } },
     })
     send({ id: req.id, result: { configOptions } })
+    return
+  }
+  if (req.method === 'session/set_mode' && snapshot.emitConfigUpdateOnMode) {
+    const mid = currentModelId || snapshot.resumeDefaults?.model || ''
+    const eff = mid.endsWith('-low') ? 'low' : mid.endsWith('-high') ? 'high' : ''
+    const configOptions = [
+      { id: 'model', category: 'model', currentValue: mid },
+      ...(eff ? [{ id: 'thought_level', currentValue: eff }] : []),
+      { id: 'mode', category: 'mode', currentValue: req.params?.modeId || 'default' },
+    ]
+    send({
+      method: 'session/update',
+      params: { sessionId: req.params?.sessionId, update: { sessionUpdate: 'config_option_update', configOptions } },
+    })
+    send({ id: req.id, result: { configOptions, currentModeId: req.params?.modeId || 'default' } })
     return
   }
   if (req.method === 'session/set_mode' && snapshot.rejectAutoMode && req.params?.modeId === 'auto') {

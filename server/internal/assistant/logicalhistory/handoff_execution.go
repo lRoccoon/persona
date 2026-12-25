@@ -14,6 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func hasExplicitModel(row proto.Session) bool {
+	if row.RequestedModel != nil && strings.TrimSpace(*row.RequestedModel) != "" {
+		return true
+	}
+	return row.ModelPick != nil && strings.TrimSpace(row.ModelPick.Model) != ""
+}
+
 // HandoffExecution is the launcher and model a logical conversation's previous segment ran, for the next segment's
 // handoff. It skips temporary supervision turns so handoff metadata never inherits a supervision override model.
 func HandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
@@ -21,7 +28,7 @@ func HandoffExecution(row proto.Session, c *db.LogicalConversation, items []prot
 	fromSegment := c != nil && (c.Epoch > 1 || row.LogicalPlaceholder || row.Launcher == "" && row.Agent == "")
 	if segmentrotate.LastTurnWasSupervision(items) {
 		last := segmentrotate.LastAssistantModel(items)
-		if !fromSegment && row.RequestedModel == nil && (row.ModelPick == nil || strings.TrimSpace(row.ModelPick.Model) == "") {
+		if !fromSegment && !hasExplicitModel(row) {
 			return strings.TrimSpace(prev.Launcher), last
 		}
 		return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), last)
@@ -30,11 +37,12 @@ func HandoffExecution(row proto.Session, c *db.LogicalConversation, items []prot
 }
 
 // EarlyHandoffTailLimit returns the tail item count logicalSwitchHandoff must read before an early return.
-// Unpinned epoch-1 sessions with a reported row.Model read ProbeItemsLimit items so HandoffExecution can skip
-// a trailing supervision turn even on persisted/runtime summary or reference-carry fast paths.
+// Unpinned epoch-1 sessions (including default-following sessions with RequestedModel == &"") that report
+// a non-empty row.Model read ProbeItemsLimit items so HandoffExecution can skip a trailing supervision turn
+// even on persisted/runtime summary or reference-carry fast paths.
 func EarlyHandoffTailLimit(row proto.Session, c *db.LogicalConversation) int {
 	fromSegment := c != nil && (c.Epoch > 1 || row.LogicalPlaceholder || row.Launcher == "" && row.Agent == "")
-	if !fromSegment && row.RequestedModel == nil && (row.ModelPick == nil || strings.TrimSpace(row.ModelPick.Model) == "") && strings.TrimSpace(row.Model) != "" {
+	if !fromSegment && !hasExplicitModel(row) && strings.TrimSpace(row.Model) != "" {
 		return segmentrotate.ProbeItemsLimit
 	}
 	if segmentrotate.NeedsTrailingToolHandoff(row) {

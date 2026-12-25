@@ -624,9 +624,9 @@ export function createOpencodeCompanion(options = {}) {
     return catalogFlight
   }
 
-  function applyConfigOptions(s, configOptions, { preserveMode = false, preserveModel = false } = {}) {
+  function applyConfigOptions(s, configOptions, { preserveMode = false, preserveModel = false, allowDirtyModel = false } = {}) {
     if (!Array.isArray(configOptions)) return
-    const keepModel = preserveModel || Boolean(s.temporaryModel)
+    const keepModel = preserveModel || Boolean(s.temporaryModel) || (!allowDirtyModel && Boolean(s.tempModelDirty))
     const { models: acpModels, currentModel } = parseAcpModelOptions(configOptions)
     if (currentModel && !keepModel) s.model = currentModel
     const { configId: effortConfigId, currentEffort, efforts: acpEfforts } = parseAcpEffortOptions(configOptions)
@@ -1059,6 +1059,8 @@ export function createOpencodeCompanion(options = {}) {
       memoryDir: '',
       startedByPersona,
       loadedGeneration: 0,
+      tempModelDirty: false,
+      dirtyTempModel: '',
       worker: null,
       processFailure: false,
       interruptVersion: 0,
@@ -1968,6 +1970,8 @@ export function createOpencodeCompanion(options = {}) {
       if (isCancelled?.()) return
     }
     const desired = { model: s.model, effort: s.effort, permission_mode: desiredMode }
+    const wasTempDirty = Boolean(s.tempModelDirty)
+    const dirtyTempModel = s.dirtyTempModel || ''
     const res = s.rotating ? await rotateNative(s, acp) : await (s.assistant ? acp.resumeSession({
       sessionId: s.native, cwd: s.cwd, mcpServers: [s.mcpRoute.acpServer], ...nativePolicy(s),
     }) : acp.loadSession({
@@ -1980,12 +1984,43 @@ export function createOpencodeCompanion(options = {}) {
       throw new RpcError('opencode 会话已关闭', 'closed')
     }
     if (isCancelled?.()) return
-    applyConfigOptions(s, res?.configOptions, { preserveMode: desiredMode !== 'default' })
+    const resumedModel = Array.isArray(res?.configOptions) ? parseAcpModelOptions(res.configOptions).currentModel : ''
+    applyConfigOptions(s, res?.configOptions, { preserveMode: desiredMode !== 'default', preserveModel: wasTempDirty })
+    const clearOrRecoverDirtyDefault = async () => {
+      if (!wasTempDirty) return
+      if (!desired.model) {
+        if (resumedModel && dirtyTempModel && resumedModel === dirtyTempModel) {
+          if (displayDefaultModel && displayDefaultModel !== dirtyTempModel) {
+            try {
+              await applySessionConfig(s, {
+                model: displayDefaultModel, forceModel: true, temporaryModel: true, isCancelled,
+              }, acp)
+              s.tempModelDirty = false
+              s.dirtyTempModel = ''
+            } catch {}
+          }
+          return
+        }
+        s.tempModelDirty = false
+        s.dirtyTempModel = ''
+        return
+      }
+      if (!dirtyTempModel || resumedModel !== dirtyTempModel) {
+        s.tempModelDirty = false
+        s.dirtyTempModel = ''
+      }
+    }
     if (s.assistant) {
       try {
         await applySessionConfig(s, {
-          ...desired, forceModel: Boolean(desired.model), forceEffort: Boolean(desired.effort), forceMode: true, isCancelled,
+          ...desired,
+          forceModel: Boolean(desired.model),
+          forceEffort: Boolean(desired.effort),
+          forceMode: true,
+          clearEffortOnModelRestore: wasTempDirty && !desired.effort,
+          isCancelled,
         }, acp)
+        await clearOrRecoverDirtyDefault()
         assertSessionOpen(s.id)
         if (isCancelled?.()) {
           s.model = desired.model
@@ -2005,6 +2040,33 @@ export function createOpencodeCompanion(options = {}) {
         throw err
       }
     }
+    if (wasTempDirty && (desired.model || desired.effort)) {
+      try {
+        await applySessionConfig(s, {
+          model: desired.model,
+          effort: desired.effort,
+          forceModel: Boolean(desired.model),
+          forceEffort: Boolean(desired.effort),
+          clearEffortOnModelRestore: !desired.effort,
+          isCancelled,
+        }, acp)
+        assertSessionOpen(s.id)
+        if (isCancelled?.()) {
+          s.model = desired.model
+          s.effort = desired.effort
+          s.mode = desiredMode
+          s.loadedGeneration = 0
+          return
+        }
+      } catch (err) {
+        s.model = desired.model
+        s.effort = desired.effort
+        s.mode = desiredMode
+        s.loadedGeneration = 0
+        throw err
+      }
+    }
+    await clearOrRecoverDirtyDefault()
     // Never silently downgrade a user-requested plan mode after an ACP child restart.
     if (desiredMode === 'plan') {
       let modeRes
@@ -2024,7 +2086,7 @@ export function createOpencodeCompanion(options = {}) {
     s.loadedGeneration = acp.generation
   }
 
-  async function applySessionConfig(s, { model, effort, permission_mode, forceModel = false, forceEffort = false, forceMode = false, strictEffort = false, temporaryModel = false, isCancelled }, acp = s.worker?.acp || sharedAcp) {
+  async function applySessionConfig(s, { model, effort, permission_mode, forceModel = false, forceEffort = false, forceMode = false, strictEffort = false, temporaryModel = false, clearEffortOnModelRestore = false, isCancelled }, acp = s.worker?.acp || sharedAcp) {
     if (permission_mode) {
       assertSessionOpen(s.id)
       if (isCancelled?.()) return
@@ -2089,6 +2151,8 @@ export function createOpencodeCompanion(options = {}) {
             activeEffortOptionsKnown = false
           }
         } else {
+          s.tempModelDirty = false
+          s.dirtyTempModel = ''
           if (!Array.isArray(res?.configOptions) && resolved.id !== s.model) {
             s.configOptionsKnown = false
             s.effortConfigId = ''
@@ -2096,8 +2160,9 @@ export function createOpencodeCompanion(options = {}) {
             s.effortOptionsKnown = false
             s.effort = ''
           }
-          applyConfigOptions(s, res?.configOptions, { preserveMode: true })
+          applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true })
           s.model = resolved.id
+          if (clearEffortOnModelRestore && !effort) s.effort = ''
           activeModel = s.model
           activeConfigOptionsKnown = s.configOptionsKnown
           activeEffortConfigId = s.effortConfigId
@@ -2167,7 +2232,7 @@ export function createOpencodeCompanion(options = {}) {
         }
         assertSessionOpen(s.id)
         if (!temporaryModel) {
-          applyConfigOptions(s, res?.configOptions, { preserveMode: true })
+          applyConfigOptions(s, res?.configOptions, { preserveMode: true, allowDirtyModel: true })
           s.effort = normalizedEffort
         }
       }
@@ -2416,6 +2481,7 @@ export function createOpencodeCompanion(options = {}) {
       const temporaryModel = params.temporary_model === true
       if (temporaryModel) s.pendingTemporaryModel = (s.pendingTemporaryModel || 0) + 1
       let tempCounted = temporaryModel
+      let activeWorker = worker
       const turnDone = s.tail.catch(() => {}).then(async () => {
         s.queued = Math.max(0, s.queued - 1)
         if (stopped || closedSessions.has(id) || interruptVersion !== s.interruptVersion) {
@@ -2425,7 +2491,7 @@ export function createOpencodeCompanion(options = {}) {
           }
           listCache.at = 0
           if (!stopped) rt.sessionsChanged(0)
-          if (!worker) scheduleAcpIdleStop()
+          if (!activeWorker) scheduleAcpIdleStop()
           return
         }
         s.running = true
@@ -2452,7 +2518,16 @@ export function createOpencodeCompanion(options = {}) {
             appendLiveItem(s, { role: 'system', kind: 'notice', text: '已中断' })
           }
         }
+        let turnAcp = activeWorker?.acp || sharedAcp
         try {
+          if (isAsst && (!activeWorker || activeWorker.retiring)) {
+            if (activeWorker) {
+              assistantWorkers.release(activeWorker)
+              activeWorker = null
+            }
+            activeWorker = await assistantWorkers.acquire(s)
+            turnAcp = activeWorker.acp
+          }
           if (!s.liveMode) {
             const dbData = await readChainItems(id, clientMsgIdLookup(s))
             if (stopped || closedSessions.has(id)) return
@@ -2509,7 +2584,7 @@ export function createOpencodeCompanion(options = {}) {
             finishPrePromptCancel()
             return
           }
-          await ensureLoaded(s, acp, { isCancelled: cancelledBeforePrompt })
+          await ensureLoaded(s, turnAcp, { isCancelled: cancelledBeforePrompt })
           if (cancelledBeforePrompt()) {
             finishPrePromptCancel()
             return
@@ -2535,7 +2610,7 @@ export function createOpencodeCompanion(options = {}) {
           try {
             await applySessionConfig(s, {
               model: params.model, effort: reqEffort, permission_mode: reqMode, temporaryModel, isCancelled: cancelledBeforePrompt,
-            }, acp)
+            }, turnAcp)
             if (cancelledBeforePrompt()) {
               finishPrePromptCancel()
               return
@@ -2549,7 +2624,7 @@ export function createOpencodeCompanion(options = {}) {
                 mimeType: img.mime || img.media_type || 'image/png',
               })
             }
-            const res = await acp.prompt(s.native, promptBlocks, 0, s.abort?.signal)
+            const res = await turnAcp.prompt(s.native, promptBlocks, 0, s.abort?.signal)
             flushLiveText(s)
             if (res?.stopReason === 'cancelled' && !stopped && !closedSessions.has(id)) {
               appendLiveItem(s, { role: 'system', kind: 'notice', text: '已中断' })
@@ -2562,7 +2637,7 @@ export function createOpencodeCompanion(options = {}) {
               const appliedTemp = Boolean(params.model || reqEffort)
               const canRestore = Boolean(savedModelState.model) && (!reqEffort || Boolean(savedModelState.effort))
               let restored = !appliedTemp
-              if (appliedTemp && canRestore && !stopped && !closedSessions.has(id) && s.loadedGeneration === acp.generation) {
+              if (appliedTemp && canRestore && !stopped && !closedSessions.has(id) && s.loadedGeneration === turnAcp.generation) {
                 try {
                   await applySessionConfig(s, {
                     model: savedModelState.model,
@@ -2570,11 +2645,24 @@ export function createOpencodeCompanion(options = {}) {
                     forceModel: Boolean(params.model),
                     forceEffort: Boolean(reqEffort && savedModelState.effort),
                     temporaryModel: true,
-                  }, acp)
+                  }, turnAcp)
                   restored = true
                 } catch {}
               }
-              if (!restored) s.loadedGeneration = -1
+              if (!restored) {
+                s.tempModelDirty = true
+                s.dirtyTempModel = params.model || s.dirtyTempModel || ''
+                if (!stopped && !closedSessions.has(id)) {
+                  await turnAcp.closeSession(s.native).catch(() => {})
+                  if (s.assistant && activeWorker) {
+                    const polluted = activeWorker
+                    activeWorker = null
+                    assistantWorkers.release(polluted)
+                    await assistantWorkers.discard(polluted).catch(() => {})
+                  }
+                }
+                s.loadedGeneration = -1
+              }
               s.model = savedModelState.model
               s.effort = savedModelState.effort
               s.configOptionsKnown = savedModelState.configOptionsKnown
@@ -2613,9 +2701,9 @@ export function createOpencodeCompanion(options = {}) {
           listCache.at = 0
           if (!stopped && !closedSessions.has(id)) pushLiveSnapshot(s)
           if (!stopped) rt.sessionsChanged(0)
-          if (!worker && !stopped) scheduleAcpIdleStop()
+          if (!activeWorker && !stopped) scheduleAcpIdleStop()
         }
-      }).finally(() => { if (worker) assistantWorkers.release(worker) })
+      }).finally(() => { if (activeWorker) assistantWorkers.release(activeWorker) })
       s.tail = turnDone
       s.activeTurnDone = turnDone
       enqueued = true

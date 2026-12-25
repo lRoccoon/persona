@@ -1278,7 +1278,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		execution.Fingerprint = "launcher-default"
 	}
 	execution.IsMain = isMain && guest == nil
-	execution.supervision = resume && ctx.Value(supervisionDeliveryKey{}) == true
+	isSupervision := resume && ctx.Value(supervisionDeliveryKey{}) == true
+	execution.supervision = isSupervision
+	adoptedSupervision := false
+	requestedFollows, requestedSource := execution.FollowsSetting, execution.Source
 	protected := strictProtectedExecution(execution) || n.recoveryProtected(id)
 	if recovery == nil && id != "" && protected {
 		// Discard a pre-upgrade fallback hold/marker. The manager's current model choice is authoritative,
@@ -1856,6 +1859,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// what it runs, and the switch waits for the first message after it is idle. Refusing it left the user
 			// unable to send while the conversation kept starting tasks (#1554).
 			p.mu.Lock()
+			adoptedSupervision = p.model.supervision
 			launcher, execution = p.launcher, p.model
 			if p.needsRestartForLocked(mode) {
 				mode = "" // start-only: noted as applied, it would never get its new process
@@ -1907,9 +1911,15 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 	}
 	// Model recovery or adoption of an existing process may have replaced execution above. Carry the manager's origin
-	// decision through that replacement before tool selection and persistence, including an explicitly ordinary empty origin.
+	// and supervision-delivery decisions through that replacement before tool selection, mode tracking, and persistence,
+	// including an explicitly ordinary empty origin and ordinary (non-supervision) sends reusing a busy supervision process.
 	execution.Origin = origin
 	execution.OriginKnown = originKnown || execution.OriginKnown
+	execution.supervision = isSupervision
+	if adoptedSupervision && !isSupervision {
+		execution.FollowsSetting = requestedFollows
+		execution.Source = requestedSource
+	}
 	noteEffort := effectiveNoteEffort(effort, execution)
 	if execution.supervision {
 		noteEffort = ""
@@ -1929,7 +1939,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	}
 	if p != nil && !execution.supervision {
 		p.mu.Lock()
-		p.model.supervision = false
+		if p.model.supervision {
+			p.model.supervision = false
+			p.model.FollowsSetting = execution.FollowsSetting
+			p.model.Source = execution.Source
+		}
 		p.mu.Unlock()
 	}
 	var wantResume bool
