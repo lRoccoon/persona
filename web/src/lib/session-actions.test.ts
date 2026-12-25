@@ -99,6 +99,11 @@ describe("modes", () => {
     // an older node says nothing: the agent decides, as before
     expect(hasModes(s({ agent: "claude", source_kind: "runtime", capabilities: { read: true, send: true } }))).toBe(false);
     expect(hasModes(s({ agent: "claude", source_kind: "claude_desktop", capabilities: { read: true, send: true } }))).toBe(false);
+    // read-only unlisted /info rows without a terminal fail closed even when modes is omitted
+    expect(hasModes(s({ status: "offline", capabilities: { read: true, send: false } }))).toBe(false);
+    expect(hasModes(s({ status: "offline", capabilities: { read: true, send: false, terminal: false } }))).toBe(false);
+    // stopped Claude terminal sessions keep modes available for next start
+    expect(hasModes(s({ status: "offline", capabilities: { read: true, send: false, terminal: true } }))).toBe(true);
   });
 
   it("gives a Codex thread on its app-server the effort alone, among its own levels", () => {

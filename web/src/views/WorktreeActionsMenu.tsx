@@ -400,7 +400,7 @@ function WorktreeActionsBody({
 
   const ordered = useMemo(() => {
     if (sessions) return sessions;
-    const rows = [...Object.values(storeSessions[0]).flat(), ...storeSessions[1]];
+    const rows = [...Object.values(storeSessions[0]).flat(), ...storeSessions[1]].filter((s) => !s.unlisted);
     const seen = new Set<string>();
     const unique = rows.filter((session) => {
       const k = JSON.stringify([session.manager, session.machine_id, session.host, session.session_id]);

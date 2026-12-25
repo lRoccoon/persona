@@ -85,7 +85,7 @@ import { StateTally, StatusMark } from "../../../ui/StatusMark";
 import { Icon, type IconName } from "../../../ui/icons";
 import { HubNoticeLine as HubNoticeLineContent } from "../../agents/HubNoticeRow";
 import { DeleteSessionDialog, RenameDialog, RenameSpaceDialog } from "../../chat/SessionDialogs";
-import { AGENT_ARCHIVES_FEATURE } from "../../../lib/agent-archives";
+import { AGENT_ARCHIVES_FEATURE } from "../../../lib/agent-archive-state";
 import { AgentSelectionScope } from "../../agents/AgentSelectionScope";
 import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent, NodeMenu, SpaceMenu } from "../../AgentMenus";
 import { SPACE_CLOSE_FEATURE } from "../../../lib/close-space-request";
@@ -458,7 +458,7 @@ function SidebarDefault({ route, onSearch: rawOnSearch, onNewAgent, onNavigate, 
   const directionsOrder = useDirectionsOrder();
   const directionSessionsByMachine = useStore((s) => (directionsOrder === "recent" ? s.sessions : null));
   const directionAgentSessions = useMemo(
-    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat() : NO_CONVERSATIONS),
+    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat().filter((s) => !s.unlisted) : NO_CONVERSATIONS),
     [directionSessionsByMachine],
   );
   const directions = useOrderedSidebarDirections(rawDirections, directionTree, directionAgentSessions, chatsHeld);
@@ -497,7 +497,7 @@ function SidebarDefault({ route, onSearch: rawOnSearch, onNewAgent, onNavigate, 
     if (listed && !listed.listed_in_agents) return listed;
     const mid = (route.name === "persona" && route.mid) || assistantMachine;
     const chat = mid ? getSession(mid, activeChatId) : undefined;
-    if (chat?.assistant && !chat.space && !chat.listed_in_agents && sameManager(chat.manager, manager) && availableConversation(chat) && !isAside(chat)) return chat;
+    if (chat?.assistant && !chat.space && !chat.unlisted && !chat.listed_in_agents && sameManager(chat.manager, manager) && availableConversation(chat) && !isAside(chat)) return chat;
   });
   // The extra row follows navigation. The ordinary rows and the order editor both keep their original inputs.
   const recent = activeOffWindow ? [activeOffWindow, ...topRecent] : topRecent;

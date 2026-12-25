@@ -5,6 +5,7 @@ import { resetRoster, setRoster } from "./managers";
 import { todoID } from "./ids-wire";
 import { applyMachine, dropAnswered, endInteraction, getState, hubHas, larkOn, putTodo, refresh, refreshAssistant, refreshTodos, reset, setSpacesSupported } from "./store";
 import type { TodoBoardProjection } from "./todo-board-wire";
+import type { Session } from "./types";
 
 const boardTodo = { id: todoID("projected"), title: "Projected to-do", created_at: "", updated_at: "" };
 const emptyBoard: TodoBoardProjection = {
@@ -1040,5 +1041,467 @@ describe("lookUpTaskAgents bounded concurrency", () => {
     while (resolvers.length) resolvers.shift()!();
     await new Promise((r) => setTimeout(r, 10));
     expect(Object.keys(getState().taskRows).length).toBe(6);
+  });
+});
+
+describe("unlisted read-only fallback isolation, summary eviction, and listedOver cleanup", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    reset();
+  });
+
+  it("excludes unlisted rows from sidebarConversations", async () => {
+    const { sidebarConversations } = await import("./direction-conversations");
+    const listed = [
+      { machine_id: "hub", session_id: "c-live", title: "Live", cwd: "/a", status: "idle", state: "idle", assistant: true },
+      { machine_id: "hub", session_id: "c-unlisted-in-listed", title: "Bad", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true },
+    ] as Session[];
+    const live = [
+      { machine_id: "hub", session_id: "c-unlisted-only", title: "Old history", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true },
+      { machine_id: "hub", session_id: "c-live", title: "Stale unlisted", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true, archived: true },
+    ] as Session[];
+    expect(sidebarConversations(listed, live).map((c) => c.session_id)).toEqual(["c-live"]);
+  });
+
+  it("blocks late unlisted applyCompleteSessions from shadowing listed summary rows", async () => {
+    const { applyCompleteSessions, getSession } = await import("./store");
+    const summary: Session = {
+      machine_id: "hub",
+      session_id: "s-live",
+      title: "Live summary",
+      cwd: "/code",
+      status: "working",
+      state: "working",
+      waiting: false,
+    };
+    const staleUnlisted: Session = {
+      machine_id: "hub",
+      session_id: "s-live",
+      title: "Stale unlisted",
+      cwd: "/code",
+      status: "offline",
+      state: "offline",
+      archived: false,
+      unlisted: true,
+      can_fork: false,
+      capabilities: { read: true, send: false },
+    };
+    getState().sessionSummaries = [summary];
+    applyCompleteSessions([staleUnlisted]);
+    expect((getState().sessions.hub ?? []).find((s) => s.session_id === "s-live")).toBeUndefined();
+    expect(getSession("hub", "s-live")).toEqual(summary);
+  });
+
+  it("clears sticky unlisted/read-only fields in listedOver when a non-unlisted summary arrives", async () => {
+    const { listedOver } = await import("./store");
+    const unlistedRow: Session = {
+      machine_id: "hub",
+      session_id: "asst-1",
+      title: "Old history",
+      cwd: "/a",
+      status: "offline",
+      state: "offline",
+      assistant: true,
+      archived: false,
+      unlisted: true,
+      can_fork: false,
+      read_only_reason: "History only",
+      capabilities: { read: true, send: false, terminal: false, modes: false, model: false },
+    };
+    const revivedSummary: Session = {
+      machine_id: "hub",
+      session_id: "asst-1",
+      title: "Revived assistant",
+      cwd: "/a",
+      status: "idle",
+      state: "idle",
+      assistant: true,
+      waiting: false,
+    };
+    const merged = listedOver(unlistedRow, revivedSummary);
+    expect(merged.unlisted).toBeUndefined();
+    expect(merged.capabilities).toBeUndefined();
+    expect(merged.can_fork).toBeUndefined();
+    expect(merged.read_only_reason).toBeUndefined();
+    expect(merged.status).toBe("idle");
+    expect(merged.title).toBe("Revived assistant");
+  });
+
+  it("evicts stale unlisted placeholders on summary delta and rebaseline without dropping rowHints or assistant conversations", async () => {
+    const { applyCompleteSessions, connect, getSession, rememberSessionRow } = await import("./store");
+    class MockSocket {
+      static OPEN = 1;
+      static last: MockSocket;
+      readyState = 1;
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      constructor(public url: string) { MockSocket.last = this; }
+      send() {}
+      close() { this.readyState = 3; }
+      push(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+    }
+    vi.useFakeTimers();
+    let baselineRows: Session[] = [];
+    let deltaRows: Session[] = [];
+    let expireNext = false;
+    vi.stubGlobal("WebSocket", MockSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "demo" });
+    vi.stubGlobal("localStorage", { getItem: () => "demo-token", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      const url = new URL(path, "http://demo");
+      if (url.pathname === "/api/v1/sessions") {
+        if (url.searchParams.has("counts")) return Response.json({ total: 2, machine: { hub: 2 }, project: {}, group: {}, state: {}, revision: "r1" });
+        if (url.searchParams.has("since")) {
+          if (expireNext) {
+            expireNext = false;
+            return new Response(JSON.stringify({ code: "revision_expired", error: "expired" }), { status: 409 });
+          }
+          return Response.json({ sessions: deltaRows, remove: [], total: 2, has_more: false, revision: "r2" });
+        }
+        return Response.json({ sessions: baselineRows, remove: [], total: baselineRows.length, has_more: false, revision: "r1" });
+      }
+      if (url.pathname === "/api/v1/assistant") {
+        return Response.json({
+          machine_id: "hub",
+          main: "main-1",
+          conversations: [{ machine_id: "hub", session_id: "main-1", title: "Main", cwd: "/a", status: "idle", state: "idle", assistant: true }],
+        });
+      }
+      return Response.json({});
+    }));
+
+    connect();
+    MockSocket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 1. Delta path: unlisted placeholder sits in state.sessions + rowHints; revived summary arrives on delta.
+    const unlistedA: Session = {
+      machine_id: "hub", session_id: "revive-delta", title: "Stale delta", cwd: "/code",
+      status: "offline", state: "offline", archived: false, unlisted: true, capabilities: { read: true, send: false },
+    };
+    const hintRow: Session = { machine_id: "hub", session_id: "hint-keep", title: "Hint kept", cwd: "/code", status: "idle", state: "idle", waiting: false };
+    applyCompleteSessions([unlistedA]);
+    rememberSessionRow(hintRow);
+    expect(getSession("hub", "revive-delta")?.unlisted).toBe(true);
+
+    deltaRows = [{ machine_id: "hub", session_id: "revive-delta", title: "Revived on delta", cwd: "/code", status: "working", state: "working", waiting: false }];
+    MockSocket.last.push({ type: "sessions_list", revision: "r2" });
+    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect((getState().sessions.hub ?? []).find((s) => s.session_id === "revive-delta")).toBeUndefined();
+    expect(getSession("hub", "revive-delta")).toMatchObject({ title: "Revived on delta", status: "working" });
+    expect(getSession("hub", "revive-delta")?.unlisted).toBeUndefined();
+    expect(getSession("hub", "hint-keep")?.title).toBe("Hint kept");
+    expect(getState().assistant?.conversations.some((c) => c.session_id === "main-1")).toBe(true);
+
+    // 2. Rebaseline path: another unlisted placeholder is evicted when a fresh baseline brings it back.
+    const unlistedB: Session = {
+      machine_id: "hub", session_id: "revive-base", title: "Stale baseline", cwd: "/code",
+      status: "offline", state: "offline", archived: false, unlisted: true, capabilities: { read: true, send: false },
+    };
+    applyCompleteSessions([unlistedB]);
+    expect(getSession("hub", "revive-base")?.unlisted).toBe(true);
+
+    expireNext = true;
+    baselineRows = [{ machine_id: "hub", session_id: "revive-base", title: "Revived on baseline", cwd: "/code", status: "idle", state: "idle", waiting: false }];
+    MockSocket.last.push({ type: "sessions_list", revision: "r3" });
+    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect((getState().sessions.hub ?? []).find((s) => s.session_id === "revive-base")).toBeUndefined();
+    expect(getSession("hub", "revive-base")).toMatchObject({ title: "Revived on baseline", status: "idle" });
+    expect(getSession("hub", "revive-base")?.unlisted).toBeUndefined();
+    expect(getSession("hub", "hint-keep")?.title).toBe("Hint kept");
+  });
+
+  it("evicts stale unlisted placeholders when summary pagination loads a later page via readMore", async () => {
+    const { applyCompleteSessions, connect, getSession } = await import("./store");
+    const { runtimeSessions } = await import("./runtime-list");
+    class MockSocket {
+      static OPEN = 1;
+      static last: MockSocket;
+      readyState = 1;
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      constructor(public url: string) { MockSocket.last = this; }
+      send() {}
+      close() { this.readyState = 3; }
+      push(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+    }
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", MockSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "demo" });
+    vi.stubGlobal("localStorage", { getItem: () => "demo-token", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      const url = new URL(path, "http://demo");
+      if (url.pathname === "/api/v1/sessions") {
+        if (url.searchParams.has("counts")) return Response.json({ total: 2, machine: { hub: 2 }, project: {}, group: {}, state: {}, revision: "r1" });
+        if (url.searchParams.get("cursor") === "c2") {
+          return Response.json({
+            sessions: [{ machine_id: "hub", session_id: "revive-page2", title: "Listed on page 2", cwd: "/code", status: "idle", state: "idle", waiting: false }],
+            remove: [],
+            total: 2,
+            has_more: false,
+            revision: "r1",
+          });
+        }
+        return Response.json({
+          sessions: [{ machine_id: "hub", session_id: "page1-row", title: "Page 1", cwd: "/code", status: "idle", state: "idle", waiting: false }],
+          remove: [],
+          total: 2,
+          has_more: true,
+          next_cursor: "c2",
+          revision: "r1",
+        });
+      }
+      if (url.pathname === "/api/v1/assistant") {
+        return Response.json({ machine_id: "hub", main: "main-1", conversations: [] });
+      }
+      return Response.json({});
+    }));
+
+    connect();
+    MockSocket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    applyCompleteSessions([{
+      machine_id: "hub",
+      session_id: "revive-page2",
+      title: "Stale unlisted page 2",
+      cwd: "/code",
+      status: "offline",
+      state: "offline",
+      archived: false,
+      unlisted: true,
+      capabilities: { read: true, send: false },
+    }]);
+    expect(getSession("hub", "revive-page2")?.unlisted).toBe(true);
+
+    await runtimeSessions.more();
+    expect((getState().sessions.hub ?? []).find((s) => s.session_id === "revive-page2")).toBeUndefined();
+    expect(getSession("hub", "revive-page2")).toMatchObject({ title: "Listed on page 2", status: "idle" });
+    expect(getSession("hub", "revive-page2")?.unlisted).toBeUndefined();
+  });
+
+  it("does not let an unlisted placeholder in state.sessions suppress refreshAssistant in followDirections", async () => {
+    const { applyCompleteSessions, connect } = await import("./store");
+    const { resetDirectionTree } = await import("./direction-tree");
+    class MockSocket {
+      static OPEN = 1;
+      static last: MockSocket;
+      readyState = 1;
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      constructor(public url: string) { MockSocket.last = this; }
+      send() {}
+      close() { this.readyState = 3; }
+      push(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+    }
+    vi.useFakeTimers();
+    let assistantReads = 0;
+    let directions: Array<{ id: string; title: string; kind: string }> = [];
+    vi.stubGlobal("WebSocket", MockSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "demo" });
+    vi.stubGlobal("localStorage", { getItem: () => "demo-token", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      const url = new URL(path, "http://demo");
+      if (url.pathname === "/api/v1/assistant/directions/tree") {
+        return Response.json({ version: 1, directions });
+      }
+      if (url.pathname === "/api/v1/assistant") {
+        assistantReads++;
+        return Response.json({
+          machine_id: "hub",
+          main: "main-1",
+          conversations: [{ machine_id: "hub", session_id: "main-1", title: "Main", cwd: "/a", status: "idle", state: "idle", assistant: true }],
+        });
+      }
+      if (url.pathname === "/api/v1/sessions") {
+        return Response.json({ sessions: [], remove: [], total: 0, has_more: false, revision: "r1" });
+      }
+      return Response.json({});
+    }));
+    resetDirectionTree();
+    connect();
+    MockSocket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    assistantReads = 0;
+
+    // Seed an unlisted assistant placeholder for "dir-new" in state.sessions["hub"].
+    applyCompleteSessions([{
+      machine_id: "hub",
+      session_id: "dir-new",
+      title: "Unlisted leader",
+      cwd: "/a",
+      status: "offline",
+      state: "offline",
+      assistant: true,
+      archived: false,
+      unlisted: true,
+      capabilities: { read: true, send: false },
+    }]);
+    directions = [{ id: "dir-new", title: "New Direction", kind: "leader" }];
+    MockSocket.last.push({ type: "directions" });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assistantReads).toBeGreaterThanOrEqual(1);
+    resetDirectionTree();
+  });
+
+  it("resolves routeSessionStatus across secondary managers, cross-machine persona chats, main_machine_id, and cold start", async () => {
+    const { applyCompleteSessions, routeSessionStatus } = await import("./store");
+    getState().machines = [
+      { id: "hub-m1", name: "Hub 1", online: true, manager: "m1" } as never,
+      { id: "hub-m2", name: "Hub 2", online: true, manager: "m2" } as never,
+      { id: "worker-x", name: "Worker X", online: true, manager: "m1" } as never,
+    ];
+    getState().assistant = {
+      machine_id: "hub-m1",
+      main_machine_id: "worker-x",
+      main: "main-1",
+      conversations: [
+        { machine_id: "worker-x", session_id: "main-1", title: "Main", cwd: "/a", status: "idle", state: "idle", assistant: true },
+        { machine_id: "worker-x", session_id: "cross-listed", title: "Cross", cwd: "/a", status: "idle", state: "idle", assistant: true },
+      ],
+    } as never;
+    applyCompleteSessions([
+      { machine_id: "hub-m2", session_id: "m2-listed", title: "M2 Listed", cwd: "/a", status: "idle", state: "idle", assistant: true, manager: "m2" },
+      { machine_id: "hub-m2", session_id: "m2-unlisted", title: "M2 Unlisted", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true, capabilities: { read: true, send: false } },
+      { machine_id: "worker-x", session_id: "cross-unlisted", title: "Cross Unlisted", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true, capabilities: { read: true, send: false } },
+    ]);
+
+    // Bare /persona with main_machine_id !== machine_id resolves listed (1).
+    expect(routeSessionStatus(getState(), { persona: true })).toBe(1);
+    // Secondary manager ?manager=m2 resolves both listed (1) and unlisted (-1, via machine manager).
+    expect(routeSessionStatus(getState(), { persona: true, sid: "m2-listed", manager: "m2" })).toBe(1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "m2-unlisted", manager: "m2" })).toBe(-1);
+    // Cross-machine persona conversations without route.mid resolve listed (1) and unlisted (-1).
+    expect(routeSessionStatus(getState(), { persona: true, sid: "cross-listed" })).toBe(1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "cross-unlisted" })).toBe(-1);
+    // Cold start / unloaded specific session fails closed with 0.
+    expect(routeSessionStatus(getState(), { mid: "hub-m1", sid: "not-loaded-yet" })).toBe(0);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "not-loaded-yet" })).toBe(0);
+  });
+
+  it("handles deleted tombstones, manager isolation, and listed precedence in routeSessionStatus", async () => {
+    const { applyCompleteSessions, markConversationDeleted, routeSessionStatus } = await import("./store");
+    getState().machines = [
+      { id: "hub-m1", name: "Hub 1", online: true, manager: "m1" } as never,
+      { id: "hub-m2", name: "Hub 2", online: true, manager: "m2" } as never,
+      { id: "worker-x", name: "Worker X", online: true, manager: "m1" } as never,
+    ];
+    getState().assistant = {
+      machine_id: "hub-m1",
+      manager: "m1",
+      main: "main-1",
+      conversations: [
+        { machine_id: "worker-x", session_id: "cross-listed", title: "Cross", cwd: "/a", status: "idle", state: "idle", assistant: true },
+        { machine_id: "hub-m1", session_id: "m1-only", title: "M1 Only", cwd: "/a", status: "idle", state: "idle", assistant: true },
+      ],
+    } as never;
+    applyCompleteSessions([
+      { machine_id: "hub-m1", session_id: "del-1", title: "Deleted", cwd: "/a", status: "idle", state: "idle", assistant: true, manager: "m1" },
+      { machine_id: "hub-m1", session_id: "m1-only", title: "M1 Row", cwd: "/a", status: "idle", state: "idle", assistant: true, manager: "m1" },
+      // Stale unlisted placeholder on preferMid ("hub-m1") with the same sid as cross-machine listed conversation on "worker-x".
+      { machine_id: "hub-m1", session_id: "cross-listed", title: "Stale Unlisted", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true, capabilities: { read: true, send: false } },
+    ]);
+
+    // 1. markConversationDeleted returns -1 for both explicit mid and persona routes, without leaking across managers.
+    markConversationDeleted("hub-m1", "del-1");
+    expect(routeSessionStatus(getState(), { mid: "hub-m1", sid: "del-1" })).toBe(-1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "del-1" })).toBe(-1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "del-1", manager: "m1" })).toBe(-1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "del-1", manager: "m2" })).toBe(0);
+
+    // 2. ?manager=m2 cold start skips explicit m1 matches instead of falling back across managers.
+    expect(routeSessionStatus(getState(), { persona: true, sid: "m1-only", manager: "m2" })).toBe(0);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "m1-only", manager: "m1" })).toBe(1);
+
+    // 3. Cross-machine listed assistant conversation wins over stale unlisted row on preferMid.
+    expect(routeSessionStatus(getState(), { persona: true, sid: "cross-listed" })).toBe(1);
+  });
+
+  it("isolates omitted default-manager rows and tombstones in routeSessionStatus", async () => {
+    const { applyCompleteSessions, markConversationDeleted, routeSessionStatus } = await import("./store");
+    getState().machines = [
+      { id: "hub-default", name: "Default Hub", online: true } as never,
+      { id: "hub-m2", name: "Hub 2", online: true, manager: "m2" } as never,
+    ];
+    getState().assistant = {
+      machine_id: "hub-default",
+      main: "main-default",
+      conversations: [
+        { machine_id: "hub-default", session_id: "def-listed", title: "Default Listed", cwd: "/a", status: "idle", state: "idle", assistant: true },
+      ],
+    } as never;
+    applyCompleteSessions([
+      { machine_id: "hub-default", session_id: "def-listed", title: "Default Listed", cwd: "/a", status: "idle", state: "idle", assistant: true },
+      { machine_id: "hub-default", session_id: "def-unlisted", title: "Default Unlisted", cwd: "/a", status: "offline", state: "offline", assistant: true, unlisted: true, capabilities: { read: true, send: false } },
+      { machine_id: "hub-default", session_id: "def-deleted", title: "Default Deleted", cwd: "/a", status: "idle", state: "idle", assistant: true },
+    ]);
+    markConversationDeleted("hub-default", "def-deleted");
+
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-listed", manager: "m2" })).toBe(0);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-unlisted", manager: "m2" })).toBe(0);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-deleted", manager: "m2" })).toBe(0);
+
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-listed", manager: "assistant" })).toBe(1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-unlisted", manager: "assistant" })).toBe(-1);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-deleted", manager: "assistant" })).toBe(-1);
+
+    getState().machines = [];
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-listed", manager: "m2" })).toBe(0);
+    expect(routeSessionStatus(getState(), { persona: true, sid: "def-listed", manager: "assistant" })).toBe(1);
+  });
+
+  it("does not send seen WebSocket frames for unlisted or deleted sessions in markSeenLocally", async () => {
+    const { applyCompleteSessions, connect, markConversationDeleted, markRead, markSeenLocally } = await import("./store");
+    const sent: string[] = [];
+    class MockSocket {
+      static OPEN = 1;
+      static last: MockSocket;
+      readyState = 1;
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      constructor(public url: string) { MockSocket.last = this; }
+      send(data: string) { sent.push(data); }
+      close() { this.readyState = 3; }
+      push(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+    }
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", MockSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "demo" });
+    vi.stubGlobal("localStorage", { getItem: () => "demo-token", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+
+    connect();
+    MockSocket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    applyCompleteSessions([{
+      machine_id: "hub",
+      session_id: "unlisted-seen",
+      title: "Old history",
+      cwd: "/a",
+      status: "offline",
+      state: "offline",
+      archived: false,
+      unlisted: true,
+      capabilities: { read: true, send: false },
+    }]);
+    markConversationDeleted("hub", "deleted-seen");
+    sent.length = 0;
+    markSeenLocally("hub", "unlisted-seen");
+    markRead("hub", "unlisted-seen");
+    markSeenLocally("hub", "deleted-seen");
+    markRead("hub", "deleted-seen");
+    expect(sent.filter((raw) => raw.includes('"type":"seen"'))).toEqual([]);
   });
 });

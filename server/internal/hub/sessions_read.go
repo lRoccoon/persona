@@ -161,36 +161,29 @@ func (h *Hub) archivedSearchItems(r *http.Request, manager string, allowedMachin
 	})
 }
 
+// sessionInfo reads one exact id. A transcript outside the list never enters the delivery index.
 func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
-	sid := r.PathValue("sid")
-	if listed, ok := m.session(sid); sessioncache.InfoHiddenByDeletion(sid, listed, ok, h.deletedAt(m.cfg.ID)) {
-		writeErr(w, http.StatusNotFound, errDeleteUnknown)
-		return
-	}
-	archivedRow, hasArchived := h.decoratedArchivedSession(m, sid)
+	mid, sid := m.cfg.ID, r.PathValue("sid")
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var out json.RawMessage
 	err := m.call(ctx, "session.info", map[string]any{"session_id": sid}, &out)
-	if err != nil {
-		if hasArchived && !errors.Is(r.Context().Err(), context.Canceled) {
-			writeJSON(w, h.toldTo(r).Row(m.cfg.ID, archivedRow))
-			return
-		}
-		if h.nodeOutdated(w, r, err, "", nil) {
-			return
-		}
-		readCallErr(w, r, err)
+	if writeClientClosedRequest(w, r) {
 		return
 	}
-	out = h.toldTo(r).Info(out)
-	if hasArchived {
-		if info := sessioncache.ArchivedInfo(out, h.toldTo(r).Row(m.cfg.ID, archivedRow), m.cfg.ID, sid); info != nil {
-			writeJSON(w, info)
-			return
-		}
+	row, listed := m.session(sid)
+	out, err = sessioncache.ResolveInfo(out, err, row, listed, mid, sid, h.machineOwner(mid), h.deletedAt(mid))
+	if status, code, msgKey, ok := sessioncache.InfoHTTPError(err); ok {
+		writeErrCode(w, status, code, i18n.Err(msgKey))
+		return
 	}
-	writeRawJSON(w, out)
+	if err != nil {
+		if !h.nodeOutdated(w, r, err, "", nil) {
+			readCallErr(w, r, err)
+		}
+		return
+	}
+	writeRawJSON(w, h.toldTo(r).Info(out))
 }
 
 // The catalog of a paged runtime list (catalog=1, featureSessionsCatalog): the projects and the spaces its sessions

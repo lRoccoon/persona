@@ -22,7 +22,6 @@ import { Choice, DigitHint } from "./Choice";
 import { cardLinkWords } from "./card-links";
 import { optionPreviewText } from "../../lib/option-preview";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
-import { appArchiveDeps, archiveAgent, archiveSession } from "../../lib/agent-archives";
 import { isSessionReview } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
@@ -1353,6 +1352,7 @@ export function CloseBlockedAgent({ ix, disabled }: { ix: Interaction; disabled:
   const close = async () => {
     if (closing) return;
     setClosing(true);
+    const { appArchiveDeps, archiveAgent, archiveSession } = await import("../../lib/agent-archives");
     await archiveAgent(session, true, { ...appArchiveDeps, archive: s => archiveSession(s, true, true) });
     setClosing(false);
     setConfirming(false);

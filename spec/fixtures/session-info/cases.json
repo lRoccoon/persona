@@ -1,0 +1,695 @@
+{
+  "version": 1,
+  "detail": [
+    {
+      "name": "unlisted_full_read_only_caps",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Earlier chat",
+        "archived": false,
+        "status": "offline",
+        "state": "offline",
+        "can_fork": true,
+        "capabilities": {
+          "read": true,
+          "send": false,
+          "interrupt": false,
+          "approve": false,
+          "terminal": false,
+          "attach": false,
+          "modes": false,
+          "model": false,
+          "close": false,
+          "rename": false,
+          "queue_edit": false,
+          "queue_send_now": false,
+          "rewind": false,
+          "rewind_code": false
+        }
+      },
+      "expected": "found_unlisted"
+    },
+    {
+      "name": "unlisted_minimal_read_only_caps_normalized",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Minimal read-only",
+        "archived": false,
+        "status": "offline",
+        "state": "offline",
+        "can_fork": true,
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "found_unlisted"
+    },
+    {
+      "name": "unlisted_assistant_minimal_read_only_normalized",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Unlisted assistant history",
+        "assistant": true,
+        "archived": false,
+        "status": "offline",
+        "state": "offline",
+        "can_fork": true,
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "found_unlisted"
+    },
+    {
+      "name": "archived_agent_snapshot",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Archived chat",
+        "archived": true,
+        "status": "offline",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "found_archived"
+    },
+    {
+      "name": "legacy_archived_omits_machine_id",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "session_id": "abcd1234",
+        "title": "Legacy archived chat",
+        "archived": true,
+        "status": "offline",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "found_archived"
+    },
+    {
+      "name": "archived_mismatched_machine_id_rejected",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-2",
+        "session_id": "abcd1234",
+        "title": "Other box archive",
+        "archived": true,
+        "status": "offline",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "archived_assistant_rejected",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Assistant archive",
+        "assistant": true,
+        "archived": true,
+        "status": "offline",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "unlisted_rejected_without_lookup_feature",
+      "lookup": false,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Earlier chat",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "unlisted_missing_machine_id_rejected",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "session_id": "abcd1234",
+        "title": "Missing machine id",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "legacy_config_only_payload",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "session_id": "abcd1234",
+        "cwd": "/work"
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "mismatched_session_id",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "other",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "mismatched_machine_id",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-2",
+        "session_id": "abcd1234",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "mismatched_session_id_with_deleted_flag",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "other",
+        "deleted": true,
+        "status": "deleted"
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "mismatched_machine_id_with_deleted_flag",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-2",
+        "session_id": "abcd1234",
+        "deleted": true,
+        "status": "deleted"
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "omitted_send_capability",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "conflicting_terminal_capability_omitting_modes_and_model",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "agent": "claude",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false,
+          "terminal": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "conflicting_terminal_capability_assistant_variant",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "assistant": true,
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false,
+          "terminal": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "conflicting_modes_capability",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false,
+          "modes": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "conflicting_model_capability",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "archived": false,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false,
+          "model": true
+        }
+      },
+      "expected": "non_detail"
+    },
+    {
+      "name": "permanent_deleted_flag",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "archived": false,
+        "deleted": true,
+        "status": "offline",
+        "capabilities": {
+          "read": true,
+          "send": false
+        }
+      },
+      "expected": "deleted"
+    },
+    {
+      "name": "permanent_deleted_status",
+      "lookup": true,
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "archived": true,
+        "status": "deleted",
+        "capabilities": {
+          "read": true
+        }
+      },
+      "expected": "deleted"
+    }
+  ],
+  "errors": [
+    {
+      "name": "confirmed_not_found_with_code",
+      "status": 404,
+      "body": "{\"code\":\"not_found\",\"error\":\"Not found\"}",
+      "expected": "not_found"
+    },
+    {
+      "name": "confirmed_not_found_unknown_session",
+      "status": 404,
+      "body": "{\"code\":\"not_found\",\"reason\":\"unknown_session\",\"error\":\"Not found\"}",
+      "expected": "not_found"
+    },
+    {
+      "name": "confirmed_not_found_legacy_without_code",
+      "status": 404,
+      "body": "{\"error\":\"not found\"}",
+      "expected": "not_found"
+    },
+    {
+      "name": "known_session_no_transcript_blocks_prefix",
+      "status": 404,
+      "body": "{\"code\":\"not_found\",\"reason\":\"no_transcript\",\"error\":\"No transcript yet\"}",
+      "expected": "non_detail"
+    },
+    {
+      "name": "unconfirmed_missing_false_blocks_prefix",
+      "status": 404,
+      "body": "{\"code\":\"not_found\",\"confirmed_missing\":false,\"error\":\"Not found\"}",
+      "expected": "non_detail"
+    },
+    {
+      "name": "recoverable_session_hidden_blocks_prefix_and_keeps_outbox",
+      "status": 404,
+      "body": "{\"code\":\"session_hidden\",\"error\":\"Not found\"}",
+      "expected": "non_detail"
+    },
+    {
+      "name": "legacy_hub_405_unsupported_info",
+      "status": 405,
+      "body": "{\"error\":\"Method Not Allowed\"}",
+      "expected": "non_detail"
+    },
+    {
+      "name": "legacy_hub_501_unsupported_info",
+      "status": 501,
+      "body": "{\"code\":\"agent_archives_unsupported\",\"error\":\"Unsupported\"}",
+      "expected": "non_detail"
+    },
+    {
+      "name": "permanent_conversation_deleted_410",
+      "status": 410,
+      "body": "{\"code\":\"conversation_deleted\",\"error\":\"Deleted\"}",
+      "expected": "deleted",
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "permanent_conversation_deleted_404_without_error_field",
+      "status": 404,
+      "body": "{\"code\":\"conversation_deleted\"}",
+      "expected": "deleted",
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "non_404_410_conversation_deleted_500_does_not_tombstone",
+      "status": 500,
+      "body": "{\"code\":\"conversation_deleted\",\"error\":\"Internal Server Error\"}",
+      "expected": "error",
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "empty_code_404_blocks_prefix",
+      "status": 404,
+      "body": "{\"code\":\"\",\"error\":\"Not found\"}",
+      "expected": "error"
+    },
+    {
+      "name": "null_code_404_blocks_prefix",
+      "status": 404,
+      "body": "{\"code\":null,\"error\":\"Not found\"}",
+      "expected": "error"
+    },
+    {
+      "name": "empty_body_404_blocks_prefix",
+      "status": 404,
+      "body": "",
+      "expected": "error"
+    },
+    {
+      "name": "corrupted_404_body_blocks_prefix",
+      "status": 404,
+      "body": "{broken",
+      "expected": "error"
+    },
+    {
+      "name": "invalid_session_info_502_blocks_prefix",
+      "status": 502,
+      "body": "{\"code\":\"invalid_session_info\",\"error\":\"Bad Gateway\"}",
+      "expected": "error",
+      "expected_code": "invalid_session_info"
+    },
+    {
+      "name": "forbidden_403_blocks_prefix",
+      "status": 403,
+      "body": "{\"code\":\"forbidden\",\"error\":\"Forbidden\"}",
+      "expected": "error",
+      "expected_code": "forbidden"
+    },
+    {
+      "name": "server_500_blocks_prefix",
+      "status": 500,
+      "body": "{\"code\":\"internal\",\"error\":\"Internal error\"}",
+      "expected": "error",
+      "expected_code": "internal"
+    }
+  ],
+  "server": [
+    {
+      "name": "unlisted_readable_synthesizes_read_only_row",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "session_id": "abcd1234",
+        "transcript_path": "/work/log.jsonl",
+        "history_unavailable": false,
+        "can_fork": true,
+        "title": "Earlier chat"
+      },
+      "expected_outcome": "synthesized_unlisted",
+      "expected_http_status": 200
+    },
+    {
+      "name": "unlisted_config_only_passes_through",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "session_id": "abcd1234",
+        "cwd": "/work"
+      },
+      "expected_outcome": "passthrough",
+      "expected_http_status": 200
+    },
+    {
+      "name": "listed_archived_overlays_hub_metadata",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": true,
+      "row": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Archived chat",
+        "status": "offline",
+        "archived": true
+      },
+      "raw_body": {
+        "session_id": "abcd1234",
+        "cwd": "/work"
+      },
+      "expected_outcome": "archived_overlay",
+      "expected_http_status": 200
+    },
+    {
+      "name": "listed_archived_offline_falls_back_to_snapshot",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": true,
+      "row": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Archived offline",
+        "status": "offline",
+        "archived": true
+      },
+      "call_error": {
+        "code": "not_found",
+        "message": "missing"
+      },
+      "expected_outcome": "archived_snapshot",
+      "expected_http_status": 200
+    },
+    {
+      "name": "matching_deleted_flag_returns_410_conversation_deleted",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "deleted": true
+      },
+      "expected_outcome": "deleted",
+      "expected_http_status": 410,
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "matching_status_deleted_returns_410_conversation_deleted",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "session_id": "abcd1234",
+        "status": "deleted"
+      },
+      "expected_outcome": "deleted",
+      "expected_http_status": 410,
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "mismatched_session_id_tombstone_rejected_before_delete",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "machine_id": "box-1",
+        "session_id": "other",
+        "deleted": true,
+        "status": "deleted"
+      },
+      "expected_outcome": "identity_mismatch",
+      "expected_http_status": 502,
+      "expected_code": "invalid_session_info"
+    },
+    {
+      "name": "mismatched_machine_id_tombstone_rejected_before_delete",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "raw_body": {
+        "machine_id": "box-2",
+        "session_id": "abcd1234",
+        "deleted": true
+      },
+      "expected_outcome": "identity_mismatch",
+      "expected_http_status": 502,
+      "expected_code": "invalid_session_info"
+    },
+    {
+      "name": "mismatched_session_id_tombstone_on_archived_row_rejected",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": true,
+      "row": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Archived A",
+        "status": "offline",
+        "archived": true
+      },
+      "raw_body": {
+        "session_id": "other",
+        "status": "deleted"
+      },
+      "expected_outcome": "identity_mismatch",
+      "expected_http_status": 502,
+      "expected_code": "invalid_session_info"
+    },
+    {
+      "name": "rpc_conversation_deleted_beats_archive_fallback",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": true,
+      "row": {
+        "machine_id": "box-1",
+        "session_id": "abcd1234",
+        "title": "Archived A",
+        "status": "offline",
+        "archived": true
+      },
+      "call_error": {
+        "code": "conversation_deleted",
+        "message": "deleted"
+      },
+      "expected_outcome": "deleted",
+      "expected_http_status": 410,
+      "expected_code": "conversation_deleted"
+    },
+    {
+      "name": "soft_deleted_unlisted_not_found_returns_404_session_hidden",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "deleted_ledger": {
+        "abcd1234": "2026-12-20T12:00:00Z"
+      },
+      "call_error": {
+        "code": "not_found",
+        "message": "missing"
+      },
+      "expected_outcome": "hidden",
+      "expected_http_status": 404,
+      "expected_code": "session_hidden"
+    },
+    {
+      "name": "unlisted_not_found_without_ledger_preserves_rpc_error",
+      "machine_id": "box-1",
+      "session_id": "abcd1234",
+      "owner": "owner-1",
+      "listed": false,
+      "call_error": {
+        "code": "not_found",
+        "message": "missing"
+      },
+      "expected_outcome": "rpc_error",
+      "expected_code": "not_found"
+    }
+  ]
+}

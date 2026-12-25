@@ -7,7 +7,7 @@ import type { Machine, Session } from "./types";
 export type TerminalResume = "available" | "no_engine" | "hidden";
 
 export function terminalResume(s: Session | undefined, machine?: Pick<Machine, "engine_hosts">): TerminalResume {
-  if (!s || s.assistant || s.starting || (s.status !== "offline" && s.status !== "interrupted")) return "hidden";
+  if (!s || s.unlisted || s.assistant || s.starting || (s.status !== "offline" && s.status !== "interrupted")) return "hidden";
   const agent = (!s.source_kind || s.source_kind === "codex_history") && [undefined, "", "claude", "codex", "traex"].includes(s.agent);
   if (agent && s.agent_surface !== "desktop" && machine?.engine_hosts?.length === 0) return "no_engine";
   return isStoppedAgent(s) ? "available" : "hidden";

@@ -76,7 +76,7 @@ export function SessionReviewMenuItem({ session, busy: starting, ix: interaction
   ix: Interaction[];
   onItem: (items: ReviewItem[]) => void;
 }) {
-  const enabled = useStore((s) => hubHas(s.features, SESSION_REVIEW_FEATURE)) && Boolean(session);
+  const enabled = useStore((s) => hubHas(s.features, SESSION_REVIEW_FEATURE)) && Boolean(session && !session.unlisted);
   const [status, setStatus] = useState<SessionReviewStatus>();
   const [checking, setChecking] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);

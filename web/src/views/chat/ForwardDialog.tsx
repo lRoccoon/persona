@@ -72,7 +72,7 @@ const targetId = (x: Target) => (x.kind === "session" ? orderKey(x.s) : x.kind);
  *  (views/settings/DevExportDialog.tsx) lists the same. */
 export function heldSessions(): Session[] {
   const st = getState();
-  const rows = st.features.includes(SESSIONS_LIST_FEATURE) ? [...st.sessionSummaries, ...Object.values(st.sessions).flat()] : Object.values(st.sessions).flat();
+  const rows = (st.features.includes(SESSIONS_LIST_FEATURE) ? [...st.sessionSummaries, ...Object.values(st.sessions).flat()] : Object.values(st.sessions).flat()).filter((s) => !s.unlisted);
   // a child session is no chat to forward to (#5120): it folds into its parent
   return [...foldRows(rows).filter((s) => !s.assistant), ...(st.assistant?.conversations ?? [])];
 }

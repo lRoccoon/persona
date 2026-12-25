@@ -67,8 +67,8 @@ export const CollapsedAgentModel = memo(function CollapsedAgentModel({ session }
   // Prime the catalog so the compact mark uses the launcher's human model name when the list is available,
   // matching AgentModelPill's first read. Failures stay on the id-based label inside pillView.
   useEffect(() => {
-    void readModels(mid, own, { first: true, host: ownHost });
-  }, [mid, own, ownHost]);
+    if (!session.unlisted) void readModels(mid, own, { first: true, host: ownHost });
+  }, [mid, own, ownHost, session.unlisted]);
   // A pending switch is the model the next message runs on; prefer it in the collapsed cue. The session's own launcher
   // is read on its host, as AgentModelPill reads it (a model waiting for the turn is named from that list, #38384).
   const pending = pendingView(session, (name) => (name === own ? modelList(mid, own, undefined, ownHost) : modelList(mid, name)));
@@ -111,6 +111,7 @@ export const CollapsedAssistantModel = memo(function CollapsedAssistantModel({ s
 
 /** Pick the Agent vs Assistant compact summary for a ChatView session. Returns null when the session has no model yet. */
 export function CollapsedComposerModel({ session, isAssistantChat }: { session: Session; isAssistantChat: boolean }) {
+  if (session.unlisted) return null;
   if (isAssistantChat) return <CollapsedAssistantModel session={session} />;
   return <CollapsedAgentModel session={session} />;
 }

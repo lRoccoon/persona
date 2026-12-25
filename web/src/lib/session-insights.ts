@@ -584,12 +584,12 @@ export function compactActionSupport(
   session: Session | undefined,
   opts: { assistant?: boolean; hubSupportsAssistantCompact?: boolean; hasSendCompact?: boolean; blocked?: boolean; routed?: boolean },
 ): CompactSupport {
-  if (!session || session.deleted || session.archived) {
+  if (!session || session.unlisted || session.deleted || session.archived) {
     return { supported: false, mode: null, running: false, disabled: false, disabledReason: null };
   }
   const isAssistant = Boolean(opts.assistant || session.assistant);
   const supported = isAssistant
-    ? Boolean(opts.hubSupportsAssistantCompact)
+    ? Boolean(opts.hubSupportsAssistantCompact && sessionCan(session, "send"))
     : Boolean(!session.source_kind && sessionCan(session, "send") && opts.hasSendCompact);
   if (!supported) {
     return { supported: false, mode: null, running: false, disabled: false, disabledReason: null };

@@ -25,7 +25,7 @@ import { supportsPagedAgents } from "../../../lib/runtime-list";
 import { SESSIONS_TODO_FEATURE } from "../../../lib/session-groups-held";
 import { pagedAgentList } from "../../../lib/sidebar-api";
 import { filterAgentList } from "../../../lib/agent-list-filters";
-import { noteArchived } from "../../../lib/agent-archives";
+import { noteArchived } from "../../../lib/agent-archive-state";
 import { conversationPage } from "../../../lib/conversation-page";
 import { conversationTitle } from "../../assistant/conversations";
 import { chatMatch, personaChatMatch } from "../../../lib/chat-match";
@@ -570,9 +570,11 @@ function PaletteWithFiles(props: PaletteWithRuntimeProps) {
   const trees = panesByMachine ?? (treesState.scope === scope ? treesState.data : EMPTY_TREES);
   const machinePanes = useMemo<MachinePanes[]>(
     () =>
-      machines.flatMap((m) =>
-        trees[m.id] ? [{ mid: m.id, machine: machineWithHub(m.id, machines as Machine[]), spaces: buildTerminalTree(trees[m.id], bySession[m.id] ?? []), sessionIds: new Set((bySession[m.id] ?? []).map((x) => x.session_id)), homeSpace: trees[m.id].hosts.some((h) => h.abilities?.home_space === true) }] : [],
-      ),
+      machines.flatMap((m) => {
+        if (!trees[m.id]) return [];
+        const listed = (bySession[m.id] ?? []).filter((x) => !x.unlisted);
+        return [{ mid: m.id, machine: machineWithHub(m.id, machines as Machine[]), spaces: buildTerminalTree(trees[m.id], listed), sessionIds: new Set(listed.map((x) => x.session_id)), homeSpace: trees[m.id].hosts.some((h) => h.abilities?.home_space === true) }];
+      }),
     [machines, trees, bySession],
   );
   if (props.files !== undefined) {

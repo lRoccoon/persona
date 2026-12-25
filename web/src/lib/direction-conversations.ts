@@ -23,7 +23,7 @@ export function sidebarConversations(
 ): Session[] {
   const liveById = new Map<string, Session>();
   for (const s of live) {
-    if (!s.assistant || s.space || !sameManager(s.manager, manager)) continue;
+    if (!s.assistant || s.space || s.unlisted || !sameManager(s.manager, manager)) continue;
     liveById.set(s.session_id, s);
   }
   const out: Session[] = [];
@@ -32,7 +32,7 @@ export function sidebarConversations(
     seen.add(c.session_id);
     // a side chat is only in its parent's Side sessions panel (lib/side-chat.ts);
     // a Lark conversation moved to Agents lives in the Agents section (#37843).
-    if (!availableConversation(c) || isAside(c) || c.listed_in_agents) continue;
+    if (!availableConversation(c) || c.unlisted || isAside(c) || c.listed_in_agents) continue;
     const pushed = liveById.get(c.session_id);
     if (pushed) {
       if (!availableConversation(pushed) || pushed.archived === true || pushed.listed_in_agents) continue;

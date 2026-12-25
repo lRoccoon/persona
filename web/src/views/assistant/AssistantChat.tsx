@@ -157,9 +157,9 @@ export function CompactionStrip({ session, showAssistantNotices = true }: { sess
   return (
     <>
       {showAssistantNotices && <>
-        <PersistentAgentNoticeHost key={session.session_id} session={session} />
+        {!session.unlisted && <PersistentAgentNoticeHost key={session.session_id} session={session} />}
         {session.runtime_fallback && <RuntimeFallbackNote reason={session.runtime_fallback} />}
-        {session.model_fallback && <AssistantModelFallback session={session} />}
+        {!session.unlisted && session.model_fallback && <AssistantModelFallback session={session} />}
       </>}
       <Compaction session={session} />
     </>

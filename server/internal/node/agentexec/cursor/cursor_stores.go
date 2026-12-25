@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -274,13 +275,16 @@ func (c *AskTracker) Seen(id string) (time.Time, bool) {
 
 // HistoryStore caches scanned Cursor + Grok CLI conversations and bounded transcript snapshots.
 type HistoryStore struct {
-	mu       sync.Mutex
-	root     string
-	grokRoot string
-	at       time.Time
-	titles   map[string]TitleEntry
-	order    []Chat
-	byID     map[string]Chat
+	mu           sync.Mutex
+	root         string
+	grokRoot     string
+	at           time.Time
+	titles       map[string]TitleEntry
+	order        []Chat
+	byID         map[string]Chat
+	errs         map[string]error
+	cursorDirErr error
+	grokDirErr   error
 
 	smu   sync.Mutex
 	snaps map[string]*Snapshot
@@ -289,7 +293,8 @@ type HistoryStore struct {
 
 func (c *HistoryStore) Clear() {
 	c.mu.Lock()
-	c.root, c.grokRoot, c.at, c.titles, c.order, c.byID = "", "", time.Time{}, nil, nil, nil
+	c.root, c.grokRoot, c.at, c.titles, c.order, c.byID, c.errs = "", "", time.Time{}, nil, nil, nil, nil
+	c.cursorDirErr, c.grokDirErr = nil, nil
 	c.mu.Unlock()
 	c.smu.Lock()
 	c.snaps, c.lru = nil, nil
@@ -314,7 +319,7 @@ func (c *HistoryStore) Chats(home string) []Chat {
 	if c.root != root || c.grokRoot != gRoot {
 		c.titles = nil
 	}
-	c.order, c.titles = scanCursor(root, gRoot, c.titles)
+	c.order, c.titles, c.errs, c.cursorDirErr, c.grokDirErr = scanCursorWithErrors(root, gRoot, c.titles)
 	c.byID = make(map[string]Chat, len(c.order))
 	for _, ch := range c.order {
 		c.byID[ch.ID] = ch
@@ -324,14 +329,60 @@ func (c *HistoryStore) Chats(home string) []Chat {
 }
 
 func (c *HistoryStore) Chat(home, id string) (Chat, bool) {
-	if !isCursorHistoryID(id) {
-		return Chat{}, false
+	ch, ok, _ := c.Lookup(home, id)
+	return ch, ok
+}
+
+// Lookup resolves an exact Cursor or Grok history session, preserving scan-time errors
+// (oversized, non-regular, or unreadable paths) so exact reads never report them as not_found.
+func (c *HistoryStore) Lookup(home, id string) (Chat, bool, error) {
+	normID, ok := normalizeCursorHistoryID(id)
+	if !ok || normID != id {
+		return Chat{}, false, nil
 	}
 	c.Chats(home)
 	c.mu.Lock()
-	ch, ok := c.byID[id]
-	c.mu.Unlock()
-	return ch, ok
+	defer c.mu.Unlock()
+	if ch, ok := c.byID[normID]; ok {
+		return ch, true, nil
+	}
+	if err, ok := c.errs[normID]; ok {
+		return Chat{}, false, err
+	}
+	if strings.HasPrefix(normID, cursorIDPrefix) && c.cursorDirErr != nil {
+		return Chat{}, false, c.cursorDirErr
+	}
+	if strings.HasPrefix(normID, grokIDPrefix) && c.grokDirErr != nil {
+		return Chat{}, false, c.grokDirErr
+	}
+	return Chat{}, false, nil
+}
+
+func (c *HistoryStore) Handles(home, id string) bool {
+	_, ok, err := c.Lookup(home, id)
+	return ok || err != nil
+}
+
+func (c *HistoryStore) SnapshotLookup(home, id string, enabled bool) (*Snapshot, error) {
+	if !enabled {
+		return c.Snapshot(Chat{}, false)
+	}
+	ch, ok, err := c.Lookup(home, id)
+	if err != nil {
+		return nil, err
+	}
+	return c.Snapshot(ch, ok)
+}
+
+func (c *HistoryStore) InfoLookup(home, id string, enabled bool) (*storedInfo, error) {
+	if !enabled {
+		return c.Info(Chat{}, false)
+	}
+	ch, ok, err := c.Lookup(home, id)
+	if err != nil {
+		return nil, err
+	}
+	return c.Info(ch, ok)
 }
 
 func (c *HistoryStore) SnapshotAt(key, native, path string) (*Snapshot, error) {

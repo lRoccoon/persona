@@ -163,7 +163,7 @@ export function canFileSessionToDirection(session: Session, facts: FileEligibili
   const st = getState();
   const features = facts.features ?? st.features;
   if (!directionSessionsOn(features)) return false;
-  if (!session.machine_id || !session.session_id) return false;
+  if (!session.machine_id || !session.session_id || session.unlisted) return false;
   const tree = facts.tree !== undefined ? facts.tree : directionTreeNow();
   const leaders = leaderDirections(tree);
   if (leaders.length === 0) return false;

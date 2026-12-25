@@ -290,7 +290,7 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const launchModel = useStore((s) => launchModelForSession(s.launches, session));
   const switches = sessionSwitches(session);
   const view = pillView(session, modelList(mid, own, undefined, ownHost), launchModel);
-  const opens = switches.model || switches.effort || view.engine === "codex";
+  const opens = !session.unlisted && (switches.model || switches.effort || view.engine === "codex");
   useEffect(() => {
     if (opens) void readModels(mid, own, { first: true, host: ownHost });
   }, [opens, mid, own, ownHost, scope]);
@@ -298,7 +298,7 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const button = useRef<HTMLButtonElement>(null);
   const key = `${mid}/${session.session_id}`;
   // `/model` Enter in the composer opens it where the agent switches models (the composer sends the text otherwise)
-  useEffect(() => (switches.model ? onModelPicker(key, () => setAnchor(button.current)) : undefined), [switches.model, key, setAnchor]);
+  useEffect(() => (switches.model && !session.unlisted ? onModelPicker(key, () => setAnchor(button.current)) : undefined), [switches.model, session.unlisted, key, setAnchor]);
   useEffect(() => {
     if (!opens) setAnchor(null);
   }, [opens, setAnchor]);
@@ -368,7 +368,7 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
   const assistant = useStore((s) => s.assistant);
   const kept = useStore((s) => hubHas(s.features, ASSISTANT_MODEL_PICK_FEATURE));
   // the hub has no code for a safeguards refusal: its words say it (#38992), over a code read off the rest of them (a 429)
-  const fix = on ? turnErrorFix(safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code, session?.launcher) : null;
+  const fix = on && !session?.unlisted ? turnErrorFix(safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code, session?.launcher) : null;
   if (!fix || !session || fix.action !== "pick_model") return fix;
   const { machine_id: mid, session_id: sid } = session;
   fix.onPickModel = () => requestModelPicker(assistantPickerKey(mid, sid));

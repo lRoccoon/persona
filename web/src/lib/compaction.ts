@@ -21,7 +21,7 @@ export type FreshSessionChange = {
 
 export function canStartFreshSession(assistant: AssistantInfo | null | undefined, session: Session | undefined) {
   return Boolean(assistant && session?.assistant && assistant.main !== session.session_id &&
-    !isBackgroundSupervisor(assistant, session.session_id) && !session.archived && !session.guest && !session.pane_id);
+    !isBackgroundSupervisor(assistant, session.session_id) && !session.archived && !session.unlisted && !session.guest && !session.pane_id);
 }
 
 /** POST …/compact: where it goes. */

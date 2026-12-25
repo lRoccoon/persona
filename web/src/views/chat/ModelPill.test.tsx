@@ -37,7 +37,8 @@ vi.mock("../../ui/model-panel/ModelPanel", async (load) => {
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 
-const { AgentModelPill, ModelPill, pillShortName } = await import("./ModelPill");
+const { AgentModelPill, ModelPill, pillShortName, useAssistantTurnFix } = await import("./ModelPill");
+const { CollapsedComposerModel } = await import("./CollapsedComposerModel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -856,4 +857,63 @@ it("opens the level column by keyboard and keeps a waiting level distinct from t
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(modes()).toEqual([]);
+});
+
+describe("unlisted read-only sessions disable interactive model and turn-fix controls", () => {
+  it("renders AgentModelPill as a non-interactive label for unlisted Codex sessions without opening or fetching models", async () => {
+    const unlistedCodex = agent({
+      agent: "codex",
+      launcher: "codex",
+      model: "gpt-5.4",
+      status: "offline",
+      state: "offline",
+      archived: false,
+      unlisted: true,
+      capabilities: { read: true, send: false, terminal: false, modes: false, model: false },
+    });
+    await show(unlistedCodex);
+    expect(pill()).toBeNull();
+    const label = host.querySelector('[data-model-pill="label"]');
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toContain("GPT-5.4");
+    expect(calls.some((c) => c.url.includes("/models"))).toBe(false);
+    await act(async () => { (label as HTMLElement).click(); });
+    requestModelPicker(`${unlistedCodex.machine_id}/${unlistedCodex.session_id}`);
+    await flush();
+    expect(panel.props).toBeNull();
+  });
+
+  it("hides CollapsedComposerModel and suppresses model fetches for unlisted sessions", async () => {
+    const unlistedCodex = agent({
+      agent: "codex",
+      launcher: "codex",
+      model: "gpt-5.4",
+      status: "offline",
+      state: "offline",
+      unlisted: true,
+      capabilities: { read: true, send: false },
+    });
+    await act(async () => root.render(<CollapsedComposerModel session={unlistedCodex} isAssistantChat={false} />));
+    await flush();
+    expect(host.innerHTML).toBe("");
+    expect(calls.some((c) => c.url.includes("/models"))).toBe(false);
+    await act(async () => root.render(<CollapsedComposerModel session={{ ...unlistedCodex, assistant: true }} isAssistantChat />));
+    await flush();
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("disables useAssistantTurnFix write actions for unlisted sessions while preserving listed assistant sessions", async () => {
+    const seen: Array<ReturnType<typeof useAssistantTurnFix>> = [];
+    const Probe = ({ session }: { session: Session }) => {
+      seen.push(useAssistantTurnFix(session, true));
+      return null;
+    };
+    const listed = agent({ assistant: true, launcher: "claude", turn_error_code: "model_route" });
+    await act(async () => root.render(<Probe session={listed} />));
+    expect(seen.at(-1)?.action).toBe("pick_model");
+    expect(seen.at(-1)?.onPickModel).toBeTypeOf("function");
+
+    await act(async () => root.render(<Probe session={{ ...listed, unlisted: true }} />));
+    expect(seen.at(-1)).toBeNull();
+  });
 });

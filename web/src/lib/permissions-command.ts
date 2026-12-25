@@ -20,7 +20,7 @@ export const isPermissionsCommand = (draft: string) => draft.trim().toLowerCase(
 /** Where the chat shows the permission picker, and so offers `/permissions`: a Persona conversation whatever its state,
  *  an agent with modes or listed `capabilities.permission_modes` while it runs (read-only sources and offline sessions have none). */
 export function canPickPermissions(s: Session | undefined, assistant?: boolean): boolean {
-  if (!s) return false;
+  if (!s || s.unlisted) return false;
   return Boolean(assistant || s.assistant) || ((hasModes(s) || Boolean(listedModesOf(s))) && activityOf(s) !== "offline");
 }
 

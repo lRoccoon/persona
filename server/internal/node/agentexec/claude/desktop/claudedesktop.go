@@ -640,6 +640,19 @@ var desktopIDRe = lazyre.New(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 // for a deleted session's: the app writes a new session's entry as it starts the session.
 const desktopEntryGrace = 2 * time.Minute
 
+// DeletedTranscript is shared by offline discovery and exact transcript reads.
+// Persona-kept sessions and independent forks survive deletion in the desktop app.
+func (x ClaudeDesktopIndex) DeletedTranscript(id string, written time.Time, kept, forked bool) bool {
+	return !kept && !forked && x.Gone(id, written)
+}
+
+// DeletedExplicit reports whether id is explicitly marked deleted by a deleted_<id> tombstone or a retained
+// deleted local-session entry association, without applying the age fallback when no transcript file exists.
+// Persona-kept sessions and independent forks survive deletion in the desktop app.
+func (x ClaudeDesktopIndex) DeletedExplicit(id string, kept, forked bool) bool {
+	return !kept && !forked && !x.Named[id] && (x.Deleted[id] || x.DeletedFromEntry[id])
+}
+
 // gone: transcript id, which the desktop app ran, belongs to a session deleted in the app: no entry names id and nothing
 // unreadable mentions it, and either a deleted_<id> marker says so, the local session's retained entry association says
 // so, or the index has readable entries and the transcript was last written (written) longer than desktopEntryGrace ago.

@@ -32,7 +32,8 @@ export interface FallbackView {
 }
 
 /** What the card shows for a session, or null when it has no active refusal fallback. */
-export function fallbackView(s: Pick<Session, "model_fallback" | "model_restore" | "turn_error">): FallbackView | null {
+export function fallbackView(s: Pick<Session, "model_fallback" | "model_restore" | "turn_error" | "unlisted">): FallbackView | null {
+  if (s.unlisted) return null;
   const f = s.model_fallback;
   if (!f || f.subtype !== "model_refusal_fallback" || !f.fallback_model) return null;
   const pending = s.model_restore?.state === "next_start";

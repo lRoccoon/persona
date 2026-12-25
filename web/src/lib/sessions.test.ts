@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { othersWaiting, stateCounts } from "./sessions";
+import { listedAgents, othersWaiting, stateCounts } from "./sessions";
 import type { AgentState, Interaction, Session } from "./types";
 
 const session = (id: string, state: AgentState, patch: Partial<Session> = {}): Session => ({
@@ -58,4 +58,14 @@ it("excludes P1-only needs_you sessions from badge when push grading is on while
     needs: 4, working: 0, waiting: 0, unread: 0, badge: 3,
   });
   expect(othersWaiting(1, p1Session, false, true)).toBe(1);
+});
+
+it("excludes unlisted read-only fallback rows from listedAgents (ordinary and moved assistant rows)", () => {
+  const rows = [
+    session("listed-agent", "idle"),
+    session("unlisted-agent", "offline", { unlisted: true, archived: false }),
+    session("listed-moved", "idle", { assistant: true, listed_in_agents: true }),
+    session("unlisted-moved", "offline", { assistant: true, listed_in_agents: true, unlisted: true, archived: false }),
+  ];
+  expect(listedAgents(rows).map((s) => s.session_id)).toEqual(["listed-agent", "listed-moved"]);
 });

@@ -192,6 +192,20 @@ describe("locating the active conversation from the shell", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps read-only history out of desktop sidebar navigation when metadata arrives", async () => {
+    const subscribe = vi.fn((_callback: () => void) => () => {});
+    vi.stubGlobal("personaDesktop", { ...olderBridge, onLocateInSidebar: subscribe });
+    await open("/s/mac/s1");
+    await act(async () => navigate({ name: "persona", sid: "older" }));
+    const locate = subscribe.mock.calls[0]![0];
+    act(locate);
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "j:older" });
+    clearSidebarLocate();
+    act(() => upsertSession(row("older", { assistant: true, unlisted: true, status: "offline", capabilities: { read: true, send: false } })));
+    act(locate);
+    expect(getPendingSidebarLocate()).toBeNull();
+  });
+
   it("supports the keyboard and command palette with an older desktop bridge", async () => {
     vi.stubGlobal("personaDesktop", olderBridge);
     await open("/s/mac/s1");

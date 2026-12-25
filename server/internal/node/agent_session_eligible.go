@@ -92,7 +92,7 @@ func (n *Node) claudeAgentEligible(c eligCtx, id, path string, st os.FileInfo, m
 	if isLauncherCheckRun(path, m) {
 		return "", "", false // a launcher health check's run, a hundred a day on each computer (#2959)
 	}
-	if m.surface == transcript.SurfaceDesktop && !c.keep[id] && !c.forked[id] && c.desktop.Gone(id, st.ModTime()) {
+	if m.surface == transcript.SurfaceDesktop && c.desktop.DeletedTranscript(id, st.ModTime(), c.keep[id], c.forked[id]) {
 		return "", "", false // a session deleted in the desktop app: its entry is gone, its transcript stays (#8314)
 	}
 	title, cwd = m.title, m.cwd

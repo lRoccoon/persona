@@ -511,7 +511,7 @@ func (n *Node) hasOwnSession(id string) bool {
 	if n.transcriptPath(id) != "" {
 		return true
 	}
-	if _, ok := n.cursorChat(id); ok {
+	if n.cursor.on.Load() && n.cursor.history.Handles(n.home, id) {
 		return true
 	}
 	for _, p := range []string{n.codexPath(id), n.traexPath(id)} {

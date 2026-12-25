@@ -3,8 +3,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
+import { clearConversationDeletions } from "../lib/conversation-deleted";
+import { clearSmartSessionFocusForTests, getSmartSessionFocusTime } from "../lib/smart-agent-sort";
 import { assignSplitPane, collectPanes, getSplitStageState, resetSplitStageForTests } from "../lib/split-stage";
-import { getState } from "../lib/store";
+import { getState, markConversationDeleted } from "../lib/store";
 import type { Session } from "../lib/types";
 import { SplitStage } from "./shell/overlays/SplitStage";
 
@@ -33,6 +35,8 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  clearConversationDeletions();
+  clearSmartSessionFocusForTests();
   resetSplitStageForTests();
   assignSplitPane(collectPanes(getSplitStageState().layout)[0].id, { mid: agent.machine_id, sid: agent.session_id });
   Object.assign(state, {
@@ -49,6 +53,8 @@ afterEach(async () => {
   act(() => root.unmount());
   host.remove();
   Object.assign(state, before);
+  clearConversationDeletions();
+  clearSmartSessionFocusForTests();
   resetSplitStageForTests();
   if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
   else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
@@ -142,5 +148,42 @@ describe("Split stage session picker", () => {
     expect(groups()).toHaveLength(2);
     act(() => close.click());
     expect(picker()).toBeNull();
+  });
+
+  it("gates smart session focus on listed, non-deleted panes for mouse down and focus capture", () => {
+    const unlisted = session("unlisted-agent", "Old history", { unlisted: true, capabilities: { read: true, send: false } });
+    const paneId = collectPanes(getSplitStageState().layout)[0].id;
+    const interact = () => {
+      const card = host.querySelector<HTMLElement>(`[data-split-pane="${paneId}"]`)!;
+      const trigger = card.querySelector<HTMLButtonElement>("[data-split-pane-picker-trigger]")!;
+      act(() => { card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+      act(() => { trigger.dispatchEvent(new FocusEvent("focus", { bubbles: false })); trigger.focus(); });
+    };
+
+    // 1. Unlisted pane never records smart focus.
+    state.sessions = { studio: [agent, unlisted, chat, archived] };
+    assignSplitPane(paneId, { mid: "studio", sid: unlisted.session_id });
+    act(() => root.render(<SplitStage onToggleSidebar={vi.fn()} />));
+    interact();
+    expect(getSmartSessionFocusTime("studio", unlisted.session_id)).toBe(0);
+
+    // 2. Cold-start unloaded pane never records smart focus.
+    assignSplitPane(paneId, { mid: "studio", sid: "cold-agent" });
+    act(() => root.render(<SplitStage onToggleSidebar={vi.fn()} />));
+    interact();
+    expect(getSmartSessionFocusTime("studio", "cold-agent")).toBe(0);
+
+    // 3. Deleted pane never records smart focus.
+    markConversationDeleted("studio", "deleted-agent");
+    assignSplitPane(paneId, { mid: "studio", sid: "deleted-agent" });
+    act(() => root.render(<SplitStage onToggleSidebar={vi.fn()} />));
+    interact();
+    expect(getSmartSessionFocusTime("studio", "deleted-agent")).toBe(0);
+
+    // 4. Listed agent pane records smart focus.
+    assignSplitPane(paneId, { mid: "studio", sid: agent.session_id });
+    act(() => root.render(<SplitStage onToggleSidebar={vi.fn()} />));
+    interact();
+    expect(getSmartSessionFocusTime("studio", agent.session_id)).toBeGreaterThan(0);
   });
 });

@@ -551,7 +551,28 @@ describe("compactActionSupport", () => {
       disabled: false,
       disabledReason: null,
     });
-    expect(compactActionSupport({ ...asst, archived: true }, { assistant: true, hubSupportsAssistantCompact: true }).supported).toBe(false);
+    expect(compactActionSupport(
+      { ...asst, unlisted: true, capabilities: { read: true, send: false } },
+      { assistant: true, hubSupportsAssistantCompact: true },
+    )).toEqual({
+      supported: false,
+      mode: null,
+      running: false,
+      disabled: false,
+      disabledReason: null,
+    });
+    expect(compactActionSupport(
+      { ...asst, unlisted: true },
+      { assistant: true, hubSupportsAssistantCompact: true },
+    ).supported).toBe(false);
+    expect(compactActionSupport(
+      { ...asst, capabilities: { read: true, send: false } },
+      { assistant: true, hubSupportsAssistantCompact: true },
+    ).supported).toBe(false);
+    expect(compactActionSupport(
+      { ...asst, archived: true },
+      { assistant: true, hubSupportsAssistantCompact: true },
+    ).supported).toBe(false);
   });
 
   it("supports agent chats for terminal-command agents and preserves disabled state with reasons when busy, routed, or blocked", () => {

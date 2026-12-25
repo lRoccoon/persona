@@ -37,7 +37,7 @@ export { ASIDE_ORIGIN, isAside };
  *  supervisor (`assistant`, the hub's assistant info), a space's (health) or a side chat itself; the manager may still
  *  refuse (409 aside_unsupported). */
 export function canAskOnTheSide(s: Session | undefined, features: string[], assistant?: Pick<AssistantInfo, "background_supervisor" | "main"> | null): boolean {
-  if (!s || s.archived || s.starting) return false;
+  if (!s || s.archived || s.starting || s.unlisted) return false;
   if (s.assistant) {
     return hubHas(features, ASSISTANT_ASIDE_FEATURE) && !s.guest && !s.space && s.origin !== "inbox" && !isAside(s)
       && !isBackgroundSupervisor(assistant, s.session_id);

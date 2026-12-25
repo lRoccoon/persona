@@ -183,7 +183,7 @@ export function useShortcuts(ctx: ShortcutContext) {
     ];
     function step(dir: 1 | -1): boolean | void {
       const s = getState();
-      const to = adjacentTab(s.machines, Object.values(s.sessions).flat(), at.current.pane, dir);
+      const to = adjacentTab(s.machines, Object.values(s.sessions).flat().filter((x) => !x.unlisted), at.current.pane, dir);
       if (!to) return false;
       navigate(withWorkView(to, inWorkView(at.current.route)));
     }

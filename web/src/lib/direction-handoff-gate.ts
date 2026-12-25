@@ -28,7 +28,7 @@ export function canHandoffDirection(
   }
   const isLeader = opts.leader ?? Boolean(assistant?.leaders?.includes(session.session_id));
   if (!isLeader) return false;
-  if (session.assistant === false || session.archived || session.deleted || session.space || session.is_subagent) {
+  if (session.assistant === false || session.archived || session.deleted || session.unlisted || session.space || session.is_subagent) {
     return false;
   }
   if (session.manager && assistant?.manager && !sameManager(session.manager, assistant.manager)) {

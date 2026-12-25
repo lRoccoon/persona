@@ -19,7 +19,7 @@ func OfflineRows(chats []cursorChat, seen map[string]bool, now time.Time) []prot
 		if seen[ch.ID] {
 			continue
 		}
-		out = append(out, cursorRow(ch))
+		out = append(out, cursorRowAt(ch, now))
 	}
 	return out
 }

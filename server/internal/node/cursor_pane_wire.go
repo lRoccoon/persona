@@ -123,7 +123,7 @@ func (n *Node) cursorPaneSnapshot(id string, a host.Agent) (*cursor.ECursorSnaps
 	if !ok || path == "" {
 		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI conversation not linked yet"}
 	}
-	return n.cursorSnapshotAt(id, cursor.ECursorIDPrefix+native, path)
+	return n.cursor.history.SnapshotAt(id, cursor.ECursorIDPrefix+native, path)
 }
 
 func (n *Node) cursorPaneCall(ctx context.Context, method, id string, a host.Agent, params json.RawMessage) (any, error, bool) {
@@ -134,14 +134,14 @@ func (n *Node) cursorPaneCall(ctx context.Context, method, id string, a host.Age
 		}
 		return n.cursorPaneSnapshot(id, cur)
 	}
-	info := func() map[string]any {
+	info := func() (any, error) {
 		native, path, _ := n.cursorPaneLink(id, a)
 		res := map[string]any{"session_id": id, "agent": cursorAgent, "cwd": a.Cwd, "transcript_path": path,
 			"context_tokens": 0, "output_tokens": 0, "compactions": 0, "turns": 0, "usage_unknown": true}
 		if native != "" {
 			res["native_session_id"] = native
 		}
-		return res
+		return res, nil
 	}
 	if _, err := snap(); err != nil && method == "session.items" {
 		var p cursor.ECursorItemsParams
@@ -163,7 +163,7 @@ func (n *Node) decorateCursorPane(s *proto.Session, id string, a host.Agent, see
 	if path == "" {
 		return
 	}
-	if snap, err := n.cursorSnapshotAt(id, cursor.ECursorIDPrefix+native, path); err == nil {
+	if snap, err := n.cursor.history.SnapshotAt(id, cursor.ECursorIDPrefix+native, path); err == nil {
 		cursor.DecoratePaneSession(s, snap, snippet)
 	}
 }

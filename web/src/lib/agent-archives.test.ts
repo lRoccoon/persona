@@ -79,9 +79,18 @@ describe("what the menus offer", () => {
     expect(offerSessionDelete(open, both)).toBe(false);
   });
 
-  it("never offers the assistant's conversations or one already archived", () => {
+  it("never offers the assistant's conversations, archived rows, or unlisted read-only details", async () => {
     expect(archiveOffers({ ...open, assistant: true }, both)).toEqual({ archive: "no", close: "no" });
     expect(archiveOffers({ ...open, archived: true }, both)).toEqual({ archive: "no", close: "no" });
+    const unlisted: Session = { ...open, status: "offline", state: "offline", unlisted: true, capabilities: { read: true, send: false } };
+    expect(archiveOffers(unlisted, both)).toEqual({ archive: "no", close: "no" });
+    expect(closeOffer(unlisted, both)).toBe("no");
+    expect(offerSessionDelete(unlisted, [])).toBe(false);
+    expect(offerSessionDelete(unlisted, both)).toBe(false);
+    const { d } = deps();
+    await expect(archiveAgent(unlisted, false, d)).resolves.toEqual({ ok: false });
+    expect(d.archive).not.toHaveBeenCalled();
+    expect(d.drop).not.toHaveBeenCalled();
   });
 
   it("shows both disabled while the agent is busy, as the manager refuses them", () => {

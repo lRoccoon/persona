@@ -5,6 +5,13 @@ import "time"
 // DefaultDirs reports the platform default desktop data directories for home.
 func DefaultDirs(home string) []string { return claudeDesktopDirs(home) }
 
+// OverrideDirsForTest replaces the desktop data-directory resolver for tests and returns a restore function.
+func OverrideDirsForTest(fn func(home string) []string) func() {
+	old := claudeDesktopDirs
+	claudeDesktopDirs = fn
+	return func() { claudeDesktopDirs = old }
+}
+
 // OpensOnThisPlatform reports whether the desktop app can open links here.
 func OpensOnThisPlatform() bool { return claudeDesktopOpens }
 

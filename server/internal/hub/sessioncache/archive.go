@@ -2,8 +2,12 @@ package sessioncache
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -197,4 +201,111 @@ func OverlayArchivedInfo(obj map[string]any, row proto.Session, machineID, sessi
 		obj["archive_source"] = src
 	}
 	setIfEmpty("read_only_reason", row.ReadOnlyReason)
+}
+
+// ErrSessionDeleted is a permanent deletion (assistant tombstone or Claude Desktop deletion).
+// ErrSessionHidden is a recoverable Agent list hide from sessions.deleted: it blocks archive fallback and
+// short-prefix matching without permanently deleting the conversation or clearing client outboxes.
+// ErrInfoIdentityMismatch rejects a node session.info reply whose machine_id or session_id conflicts with the
+// requested session before any deletion marker or overlay is applied.
+var (
+	ErrSessionDeleted       = errors.New("session deleted")
+	ErrSessionHidden        = errors.New("session hidden")
+	ErrInfoIdentityMismatch = errors.New("session info identity mismatch")
+)
+
+func InfoHTTPError(err error) (status int, code, msgKey string, ok bool) {
+	switch {
+	case errors.Is(err, ErrSessionDeleted):
+		return http.StatusGone, "conversation_deleted", "assistant-conversation_delete.deleted", true
+	case errors.Is(err, ErrSessionHidden):
+		return http.StatusNotFound, "session_hidden", "http-status.not_found", true
+	case errors.Is(err, ErrInfoIdentityMismatch):
+		return http.StatusBadGateway, "invalid_session_info", "http-status.bad_gateway", true
+	default:
+		return 0, "", "", false
+	}
+}
+
+func infoIdentityConflict(obj map[string]any, mid, sid string) bool {
+	if rawSID, ok := obj["session_id"]; ok && rawSID != nil {
+		s, isStr := rawSID.(string)
+		if !isStr || s != sid {
+			return true
+		}
+	}
+	if rawMID, ok := obj["machine_id"]; ok && rawMID != nil {
+		m, isStr := rawMID.(string)
+		if !isStr || (m != "" && m != mid) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveInfo combines the exact node reply with the latest list and deletion records.
+// Only an archived Agent can answer from a snapshot when the node is unavailable.
+func ResolveInfo(raw json.RawMessage, callErr error, row proto.Session, listed bool, mid, sid, owner string, deleted map[string]time.Time) (json.RawMessage, error) {
+	var remote *rpc.Error
+	if row.IsDeleted() || errors.As(callErr, &remote) && remote.Code == "conversation_deleted" {
+		return nil, ErrSessionDeleted
+	}
+	var obj map[string]any
+	if callErr == nil && json.Unmarshal(raw, &obj) == nil && obj != nil {
+		if infoIdentityConflict(obj, mid, sid) {
+			return nil, ErrInfoIdentityMismatch
+		}
+		if obj["deleted"] == true || obj["status"] == "deleted" {
+			return nil, ErrSessionDeleted
+		}
+	}
+	if listed && proto.SessionHiddenByDeletion(row, deleted) {
+		return nil, ErrSessionHidden
+	}
+	archived := listed && row.Archived && !row.Assistant
+	if callErr != nil {
+		if archived {
+			row.Manager = owner
+			return json.Marshal(row)
+		}
+		if _, hidden := deleted[sid]; !listed && hidden && remote != nil && remote.Code == proto.CodeNotFound {
+			return nil, ErrSessionHidden
+		}
+		return nil, callErr
+	}
+	if listed && !archived {
+		return raw, nil
+	}
+	if obj == nil {
+		return raw, nil
+	}
+	if archived {
+		OverlayArchivedInfo(obj, row, mid, sid)
+		return json.Marshal(obj)
+	}
+	last, _ := obj["last_activity"].(string)
+	at, _ := time.Parse(time.RFC3339Nano, last)
+	history := proto.Session{SessionID: sid, Status: proto.StatusOffline, UpdatedAt: at}
+	if proto.SessionHiddenByDeletion(history, deleted) {
+		return nil, ErrSessionHidden
+	}
+	// Old nodes may return a stale path or just configuration. Require a verified read.
+	path, _ := obj["transcript_path"].(string)
+	if path == "" || obj["history_unavailable"] != false || obj["session_id"] != sid || obj["archived"] == true {
+		return raw, nil
+	}
+	obj["machine_id"], obj["manager"], obj["archived"] = mid, owner, false
+	if obj["title"] == nil || obj["title"] == "" {
+		obj["title"] = sid
+	}
+	obj["status"], obj["state"] = proto.StatusOffline, proto.StateOffline
+	obj["can_fork"] = false
+	// Omitted optional permissions would enable legacy controls for offline terminals.
+	obj["capabilities"] = proto.SessionCapabilities{
+		Read: true, Modes: proto.Bool(false), Model: proto.Bool(false),
+		Close: proto.Bool(false), Rename: proto.Bool(false),
+		QueueEdit: proto.Bool(false), QueueSendNow: proto.Bool(false),
+		Rewind: proto.Bool(false), RewindCode: proto.Bool(false),
+	}
+	return json.Marshal(obj)
 }

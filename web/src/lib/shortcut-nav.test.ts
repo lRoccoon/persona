@@ -107,6 +107,12 @@ describe("⌘⌥← / →, the tab next to this one on the machine", () => {
     expect(adjacentTab([m1, m2], sessions, { mid: "m1", sid: "gone" }, 1)).toBeUndefined();
     expect(adjacentTab([m1, m2], sessions, { mid: "nope", sid: "a" }, 1)).toBeUndefined();
   });
+  it("skips unlisted read-only sessions when stepping across tabs", () => {
+    const withUnlisted = [...sessions, agent({ space: "w1", slot: 3, sid: "unlisted-row" })];
+    withUnlisted[withUnlisted.length - 1] = { ...withUnlisted[withUnlisted.length - 1], unlisted: true };
+    expect(adjacentTab([m1, m2], withUnlisted, { mid: "m1", sid: "b" }, 1)).toEqual({ name: "tab", mid: "m1", space: "w2", slot: "w2:t1" });
+    expect(adjacentTab([m1, m2], withUnlisted, { mid: "m1", sid: "unlisted-row" }, 1)).toBeUndefined();
+  });
 });
 
 describe("⌘1–9, the machines", () => {

@@ -2,11 +2,8 @@ package node
 
 import (
 	"context"
-
 	"encoding/json"
-
 	"strings"
-
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
@@ -46,23 +43,8 @@ func (n *Node) cursorChats() []cursor.ECursorChat {
 	return n.cursor.history.Chats(n.home)
 }
 
-func (n *Node) cursorChat(id string) (cursor.ECursorChat, bool) {
-	if !n.cursor.on.Load() {
-		return cursor.ECursorChat{}, false
-	}
-	return n.cursor.history.Chat(n.home, id)
-}
-
 func (n *Node) cursorSnapshot(id string) (*cursor.ECursorSnapshot, error) {
-	ch, ok := n.cursorChat(id)
-	if !ok {
-		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI session not found"}
-	}
-	return n.cursorSnapshotAt(id, ch.ID, ch.Path)
-}
-
-func (n *Node) cursorSnapshotAt(key, native, path string) (*cursor.ECursorSnapshot, error) {
-	return n.cursor.history.SnapshotAt(key, native, path)
+	return n.cursor.history.SnapshotLookup(n.home, id, n.cursor.on.Load())
 }
 
 func (n *Node) cursorOfflineRows(seen map[string]bool) []proto.Session {
@@ -90,14 +72,13 @@ func (n *Node) cursorHistory(q historywire.Query, ownedOnly bool, runtimeIDs map
 }
 
 func (n *Node) cursorStored(method, id string) bool {
-	if !strings.HasPrefix(method, "session.") || method == "session.start" {
+	if !strings.HasPrefix(method, "session.") || method == "session.start" || !n.cursor.on.Load() {
 		return false
 	}
 	if _, live := n.agent(id); live {
 		return false
 	}
-	_, ok := n.cursorChat(id)
-	return ok
+	return n.cursor.history.Handles(n.home, id)
 }
 
 func (n *Node) cursorItems(id string, raw json.RawMessage) (map[string]any, error) {
@@ -110,11 +91,7 @@ func (n *Node) cursorItems(id string, raw json.RawMessage) (map[string]any, erro
 
 func (n *Node) cursorOfflineCalls(ctx context.Context, method, id string, params json.RawMessage) (any, error) {
 	snap := func() (*cursor.ECursorSnapshot, error) { return n.cursorSnapshot(id) }
-	info := func() map[string]any {
-		ch, _ := n.cursorChat(id)
-		return map[string]any{"session_id": id, "agent": cursorAgent, "cwd": ch.Cwd, "transcript_path": "",
-			"context_tokens": 0, "output_tokens": 0, "compactions": 0, "turns": 0, "usage_unknown": true}
-	}
+	info := func() (any, error) { return n.cursor.history.InfoLookup(n.home, id, n.cursor.on.Load()) }
 	if res, err, handled := n.cursorReadCalls(ctx, method, id, params, snap, info, true); handled {
 		return res, err
 	}
@@ -122,18 +99,8 @@ func (n *Node) cursorOfflineCalls(ctx context.Context, method, id string, params
 }
 
 func (n *Node) cursorReadCalls(ctx context.Context, method, id string, params json.RawMessage,
-	snap func() (*cursor.ECursorSnapshot, error), info func() map[string]any, stored bool) (any, error, bool) {
-	read := func(q any) (json.RawMessage, error) {
-		b, err := json.Marshal(q)
-		if err != nil {
-			return nil, err
-		}
-		s, err := snap()
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(cursor.ECursorItemsOf(s, b))
-	}
+	snap func() (*cursor.ECursorSnapshot, error), info func() (any, error), stored bool) (any, error, bool) {
+	read := func(q any) (json.RawMessage, error) { return cursor.ReadItems(snap, q) }
 	var p cursor.ECursorItemsParams
 	_ = json.Unmarshal(params, &p)
 	switch method {
@@ -169,7 +136,8 @@ func (n *Node) cursorReadCalls(ctx context.Context, method, id string, params js
 	case "session.image", "session.visualization":
 		return nil, &rpc.Error{Code: codeNotFound, Message: "no item"}, true
 	case "session.info":
-		return info(), nil, true
+		res, err := info()
+		return res, err, true
 	case "session.watch":
 		n.cursorWatchWith(rpc.ConnContext(ctx), id, snap, stored)
 		return okResult(nil), nil, true

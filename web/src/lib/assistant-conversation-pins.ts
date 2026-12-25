@@ -46,7 +46,7 @@ export function canPinConversation(
   if (o.main || o.builtIn || (!orthogonal && o.leader)) return false;
   if (o.assistant && (s.session_id === o.assistant.main || isBackgroundSupervisor(o.assistant, s.session_id))) return false;
   if (!orthogonal && o.assistant?.leaders?.includes(s.session_id)) return false;
-  if (s.assistant === false || s.archived || s.deleted || s.space || s.agent_introduced || s.is_subagent) return false;
+  if (s.assistant === false || s.archived || s.deleted || s.unlisted || s.space || s.agent_introduced || s.is_subagent) return false;
   if (s.origin && DISALLOWED_PIN_ORIGINS.has(s.origin)) return false;
   if (s.manager && o.assistant?.manager && !sameManager(s.manager, o.assistant.manager)) return false;
   return true;

@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/agentjson"
 	"io"
@@ -83,12 +84,23 @@ func isCursorHistoryID(id string) bool {
 	return strings.HasPrefix(id, cursorIDPrefix) || strings.HasPrefix(id, grokIDPrefix)
 }
 
+func normalizeCursorHistoryID(id string) (string, bool) {
+	switch {
+	case strings.HasPrefix(id, cursorIDPrefix):
+		return cursorIDPrefix + strings.ToLower(strings.TrimPrefix(id, cursorIDPrefix)), true
+	case strings.HasPrefix(id, grokIDPrefix):
+		return grokIDPrefix + strings.ToLower(strings.TrimPrefix(id, grokIDPrefix)), true
+	default:
+		return "", false
+	}
+}
+
 // cursorSessionID is the session id of a native Cursor conversation id, "" when it is not one.
 func cursorSessionID(native string) string {
 	if !cursorUUID.MatchString(native) {
 		return ""
 	}
-	return cursorIDPrefix + native
+	return cursorIDPrefix + strings.ToLower(native)
 }
 
 // cursorChat is one CLI or Grok Desktop conversation as its metadata and transcript tell it.
@@ -145,10 +157,29 @@ type grokSessionMeta struct {
 // deduplicating across roots by native UUID (Grok wins when both roots have the same UUID).
 // titles caches transcript titles by path.
 func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]cursorChat, map[string]cursorTitleEntry) {
+	out, kept, _, _, _ := scanCursorWithErrors(root, gRoot, titles)
+	return out, kept
+}
+
+// scanCursorWithErrors preserves per-session and root scan failures (oversized, non-regular, or
+// unreadable paths) so exact reads never downgrade an existing session to not_found.
+func scanCursorWithErrors(root, gRoot string, titles map[string]cursorTitleEntry) ([]cursorChat, map[string]cursorTitleEntry, map[string]error, error, error) {
 	metas := map[string]cursorMeta{}
+	metaErrs := map[string]error{}
+	scanErrs := map[string]error{}
+	var cursorDirErr, grokDirErr error
+	recordDirErr := func(dst *error, err error) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) && *dst == nil {
+			*dst = err
+		}
+	}
 	chats := filepath.Join(root, "chats")
-	for _, ws := range cursorDirs(chats) {
-		for _, native := range cursorDirs(filepath.Join(chats, ws)) {
+	wsDirs, err := cursorDirsErr(chats)
+	recordDirErr(&cursorDirErr, err)
+	for _, ws := range wsDirs {
+		nativeDirs, err := cursorDirsErr(filepath.Join(chats, ws))
+		recordDirErr(&cursorDirErr, err)
+		for _, native := range nativeDirs {
 			if !cursorUUID.MatchString(native) {
 				continue
 			}
@@ -157,13 +188,23 @@ func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]curso
 				continue
 			}
 			dir := filepath.Join(chats, ws, native)
-			if st, err := os.Lstat(filepath.Join(dir, "store.db")); err != nil || !st.Mode().IsRegular() {
+			if st, err := os.Lstat(filepath.Join(dir, "store.db")); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					metaErrs[lower] = err
+				}
+				continue
+			} else if !st.Mode().IsRegular() {
 				continue
 			}
-			m, ok := readCursorMeta(filepath.Join(dir, "meta.json"))
+			m, ok, err := readCursorMetaErr(filepath.Join(dir, "meta.json"))
+			if err != nil {
+				metaErrs[lower] = err
+				continue
+			}
 			if !ok || !m.HasConversation || !filepath.IsAbs(m.Cwd) {
 				continue
 			}
+			delete(metaErrs, lower)
 			metas[lower] = m
 		}
 	}
@@ -182,32 +223,61 @@ func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]curso
 		kept[path] = cursorTitleEntry{mtime: st.ModTime(), size: st.Size(), title: title}
 		return title
 	}
+	statTranscript := func(id, path string) (os.FileInfo, bool) {
+		st, err := os.Lstat(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				scanErrs[id] = err
+			}
+			return nil, false
+		}
+		if !st.Mode().IsRegular() {
+			scanErrs[id] = fmt.Errorf("cursor transcript %s is not a regular file", path)
+			return nil, false
+		}
+		if st.Size() > cursorTranscriptMax {
+			scanErrs[id] = &rpc.Error{Code: "transcript_too_large", Message: "Cursor CLI transcript exceeds the supported read size"}
+			return nil, false
+		}
+		return st, true
+	}
 	consider := func(native, path string) {
+		if !cursorUUID.MatchString(native) {
+			return
+		}
 		lower := strings.ToLower(native)
+		id := cursorIDPrefix + lower
 		m, ok := metas[lower]
+		if !ok {
+			if merr, hasErr := metaErrs[lower]; hasErr {
+				scanErrs[id] = merr
+			}
+			return
+		}
+		st, ok := statTranscript(id, path)
 		if !ok {
 			return
 		}
-		st, err := os.Lstat(path)
-		if err != nil || !st.Mode().IsRegular() || st.Size() > cursorTranscriptMax {
-			return
-		}
+		delete(scanErrs, id)
 		if prev, ok := byNative[lower]; ok && !st.ModTime().After(prev.Modified) {
 			return
 		}
 		title := resolveTitle(m.Title, path, st)
-		byNative[lower] = cursorChat{ID: cursorIDPrefix + lower, Path: path, Cwd: m.Cwd, Title: title, Modified: st.ModTime()}
+		byNative[lower] = cursorChat{ID: id, Path: path, Cwd: m.Cwd, Title: title, Modified: st.ModTime()}
 	}
 	projects := filepath.Join(root, "projects")
-	for _, project := range cursorDirs(projects) {
+	projDirs, err := cursorDirsErr(projects)
+	recordDirErr(&cursorDirErr, err)
+	for _, project := range projDirs {
 		folder := filepath.Join(projects, project, "agent-transcripts")
-		entries, _ := os.ReadDir(folder)
+		entries, err := os.ReadDir(folder)
+		recordDirErr(&cursorDirErr, err)
 		for _, e := range entries {
 			switch name := e.Name(); {
+			case strings.HasSuffix(name, ".jsonl"):
+				consider(strings.TrimSuffix(name, ".jsonl"), filepath.Join(folder, name))
 			case e.IsDir():
 				consider(name, filepath.Join(folder, name, name+".jsonl"))
-			case e.Type().IsRegular() && strings.HasSuffix(name, ".jsonl"):
-				consider(strings.TrimSuffix(name, ".jsonl"), filepath.Join(folder, name))
 			}
 		}
 	}
@@ -225,18 +295,25 @@ func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]curso
 			if !cursorUUID.MatchString(native) {
 				return
 			}
-			st, err := os.Lstat(path)
-			if err != nil || !st.Mode().IsRegular() || st.Size() > cursorTranscriptMax {
-				return
-			}
 			lower := strings.ToLower(native)
-			meta, metaOK := readGrokSessionMeta(filepath.Join(gRoot, "sessions", native, "meta.json"))
-			if !metaOK && lower != native {
-				meta, metaOK = readGrokSessionMeta(filepath.Join(gRoot, "sessions", lower, "meta.json"))
+			id := grokIDPrefix + lower
+			meta, metaOK, metaErr := readGrokSessionMetaErr(filepath.Join(gRoot, "sessions", native, "meta.json"))
+			if metaErr == nil && !metaOK && lower != native {
+				meta, metaOK, metaErr = readGrokSessionMetaErr(filepath.Join(gRoot, "sessions", lower, "meta.json"))
+			}
+			if metaErr != nil {
+				scanErrs[id] = metaErr
+				return
 			}
 			if metaOK && meta.IsArchived {
+				delete(scanErrs, id)
 				return
 			}
+			st, ok := statTranscript(id, path)
+			if !ok {
+				return
+			}
+			delete(scanErrs, id)
 			modified := st.ModTime()
 			if metaOK && meta.UpdatedAtMs > 0 {
 				modified = time.UnixMilli(meta.UpdatedAtMs)
@@ -257,18 +334,21 @@ func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]curso
 				cwd = slugCwd(project)
 			}
 			title := resolveTitle(meta.Title, path, st)
-			byNative[lower] = cursorChat{ID: grokIDPrefix + lower, Path: path, Cwd: cwd, Title: title, Modified: modified}
+			byNative[lower] = cursorChat{ID: id, Path: path, Cwd: cwd, Title: title, Modified: modified}
 		}
 		grokProjects := filepath.Join(gRoot, "projects")
-		for _, project := range cursorDirs(grokProjects) {
+		gProjDirs, err := cursorDirsErr(grokProjects)
+		recordDirErr(&grokDirErr, err)
+		for _, project := range gProjDirs {
 			folder := filepath.Join(grokProjects, project, "agent-transcripts")
-			entries, _ := os.ReadDir(folder)
+			entries, err := os.ReadDir(folder)
+			recordDirErr(&grokDirErr, err)
 			for _, e := range entries {
 				switch name := e.Name(); {
+				case strings.HasSuffix(name, ".jsonl"):
+					considerGrok(project, strings.TrimSuffix(name, ".jsonl"), filepath.Join(folder, name))
 				case e.IsDir():
 					considerGrok(project, name, filepath.Join(folder, name, name+".jsonl"))
-				case e.Type().IsRegular() && strings.HasSuffix(name, ".jsonl"):
-					considerGrok(project, strings.TrimSuffix(name, ".jsonl"), filepath.Join(folder, name))
 				}
 			}
 		}
@@ -283,13 +363,18 @@ func scanCursor(root, gRoot string, titles map[string]cursorTitleEntry) ([]curso
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, kept
+	return out, kept, scanErrs, cursorDirErr, grokDirErr
 }
 
 func cursorDirs(dir string) []string {
+	out, _ := cursorDirsErr(dir)
+	return out
+}
+
+func cursorDirsErr(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, e := range entries {
@@ -297,33 +382,62 @@ func cursorDirs(dir string) []string {
 			out = append(out, e.Name())
 		}
 	}
-	return out
+	return out, nil
 }
 
 func readCursorMeta(path string) (cursorMeta, bool) {
-	var m cursorMeta
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > cursorMetaMax {
-		return m, false
-	}
-	b, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(b, &m) != nil {
-		return m, false // Cursor may be replacing it: the next scan reads it again
-	}
-	return m, true
+	m, ok, _ := readCursorMetaErr(path)
+	return m, ok
 }
 
-func readGrokSessionMeta(path string) (grokSessionMeta, bool) {
-	var m grokSessionMeta
+func readCursorMetaErr(path string) (cursorMeta, bool, error) {
+	var m cursorMeta
 	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > cursorMetaMax {
-		return m, false
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, false, nil
+		}
+		return m, false, err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > cursorMetaMax {
+		return m, false, nil
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(b, &m) != nil {
-		return m, false
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, false, nil
+		}
+		return m, false, err
 	}
-	return m, true
+	if json.Unmarshal(b, &m) != nil {
+		return m, false, nil // Cursor may be replacing it: the next scan reads it again
+	}
+	return m, true, nil
+}
+
+func readGrokSessionMetaErr(path string) (grokSessionMeta, bool, error) {
+	var m grokSessionMeta
+	st, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, false, nil
+		}
+		return m, false, err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > cursorMetaMax {
+		return m, false, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, false, nil
+		}
+		return m, false, err
+	}
+	if json.Unmarshal(b, &m) != nil {
+		return m, false, nil
+	}
+	return m, true, nil
 }
 
 var cursorSlugReplacer = strings.NewReplacer("/", "-", ".", "-", " ", "-", "_", "-")
@@ -569,12 +683,21 @@ func cursorDigest(b []byte) [32]byte { return sha256.Sum256(b) }
 func readCursorSnapshot(id, path string, prev *cursorSnapshot) (*cursorSnapshot, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI transcript not found"}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI transcript not found"}
+		}
+		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI transcript not found"}
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI transcript not found"}
+		}
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("cursor transcript %s is not a regular file", path)
 	}
 	if st.Size() > cursorTranscriptMax {
 		return nil, &rpc.Error{Code: "transcript_too_large", Message: "Cursor CLI transcript exceeds the supported read size"}
@@ -637,6 +760,42 @@ func readCursorSnapshot(id, path string, prev *cursorSnapshot) (*cursorSnapshot,
 	return s, nil
 }
 
+// Snapshot reads a stored chat returned by Chat, including a miss after history was disabled.
+func (c *HistoryStore) Snapshot(ch Chat, found bool) (*Snapshot, error) {
+	if !found {
+		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI session not found"}
+	}
+	return c.SnapshotAt(ch.ID, ch.ID, ch.Path)
+}
+
+// Keep the zero counts and explicit history_unavailable=false on the wire.
+// The snapshot verifies readability but does not supply usage statistics.
+type storedInfo struct {
+	SessionID          string    `json:"session_id"`
+	Agent              string    `json:"agent"`
+	Cwd                string    `json:"cwd"`
+	Title              string    `json:"title"`
+	TranscriptPath     string    `json:"transcript_path"`
+	HistoryUnavailable bool      `json:"history_unavailable"`
+	LastActivity       time.Time `json:"last_activity"`
+	ContextTokens      int       `json:"context_tokens"`
+	OutputTokens       int       `json:"output_tokens"`
+	Compactions        int       `json:"compactions"`
+	Turns              int       `json:"turns"`
+	UsageUnknown       bool      `json:"usage_unknown"`
+}
+
+// Info checks the same snapshot as session.items, even on an index cache hit.
+func (c *HistoryStore) Info(ch Chat, found bool) (*storedInfo, error) {
+	if _, err := c.Snapshot(ch, found); err != nil {
+		return nil, err
+	}
+	return &storedInfo{
+		SessionID: ch.ID, Agent: cursorAgent, Cwd: ch.Cwd, Title: ch.Title,
+		TranscriptPath: ch.Path, LastActivity: ch.Modified, UsageUnknown: true,
+	}, nil
+}
+
 func cursorRow(ch cursorChat) proto.Session {
 	return cursorRowAt(ch, time.Now())
 }
@@ -666,6 +825,19 @@ type cursorItemsParams struct {
 	ItemID            string   `json:"item_id"`
 	ID                string   `json:"id"`
 	SinceSeq          int      `json:"since_seq"`
+}
+
+// ReadItems applies an item query to a fresh stored or live pane snapshot.
+func ReadItems(snap func() (*Snapshot, error), q any) (json.RawMessage, error) {
+	b, err := json.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	s, err := snap()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(cursorItemsOf(s, b))
 }
 
 func cursorItemsOf(s *cursorSnapshot, raw json.RawMessage) agentjson.Object {

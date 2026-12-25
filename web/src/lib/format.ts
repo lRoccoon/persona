@@ -127,7 +127,7 @@ export function sessionMenuActions(s: Session): string[] {
 const DELETABLE_STATUSES = new Set(["offline", "done", "idle", "unknown", "interrupted"]);
 
 export function sessionDeletable(s: Session): boolean {
-  return !s.assistant && DELETABLE_STATUSES.has(s.status) && !s.starting;
+  return !s.assistant && !s.unlisted && DELETABLE_STATUSES.has(s.status) && !s.starting;
 }
 
 /** A rolling upgrade can mix rows from old and new managers in one response. */

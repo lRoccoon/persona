@@ -1,17 +1,13 @@
 // Complete metadata for one active chat. List projection/cursors never become chat detail state.
 import { useEffect, useState } from "react";
-import { api, ApiError, enc, errorText, sessionPath } from "./api";
-import { noteArchived } from "./agent-archives";
+import { api, ApiError, errorText, sessionPath } from "./api";
+import { noteArchived } from "./agent-archive-state";
 import { applyCompleteSessions, getSession, getState, markConversationDeleted, onHubEvent, subscribe, useStore } from "./store";
 import { MANAGER_HEADER } from "./manager-choice";
-import { navigate } from "./router";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
-import { MIN_PREFIX } from "./session-link";
 import { AWAY_HINT_MS, pageAway, type ListPage } from "./session-list";
 import type { Session } from "./types";
 import { t } from "../i18n";
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function normalizeArchivedRow(row: Session): Session {
   if (!row.agent && !row.agent_label && !row.source_kind && !row.launcher) row.agent = "Agent";
@@ -32,7 +28,9 @@ export async function deliverySession(mid: string, sid: string, manager: string)
 
 /** exactSession's row, the revision of the index it was read at, and whether `/info` proved a live unlisted session. */
 async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string, delivery = false): Promise<{ row: Session | undefined; revision: string; liveUnlisted?: boolean }> {
-  const archives = getState().features.includes("agent_session_archives");
+  const { features } = getState();
+  const archives = features.includes("agent_session_archives");
+  const lookup = features.includes(SESSIONS_LOOKUP_FEATURE);
   const params = new URLSearchParams({ summary: "0", limit: "50", machine_id: mid, session_id: sid, ...(archives ? { include_archived: "1" } : {}) });
   let page: ListPage<Session>;
   try { page = await api<ListPage<Session>>(`/sessions?${params}`, { signal, dedupe: !delivery, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) }); }
@@ -50,34 +48,9 @@ async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manag
   if (row && (row.machine_id !== mid || row.session_id !== sid || typeof row.waiting === "boolean")) throw new UnsupportedSessionLookup(t("runtime-session.invalid_lookup"));
   if (delivery) return { row, revision: page.revision };
   if (row?.archived) return { row: normalizeArchivedRow(row), revision: page.revision };
-  if (!row && archives) {
-    let infoMissing = false;
-    try {
-      const info = await api<Session & { deleted?: boolean }>(`${sessionPath(mid, sid)}/info`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) });
-      if (info?.archived) return { row: normalizeArchivedRow(info), revision: page.revision };
-      // HTTP 200 from /info without `archived` or `deleted` proves the session exists live on the node even though
-      // the hub's full sessions.list index has not received it yet (e.g. slow initial sessions.list after reconnect).
-      if (info && typeof info === "object" && !info.deleted) {
-        return { row: undefined, revision: page.revision, liveUnlisted: true };
-      }
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) infoMissing = true;
-      else if (!(error instanceof ApiError && [405, 501].includes(error.status))) throw error;
-    }
-    // Short-prefix `/s/<mid>/<8-char-prefix>` links to archived sessions resolve via the machine's archived list.
-    if (infoMissing && sid.length >= MIN_PREFIX && !UUID_RE.test(sid) && !sid.includes("/")) {
-      try {
-        const res = await api<{ sessions?: Session[] }>(`/sessions/archived?machine_id=${enc(mid)}`, { signal });
-        const matches = (res.sessions ?? []).filter((s) => s.machine_id === mid && s.session_id.startsWith(sid));
-        if (matches.length === 1) {
-          const hit = normalizeArchivedRow({ ...matches[0], archived: true });
-          navigate({ name: "session", mid, sid: hit.session_id }, true);
-          return { row: hit, revision: page.revision };
-        }
-      } catch {
-        // Leave the ordinary missing state if the archived list is unavailable.
-      }
-    }
+  if (!row && (archives || lookup)) {
+    const { resolveMissingSession } = await import("./session-info-fallback");
+    return { ...await resolveMissingSession(mid, sid, { signal, manager, archives, lookup }), revision: page.revision };
   }
   return { row, revision: page.revision };
 }
@@ -149,15 +122,19 @@ export class SessionDetailLoader {
           if (this.lookup() && !this.legacy) {
             const { row, revision, liveUnlisted } = await exactLookup(this.mid, this.sid, this.controller.signal);
             if (this.stopped || generation !== this.generation) return;
-            if (row) this.commit(row);
+            const cached = this.cache();
+            const stale = Boolean(row?.unlisted && (this.queued || (cached && !cached.unlisted)));
+            if (stale && this.queued) continue;
+            if (row && !stale) this.commit(row);
             if (this.stopped || generation !== this.generation) return;
+            const out = stale ? (cached?.deleted ? undefined : cached) : row;
             this.answered();
             this.at = revision;
-            this.gone = !row && !liveUnlisted;
-            this.last = row || liveUnlisted ? "" : t("runtime-session.missing");
-            if (row) this.ready = true;
-            this.emit({ loading: false, error: this.last, missing: this.gone, legacy: false, ready: this.ready, snapshot: { row, revision } });
-            if (row) {
+            this.gone = !stale && !out && !liveUnlisted;
+            this.last = stale || out || liveUnlisted ? "" : t("runtime-session.missing");
+            if (out) this.ready = true;
+            this.emit({ loading: false, error: this.last, missing: this.gone, legacy: false, ready: this.ready, snapshot: { row: out, revision } });
+            if (stale || out) {
               this.misses = 0;
               this.liveSyncAttempts = 0;
             } else if (liveUnlisted) {
@@ -216,10 +193,19 @@ export class SessionDetailLoader {
     this.retryTimer = setTimeout(() => void this.load(), detailRetryMs(++this.liveSyncAttempts));
   }
   private failed(error: unknown, legacy: boolean) {
-    if (error instanceof ApiError && error.code === "conversation_deleted") {
-      markConversationDeleted(this.mid, this.sid);
-      this.stop();
-      return;
+    if (
+      error instanceof ApiError
+      && (error.status === 404 || error.status === 410)
+      && error.isJson
+      && !error.bodyReadFailed
+      && error.code === "conversation_deleted"
+    ) {
+      const b = error.body;
+      if ((b.session_id == null || b.session_id === this.sid) && (b.machine_id == null || b.machine_id === "" || b.machine_id === this.mid)) {
+        markConversationDeleted(this.mid, this.sid);
+        this.stop();
+        return;
+      }
     }
     this.last = errorText(error);
     this.emit({ loading: false, error: this.last, missing: this.gone, legacy, ready: this.ready });

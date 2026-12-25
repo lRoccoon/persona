@@ -76,3 +76,71 @@ func TestClaudeDesktopWindowsIndexLocations(t *testing.T) {
 		t.Fatalf("desktop entry = %+v, prior = %v", x.About[current], x.Earlier[prior])
 	}
 }
+
+func TestDeletedDesktopTranscriptStillOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const id = "eeeeeeee-0000-4000-8000-000000000042"
+	entry := writeIndexEntryFixture(t, dir, "sample", id, false, nil, "")
+	path := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(path, []byte(`{"entrypoint":"claude-desktop"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(entry), "deleted_"+id), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := ReadIndexDirs([]string{dir})
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !index.DeletedTranscript(id, st.ModTime(), false, false) ||
+		index.DeletedTranscript(id, st.ModTime(), true, false) || index.DeletedTranscript(id, st.ModTime(), false, true) {
+		t.Fatal("a retained file must respect desktop deletion and the kept and forked exceptions")
+	}
+}
+
+func TestDeletedExplicitDesktopWithoutTranscript(t *testing.T) {
+	dir := t.TempDir()
+	const explicitID = "eeeeeeee-0000-4000-8000-000000000051"
+	const assocLocal = "eeeeeeee-0000-4000-8000-000000000052"
+	const assocTranscript = "eeeeeeee-0000-4000-8000-000000000053"
+	const unrelatedID = "eeeeeeee-0000-4000-8000-000000000054"
+	const activeID = "eeeeeeee-0000-4000-8000-000000000055"
+
+	// Observe assocLocal -> assocTranscript before the entry is removed, alongside an unrelated active entry.
+	assocEntry := writeIndexEntryFixture(t, dir, assocLocal, assocTranscript, false, nil, "")
+	writeIndexEntryFixture(t, dir, "active", activeID, false, nil, "")
+	_ = ReadIndexDirs([]string{dir})
+
+	// Delete assocLocal (local-only tombstone) and explicitID (direct tombstone), leaving no transcript files.
+	if err := os.Remove(assocEntry); err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Dir(assocEntry)
+	for _, name := range []string{"deleted_" + explicitID, "deleted_" + assocLocal, "deleted_" + activeID} {
+		if err := os.WriteFile(filepath.Join(leaf, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	idx := ReadIndexDirs([]string{dir})
+	if !idx.DeletedExplicit(explicitID, false, false) ||
+		idx.DeletedExplicit(explicitID, true, false) ||
+		idx.DeletedExplicit(explicitID, false, true) {
+		t.Fatal("explicit deleted_<id> must apply without a file and honor kept/forked exceptions")
+	}
+	if !idx.DeletedExplicit(assocTranscript, false, false) ||
+		idx.DeletedExplicit(assocTranscript, true, false) ||
+		idx.DeletedExplicit(assocTranscript, false, true) {
+		t.Fatal("retained entry association must apply without a file and honor kept/forked exceptions")
+	}
+	if idx.DeletedExplicit(unrelatedID, false, false) {
+		t.Fatal("DeletedExplicit must never apply the age fallback when no marker or association exists")
+	}
+	if idx.DeletedExplicit(activeID, false, false) {
+		t.Fatal("an active index entry naming the transcript must not be treated as deleted")
+	}
+}

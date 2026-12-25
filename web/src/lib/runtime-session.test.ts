@@ -4,11 +4,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
 import { AGENT_ARCHIVES_FEATURE, archivedNow, noteArchived, noteArchivedList } from "./agent-archives";
+import { conversationDeleted } from "./conversation-deleted";
+import { sessionCan, sessionCanRename } from "./format";
+import { canSwitchModel, stoppedClaudeModes } from "./model-switch";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
 import { deliverySession, exactSession, MISSING_RETRIES, SessionDetailLoader, UnsupportedSessionLookup, useRuntimeSession, type DetailState } from "./runtime-session";
-import { getSession, getState, reset, upsertSession } from "./store";
-import type { Session } from "./types";
+import { hasModes } from "./session-actions";
+import { applyCompleteSessions, getSession, getState, reset, setOutbox, upsertSession } from "./store";
+import type { AssistantInfo, Session } from "./types";
 import { t } from "../i18n";
+import sessionInfoFixture from "../../../spec/fixtures/session-info/cases.json";
 
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 const row = (title = "Full session"): Session => ({ machine_id: "demo", session_id: "row/with/slashes", title, cwd: "/demo", status: "idle", state: "idle", background: [{ id: "bg", kind: "shell" }], subagents: [], workflows: [], queued: ["Queued demo instruction"], permission_mode: "default", effort: "high" });
@@ -62,6 +67,272 @@ describe("exact full-session query", () => {
         "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes&include_archived=1",
         "/sessions/demo/row%2Fwith%2Fslashes/info",
       ]);
+    } finally { vi.mocked(api).mockReset(); noteArchivedList([]); reset(); }
+  });
+  it("opens unlisted history through useRuntimeSession with SESSIONS_LOOKUP_FEATURE alone and uses the legacy path with AGENT_ARCHIVES_FEATURE alone", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const sid = "row/with/slashes";
+    const info = { ...row("Earlier chat"), archived: false, state: "offline", status: "offline", capabilities: { read: true, send: false } };
+    const mount = async (features: string[]) => {
+      reset();
+      Object.assign(getState(), { conn: "online", features });
+      const seen: DetailState[] = [];
+      const Probe = () => {
+        seen.push(useRuntimeSession("demo", sid).detail);
+        return null;
+      };
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      try {
+        await act(async () => root.render(createElement(Probe)));
+        await act(tick);
+        return { detail: seen.at(-1), stored: getSession("demo", sid) };
+      } finally {
+        act(() => root.unmount());
+      }
+    };
+    try {
+      vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(info);
+      const withLookup = await mount([SESSIONS_LOOKUP_FEATURE]);
+      expect(withLookup.detail).toMatchObject({ loading: false, missing: false, legacy: false, ready: true });
+      expect(withLookup.stored?.unlisted).toBe(true);
+      expect(withLookup.stored?.capabilities).toMatchObject({ read: true, send: false, terminal: false, modes: false, model: false });
+      expect(hasModes(withLookup.stored)).toBe(false);
+      expect(canSwitchModel(withLookup.stored)).toBe(false);
+      expect(archivedNow("demo", sid)).toBeFalsy();
+      // Upgrading the same session via a listed hub row clears the client-only unlisted marker.
+      upsertSession({ ...row("Listed again"), session_id: sid });
+      expect(getSession("demo", sid)?.unlisted).toBeUndefined();
+
+      vi.mocked(api).mockClear();
+      vi.mocked(api).mockResolvedValueOnce(info);
+      const archivesOnly = await mount([AGENT_ARCHIVES_FEATURE]);
+      expect(archivesOnly.detail).toMatchObject({ loading: false, legacy: true, error: t("runtime-session.metadata_unavailable") });
+      expect(archivesOnly.stored).toBeUndefined();
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(["/sessions/demo/row%2Fwith%2Fslashes/info"]);
+    } finally {
+      vi.mocked(api).mockReset();
+      noteArchivedList([]);
+      reset();
+    }
+  });
+  it.each([
+    { session_id: "other" },
+    { machine_id: "other" },
+    { deleted: true },
+    { status: "deleted" },
+    { archived: true, status: "deleted" },
+    { capabilities: undefined },
+    { capabilities: { read: true } },
+    { capabilities: { read: true, send: true } },
+    { capabilities: { read: true, send: false, terminal: true } },
+    { assistant: true, capabilities: { read: true, send: false, terminal: true } },
+  ])("rejects unrelated, deleted, conflicting or incomplete info %o", async (change) => {
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce({ ...row(), archived: false, status: "offline", capabilities: { read: true, send: false }, ...change });
+    try {
+      expect(await exactSession("demo", "row/with/slashes")).toBeUndefined();
+    } finally { reset(); }
+  });
+  it("treats recoverable Agent list hiding (session_hidden) separately from permanent deletion, preserving outbox and allowing recovery", async () => {
+    const sid = "abcd1234";
+    const colliding = retiredRow(sid + "-archived-collision");
+    const draft = [{ id: "op-1", text: "Keep this unsent draft", images: [], state: "sending" as const, at: 1 }];
+    reset();
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] });
+    setOutbox(`demo/${sid}`, draft);
+    try {
+      // 1. Cross-device recoverable Agent delete: /info answers 404 session_hidden -> no archive prefix match, no permanent delete, outbox kept.
+      vi.mocked(api)
+        .mockResolvedValueOnce(page([]))
+        .mockRejectedValueOnce(new ApiError(404, "Not found", { code: "session_hidden" }))
+        .mockResolvedValueOnce({ sessions: [colliding] });
+      const model = loader(true, null, sid);
+      await model.load();
+      expect(states.at(-1)).toMatchObject({ loading: false, missing: true });
+      expect(conversationDeleted("demo", sid)).toBe(false);
+      expect(getState().outbox[`demo/${sid}`]).toEqual(draft);
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(archivedNow("demo", colliding.session_id)).toBeFalsy();
+
+      // 2. Reopen / newer activity arrives -> session recovers cleanly and outbox remains intact.
+      const revived = { ...row("Revived agent"), session_id: sid, status: "idle" as const, state: "idle" as const };
+      vi.mocked(api).mockReset();
+      vi.mocked(api).mockResolvedValueOnce(page([revived]));
+      await model.retry();
+      expect(commit).toHaveBeenCalledWith(revived);
+      expect(states.at(-1)).toMatchObject({ loading: false, missing: false, ready: true, snapshot: { row: revived } });
+      upsertSession(revived);
+      expect(getSession("demo", sid)?.title).toBe("Revived agent");
+      expect(getState().outbox[`demo/${sid}`]).toEqual(draft);
+
+      // 3. Mismatched tombstones (HTTP 200 or 410 for another session/machine), non-404/410 conversation_deleted,
+      // non-JSON / unreadable 410 bodies, or 502 invalid_session_info never mark deleted or clear outbox.
+      for (const reply of [
+        { ok: true, value: { machine_id: "demo", session_id: "other-session", deleted: true, status: "deleted" } },
+        { ok: true, value: { machine_id: "other-box", session_id: sid, deleted: true } },
+        { ok: false, error: new ApiError(410, "Deleted", { code: "conversation_deleted", session_id: "other-session" }) },
+        { ok: false, error: new ApiError(410, "Deleted", { code: "conversation_deleted", machine_id: "other-box" }) },
+        { ok: false, error: new ApiError(500, "Internal Server Error", { code: "conversation_deleted" }) },
+        { ok: false, error: new ApiError(410, "Deleted", { code: "conversation_deleted" }, false) },
+        { ok: false, error: new ApiError(410, "Deleted", { code: "conversation_deleted" }, true, undefined, undefined, undefined, true) },
+        { ok: false, error: new ApiError(502, "Bad Gateway", { code: "invalid_session_info" }) },
+      ]) {
+        vi.mocked(api).mockReset();
+        vi.mocked(api).mockResolvedValueOnce(page([]));
+        if (reply.ok) vi.mocked(api).mockResolvedValueOnce(reply.value);
+        else vi.mocked(api).mockRejectedValueOnce(reply.error);
+        vi.mocked(api).mockResolvedValueOnce({ sessions: [colliding] });
+        await model.retry();
+        expect(conversationDeleted("demo", sid)).toBe(false);
+        expect(getState().outbox[`demo/${sid}`]).toEqual(draft);
+        expect(archivedNow("demo", colliding.session_id)).toBeFalsy();
+      }
+
+      // Legacy /info path also ignores mismatched conversation_deleted tombstones and keeps outbox.
+      const legacyModel = loader(false, null, sid);
+      vi.mocked(api).mockReset();
+      vi.mocked(api).mockRejectedValueOnce(new ApiError(410, "Deleted", { code: "conversation_deleted", session_id: "other-session" }));
+      await legacyModel.load();
+      expect(conversationDeleted("demo", sid)).toBe(false);
+      expect(getState().outbox[`demo/${sid}`]).toEqual(draft);
+
+      // 4. Matching permanent deletion (410 conversation_deleted) DOES mark permanently deleted and clears outbox.
+      vi.mocked(api).mockReset();
+      vi.mocked(api)
+        .mockResolvedValueOnce(page([]))
+        .mockRejectedValueOnce(new ApiError(410, "Deleted", { code: "conversation_deleted" }));
+      await model.retry();
+      expect(conversationDeleted("demo", sid)).toBe(true);
+      expect(getState().outbox[`demo/${sid}`]).toBeUndefined();
+    } finally {
+      vi.mocked(api).mockReset();
+      noteArchivedList([]);
+      reset();
+    }
+  });
+  it("replays shared spec/fixtures/session-info cases for detail capabilities and prefix-gating errors", async () => {
+    const colliding = { ...retiredRow("abcd1234-colliding-archive"), machine_id: "box-1" };
+    for (const tc of sessionInfoFixture.detail) {
+      reset();
+      noteArchivedList([]);
+      Object.assign(getState(), { features: tc.lookup ? [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] : [AGENT_ARCHIVES_FEATURE] });
+      vi.mocked(api).mockReset();
+      vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(tc.body).mockResolvedValueOnce({ sessions: [colliding] });
+      const got = await exactSession(tc.machine_id, tc.session_id);
+      expect(api, tc.name).toHaveBeenCalledTimes(2);
+      if (tc.expected === "found_archived") {
+        expect(got?.archived, tc.name).toBe(true);
+        expect(got?.machine_id, tc.name).toBe(tc.machine_id);
+        expect(got?.unlisted, tc.name).toBeUndefined();
+      } else if (tc.expected === "found_unlisted") {
+        expect(got?.archived, tc.name).toBe(false);
+        expect(got?.unlisted, tc.name).toBe(true);
+        expect(got?.can_fork, tc.name).toBe(false);
+        expect(sessionCan(got, "read"), tc.name).toBe(true);
+        expect(sessionCan(got, "send"), tc.name).toBe(false);
+        expect(sessionCan(got, "terminal"), tc.name).toBe(false);
+        expect(sessionCanRename(got), tc.name).toBe(false);
+        expect(hasModes(got), tc.name).toBe(false);
+        expect(stoppedClaudeModes(got), tc.name).toBe(false);
+        expect(canSwitchModel(got), tc.name).toBe(false);
+      } else {
+        expect(got, tc.name).toBeUndefined();
+      }
+    }
+    for (const tc of sessionInfoFixture.errors) {
+      reset();
+      noteArchivedList([]);
+      Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] });
+      vi.mocked(api).mockReset();
+      let parsed: Record<string, unknown> = {};
+      let isJson = false;
+      try {
+        const raw = JSON.parse(tc.body);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          parsed = raw as Record<string, unknown>;
+          isJson = true;
+        }
+      } catch {
+        parsed = { error: tc.body };
+      }
+      const err = new ApiError(tc.status, typeof parsed.error === "string" ? parsed.error : `HTTP ${tc.status}`, parsed, isJson);
+      vi.mocked(api).mockResolvedValueOnce(page([])).mockRejectedValueOnce(err).mockResolvedValueOnce({ sessions: [colliding] });
+      if (tc.expected === "not_found") {
+        const hit = await exactSession("box-1", "abcd1234");
+        expect(hit?.session_id, tc.name).toBe(colliding.session_id);
+        expect(api, tc.name).toHaveBeenCalledTimes(3);
+      } else if (tc.expected === "non_detail") {
+        expect(await exactSession("box-1", "abcd1234"), tc.name).toBeUndefined();
+        expect(api, tc.name).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(exactSession("box-1", "abcd1234"), tc.name).rejects.toBe(err);
+        if ("expected_code" in tc && tc.expected_code) expect(err.code, tc.name).toBe(tc.expected_code);
+        expect(api, tc.name).toHaveBeenCalledTimes(2);
+        // Verify SessionDetailLoader only tombstones & clears outbox on expected === "deleted" (HTTP 404/410 readable JSON).
+        const draft = [{ id: "op-fixture", text: "Keep", images: [], state: "sending" as const, at: 1 }];
+        setOutbox("box-1/abcd1234", draft);
+        vi.mocked(api).mockReset();
+        vi.mocked(api).mockResolvedValueOnce(page([])).mockRejectedValueOnce(err);
+        const m = new SessionDetailLoader("box-1", "abcd1234", () => true, () => getSession("box-1", "abcd1234"), (r) => applyCompleteSessions([r]), () => {});
+        made.push(m);
+        await m.load();
+        if (tc.expected === "deleted") {
+          expect(conversationDeleted("box-1", "abcd1234"), tc.name).toBe(true);
+          expect(getState().outbox["box-1/abcd1234"], tc.name).toBeUndefined();
+        } else {
+          expect(conversationDeleted("box-1", "abcd1234"), tc.name).toBe(false);
+          expect(getState().outbox["box-1/abcd1234"], tc.name).toEqual(draft);
+        }
+      }
+    }
+    // Also verify unreadable 404 body (bodyReadFailed=true) and network failure block archive prefix redirect.
+    for (const err of [new ApiError(404, "HTTP 404", {}, false, undefined, undefined, undefined, true), new Error("network down")]) {
+      reset();
+      noteArchivedList([]);
+      Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] });
+      vi.mocked(api).mockReset();
+      vi.mocked(api).mockResolvedValueOnce(page([])).mockRejectedValueOnce(err).mockResolvedValueOnce({ sessions: [colliding] });
+      await expect(exactSession("box-1", "abcd1234")).rejects.toBe(err);
+      expect(api).toHaveBeenCalledTimes(2);
+    }
+    vi.mocked(api).mockReset();
+    noteArchivedList([]);
+    reset();
+  });
+  it("does not search archived prefixes without archive support", async () => {
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockRejectedValueOnce(new ApiError(404, "Missing", {}));
+    try {
+      expect(await exactSession("demo", "abcd1234")).toBeUndefined();
+      expect(api).toHaveBeenCalledTimes(2);
+    } finally { reset(); }
+  });
+  it("never probes info or an archived prefix for delivery", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([]));
+    try {
+      expect(await deliverySession("demo", "abcd1234", "owner")).toBeUndefined();
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api).mock.calls[0][1]?.dedupe).toBe(false);
+    } finally { reset(); }
+  });
+  it.each([404, 410])("never opens a colliding archive after an exact deletion (%i)", async (status) => {
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE, AGENT_ARCHIVES_FEATURE] });
+    const sid = "abcd1234";
+    const info = { ...row(), session_id: sid, archived: false, status: "offline", state: "offline", capabilities: { read: true, send: false } };
+    const other = retiredRow(sid + "-unrelated");
+    const deleted = new ApiError(status, "Gone", { code: "conversation_deleted" });
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(info)
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([])).mockRejectedValueOnce(deleted)
+      .mockResolvedValueOnce({ sessions: [other] });
+    try {
+      expect(await exactSession("demo", sid)).toEqual({ ...info, unlisted: true, can_fork: false, capabilities: expect.objectContaining({ read: true, send: false, terminal: false, modes: false, model: false }) });
+      expect(await deliverySession("demo", sid, "owner")).toBeUndefined();
+      await expect(exactSession("demo", sid)).rejects.toBe(deleted);
+      expect(api).toHaveBeenCalledTimes(5);
+      expect(archivedNow("demo", other.session_id)).toBeFalsy();
     } finally { vi.mocked(api).mockReset(); noteArchivedList([]); reset(); }
   });
   it("resolves a short-prefix link to a unique archived session", async () => {
@@ -123,6 +394,120 @@ describe("exact full-session query", () => {
     const error = new ApiError(403, "Forbidden", { code: "forbidden" });
     vi.mocked(api).mockRejectedValueOnce(error);
     await expect(exactSession("demo", "row/with/slashes")).rejects.toBe(error);
+  });
+
+  it("fences stale in-flight unlisted /info commits against newer listed agent and assistant rows", async () => {
+    const sid = "race-session";
+    const listedAgent: Session = {
+      ...row("Live listed agent"),
+      session_id: sid,
+      status: "working",
+      state: "working",
+      capabilities: { read: true, send: true, terminal: true },
+    };
+    const unlistedInfo: Session = {
+      ...row("Stale unlisted info"),
+      session_id: sid,
+      archived: false,
+      status: "offline",
+      state: "offline",
+      capabilities: { read: true, send: false },
+    };
+    reset();
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE] });
+    try {
+      // 1. In-flight /info returns unlisted AFTER a WS push already placed the listed row in the store.
+      const pendingInfo = deferred<Session>();
+      vi.mocked(api)
+        .mockResolvedValueOnce(page([]))
+        .mockReturnValueOnce(pendingInfo.promise);
+      const emitted: DetailState[] = [];
+      const model = new SessionDetailLoader(
+        "demo",
+        sid,
+        () => true,
+        () => getSession("demo", sid),
+        (r) => applyCompleteSessions([r]),
+        (st) => emitted.push(st),
+      );
+      made.push(model);
+      const loadTask = model.load();
+      await tick();
+      // WS delivers the real listed row while /info is still in flight.
+      applyCompleteSessions([listedAgent]);
+      pendingInfo.resolve(unlistedInfo);
+      await loadTask;
+      expect(getSession("demo", sid)).toEqual(listedAgent);
+      expect(getSession("demo", sid)?.unlisted).toBeUndefined();
+      expect(emitted.at(-1)).toMatchObject({ loading: false, missing: false, ready: true, snapshot: { row: listedAgent } });
+
+      // 2. Direct applyCompleteSessions refuses to let an unlisted row overwrite a listed agent row.
+      applyCompleteSessions([{ ...unlistedInfo, unlisted: true }]);
+      expect(getSession("demo", sid)).toEqual(listedAgent);
+
+      // 3. Direct applyCompleteSessions refuses to overwrite state.assistant.conversations or shadow it in state.sessions.
+      const asstSid = "asst-live-1";
+      const listedAssistant: Session = {
+        ...row("Live assistant chat"),
+        session_id: asstSid,
+        assistant: true,
+        status: "idle",
+        state: "idle",
+        capabilities: { read: true, send: true },
+      };
+      const unlistedAssistant: Session = {
+        ...row("Stale unlisted assistant"),
+        session_id: asstSid,
+        assistant: true,
+        archived: false,
+        unlisted: true,
+        status: "offline",
+        state: "offline",
+        capabilities: { read: true, send: false },
+      };
+      Object.assign(getState(), {
+        assistant: {
+          machine_id: "demo",
+          main: "main-1",
+          conversations: [listedAssistant],
+        } as unknown as AssistantInfo,
+      });
+      applyCompleteSessions([unlistedAssistant]);
+      expect(getState().assistant?.conversations.find((c) => c.session_id === asstSid)).toEqual(listedAssistant);
+      expect((getState().sessions.demo ?? []).find((s) => s.session_id === asstSid)).toBeUndefined();
+      expect(getSession("demo", asstSid)).toEqual(listedAssistant);
+
+      // 4. In-flight /info unlisted reply while a trailing invalidation is queued is discarded and re-read.
+      const queuedSid = "race-queued";
+      const queuedListed = { ...listedAgent, session_id: queuedSid, title: "Fresh after hint" };
+      const pendingQueuedInfo = deferred<Session>();
+      vi.mocked(api).mockReset();
+      vi.mocked(api)
+        .mockResolvedValueOnce(page([]))
+        .mockReturnValueOnce(pendingQueuedInfo.promise)
+        .mockResolvedValueOnce(page([queuedListed]));
+      const queuedCommit = vi.fn<(r: Session) => void>();
+      const queuedModel = new SessionDetailLoader(
+        "demo",
+        queuedSid,
+        () => true,
+        () => getSession("demo", queuedSid),
+        (r) => { queuedCommit(r); applyCompleteSessions([r]); },
+        () => {},
+      );
+      made.push(queuedModel);
+      const firstRun = queuedModel.load();
+      await tick();
+      queuedModel.hint();
+      pendingQueuedInfo.resolve({ ...unlistedInfo, session_id: queuedSid });
+      await firstRun;
+      expect(queuedCommit).toHaveBeenCalledTimes(1);
+      expect(queuedCommit).toHaveBeenCalledWith(queuedListed);
+      expect(getSession("demo", queuedSid)).toEqual(queuedListed);
+    } finally {
+      vi.mocked(api).mockReset();
+      reset();
+    }
   });
 });
 

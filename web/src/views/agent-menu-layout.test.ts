@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
+import { AGENT_ARCHIVE_CLOSE_FEATURE, AGENT_ARCHIVES_FEATURE } from "../lib/agent-archives";
+import type { Session } from "../lib/types";
 import type { MenuItem } from "../ui/menu-model";
-import { groupAgentMenu, groupAssistantMenu, groupMainSidebarMenu, listAgentMenu } from "./agent-menu-layout";
+import { archiveCloseItems, chatArchiveItems, groupAgentMenu, groupAssistantMenu, groupMainSidebarMenu, listAgentMenu } from "./agent-menu-layout";
 import { CONVERSATION_TASKS } from "./chat/conversation-header-placements";
 
 const action = (key: string): MenuItem => ({ key, label: key, onSelect: () => {} });
@@ -140,4 +142,21 @@ it("keeps Auto Rename beside Rename… while the top level has room, else first 
 it("keeps Select at the top level of an Agent row menu when enabled", () => {
   const items = groupAgentMenu(["open-tab", "stop", "rename", "pin", "select", "mute", "archive", "close"].map(action));
   expect(keys(items)).toEqual(["open-tab", "stop", "rename", "pin", "select", "more", "close"]);
+});
+
+it("omits Archive, Close, and Delete chat from menus for unlisted read-only history while keeping them for listed rows", () => {
+  const listedOffline: Session = {
+    machine_id: "box-1", session_id: "s-1", title: "Earlier chat", cwd: "/work",
+    status: "offline", state: "offline", capabilities: { read: true, send: false },
+  };
+  const unlistedOffline: Session = { ...listedOffline, unlisted: true };
+  const both = [AGENT_ARCHIVES_FEATURE, AGENT_ARCHIVE_CLOSE_FEATURE];
+
+  expect(keys(archiveCloseItems(listedOffline, both))).toEqual(["archive"]);
+  expect(keys(chatArchiveItems(listedOffline, both, undefined, () => {}))).toEqual(["archive"]);
+  expect(keys(chatArchiveItems(listedOffline, [], undefined, () => {}))).toEqual(["delete"]);
+
+  expect(archiveCloseItems(unlistedOffline, both)).toEqual([]);
+  expect(chatArchiveItems(unlistedOffline, both, undefined, () => {})).toEqual([]);
+  expect(chatArchiveItems(unlistedOffline, [], undefined, () => {})).toEqual([]);
 });

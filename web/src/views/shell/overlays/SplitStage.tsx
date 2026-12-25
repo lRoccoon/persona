@@ -24,7 +24,7 @@ import { ago, sessionTitle, shortPath, stateOf } from "../../../lib/format";
 import { toggleSidebarColumn } from "../../../lib/layout";
 import { useShownManager } from "../../../lib/manager-choice";
 import { machineWithHub } from "../../../lib/mesh";
-import { noteArchived } from "../../../lib/agent-archives";
+import { noteArchived } from "../../../lib/agent-archive-state";
 import { agentKey } from "../../../lib/pins";
 import { navigate } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
@@ -491,11 +491,11 @@ const SplitPaneCard = memo(function SplitPaneCard({
       data-drop-region={dropRegion ?? undefined}
       onMouseDown={() => {
         setFocusedSplitPane(pane.id);
-        if (pane.target && !assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
+        if (pane.target && !assistant && Boolean(session && !session.unlisted && !session.deleted)) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
       }}
       onFocusCapture={() => {
         setFocusedSplitPane(pane.id);
-        if (pane.target && !assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
+        if (pane.target && !assistant && Boolean(session && !session.unlisted && !session.deleted)) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
       }}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

@@ -281,7 +281,7 @@ export function SidebarDerived({ route, onSearch: rawOnSearch, onNewAgent, onNav
   const directionsOrder = useDirectionsOrder();
   const directionSessionsByMachine = useStore((s) => (directionsOrder === "recent" ? s.sessions : null));
   const directionAgentSessions = useMemo(
-    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat() : NO_CONVERSATIONS),
+    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat().filter((s) => !s.unlisted) : NO_CONVERSATIONS),
     [directionSessionsByMachine],
   );
   const rawDirections = useMemo(

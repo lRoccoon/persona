@@ -4,45 +4,30 @@
 // computer (session.retire: its tab and process go, the next message resumes it). The manager decides; the rules here
 // only decide what the menus offer, and every refusal still comes back from the hub (409 agent_busy). The menus offer
 // it as "Close…" (#7125, closeOffer), which closes a busy agent too after saying what that interrupts.
-import { useSyncExternalStore } from "react";
 import { api, ApiError, errorText, sessionPath } from "./api";
-import { sessionDeletable, sessionMenuActions, sessionTitle, activityOf, stateOf } from "./format";
-import { dropSession, getState, refresh, upsertSession, useStore } from "./store";
+import { sessionMenuActions, sessionTitle, stateOf } from "./format";
+import { dropSession, getState, refresh, upsertSession } from "./store";
 import { toast } from "../ui/atoms";
 import { t } from "../i18n";
-import { isBlockingBackground } from "./types";
 import type { Session } from "./types";
+import { archiveBusy, archiveOffers, closeBusy, isUntouchedStart, noteArchived, type CloseResult } from "./agent-archive-state";
 
-/** The hub's features (hello): archives at all, and "Archive and close" with them. */
-export const AGENT_ARCHIVES_FEATURE = "agent_session_archives";
-export const AGENT_ARCHIVE_CLOSE_FEATURE = "agent_session_archive_close";
-
-/** A blocked external Claude session (background daemon or standalone terminal) with no pending interaction or way to
- *  answer in Persona, matching the manager's IsUnanswerableExternalClaude rule. */
-export function isUnanswerableClaudeBg(s: Session): boolean {
-  return (s.source_kind === "claude_bg" || s.source_kind === "claude_cli") && s.status === "blocked" && (s.pending_interactions ?? 0) === 0 &&
-    !s.capabilities?.terminal && !s.capabilities?.approve;
-}
-
-/** Busy as the manager counts it for an archive (agent_archives.go agentArchiveBusy): working, starting, waiting for an
- *  answer, background work, running subagents or workflows. Awaiting the user's reply is not busy. */
-export function archiveBusy(s: Session): boolean {
-  const st = activityOf(s);
-  const unanswerable = isUnanswerableClaudeBg(s);
-  return Boolean(
-    s.starting || s.status === "working" || st === "working" ||
-      (!unanswerable && (s.status === "blocked" || st === "needs_you")) ||
-      s.background_working || s.background_waiting || (s.pending_interactions ?? 0) > 0 ||
-      s.background?.some(isBlockingBackground) || (s.background_count ?? 0) > 0 ||
-      (s.running_subagents ?? 0) > 0 || s.subagents?.some((x) => x.running) ||
-      (s.running_workflows ?? 0) > 0 || s.workflows?.some((x) => x.running),
-  );
-}
-
-/** Busy for closing (agent_archive_close.go agentCloseBusy): also blocked/waiting, a /loop, queued messages, or a server it runs. */
-export function closeBusy(s: Session): boolean {
-  return archiveBusy(s) || s.status === "blocked" || stateOf(s) === "needs_you" || Boolean(s.loop) || (s.queued?.length ?? 0) > 0 || (s.ports?.length ?? 0) > 0;
-}
+export {
+  AGENT_ARCHIVE_CLOSE_FEATURE,
+  AGENT_ARCHIVES_FEATURE,
+  archiveBusy,
+  archivedNow,
+  archiveOffers,
+  closeBusy,
+  isUnanswerableClaudeBg,
+  isUntouchedStart,
+  noteArchived,
+  noteArchivedList,
+  offerSessionDelete,
+  useArchived,
+  type ArchiveOffer,
+  type CloseResult,
+} from "./agent-archive-state";
 
 /** What closing a busy agent would cut off, said in "Close…" (#7125): an answer it waits for, its work (queued
  *  messages included), a /loop or a server it runs; undefined when it is not busy (closeBusy). */
@@ -54,33 +39,7 @@ export function closeBusyReason(s: Session): CloseBusyReason | undefined {
   return s.loop ? "loop" : "server";
 }
 
-/** "ok": offered; "busy": shown disabled with why; "no": not offered. */
-export type ArchiveOffer = "ok" | "busy" | "no";
-
-/** What a session's menus offer: Archive, and Archive and close.
- *  Archive: any agent but the assistant's conversations (those archive in All chats), on a hub that has archives.
- *  Archive and close: an agent running in a terminal tab that the node can bring back after closing it, as session.retire
- *  decides (node retire.go): Claude Code, and Codex or a compatible CLI that Persona started (its launcher is known);
- *  not a runtime's or a desktop app's session (their tool keeps them), and not one already closed. An Antigravity CLI
- *  conversation is closed so too (#14520), from its pane's row (session.retire) or from its own row, the companion's
- *  (its close), and a message continues it in the companion after either; Antigravity keeps no archive of its own, so
- *  Persona's is what takes it out of the list, as Close does for a Claude Code agent. */
-export function archiveOffers(s: Session, features: readonly string[]): { archive: ArchiveOffer; close: ArchiveOffer } {
-  if (s.assistant || s.archived || !features.includes(AGENT_ARCHIVES_FEATURE)) return { archive: "no", close: "no" };
-  const archive: ArchiveOffer = archiveBusy(s) ? "busy" : "ok";
-  const agent = s.agent ?? "";
-  const resumable = agent === "" || agent === "claude" || ((agent === "codex" || agent === "traex") && Boolean(s.started_by_persona));
-  const agy = agent === "agy" && (!s.source_kind || (s.source_kind === "runtime" && s.capabilities?.close === true));
-  const open = activityOf(s) !== "offline" && s.status !== "offline" && !s.start_error;
-  const closable = features.includes(AGENT_ARCHIVE_CLOSE_FEATURE) && (agy || (!s.source_kind && resumable)) && open;
-  return { archive, close: !closable ? "no" : closeBusy(s) ? "busy" : "ok" };
-}
-
-/** What "Close…" does (#7125), the one item that took the place of "Close agent…" and "Archive and close…":
- *  "archive": archive and close (`archive?close=1`); "close": close only (`POST …/close`), for a busy agent (the hub
- *  refuses to archive one) or one the hub cannot archive and close (an older hub, a runtime's session, a Codex session
- *  Persona did not start); "busy": busy and its node offers no plain close, so shown disabled with why; "no": not
- *  offered (offline, the assistant's, nothing to close it with). */
+/** What "Close…" does (#7125), the one item that took the place of "Close agent…" and "Archive and close…". */
 export type CloseOffer = "archive" | "close" | "busy" | "no";
 export function closeOffer(s: Session, features: readonly string[]): CloseOffer {
   if (isUntouchedStart(s)) return "no";
@@ -88,30 +47,6 @@ export function closeOffer(s: Session, features: readonly string[]): CloseOffer 
   if (archived === "ok") return "archive";
   if (sessionMenuActions(s).includes("close")) return "close";
   return archived === "busy" ? "busy" : "no";
-}
-
-// An old inventory can retain the original pane after a refused start. A pane ID alone does not establish a running Agent.
-export function isUntouchedStart(s: Session): boolean {
-  return s.started_by_persona === true && s.status === "unknown" && (!s.state || s.state === "unknown") &&
-    (!s.updated_at || s.updated_at === "0001-01-01T00:00:00Z") && !s.capabilities && !s.source_kind &&
-    !s.awaiting_first_message && !s.last_text && !s.rev &&
-    !closeBusy(s) && !s.undelivered?.some((message) => message.computer);
-}
-
-/** Failed starts can be removed by the Hub even with the computer offline. Older Hubs offer Delete for all eligible rows. */
-export function offerSessionDelete(s: Session, features: readonly string[]): boolean {
-  if (s.archived || !sessionDeletable(s)) return false;
-  if (!features.includes(AGENT_ARCHIVES_FEATURE)) return true;
-  if (!s.start_error) return isUntouchedStart(s);
-  return !closeBusy(s) && !s.undelivered?.some((message) => message.computer);
-}
-
-/** What "Archive and close" did beyond the archive (the hub's `close`). */
-export interface CloseResult {
-  closed: boolean;
-  outcome: "closed" | "not_running" | "refused" | "offline" | "failed" | string;
-  reason?: string;
-  detail?: string;
 }
 
 // ── the hub ──────────────────────────────────────────────
@@ -138,57 +73,6 @@ export function archiveErrorText(e: unknown, close = false): string {
   return t("lib-agent-archives.failed", { error: errorText(e) });
 }
 
-// ── what this page knows is archived (the Archived page's list, and what was archived here) ──
-
-const known = new Map<string, Session>();
-let knownRev = 0;
-const knownListeners = new Set<() => void>();
-const keyOf = (mid: string, sid: string) => `${mid}/${sid}`;
-function knownChanged() {
-  knownRev++;
-  knownListeners.forEach((l) => l());
-}
-
-/** Takes the archived list as the hub gave it: what it has is archived now, and nothing else. */
-export function noteArchivedList(rows: Session[]) {
-  known.clear();
-  for (const s of rows) known.set(keyOf(s.machine_id, s.session_id), s);
-  knownChanged();
-}
-
-export function noteArchived(s: Session, archived: boolean) {
-  if (archived) {
-    known.set(keyOf(s.machine_id, s.session_id), { ...s, archived: true });
-  } else {
-    known.delete(keyOf(s.machine_id, s.session_id));
-    const existing = getState().sessions[s.machine_id]?.find((x) => x.session_id === s.session_id);
-    if (existing?.archived) upsertSession({ ...existing, archived: false });
-  }
-  knownChanged();
-}
-
-/** Whether mid/sid is archived as this page last saw it, outside React: the automatic reads of an open chat stop for
- *  an archived session, which gets no new lines (#13677). Back in the lists, it is not archived any more. */
-export function archivedNow(mid: string, sid: string): boolean {
-  const row = getState().sessions[mid]?.find((x) => x.session_id === sid);
-  if (row) return Boolean(row.archived);
-  return known.has(keyOf(mid, sid));
-}
-
-/** The archived session mid/sid as this page last saw it; undefined when it is not known to be archived. */
-export function useArchived(mid: string, sid: string): Session | undefined {
-  useSyncExternalStore(
-    (l) => {
-      knownListeners.add(l);
-      return () => knownListeners.delete(l);
-    },
-    () => knownRev,
-    () => knownRev,
-  );
-  const row = useStore((st) => st.sessions[mid]?.find((x) => x.session_id === sid));
-  return row && !row.archived ? undefined : known.get(keyOf(mid, sid)) ?? row;
-}
-
 // ── the actions, with their toasts (tests pass their own deps) ──
 
 export interface ArchiveDeps {
@@ -207,6 +91,7 @@ export interface ArchiveDeps {
  *  puts it back and says why. Resolves with what the close did (undefined for a plain archive or a refusal), and
  *  `busy` when the hub refused because the agent is busy (409), which "Close…" then offers to close anyway. */
 export async function archiveAgent(s: Session, close: boolean, deps: ArchiveDeps): Promise<{ ok: boolean; close?: CloseResult; busy?: boolean }> {
+  if (s.unlisted) return { ok: false };
   const title = sessionTitle(s);
   deps.drop(s);
   try {

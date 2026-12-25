@@ -12,7 +12,7 @@ import type { Session } from "./types";
 /** Whether `s` is a stopped or offline Claude Code terminal session whose permission mode, model,
  *  and effort can be saved now to take effect on its next start. */
 export function stoppedClaudeModes(s: Session | undefined): boolean {
-  if (!s || s.assistant || s.source_kind || s.agent_surface === "desktop") return false;
+  if (!s || s.assistant || s.source_kind || s.agent_surface === "desktop" || !sessionCan(s, "terminal")) return false;
   if (s.agent && s.agent !== "claude") return false;
   if (s.capabilities?.modes === false && s.capabilities?.model === false) return false;
   return isStoppedAgent(s) || activityOf(s) === "offline";

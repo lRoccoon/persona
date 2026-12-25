@@ -29,6 +29,9 @@ describe("which sessions can switch model", () => {
     // Stopped / offline Claude Code terminal sessions save their model for next start.
     expect(canSwitchModel(session({ status: "offline" }))).toBe(true);
     expect(canSwitchModel(session({ status: "offline", capabilities: { read: true, terminal: true } }))).toBe(true);
+    // Read-only unlisted /info sessions without terminal fail closed even when modes/model are omitted.
+    expect(canSwitchModel(session({ status: "offline", capabilities: { read: true, send: false } }))).toBe(false);
+    expect(canSwitchModel(session({ status: "offline", capabilities: { read: true, send: false, terminal: false } }))).toBe(false);
   });
 
   it("honors explicit runtime and Codex model capability and its launcher", () => {

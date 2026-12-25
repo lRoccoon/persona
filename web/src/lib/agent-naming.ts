@@ -17,7 +17,7 @@ const keyOf = (mid: string, sid: string) => `${mid}\n${sid}`;
 
 /** An Agent session the server can name: never one of Persona's own conversations (the server refuses those). */
 export function canAutoRename(s: Session, features: readonly string[]): boolean {
-  return !s.assistant && features.includes(AGENT_AUTONAME_FEATURE);
+  return !s.assistant && !s.unlisted && features.includes(AGENT_AUTONAME_FEATURE);
 }
 
 export function agentNaming(mid: string, sid: string): boolean {

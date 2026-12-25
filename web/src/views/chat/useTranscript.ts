@@ -27,7 +27,7 @@ feedCacheRunner.run = (op, ...args) => op === 6 || feedCacheIDBSupported()
 import { injectedOf } from "../../lib/injected";
 import { clearLive } from "../../lib/live";
 import { endPull, pullKey as gateKeyOf, pullWait, resetPullGatesForTests, startPull } from "../../lib/pull-gate";
-import { archivedNow } from "../../lib/agent-archives";
+import { archivedNow } from "../../lib/agent-archive-state";
 import { createItemCoalescer, type ItemCoalescer } from "../../lib/item-coalescer";
 
 type ReconcileModule = typeof import("../../lib/transcript-reconcile");

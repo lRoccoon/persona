@@ -51,6 +51,8 @@ describe("By status", () => {
 describe("所有分组共用 live 与最近的边界", () => {
   it("助手不混入 Agents，离线或未知机器的会话只进入最近", () => {
     const all = [session("live", "unknown"), session("assistant", "working", { assistant: true }), session("offline", "offline"),
+      session("unlisted-agent", "offline", { unlisted: true }),
+      session("unlisted-moved", "offline", { assistant: true, listed_in_agents: true, unlisted: true }),
       session("machine-offline", "working", { machine_id: "machine-off" }), session("unknown-machine", "working", { machine_id: "unknown" })];
     const lists = splitAgentSessions(all, machines);
     expect(ids(lists.live)).toEqual(["live"]);

@@ -188,4 +188,28 @@ describe("the node the user is on", () => {
     expect(tilde.where.map((w) => w.section)).toEqual(["终端 · t", "空间 · ~"]);
     expect(nodeActions(tilde.where[1]!.node, deps()).some((i) => i.key === "node-rename")).toBe(true);
   });
+
+  it("offers no terminal or workspace mutation commands for unlisted Agent sessions", () => {
+    setKnownTree("m1", buildTerminalTree({ hosts: [{ ...res.hosts[0], worktree: true }] }, []));
+    const state = getState();
+    state.machines = [{ id: "m1", name: "Mac", online: true } as never];
+    state.sessions = {
+      m1: [{
+        machine_id: "m1",
+        session_id: "unlisted-1",
+        cwd: "/home/me/proj",
+        title: "Old history",
+        status: "offline",
+        space_kind: "herdr",
+        space_id: "w1",
+        space_name: "proj",
+        pane_id: "w1:p1",
+        unlisted: true,
+        capabilities: { read: true, send: false },
+      } as never],
+    };
+    const ctx = { route: { name: "session" as const, mid: "m1", sid: "unlisted-1" }, pane: { mid: "m1", sid: "unlisted-1" } };
+    expect(nodesFor(ctx)).toEqual([]);
+    expect(nodeCommands(ctx)).toEqual([]);
+  });
 });

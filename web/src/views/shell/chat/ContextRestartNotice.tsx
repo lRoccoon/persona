@@ -96,7 +96,8 @@ export function ContextRestartNotice({ session, assistant, isMain, isDirectionLe
   const canNewSegment = useStore((s) => isDirectionLeader && hubHas(s.features, "assistant_new_segment"));
   const { newSegment, dialogs } = useAssistantMenu(canNewSegment ? session : undefined);
   const onNewSegment = canNewSegment ? newSegment?.open : undefined;
-  const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
+  const isSupervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
+  const supervisor = isSupervisor || Boolean(session.unlisted);
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
   const [dismissed, setDismissed] = useState(() => {

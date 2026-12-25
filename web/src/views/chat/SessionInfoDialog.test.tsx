@@ -87,4 +87,99 @@ describe("Session info", () => {
     for (let i = 0; i < 20 && !rowsOf().Context; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
     expect(rowsOf().Context).toBe("1.2K tokens");
   });
+
+  it("hides resume command and write/scope sections for unlisted or non-terminal sessions", async () => {
+    info = { session_id: "c1", model: "claude-opus-5-5" };
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(info), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const renderDelegated = vi.fn(() => <div data-delegated-spy />);
+    const renderPermissions = vi.fn(() => <div data-permissions-spy />);
+
+    // Positive control: listed terminal-capable Agent keeps Copy resume command and DelegatedHistory.
+    await act(async () => root.render(
+      <SessionInfoDialog session={claude} machineName="Mac" open onClose={() => {}} renderDelegated={renderDelegated} />,
+    ));
+    await act(async () => {});
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(document.querySelector("[role=dialog]")!.textContent).toContain("Copy resume command");
+    expect(renderDelegated).toHaveBeenCalled();
+
+    // Positive control: listed Assistant renders AlwaysPermissions and hides Copy resume command.
+    renderPermissions.mockClear();
+    const listedAssistant = { ...claude, session_id: "la1", assistant: true } as Session;
+    await act(async () => root.render(
+      <SessionInfoDialog session={listedAssistant} machineName="Mac" open onClose={() => {}} renderPermissions={renderPermissions} />,
+    ));
+    await act(async () => {});
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(document.querySelector("[role=dialog]")!.textContent).not.toContain("Copy resume command");
+    expect(renderPermissions).toHaveBeenCalled();
+
+    urls.length = 0;
+    renderDelegated.mockClear();
+    const unlistedAgent = { ...claude, session_id: "u1", unlisted: true, capabilities: { read: true } } as Session;
+    await act(async () => root.render(
+      <SessionInfoDialog session={unlistedAgent} machineName="Mac" open onClose={() => {}} renderDelegated={renderDelegated} />,
+    ));
+    await act(async () => {});
+    const agentDialog = document.querySelector("[role=dialog]")!;
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(agentDialog.textContent).toContain("Copy session ID");
+    expect(agentDialog.textContent).not.toContain("Copy resume command");
+    expect(renderDelegated).not.toHaveBeenCalled();
+    expect(agentDialog.querySelector("[data-agent-communication-scopes]")).toBeNull();
+    expect(urls.some((u) => /\/always|\/interactions\/history|\/reanswer|\/standing-authorizations|\/unarchive/.test(u))).toBe(false);
+
+    urls.length = 0;
+    renderPermissions.mockClear();
+    const unlistedAssistant = { ...claude, session_id: "a1", assistant: true, unlisted: true, capabilities: { read: true } } as Session;
+    await act(async () => root.render(
+      <SessionInfoDialog session={unlistedAssistant} machineName="Mac" open onClose={() => {}} renderPermissions={renderPermissions} />,
+    ));
+    await act(async () => {});
+    const asstDialog = document.querySelector("[role=dialog]")!;
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(asstDialog.textContent).toContain("Copy session ID");
+    expect(asstDialog.textContent).not.toContain("Copy resume command");
+    expect(renderPermissions).not.toHaveBeenCalled();
+    expect(asstDialog.querySelector("[data-agent-communication-scopes]")).toBeNull();
+    expect(urls.some((u) => /\/always|\/interactions\/history|\/reanswer|\/standing-authorizations|\/unarchive/.test(u))).toBe(false);
+
+    // A listed session without terminal capability must not offer a resume command either.
+    const readOnlyListed = { ...claude, session_id: "ro1", capabilities: { read: true } } as Session;
+    await show(readOnlyListed);
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(document.querySelector("[role=dialog]")!.textContent).not.toContain("Copy resume command");
+  });
+
+  it("drops stale loaded info when the same open session transitions to unlisted", async () => {
+    let missing = false;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (missing) {
+        return new Response(JSON.stringify({ error: "session hidden", code: "session_hidden" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ session_id: "t1", model: "claude-opus-5-5", archived: true, read_only_reason: "archived" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+
+    const listedArchived = { ...claude, session_id: "t1", archived: true } as Session;
+    await show(listedArchived);
+    expect(rowsOf()["Answered by"]).toBe("claude-opus-5-5");
+    expect(rowsOf().Status).toBe("Archived");
+
+    missing = true;
+    const unlistedMissing = { ...claude, session_id: "t1", unlisted: true, capabilities: { read: true } } as Session;
+    await show(unlistedMissing);
+    expect(rowsOf()["Answered by"]).toBeUndefined();
+    expect(rowsOf().Status).toBeUndefined();
+    expect(document.querySelector("[role=dialog]")!.textContent).toContain("session hidden");
+  });
 });

@@ -4618,6 +4618,15 @@ func ok(err error) (any, error) { return nodekit.OK(err) }
 // sessionInfo is session.info for a session with a transcript here: what the transcript says (counts, model, version,
 // branch), its launcher, and the modes it runs with now.
 func (n *Node) sessionInfo(ctx context.Context, id string) (map[string]any, error) {
+	desktopDeleted := func(path string, missing bool, fallback error) error {
+		return nodekit.DesktopSessionDeletedError(path, missing, func(written time.Time, hasTime bool) bool {
+			n.mu.Lock()
+			kept, forked := n.kept[id], n.forked[id]
+			n.mu.Unlock()
+			x := readClaudeDesktopIndex(n.home)
+			return hasTime && x.DeletedTranscript(id, written, kept, forked) || !hasTime && x.DeletedExplicit(id, kept, forked)
+		}, func() error { return n.readErr(id, fallback) })
+	}
 	f, err := n.file(id)
 	if err != nil {
 		if src, ok := n.codexSource(id); ok {
@@ -4633,10 +4642,24 @@ func (n *Node) sessionInfo(ctx context.Context, id string) (map[string]any, erro
 			}
 			return nodekit.CodexUnavailableSessionInfo(id, src.thread, model, effort, n.effectiveStopCause(id)), nil
 		}
+		var nt noTranscript
+		if errors.As(err, &nt) {
+			return nil, desktopDeleted("", true, err)
+		}
 		return nil, n.readErr(id, err)
 	}
-	n.refresh(id, f)
+	if err := n.refresh(id, f); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, desktopDeleted("", true, noTranscript{id})
+		}
+		return nil, err
+	}
 	m := f.Meta()
+	if !m.Codex && m.Surface == transcript.SurfaceDesktop {
+		if err := desktopDeleted(f.Where(), false, noTranscript{id}); err != nil {
+			return nil, err
+		}
+	}
 	st, _ := n.state.get(id)
 	if st.Launcher == "" {
 		st.Launcher = n.inferLauncher(id)
@@ -4652,17 +4675,19 @@ func (n *Node) sessionInfo(ctx context.Context, id string) (map[string]any, erro
 		n.codexDesktopEffortRow(&row, src, n.metaOf(id))
 		model, effort = row.Model, row.Effort
 	}
-	if pane, err := n.paneFor(ctx, id); err == nil && !n.isAssistantSession(id) {
+	assistant := n.isAssistantSession(id)
+	if pane, err := n.paneFor(ctx, id); err == nil && !assistant {
 		if screen, err := n.readPane(ctx, pane, "visible", 60); err == nil && tuiMode(screen) != "" {
 			mode = tuiMode(screen) // shift+tab in the terminal shows up in the transcript only with the next prompt
 		}
 	}
 	path := f.Where()
 	cwd := m.Cwd // an agent's latest directory
-	if n.isAssistantSession(id) {
+	if assistant {
 		cwd = n.assistantCwd(id, path, cwd) // a conversation's own, where it started (#2368)
 	}
-	return nodekit.SessionInfoMap(id, path, cwd, model, st.Launcher, m.GitBranch, m.Version, mode, effort, m.ContextTokens, m.OutputTokens, m.Compactions, m.Turns, m.StartedAt, m.LastActivity, n.effectiveStopCause(id), st.TaskID, st.WorkspaceID, st.WorkspaceLabel), nil
+	return nodekit.SessionInfoMap(id, path, cwd, model, st.Launcher, mode, effort, m, assistant,
+		n.effectiveStopCause(id), st.TaskID, st.WorkspaceID, st.WorkspaceLabel), nil
 }
 
 // assistantCwd is the directory assistant conversation id runs in: its running process's, else where it started as

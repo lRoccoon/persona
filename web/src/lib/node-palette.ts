@@ -88,7 +88,7 @@ export function nodesFor(ctx: PaletteContext): Where[] {
     return [sectionOf(one ? termTabNode(mid, sp, tab, online) : termPaneNode(mid, sp, tab, pane, online), pane.title), sectionOf(termSpaceNode(mid, sp, online), sp.label)];
   }
   if (ctx.pane) {
-    const s = state.sessions[ctx.pane.mid]?.find((x) => x.session_id === ctx.pane!.sid);
+    const s = state.sessions[ctx.pane.mid]?.find((x) => x.session_id === ctx.pane!.sid && !x.unlisted);
     if (!s || s.assistant) return [];
     const online = machine(s.machine_id)?.online !== false;
     const out: Where[] = [sectionOf(sessionNode(s, online, { sessionOnly: false }), sessionTitle(s))];

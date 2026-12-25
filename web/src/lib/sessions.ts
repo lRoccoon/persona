@@ -80,6 +80,7 @@ function withLegacyView(session: Session, view: AgentView): Session {
 
 /** Apply the old-manager fallback before excluding hidden rows or folding children. */
 export function listedAgents(rows: Session[], cards: readonly Interaction[] = [], mutes?: AgentMutes): Session[] {
+  rows = rows.filter((s) => !s.unlisted);
   let sessions = rows;
   if (rows.some((s) => !s.view)) {
     const fallback = defaultManager();
@@ -346,7 +347,7 @@ const completeRows = shareRecent((on: boolean, bounded: boolean, loaded: boolean
   const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
   const sessions = heldLaunchRows(full.sessions.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
     const next = current.get(key(s));
-    return next && next !== before.get(key(s)) ? next : s;
+    return next && !next.unlisted && next !== before.get(key(s)) ? next : s;
   }), launches, Date.now());
   return { sessions, loaded: full.loaded, error: full.error };
 });

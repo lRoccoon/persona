@@ -1,8 +1,10 @@
 package nodekit
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -13,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // OK converts err into the standard node {"ok": true} map reply.
@@ -21,6 +25,31 @@ func OK(err error) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+// DesktopSessionDeletedError checks Claude Desktop deletion markers for a session.info read.
+// When missing is true (no transcript file on disk), only explicit markers and known entry associations apply.
+func DesktopSessionDeletedError(path string, missing bool, check func(written time.Time, hasTime bool) bool, notFound func() error) error {
+	if missing {
+		if check(time.Time{}, false) {
+			return &rpc.Error{Code: "conversation_deleted", Message: "Session deleted in Claude Desktop"}
+		}
+		return notFound()
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if check(time.Time{}, false) {
+				return &rpc.Error{Code: "conversation_deleted", Message: "Session deleted in Claude Desktop"}
+			}
+			return notFound()
+		}
+		return err
+	}
+	if check(st.ModTime(), true) {
+		return &rpc.Error{Code: "conversation_deleted", Message: "Session deleted in Claude Desktop"}
+	}
+	return nil
 }
 
 // CodexUnavailableSessionInfo builds the session.info map for a Codex app-server session without a local transcript.
@@ -36,17 +65,17 @@ func CodexUnavailableSessionInfo(id, thread, model, effort string, stopCause pro
 
 // SessionInfoMap builds the standard session.info map reply from resolved transcript and session metadata.
 func SessionInfoMap(
-	id, path, cwd, model, launcher, gitBranch, version, mode, effort string,
-	contextTokens, outputTokens, compactions, turns int,
-	startedAt, lastActivity time.Time,
+	id, path, cwd, model, launcher, mode, effort string, m transcript.Meta, assistant bool,
 	stopCause proto.StopCause,
 	taskID, workspaceID, workspaceLabel string,
 ) map[string]any {
 	return map[string]any{
 		"session_id": id, "transcript_path": path, "cwd": cwd, "model": model, "launcher": launcher,
-		"git_branch": gitBranch, "version": version, "permission_mode": mode, "effort": effort,
-		"context_tokens": contextTokens, "output_tokens": outputTokens, "compactions": compactions,
-		"turns": turns, "started_at": startedAt, "last_activity": lastActivity,
+		"git_branch": m.GitBranch, "version": m.Version, "permission_mode": mode, "effort": effort,
+		"context_tokens": m.ContextTokens, "output_tokens": m.OutputTokens, "compactions": m.Compactions,
+		"turns": m.Turns, "started_at": m.StartedAt, "last_activity": m.LastActivity,
+		"title":     transcript.ListTitle(cmp.Or(m.Title, transcript.Title(m.FirstUser))),
+		"assistant": assistant, "history_unavailable": false,
 		"stop_cause": stopCause,
 		"task_id":    taskID, "task_workspace_id": workspaceID, "workspace_label": workspaceLabel,
 	}

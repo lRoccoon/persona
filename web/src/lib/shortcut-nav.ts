@@ -67,7 +67,7 @@ export function machineStops(tree: HerdrMachine): { sids: string[]; to: Route }[
 /** ⌘⌥← / →: the tab before / after the one on the page, on the same machine, wrapping round; undefined when there is none to go to. */
 export function adjacentTab(machines: Machine[], sessions: Session[], at: PaneRef | undefined, dir: 1 | -1): Route | undefined {
   if (!at) return undefined;
-  const tree = buildMachineTree(machines, sessions).find((m) => m.machine.id === at.mid);
+  const tree = buildMachineTree(machines, sessions.filter((s) => !s.unlisted)).find((m) => m.machine.id === at.mid);
   if (!tree) return undefined;
   const stops = machineStops(tree);
   const i = stops.findIndex((s) => s.sids.includes(at.sid));
