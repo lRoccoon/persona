@@ -680,8 +680,6 @@ func TestLauncherQuotaChannelAliasesShareFlightCacheAndRefresh(t *testing.T) {
 		releaseOnce.Do(func() { close(release) })
 		t.Fatal("timed out waiting for first upstream quota call")
 	}
-	// Give sibling goroutines a brief moment to enter singleflight before releasing the first read.
-	time.Sleep(20 * time.Millisecond)
 	releaseOnce.Do(func() { close(release) })
 	wg.Wait()
 
