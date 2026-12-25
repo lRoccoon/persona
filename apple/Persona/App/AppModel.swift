@@ -1046,6 +1046,9 @@ final class AppModel {
     #endif
     /// A background wake can connect a socket without starting foreground route rechecks.
     @ObservationIgnored var routesInForeground = false
+    /// Active background wake leases (silent push, HealthKit workout wake); suspending links while
+    /// another lease is held would cut short an in-flight background tool call.
+    @ObservationIgnored var backgroundWakeLeases: Set<UUID> = []
     @ObservationIgnored let outboxWriter = Debouncer(.milliseconds(300))
     /// This device's own recent sends, and the withdrawn ones already handled (#24231, WithdrawnMessages.swift).
     @ObservationIgnored var ownSends = OwnSends()
@@ -1253,24 +1256,10 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: .phoneAccessAnswered, object: nil, queue: .main) { @Sendable [weak self] _ in
             MainActor.assumeIsolated { self?.registerPhone() }
         }
-        #if os(iOS)
-        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
-                                               queue: .main) { @Sendable [weak self] _ in
-            MainActor.assumeIsolated {
-                if self?.registryUnreadable == true {
-                    self?.retryRegistry()
-                }
-                // Opportunistic fast-path compensation when the process stays alive across unlock;
-                // durable recovery is backed by pending-refresh.json and BGAppRefreshTask.
-                Task { _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked() }
-            }
-        }
-        #else
         if registryUnreadable {
             NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
                                                    queue: .main) { @Sendable _ in MainActor.assumeIsolated { AppModel.shared.retryRegistry() } }
         }
-        #endif
         DemoHub.shared.onNotSent = { [weak self] in self?.toast = Toast(DemoText.notSent) }
         countBadges()
         startHeldRetryRestoration()

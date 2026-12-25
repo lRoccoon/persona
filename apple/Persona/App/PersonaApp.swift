@@ -266,6 +266,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // backed by durable HealthBackgroundEligibility so cold wakes register before WS hello arrives.
         HealthSummaryObserver.shared.sync()
         HealthSampleWatcher.shared.start()
+        // Register once per process for opportunistic unlock compensation when the process survives lock/unlock;
+        // durable recovery across suspension/termination is backed by pending-refresh.json and BGAppRefreshTask.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { @Sendable _ in
+            MainActor.assumeIsolated {
+                _ = Task { _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked() }
+            }
+        }
         Task {
             await HealthBackgroundEligibility.shared.loadFromDisk()
             HealthSummaryObserver.shared.sync()
@@ -619,7 +630,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         // That group's hub (`hub_id`, the key); unknown: every group.
         let group = AppModel.shared.pushGroup(info)
-        AppModel.shared.wakeLinks(group)
+        let wakeLease = AppModel.shared.beginBackgroundWake(group: group)
         #if os(iOS)
         Task {
             await HomeWidgetData.shared.restore()
@@ -640,7 +651,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             summaryRefresh.cancel()
             HomeWidgetWriter.shared.flush() // the hub woke it for the widgets (#5721), or anything they show changed
             #endif
-            if UIApplication.shared.applicationState == .background { AppModel.shared.suspendLinks() }
+            AppModel.shared.endBackgroundWake(wakeLease)
             done(.newData)
         }
     }

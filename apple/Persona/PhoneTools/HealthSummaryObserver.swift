@@ -42,8 +42,15 @@ final class HealthSummaryObserver {
     private var observers: [String: (type: HKSampleType, query: HKObserverQuery)] = [:]
     private(set) var activeTypeIdentifiers: Set<String> = []
     private(set) var backgroundRefused = false
+    private var observationGeneration = 0
+    private var deliveryTask: Task<Void, Never>?
 
     var isObserving: Bool { !activeTypeIdentifiers.isEmpty }
+
+    /// Awaits any in-flight serialized subscription mutations sent to `HealthBackgroundDeliveryCoordinator`.
+    func flushDeliveryChanges() async {
+        await deliveryTask?.value
+    }
 
     init(
         deliveryCoordinator: HealthBackgroundDeliveryCoordinator = .shared,
@@ -92,10 +99,12 @@ final class HealthSummaryObserver {
     }
 
     func start() {
+        var typesToSubscribe: [HKSampleType] = []
         for type in Self.observedTypes {
             let key = type.identifier
             guard !activeTypeIdentifiers.contains(key) else { continue }
             activeTypeIdentifiers.insert(key)
+            typesToSubscribe.append(type)
             if registersObservers {
                 let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable [weak self] _, completion, failure in
                     let done = HealthSummaryWakeDone(completion)
@@ -110,16 +119,26 @@ final class HealthSummaryObserver {
                 observers[key] = (type: type, query: query)
                 health.execute(query)
             }
-            let coordinator = deliveryCoordinator
-            Task { [weak self] in
+        }
+        guard !typesToSubscribe.isEmpty else { return }
+        let generation = observationGeneration
+        let coordinator = deliveryCoordinator
+        let previous = deliveryTask
+        deliveryTask = Task { [weak self] in
+            await previous?.value
+            var refused = false
+            for type in typesToSubscribe {
                 let ok = await coordinator.subscribe(subscriberID: Self.subscriberID, type: type, frequency: .hourly)
-                if !ok { self?.backgroundRefused = true }
+                if !ok { refused = true }
             }
+            guard let self, self.observationGeneration == generation, self.isObserving else { return }
+            if refused { self.backgroundRefused = true }
         }
     }
 
     func stop() {
         guard !activeTypeIdentifiers.isEmpty || !observers.isEmpty else { return }
+        observationGeneration &+= 1
         let stopped = observers
         observers.removeAll()
         activeTypeIdentifiers.removeAll()
@@ -128,14 +147,16 @@ final class HealthSummaryObserver {
             health.stop(entry.query)
         }
         let coordinator = deliveryCoordinator
-        Task {
+        let previous = deliveryTask
+        deliveryTask = Task {
+            await previous?.value
             await coordinator.unsubscribeAll(subscriberID: Self.subscriberID)
         }
     }
 
-    /// Handles one HealthKit wake. When the device is locked, persists the pending summary marker
-    /// and schedules `BGAppRefreshTask` compensation before returning so HealthKit's completion
-    /// handler runs promptly.
+    /// Handles one HealthKit wake. When the device is locked (or locks mid-refresh), persists
+    /// the pending summary marker and schedules `BGAppRefreshTask` compensation before returning
+    /// so HealthKit's completion handler runs promptly.
     func handleObserverWake(typeIdentifier: String, now: Date = Date()) async {
         guard isEligible() else { return }
         guard isDataAvailable() else {
@@ -146,6 +167,10 @@ final class HealthSummaryObserver {
         let refreshed = await refreshSummary()
         if refreshed {
             await pendingStore.clear(summary: true)
+        } else if !isDataAvailable() {
+            await pendingStore.markPending(summary: true, now: now)
+            scheduleBackgroundRefresh()
+            return
         }
         await drainPending()
     }

@@ -25,12 +25,18 @@ final class WorkoutReports {
     private var observer: HKObserverQuery?
     private var observerScope: HubScope?
     private var observerID: UUID?
+    private var deliveryTask: Task<Void, Never>?
     var observerActive: Bool { observerID != nil }
     private var activeScope: HubScope?
     private var refreshRequested = false
     private(set) var scheduledRefresh: Task<Void, Never>?
     private let resetKey: String
     private var generation = 0
+
+    /// Awaits any in-flight serialized subscription mutations sent to `HealthBackgroundDeliveryCoordinator`.
+    func flushDeliveryChanges() async {
+        await deliveryTask?.value
+    }
 
     nonisolated static var deliversInBackground: Bool {
         (Bundle.main.object(forInfoDictionaryKey: "PersonaHealthBackgroundDelivery") as? String)?.uppercased() == "YES"
@@ -379,6 +385,10 @@ final class WorkoutReports {
             if !started {
                 observerID = nil
                 observerScope = nil
+                return
+            }
+            if deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared {
+                enqueueDeliverySubscribe(identifier: identifier)
             }
             return
         }
@@ -393,8 +403,14 @@ final class WorkoutReports {
         }
         observer = query
         health.execute(query)
+        enqueueDeliverySubscribe(identifier: identifier)
+    }
+
+    private func enqueueDeliverySubscribe(identifier: UUID) {
         let coordinator = deliveryCoordinator
-        Task { [weak self] in
+        let previous = deliveryTask
+        deliveryTask = Task { [weak self] in
+            await previous?.value
             let ok = await coordinator.subscribe(
                 subscriberID: Self.deliverySubscriberID,
                 type: HKObjectType.workoutType(),
@@ -405,28 +421,82 @@ final class WorkoutReports {
         }
     }
 
-    private func handleBackgroundWake(model: AppModel, scope: HubScope) async {
-        if HealthDataLock.isProtectedDataAvailable() {
-            if await HealthTool.refreshSnapshot(allowPrompt: false) != nil {
-                await HealthPendingRefreshStore.shared.clear(summary: true)
-            }
-            _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
-        } else {
-            await HealthBackgroundRefreshTask.markLockedWake(summary: true)
+    private func enqueueDeliveryUnsubscribe() {
+        let coordinator = deliveryCoordinator
+        let previous = deliveryTask
+        deliveryTask = Task {
+            await previous?.value
+            await coordinator.unsubscribe(
+                subscriberID: Self.deliverySubscriberID,
+                type: HKObjectType.workoutType()
+            )
         }
-        var wokeLinks = false
+    }
+
+    func handleBackgroundWake(
+        model: AppModel,
+        scope: HubScope,
+        isDataAvailable: @escaping @Sendable () -> Bool = HealthDataLock.isProtectedDataAvailable,
+        pendingStore: HealthPendingRefreshStore = .shared,
+        markLockedWake: (@MainActor (HealthPendingRefreshStore) async -> Void)? = nil,
+        refreshSummarySnapshot: @MainActor () async -> Bool = {
+            await HealthTool.refreshSnapshot(allowPrompt: false) != nil
+        },
+        drainPending: @MainActor () async -> Void = {
+            _ = await HealthBackgroundRefreshTask.drainPendingIfUnlocked()
+        },
+        wakeTimeout: Duration = .seconds(8),
+        isBackground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .background }
+    ) async {
+        let recordLockedWake: @MainActor () async -> Void = {
+            if let markLockedWake {
+                await markLockedWake(pendingStore)
+            } else {
+                _ = await HealthBackgroundRefreshTask.markLockedWake(summary: true, store: pendingStore)
+            }
+        }
+
+        // Locked: never wake WS for a 8s handshake or hit HealthKit (which throws
+        // errorDatabaseInaccessible and fails writing .completeFileProtection state.json).
+        guard isDataAvailable() else {
+            await recordLockedWake()
+            return
+        }
+
+        // Primary path: acquire a reference-counted background wake lease so we do not cut short
+        // a concurrent silent push, wait for verified hello, and run workout read/upload first.
+        var wakeLease: UUID?
         if verifiedScope(for: model) == nil, backgroundObserverScope(for: model) == scope {
-            model.wakeLinks(scope.group)
-            wokeLinks = true
-            let deadline = ContinuousClock.now + .seconds(8)
+            wakeLease = model.beginBackgroundWake(group: scope.group)
+            let deadline = ContinuousClock.now + wakeTimeout
             while verifiedScope(for: model) == nil, ContinuousClock.now < deadline, !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
-        await refresh(model: model)
-        if wokeLinks, UIApplication.shared.applicationState == .background {
-            model.suspendLinks()
+        defer {
+            if let wakeLease {
+                model.endBackgroundWake(wakeLease, isBackground: isBackground)
+            }
         }
+        await refresh(model: model)
+        if let lease = wakeLease {
+            wakeLease = nil
+            model.endBackgroundWake(lease, isBackground: isBackground)
+        }
+
+        // Secondary path: once the workout report path has completed, refresh the throttled summary
+        // snapshot and drain pending locked wakes if still unlocked.
+        guard isDataAvailable() else {
+            await recordLockedWake()
+            return
+        }
+        if await refreshSummarySnapshot() {
+            await pendingStore.clear(summary: true)
+        } else if !isDataAvailable() {
+            await recordLockedWake()
+            return
+        }
+        await drainPending()
     }
 
     private func stopObserving() {
@@ -436,18 +506,15 @@ final class WorkoutReports {
         backgroundRefused = false
         if let hooks = hooksOverride {
             hooks.stopObserver()
+            if deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared {
+                enqueueDeliveryUnsubscribe()
+            }
             return
         }
         guard let activeObserver = observer else { return }
         health.stop(activeObserver)
         observer = nil
-        let coordinator = deliveryCoordinator
-        Task {
-            await coordinator.unsubscribe(
-                subscriberID: Self.deliverySubscriberID,
-                type: HKObjectType.workoutType()
-            )
-        }
+        enqueueDeliveryUnsubscribe()
     }
 
     func refresh(model: AppModel) async {

@@ -179,6 +179,9 @@ enum HealthBackgroundRefreshTask {
         store: HealthPendingRefreshStore = .shared,
         isDataAvailable: @escaping @Sendable () -> Bool = HealthDataLock.isProtectedDataAvailable,
         isEligible: @MainActor () -> Bool = { HealthBackgroundEligibility.shared.isEligibleForActiveScope },
+        ensureEligibilityLoaded: @MainActor () async -> Void = {
+            await HealthBackgroundEligibility.shared.loadFromDisk()
+        },
         refreshSummary: @MainActor () async -> Bool = {
             await HealthTool.refreshSnapshot(allowPrompt: false) != nil
         },
@@ -191,6 +194,9 @@ enum HealthBackgroundRefreshTask {
     ) async -> Bool {
         let pending = await store.load()
         guard pending.hasPendingWork else { return true }
+        if !isEligible() {
+            await ensureEligibilityLoaded()
+        }
         guard isEligible() else {
             await store.clearAll()
             return true

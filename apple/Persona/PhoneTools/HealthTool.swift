@@ -252,9 +252,10 @@ enum HealthTool {
         }
         guard eligible(), isHealthAvailable(), accessStatus() == .granted, isDataAvailable() else { return nil }
         if let fresh = await snapshotStore.cachedIfFresh(now: now) { return fresh }
-        return await coordinator.run {
+        return await coordinator.run(allowPrompt: allowPrompt) { bypassThrottle in
             await performSnapshotRefresh(
                 allowPrompt: allowPrompt,
+                bypassThrottle: bypassThrottle,
                 snapshotStore: snapshotStore,
                 isDataAvailable: isDataAvailable,
                 isEligible: eligible,
@@ -269,6 +270,7 @@ enum HealthTool {
 
     private static func performSnapshotRefresh(
         allowPrompt: Bool,
+        bypassThrottle: Bool,
         snapshotStore: any HealthSnapshotStoring,
         isDataAvailable: @escaping @Sendable () -> Bool,
         isEligible: @escaping @MainActor () -> Bool,
@@ -279,7 +281,7 @@ enum HealthTool {
         now: Date
     ) async -> HealthSnapshot? {
         guard isEligible(), isHealthAvailable(), accessStatus() == .granted, isDataAvailable() else { return nil }
-        if let fresh = await snapshotStore.cachedIfFresh(now: now) { return fresh }
+        if !bypassThrottle, let fresh = await snapshotStore.cachedIfFresh(now: now) { return fresh }
         if allowPrompt {
             if let requestAccess {
                 await requestAccess(metricNames)

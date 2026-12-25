@@ -472,6 +472,7 @@ extension AppModel {
 
     /// Back in the app: every group's socket opens again.
     func resumeLinks() {
+        backgroundWakeLeases.removeAll()
         routesInForeground = true
         addressBoard.cameToFront(at: .now) // probes from now on say what they came to (#11390)
         reportGroups() // a period in front begins for Developing Persona's connection tally
@@ -500,6 +501,35 @@ extension AppModel {
     /// A silent push in the background: the group that sent it connects for its call (nil: every group).
     func wakeLinks(_ group: String?) {
         for link in links where group == nil || link.group == group { link.live.wake() }
+    }
+
+    /// Acquires a reference-counted background wake lease and opens the target group's socket(s).
+    /// Pair with `endBackgroundWake(_:)` so concurrent background wakes (silent push, HealthKit
+    /// workout wake) do not tear down each other's live connections mid-flight.
+    @discardableResult
+    func beginBackgroundWake(group: String?) -> UUID {
+        let lease = UUID()
+        backgroundWakeLeases.insert(lease)
+        wakeLinks(group)
+        return lease
+    }
+
+    /// Releases a background wake lease; suspends links only when the last active lease completes
+    /// while the app is still in the background.
+    func endBackgroundWake(
+        _ lease: UUID,
+        isBackground: () -> Bool = {
+            #if os(iOS)
+            UIApplication.shared.applicationState == .background
+            #else
+            false
+            #endif
+        }
+    ) {
+        guard backgroundWakeLeases.remove(lease) != nil else { return }
+        if backgroundWakeLeases.isEmpty, isBackground() {
+            suspendLinks()
+        }
     }
 
     /// The group's name as lists label it: the user's name for it, else its first hub's (`hub_name`), else what the

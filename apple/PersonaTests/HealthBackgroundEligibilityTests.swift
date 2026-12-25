@@ -111,11 +111,13 @@ struct HealthBackgroundEligibilityTests {
             deliversInBackground: { true },
             registersObservers: false
         )
+        watcherDefaults.set(["heart_rate"], forKey: "health.watchedTypes")
         let sampleWatcher = HealthSampleWatcher(
             store: FakeSampleStore(),
             defaults: watcherDefaults,
             registersObservers: false,
             isLoaded: { eligibility.isEligibleForActiveScope },
+            isHealthDataAvailable: { true },
             deliveryCoordinator: coordinator
         )
         let workoutPlatform = MockWorkoutPlatform()
@@ -141,11 +143,16 @@ struct HealthBackgroundEligibilityTests {
         summaryObserver.sync()
         sampleWatcher.start()
         workoutReports.syncObservation(for: model)
+        await summaryObserver.flushDeliveryChanges()
+        await sampleWatcher.flushDeliveryChanges()
+        await workoutReports.flushDeliveryChanges()
 
         #expect(model.loadsHealth)
         #expect(eligibility.isEligibleForActiveScope)
         #expect(summaryObserver.isObserving)
         #expect(summaryObserver.activeTypeIdentifiers.count == HealthSummaryObserver.observedTypes.count)
+        #expect(sampleWatcher.isObserving)
+        #expect(sampleWatcher.activeTypes == ["heart_rate"])
         #expect(workoutReports.observerActive)
         #expect(workoutPlatform.stopCount == 0)
 
@@ -158,7 +165,12 @@ struct HealthBackgroundEligibilityTests {
         summaryObserver.sync()
         sampleWatcher.start()
         workoutReports.syncObservation(for: model)
+        await summaryObserver.flushDeliveryChanges()
+        await sampleWatcher.flushDeliveryChanges()
+        await workoutReports.flushDeliveryChanges()
         #expect(summaryObserver.isObserving)
+        #expect(sampleWatcher.isObserving)
+        #expect(sampleWatcher.activeTypes == ["heart_rate"])
         #expect(workoutReports.observerActive)
         #expect(workoutPlatform.stopCount == 0)
 
@@ -175,10 +187,16 @@ struct HealthBackgroundEligibilityTests {
         summaryObserver.sync()
         sampleWatcher.start()
         workoutReports.handleHello(model: model)
+        await summaryObserver.flushDeliveryChanges()
+        await sampleWatcher.flushDeliveryChanges()
+        await workoutReports.flushDeliveryChanges()
 
         #expect(!model.loadsHealth)
         #expect(!eligibility.isEligibleForActiveScope)
         #expect(!summaryObserver.isObserving)
+        #expect(!sampleWatcher.isObserving)
+        #expect(sampleWatcher.activeTypes.isEmpty)
+        #expect(sampleWatcher.watched == ["heart_rate"])
         #expect(!workoutReports.observerActive)
         #expect(workoutPlatform.stopCount == 1)
 
@@ -296,6 +314,134 @@ struct HealthBackgroundEligibilityTests {
         await eligibility.flushPersistence()
         #expect(!eligibility.isEligibleForActiveScope)
         #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "eligibility.json").path))
+    }
+
+    @Test func workoutBackgroundWakeSkipsHealthKitWhenLockedAndPrioritizesWorkoutWhenUnlocked() async throws {
+        let dir = makeTempDir("eligibility-workout-wake")
+        let pendingDir = makeTempDir("eligibility-workout-pending")
+        let workoutDir = makeTempDir("eligibility-workout-reports")
+        let (defaults, suite) = makeDefaults()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: pendingDir)
+            try? FileManager.default.removeItem(at: workoutDir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let hubA = PairedHub(
+            id: "hub-a-pairing",
+            config: ServerConfig(url: URL(string: "https://hub-a.invalid")!, token: "token-a"),
+            group: "",
+            hubID: "hub-a"
+        )
+        let model = makeModel(hubs: [hubA])
+        let link = try #require(model.hub)
+        let eligibility = HealthBackgroundEligibility(directory: dir, defaults: defaults, isLocalHealthEnabled: { true })
+        let pendingStore = HealthPendingRefreshStore(directory: pendingDir)
+
+        var events: [String] = []
+        let hooks = WorkoutReports.PlatformHooks(
+            isHealthDataAvailable: { true },
+            requestAuthorization: {},
+            askForNewTypes: {},
+            readWorkouts: { _, _ in
+                events.append("workout_read")
+                return ([], nil)
+            },
+            startObserver: { _ in true },
+            stopObserver: {}
+        )
+        let reports = WorkoutReports(
+            folder: workoutDir,
+            deliversInBackground: true,
+            hooks: hooks,
+            eligibility: eligibility
+        )
+
+        let healthHello = HubHello(features: ["modules", "module.health"], hubID: "hub-a")
+        link.received(healthHello)
+        eligibility.recordHello(group: "", hubID: "hub-a", features: Set(healthHello.features), isActiveHub: true)
+        await reports.setEnabled(true, model: model)
+        let scope = WorkoutReports.HubScope(group: "", hubID: "hub-a")
+
+        // 1. Locked wake: must record pending marker and return early without waking WS or reading HealthKit.
+        model.suspendLinks()
+        #expect(link.live.suspended)
+        await reports.handleBackgroundWake(
+            model: model,
+            scope: scope,
+            isDataAvailable: { false },
+            pendingStore: pendingStore,
+            markLockedWake: { store in
+                _ = await store.markPending(summary: true)
+            },
+            refreshSummarySnapshot: {
+                events.append("summary_refresh")
+                return true
+            },
+            drainPending: {
+                events.append("drain_pending")
+            },
+            wakeTimeout: .milliseconds(50),
+            isBackground: { true }
+        )
+        #expect(events.isEmpty)
+        #expect(link.live.suspended, "locked wake must not wake suspended WebSocket links")
+        #expect(await pendingStore.load().pendingSummaryRefresh)
+
+        // 2. Unlocked wake: workout read/upload runs before summary refresh and pending draining.
+        link.received(healthHello)
+        await reports.handleBackgroundWake(
+            model: model,
+            scope: scope,
+            isDataAvailable: { true },
+            pendingStore: pendingStore,
+            refreshSummarySnapshot: {
+                events.append("summary_refresh")
+                return true
+            },
+            drainPending: {
+                events.append("drain_pending")
+            },
+            wakeTimeout: .milliseconds(50),
+            isBackground: { true }
+        )
+        #expect(events == ["workout_read", "summary_refresh", "drain_pending"])
+        #expect(!(await pendingStore.load().pendingSummaryRefresh))
+    }
+
+    @Test func backgroundWakeLeasesKeepConnectionAliveUntilLastLeaseEnds() throws {
+        let hubA = PairedHub(
+            id: "hub-a-pairing",
+            config: ServerConfig(url: URL(string: "https://hub-a.invalid")!, token: "token-a"),
+            group: "",
+            hubID: "hub-a"
+        )
+        let model = makeModel(hubs: [hubA])
+        let link = try #require(model.hub)
+
+        model.suspendLinks()
+        #expect(link.live.suspended)
+
+        let silentPushLease = model.beginBackgroundWake(group: "")
+        #expect(!link.live.suspended)
+
+        let workoutLease = model.beginBackgroundWake(group: "")
+        #expect(!link.live.suspended)
+
+        // Releasing the workout wake while silent push is still active must NOT suspend links.
+        model.endBackgroundWake(workoutLease, isBackground: { true })
+        #expect(!link.live.suspended)
+
+        // Releasing the final lease while still in the background suspends links cleanly.
+        model.endBackgroundWake(silentPushLease, isBackground: { true })
+        #expect(link.live.suspended)
+
+        // Returning to foreground clears stale background leases so an old timer cannot suspend later.
+        let staleLease = model.beginBackgroundWake(group: "")
+        model.resumeLinks()
+        model.endBackgroundWake(staleLease, isBackground: { true })
+        #expect(!link.live.suspended)
     }
 }
 #endif

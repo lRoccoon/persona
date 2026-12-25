@@ -82,9 +82,14 @@ final class HealthSampleWatcher {
     private let health = HKHealthStore()
     private let store: any HealthSampleStoring
     private let defaults: UserDefaults
+    private let isHealthDataAvailable: () -> Bool
     private let deliveryCoordinator: HealthBackgroundDeliveryCoordinator
     private let pendingStore: HealthPendingRefreshStore
     private var observers: [String: HKObserverQuery] = [:]
+    private(set) var activeTypes: Set<String> = []
+    private var observerGenerations: [String: UInt64] = [:]
+    private var nextGeneration: UInt64 = 0
+    private var deliveryTask: Task<Void, Never>?
     private var running: Set<String> = []
     private var lastForeground: Date?
     /// HealthKit turned background delivery down for at least one type although the build has it.
@@ -93,11 +98,19 @@ final class HealthSampleWatcher {
     /// Off in tests: no HealthKit observer runs there.
     private let registersObservers: Bool
 
+    var isObserving: Bool { !activeTypes.isEmpty }
+
+    /// Awaits any in-flight serialized subscription mutations sent to `HealthBackgroundDeliveryCoordinator`.
+    func flushDeliveryChanges() async {
+        await deliveryTask?.value
+    }
+
     init(
         store: any HealthSampleStoring = HealthSampleStore.shared,
         defaults: UserDefaults = .standard,
         registersObservers: Bool = true,
         isLoaded: @escaping () -> Bool = { true },
+        isHealthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
         deliveryCoordinator: HealthBackgroundDeliveryCoordinator = .shared,
         pendingStore: HealthPendingRefreshStore = .shared
     ) {
@@ -105,6 +118,7 @@ final class HealthSampleWatcher {
         self.store = store
         self.defaults = defaults
         self.registersObservers = registersObservers
+        self.isHealthDataAvailable = isHealthDataAvailable
         self.deliveryCoordinator = deliveryCoordinator
         self.pendingStore = pendingStore
     }
@@ -123,11 +137,11 @@ final class HealthSampleWatcher {
     func start() {
         guard isLoaded() else {
             // Suspend delivery without unwatching types or discarding their anchors.
-            for name in Array(observers.keys) { stopObserving(name) }
+            for name in Array(activeTypes) { stopObserving(name) }
             lastForeground = nil
             return
         }
-        guard HKHealthStore.isHealthDataAvailable() else { return }
+        guard isHealthDataAvailable() else { return }
         for name in watched { observe(name) }
     }
 
@@ -164,25 +178,35 @@ final class HealthSampleWatcher {
     }
 
     private func observe(_ name: String) {
-        guard isLoaded(), registersObservers, observers[name] == nil, let entry = HealthCatalog.entry(named: name),
+        guard isLoaded(), !activeTypes.contains(name), let entry = HealthCatalog.entry(named: name),
               let type = HealthCatalog.objectType(entry) as? HKSampleType else { return }
-        // HealthKit retries a wake whose completion is never called, so it is called whatever the catch-up did.
-        let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable [weak self] _, completion, failure in
-            let done = HealthWakeDone(completion)
-            if let failure { Self.log.error("health observer failed: \(failure.localizedDescription, privacy: .public)") }
-            Task { @MainActor in
-                defer { done.call() }
-                guard let self else { return }
-                await self.handleObserverWake(name: name)
+        activeTypes.insert(name)
+        nextGeneration &+= 1
+        let generation = nextGeneration
+        observerGenerations[name] = generation
+        if registersObservers {
+            // HealthKit retries a wake whose completion is never called, so it is called whatever the catch-up did.
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable [weak self] _, completion, failure in
+                let done = HealthWakeDone(completion)
+                if let failure { Self.log.error("health observer failed: \(failure.localizedDescription, privacy: .public)") }
+                Task { @MainActor in
+                    defer { done.call() }
+                    guard let self else { return }
+                    await self.handleObserverWake(name: name)
+                }
             }
+            observers[name] = query
+            health.execute(query)
         }
-        observers[name] = query
-        health.execute(query)
+        guard registersObservers || deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared else { return }
         let coordinator = deliveryCoordinator
         let subscriber = Self.subscriberID(for: name)
-        Task { [weak self] in
+        let previous = deliveryTask
+        deliveryTask = Task { [weak self] in
+            await previous?.value
             let ok = await coordinator.subscribe(subscriberID: subscriber, type: type, frequency: .immediate)
-            if !ok { self?.backgroundRefused = true }
+            guard let self, self.observerGenerations[name] == generation, self.activeTypes.contains(name) else { return }
+            if !ok { self.backgroundRefused = true }
         }
     }
 
@@ -202,12 +226,21 @@ final class HealthSampleWatcher {
     }
 
     private func stopObserving(_ name: String) {
-        guard let query = observers.removeValue(forKey: name) else { return }
-        health.stop(query)
+        guard activeTypes.remove(name) != nil else { return }
+        observerGenerations.removeValue(forKey: name)
+        if activeTypes.isEmpty { backgroundRefused = false }
+        if let query = observers.removeValue(forKey: name) {
+            health.stop(query)
+        }
+        guard registersObservers || deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared else { return }
         if let entry = HealthCatalog.entry(named: name), let type = HealthCatalog.objectType(entry) {
             let coordinator = deliveryCoordinator
             let subscriber = Self.subscriberID(for: name)
-            Task { await coordinator.unsubscribe(subscriberID: subscriber, type: type) }
+            let previous = deliveryTask
+            deliveryTask = Task {
+                await previous?.value
+                await coordinator.unsubscribe(subscriberID: subscriber, type: type)
+            }
         }
     }
 
