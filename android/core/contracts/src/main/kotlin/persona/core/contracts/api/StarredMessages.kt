@@ -6,7 +6,16 @@ import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
 
 const val STARRED_MESSAGES_FEATURE = "starred_messages"
-internal val segmentPrefix = Regex("^segment:[^:]+:")
+
+internal fun String.isBarePositionalItemId(): Boolean {
+    if (!startsWith("line")) return false
+    val rest = removePrefix("line")
+    val hash = rest.indexOf('#')
+    if (hash <= 0 || hash == rest.lastIndex) return false
+    val linePart = rest.substring(0, hash)
+    val indexPart = rest.substring(hash + 1)
+    return linePart.all { it in '0'..'9' } && indexPart.all { it in '0'..'9' }
+}
 
 internal fun String?.isSourceDigest(): Boolean =
     this != null && length == 32 && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
@@ -29,16 +38,7 @@ data class StarredSource(
     val sourceFingerprint: String? = null,
 ) {
     val isPositional: Boolean
-        get() {
-            val localId = itemId.replaceFirst(segmentPrefix, "")
-            if (!localId.startsWith("line")) return false
-            val rest = localId.removePrefix("line")
-            val hash = rest.indexOf('#')
-            if (hash <= 0 || hash == rest.lastIndex) return false
-            val linePart = rest.substring(0, hash)
-            val indexPart = rest.substring(hash + 1)
-            return linePart.all { it in '0'..'9' } && indexPart.all { it in '0'..'9' }
-        }
+        get() = itemId.isBarePositionalItemId()
 
     val isVerified: Boolean
         get() {

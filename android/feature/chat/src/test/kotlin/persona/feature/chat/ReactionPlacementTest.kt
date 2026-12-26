@@ -104,15 +104,18 @@ class ReactionPlacementTest {
         rule.runOnIdle { assertNull(chat) }
     }
 
-    @Test fun segmentedReactionsDoNotUseTheSavedMessageProof() {
+    @Test fun segmentedTranscriptItemSupportsBothStarsAndReactions() {
         val context = StarredChatContext(SessionKey("m", "s"), StarredConversation.Assistant, "", "")
         val proof = "a".repeat(32)
-        val saved = Item("segment:b:line1#0", role = "user", kind = "text", sourceFingerprint = proof)
-        val reaction = saved.copy(sourceFingerprint = "segment:b:$proof")
-        assertNotNull(context.source(saved))
-        assertNull(context.source(reaction))
-        assertNull(context.reactionSource(saved))
-        assertNotNull(context.reactionSource(reaction))
+        val item = Item("segment:abc:line10#0", role = "user", kind = "text", sourceFingerprint = "segment:abc:$proof")
+        val source = StarredSource("m", "s", item.id, StarredConversation.Assistant, item.sourceFingerprint)
+        assertEquals(source, context.source(item))
+        assertEquals(source, context.reactionSource(item))
+
+        val bare = item.copy(sourceFingerprint = proof)
+        assertNotNull(context.source(bare))
+        assertNull(context.reactionSource(bare))
+        assertNull(context.reactionSource(item.copy(sourceFingerprint = "segment:xyz:$proof")))
     }
 
     @Test fun readOnlyConnectionsShowRowsWithoutMutationsAndDefaultManagerAcceptsUnstampedEvents() {
