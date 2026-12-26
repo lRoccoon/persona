@@ -1383,3 +1383,36 @@ func sharedReadersWaiting() int {
 	}
 	return waiting
 }
+
+func TestLogicalHighlightItemMetaProjectsFrozenSegment(t *testing.T) {
+	const digest = "abcdef0123456789abcdef0123456789"
+	const prefix = "segment:TwO:"
+	end := 3
+	conv := &db.LogicalConversation{Segments: []logwire.Segment{
+		{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "first", State: "retired"},
+		{ID: "TwO", Ordinal: 2, MachineID: "server", SessionID: "second", State: "retired", Offset: 10, FrozenEnd: &end},
+	}}
+	st := newMemHistoryStore()
+	for sid, items := range map[string][]proto.Item{
+		"first": {{ID: "line1#0", Role: "user", Kind: proto.KindText, Seq: 1, SourceFingerprint: digest}},
+		"second": {
+			{ID: "line1#0", Role: "user", Kind: proto.KindText, Seq: 1, SourceFingerprint: prefix + digest},
+			{ID: "stable", Role: "user", Kind: proto.KindText, Seq: 2},
+			{ID: "line3#0", Role: "user", Kind: proto.KindText, Seq: 3, SourceFingerprint: digest},
+			{ID: "line4#0", Role: "user", Kind: proto.KindText, Seq: 4, SourceFingerprint: digest},
+		},
+	} {
+		if err := st.PutConversationPage(t.Context(), db.ConversationPage{
+			MachineID: "server", SessionID: sid, History: "history", Revision: 1, ThroughSeq: len(items), Tail: true, Items: items,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs := []proto.UserInputPosition{{ID: "line1#0"}, {ID: prefix + "line1#0"}, {ID: prefix + "stable"}, {ID: prefix + "line3#0"}, {ID: prefix + "line4#0"}}
+	got := new(Service).loadLogicalHighlightItemMeta(t.Context(), st, conv, inputs, nil)
+	if len(got) != 4 || got["line1#0"].SourceFingerprint != digest || got[prefix+"line1#0"].SourceFingerprint != prefix+digest ||
+		got[prefix+"stable"].Seq != 12 || got[prefix+"stable"].SourceFingerprint != "" ||
+		got[prefix+"line3#0"].Seq != 13 || got[prefix+"line3#0"].SourceFingerprint != prefix+digest {
+		t.Fatalf("incorrect projected highlight metadata or visible range: %+v", got)
+	}
+}

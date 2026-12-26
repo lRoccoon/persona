@@ -197,3 +197,73 @@ func TestRewindArchivesTheActualCut(t *testing.T) {
 		})
 	}
 }
+
+type subtreeHost struct {
+	conversationReadHost
+	items []proto.Item
+}
+
+func (h subtreeHost) ReadPhysical(_ context.Context, machine, method string, _ any) (json.RawMessage, error) {
+	if machine != "second" || method != assistantwire.DeviceSessionBranchSubtree {
+		return nil, errNoDevices
+	}
+	return json.Marshal(map[string]any{"items": h.items})
+}
+
+func TestSegmentBranchFingerprints(t *testing.T) {
+	const digest = "abcdef0123456789abcdef0123456789"
+	const prefix = "segment:TwO:"
+	conv := &db.LogicalConversation{Segments: []logwire.Segment{
+		{ID: "one", Ordinal: 1, State: "retired"},
+		{ID: "TwO", Ordinal: 2, State: "active", MachineID: "second", SessionID: "physical"},
+	}}
+	items := []proto.Item{
+		{ID: "line1#0", Seq: 1, SourceFingerprint: digest},
+		{ID: prefix + "line2#0", Seq: 2, SourceFingerprint: prefix + digest},
+		{ID: "stable", Seq: 3},
+	}
+	check := func(t *testing.T, got []proto.Item) {
+		t.Helper()
+		if len(got) != 3 || got[0].ID != prefix+"line1#0" || got[0].SourceFingerprint != prefix+digest ||
+			got[1].ID != prefix+"line2#0" || got[1].SourceFingerprint != prefix+digest ||
+			got[2].ID != prefix+"stable" || got[2].SourceFingerprint != "" {
+			t.Errorf("incorrect branch identities: %+v", got)
+		}
+	}
+	t.Run("cut and archive", func(t *testing.T) {
+		raw, err := json.Marshal(cutReport{Target: "line1#0", Cut: &assistantwire.RewindReport{Items: items}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, _ := readCutReport(raw, conv)
+		check(t, report.Cut.Items)
+		c := New(fakeHost{platformtest.NewBase(t)}, nil)
+		ctx := t.Context()
+		if _, err := c.createPendingBranch(ctx, db.ConversationBranchSnapshot{
+			ID: "branch", GroupID: "group", MachineID: "origin", SessionID: "logical",
+			ReplacedItemID: report.Target, Kind: proto.BranchKindRewind, Items: report.Cut.Items,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.commitBranch(ctx, "branch"); err != nil {
+			t.Fatal(err)
+		}
+		found, err := c.findArchivedBranchItem(ctx, "origin", "logical", prefix+"line1#0")
+		if err != nil || found == nil || found.Item.SourceFingerprint != prefix+digest {
+			t.Fatalf("archived item lost its public fingerprint: %+v, %v", found, err)
+		}
+	})
+	t.Run("node subtree", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		base.SetStore(&struct {
+			*platformtest.MemStore
+			ports.LogicalConversationStore
+		}{base.MemStore(), inputStore{conv: conv}})
+		c := New(subtreeHost{conversationReadHost{fakeHost{base}}, items}, nil)
+		sub, err := c.readNodeSubtree(t.Context(), "origin", "logical", "root", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, sub.items)
+	})
+}

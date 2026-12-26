@@ -5,7 +5,7 @@ import { shortTime } from "../lib/format";
 import { healthModuleOff, healthReadOnly } from "../lib/health-archive";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { restoredStarKey } from "../lib/starred-backup";
-import { positionalStar, type Star, useStarMark } from "../lib/starred-rows";
+import { positionalStar, starProof, type Star, useStarMark, verifiedStarSource } from "../lib/starred-rows";
 import { checkStarSource, reloadStarred, removeStar, useStarredList } from "../lib/starred";
 import { useStore, type State } from "../lib/store";
 import type { Session } from "../lib/types";
@@ -25,7 +25,8 @@ const PREVIEW_LINES = 6;
 
 export function starRoute(star: Star, row?: Session): Route {
   const { machine_id: mid, session_id: sid, item_id: item } = star;
-  const at = positionalStar(item) ? (star.source_fingerprint && `star:${star.source_fingerprint}:${item}`) || undefined : item;
+  const proof = starProof(item, star.source_fingerprint);
+  const at = proof === undefined ? undefined : proof ? `star:${proof}:${item}` : item;
   // A stored Health conversation whose module is off opens in the read-only archive, at the starred message; the
   // writer chat its conversation address would open is not there while the module is off.
   if (star.conversation === "assistant" && row?.assistant && row.space && healthReadOnly(row.space)) {
@@ -149,7 +150,7 @@ const StarCard = memo(function StarCard({ star, canWrite, afterRemove }: { star:
   const sessionRow = useStore((s) => starSessionRow(s, star));
   const source = starRoute(star, sessionRow);
   const positional = positionalStar(star.item_id);
-  const unavailable = sourceStatus === "unavailable" || positional && !star.source_fingerprint;
+  const unavailable = sourceStatus === "unavailable" || !verifiedStarSource(star.item_id, star.source_fingerprint);
   const openOriginal = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!positional) {
       onLinkClick(event, source);

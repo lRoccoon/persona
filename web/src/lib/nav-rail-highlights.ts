@@ -2,7 +2,7 @@
 // and local optimistic overlays for the experimental chat timeline highlights (#18813, #18867).
 import { NAV_RAIL_METRICS as M } from "../ui/nav-rail-metrics";
 import { lineItemIds } from "./chat-search";
-import { positionalStar } from "./starred-rows";
+import { matchesStarSource, positionalStar } from "./starred-rows";
 import type { ChatLine } from "./turns";
 import type { Interaction, Item } from "./types";
 import type { NavRailTick } from "./nav-rail";
@@ -465,8 +465,15 @@ export function overlayLocalHighlights(
 ): NavRailTick[] {
   if (ticks.length === 0) return ticks as NavRailTick[];
 
+  const itemFingerprint = new Map<string, string>();
+  if (starredRows.size) {
+    for (const it of items) {
+      if (positionalStar(it.id)) itemFingerprint.set(it.id, it.source_fingerprint ?? "");
+    }
+  }
+
   // 1. Parse session-local starred item IDs, fingerprints, and optional sequence numbers.
-  interface LocalStarEntry { itemId: string; proof: string; seq?: number }
+  interface LocalStarEntry { itemId: string; seq?: number }
   const starredAdded = new Map<string, LocalStarEntry>(); // item_id -> entry
   const starredRemoved = new Map<string, LocalStarEntry>();
   for (const [rawKey, mark] of starredRows) {
@@ -475,9 +482,9 @@ export function overlayLocalHighlights(
     if (!Array.isArray(parsed) || parsed.length < 5) continue;
     const [m, s, itemId, , proof] = parsed as [string, string, string, string, string];
     if (m !== mid || s !== sid || !itemId) continue;
+    if (typeof proof !== "string" || !matchesStarSource(itemId, proof, itemFingerprint)) continue;
     const entry: LocalStarEntry = {
       itemId,
-      proof: typeof proof === "string" ? proof : "",
       seq: typeof mark.seq === "number" && Number.isSafeInteger(mark.seq) && mark.seq > 0 ? mark.seq : undefined,
     };
     if (mark.pending === "remove") {
@@ -497,21 +504,10 @@ export function overlayLocalHighlights(
     return ticks as NavRailTick[];
   }
 
-  // Build item metadata lookup for fingerprint verification and tool_use_id -> item_id mapping.
-  const itemFingerprint = new Map<string, string>();
   const toolUseItemIds = new Set<string>();
   for (const it of items) {
-    if (it.source_fingerprint) itemFingerprint.set(it.id, it.source_fingerprint);
     if (it.tool_use_id && activeToolUseIds.has(it.tool_use_id)) toolUseItemIds.add(it.id);
   }
-
-  const fingerprintMatches = (entry: LocalStarEntry): boolean => {
-    if (!positionalStar(entry.itemId)) return true;
-    const fp = itemFingerprint.get(entry.itemId) ?? "";
-    if (fp) return entry.proof === fp;
-    // Unloaded positional item: require non-empty proof (server validates authoritative fingerprint).
-    return entry.proof !== "";
-  };
 
   // Map loaded line ID -> local star / pending overlays.
   const lineStarAdd = new Set<string>();
@@ -524,16 +520,12 @@ export function overlayLocalHighlights(
     let anyRemoved = false;
     for (const id of ids) {
       if (toolUseItemIds.has(id)) lineNeedsYou.add(line.id);
-      const added = starredAdded.get(id);
-      if (added) {
+      if (starredAdded.has(id)) {
         matchedLoadedItemIds.add(id);
-        if (fingerprintMatches(added)) anyStarred = true;
-      } else {
-        const removed = starredRemoved.get(id);
-        if (removed) {
-          matchedLoadedItemIds.add(id);
-          if (fingerprintMatches(removed)) anyRemoved = true;
-        }
+        anyStarred = true;
+      } else if (starredRemoved.has(id)) {
+        matchedLoadedItemIds.add(id);
+        anyRemoved = true;
       }
     }
     if (anyStarred) lineStarAdd.add(line.id);
@@ -550,7 +542,6 @@ export function overlayLocalHighlights(
   const mapUnloaded = (entries: Map<string, LocalStarEntry>, target: Set<number>) => {
     for (const entry of entries.values()) {
       if (matchedLoadedItemIds.has(entry.itemId)) continue;
-      if (!fingerprintMatches(entry)) continue;
       const direct = tickIndexByItemId.get(entry.itemId);
       if (direct !== undefined) {
         target.add(direct);

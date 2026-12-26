@@ -38,8 +38,9 @@ vi.mock("./starred-rows", async (original) => ({
 import { setPairedToken, setToken } from "./api";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, settleRosterDefault } from "./manager-choice";
 import { addStar, checkStarSource, removeStar, resetStarredForTest, startStarred } from "./starred";
-import { starKey } from "./starred-rows";
-import { readStarTarget } from "../views/chat/land-message";
+import { positionalStar, starrable, starKey } from "./starred-rows";
+import type { Transcript } from "../views/chat/useTranscript";
+import { landMessage, readStarTarget } from "../views/chat/land-message";
 
 const input: StarInput = {
   machine_id: "test-machine", session_id: "test-session", item_id: "test-item",
@@ -188,4 +189,73 @@ it("propagates optional seq on addStar, compact index refs, and optimistic pendi
   finishPost({ star: created });
   await pendingAdd;
   expect(io.rows.get(starKey(nextInput))).toEqual({ id: "star-58", seq: 58 });
+});
+
+it("keeps segmented position keys and links bound to the exact transcript proof", async () => {
+  const item = "segment:Part2:line12#0";
+  const digest = "a".repeat(32);
+  const fingerprint = "segment:Part2:" + digest;
+  const origin = { mid: star.machine_id, sid: star.session_id, item };
+  const saved = { ...star, item_id: item, source_fingerprint: fingerprint };
+  expect(positionalStar(item)).toBe(true);
+  expect(starrable({ ...origin, fingerprint })).toBe(true);
+  const upper = "segment:Part2:" + digest.toUpperCase();
+  expect(starrable({ ...origin, fingerprint: upper })).toBe(true);
+  expect(starKey({ ...saved, source_fingerprint: upper })).toBe(starKey(saved));
+  expect(readStarTarget(`star:${upper}:${item}`)).toEqual({ item, fingerprint });
+  expect(JSON.parse(starKey(saved))[4]).toBe(fingerprint);
+  expect(JSON.parse(starKey({ ...saved, source_fingerprint: undefined }))[4]).toBe("saved:" + saved.id);
+  expect(readStarTarget(`star:${fingerprint}:${item}`)).toEqual({ item, fingerprint });
+  expect(readStarTarget(`star:${fingerprint}:line12#0`)).toBeUndefined();
+  expect(starrable({ ...origin, item: "line12#0", fingerprint })).toBe(false);
+  for (const bad of ["", digest, "segment::" + digest, "segment:part2:" + digest, fingerprint + "a", fingerprint.slice(0, -1) + "g"]) {
+    expect(starrable({ ...origin, fingerprint: bad })).toBe(false);
+    expect(readStarTarget(`star:${bad}:${item}`)).toBeUndefined();
+    await expect(checkStarSource({ ...saved, source_fingerprint: bad })).resolves.toBe("unavailable");
+  }
+  expect(io.fullItem).not.toHaveBeenCalled();
+  io.fullItem.mockResolvedValueOnce({ id: item, source_fingerprint: upper });
+  await expect(checkStarSource(saved)).resolves.toBe("verified");
+  io.fullItem.mockResolvedValueOnce({ id: item, source_fingerprint: fingerprint });
+  await expect(checkStarSource({ ...saved, source_fingerprint: upper })).resolves.toBe("verified");
+  io.fullItem.mockResolvedValueOnce({ id: item, source_fingerprint: fingerprint });
+  await expect(checkStarSource(saved)).resolves.toBe("verified");
+  io.fullItem.mockResolvedValueOnce({ id: item, source_fingerprint: "segment:Part2:" + "b".repeat(32) });
+  await expect(checkStarSource(saved)).resolves.toBe("unavailable");
+  for (const stable of ["msg-1", "segment:Part2:msg-1"]) {
+    expect(positionalStar(stable)).toBe(false);
+    expect(starKey({ ...star, item_id: stable, source_fingerprint: "" })).toBe(starKey({ ...star, item_id: stable }));
+    expect(starrable({ ...origin, item: stable })).toBe(true);
+    expect(starrable({ ...origin, item: stable, fingerprint })).toBe(false);
+    await expect(checkStarSource({ ...star, item_id: stable })).resolves.toBe("verified");
+  }
+});
+
+it("lands on a segmented star only when the full item, transcript and row agree", async () => {
+  const id = "segment:Part2:line12#0";
+  const fingerprint = "segment:Part2:" + "a".repeat(32);
+  const upper = "segment:Part2:" + "A".repeat(32);
+  const scroller = document.createElement("div");
+  const row = document.createElement("div");
+  row.dataset.items = id;
+  row.dataset.sourceFingerprint = upper;
+  const stale = row.cloneNode() as HTMLElement;
+  stale.dataset.sourceFingerprint = "segment:part2:" + "a".repeat(32);
+  scroller.append(stale, row);
+  const land = vi.fn();
+  const item = { id, seq: 12, kind: "text", role: "assistant", source_fingerprint: upper };
+  io.fullItem.mockResolvedValueOnce(item);
+  const view = {
+    scope: "m/s", transcript: () => ({ items: [item] } as Transcript),
+    lineFor: () => undefined, beginSeek: () => scroller, land,
+  };
+  vi.stubGlobal("CSS", { escape: (value: string) => value });
+  try {
+    await landMessage({ target: `star:${fingerprint}:${id}`, mid: "m", sid: "s", view, fromLink: true,
+      current: () => true, loadEarlier: async () => {} });
+    await vi.waitFor(() => expect(land).toHaveBeenCalledWith(row, scroller));
+    expect(io.toast).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

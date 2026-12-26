@@ -515,6 +515,14 @@ type cutReport struct {
 	Cut    *assistantwire.RewindReport `json:"cut"`
 }
 
+// Node replies may already contain public IDs and positional fingerprints.
+func publicBranchID(segment, id string) string {
+	if _, _, already := proto.ParseSegmentItemID(id); id == "" || already {
+		return id
+	}
+	return proto.SegmentItemID(segment, id)
+}
+
 // readCutReport takes the report out of the answer. The point it was cut at stays in, by its public id.
 func readCutReport(out json.RawMessage, conv *db.LogicalConversation) (r cutReport, answer json.RawMessage) {
 	if json.Unmarshal(out, &r) != nil {
@@ -522,17 +530,14 @@ func readCutReport(out json.RawMessage, conv *db.LogicalConversation) (r cutRepo
 	}
 	if conv != nil {
 		if active, ok := conv.Active(); ok && active.Ordinal > 1 {
-			public := func(id string) string {
-				if _, _, already := proto.ParseSegmentItemID(id); id == "" || already {
-					return id
-				}
-				return proto.SegmentItemID(active.ID, id)
-			}
+			public := func(id string) string { return publicBranchID(active.ID, id) }
 			r.Target = proto.ItemID(public(string(r.Target)))
 			if r.Cut != nil {
 				r.Cut.After = proto.ItemID(public(string(r.Cut.After)))
 				for i := range r.Cut.Items {
-					r.Cut.Items[i].ID = public(r.Cut.Items[i].ID)
+					item := &r.Cut.Items[i]
+					item.ID = public(item.ID)
+					item.SourceFingerprint = public(item.SourceFingerprint)
 				}
 				for i, id := range r.Cut.Omitted {
 					r.Cut.Omitted[i] = proto.ItemID(public(string(id)))
@@ -1724,11 +1729,9 @@ func (s *Component) readNodeSubtree(ctx context.Context, mid, sid, rootUUID stri
 	out.items, out.partial = res.Items, res.Partial
 	if out.segment != "" {
 		for i := range out.items {
-			if out.items[i].ID != "" {
-				if _, _, prefixed := proto.ParseSegmentItemID(out.items[i].ID); !prefixed {
-					out.items[i].ID = proto.SegmentItemID(out.segment, out.items[i].ID)
-				}
-			}
+			item := &out.items[i]
+			item.ID = publicBranchID(out.segment, item.ID)
+			item.SourceFingerprint = publicBranchID(out.segment, item.SourceFingerprint)
 		}
 	}
 	return out, nil

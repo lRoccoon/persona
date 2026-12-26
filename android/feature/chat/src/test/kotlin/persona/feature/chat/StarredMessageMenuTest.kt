@@ -53,7 +53,28 @@ class StarredMessageMenuTest {
             stars.remove(found)
             return found
         }
-        override suspend fun fullItem(session: SessionKey, itemId: String) = Item(id = itemId, role = "assistant", kind = "text", text = "Full")
+        var fingerprint: String? = null
+        override suspend fun fullItem(session: SessionKey, itemId: String) =
+            Item(id = itemId, role = "assistant", kind = "text", text = "Full", sourceFingerprint = fingerprint)
+    }
+
+    @Test fun storeVerifiesSegmentedOriginalBeforeJumping() = runBlocking {
+        val api = FakeStarredApi()
+        val store = StarredMessagesStore(api, offered = true)
+        val chat = StarredChatContext(SessionKey("m", "s"), StarredConversation.Agent, "", "")
+        val proof = "segment:abc:" + "a".repeat(32)
+        val item = Item("segment:abc:line3#0", role = "user", kind = "text", text = "Prompt", sourceFingerprint = proof)
+        val source = checkNotNull(chat.source(item))
+        store.loadIndex()
+        val draft = checkNotNull(chat.draft(item, MessageTarget(item.id, "Prompt", user = true, starItem = item)))
+        assertTrue(store.add(draft).isSuccess)
+        store.loadIndex()
+        assertEquals("sm-1", store.state.value.referenceId(source))
+        api.fingerprint = proof
+        assertEquals(StarredOriginal.Verified, store.verifyOriginal(source))
+        api.fingerprint = "segment:abc:" + "b".repeat(32)
+        assertEquals(StarredOriginal.Unavailable, store.verifyOriginal(source))
+        assertNull(store.state.value.referenceId(source.copy(sourceFingerprint = api.fingerprint)))
     }
 
     @Test fun messageActionsIncludeStarAndUnstarOnlyWhenAvailableAndNotPending() {

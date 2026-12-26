@@ -368,3 +368,58 @@ func TestStarredOptionalSeqRoundTripCompatAndValidation(t *testing.T) {
 		doStar(t, mux, "POST", "", "full", string(raw), 400, nil)
 	}
 }
+
+func TestStarredSegmentFingerprint(t *testing.T) {
+	store := &starTestStore{}
+	_, mux, events := newStarTestBook(store)
+	post := func(item, fingerprint string, status int) Star {
+		t.Helper()
+		in := testStar(item)
+		in.SourceFingerprint = fingerprint
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct{ Star Star }
+		doStar(t, mux, "POST", "", "full", string(raw), status, &response)
+		return response.Star
+	}
+	const item = "segment:Part2:line12#0"
+	const digest = "0123456789abcdef0123456789abcdef"
+	const proof = "segment:Part2:" + digest
+	star := post(item, "segment:Part2:"+strings.ToUpper(digest), 200)
+	if star.ID == "" || star.Item != item || star.SourceFingerprint != proof {
+		t.Fatalf("unexpected saved star: %+v", star)
+	}
+	doc, err := loadStars(t.Context(), store)
+	if err != nil || len(doc.Stars) != 1 || doc.Stars[0].StarSource != star.StarSource {
+		t.Fatalf("stored stars: %+v, %v", doc, err)
+	}
+	var list struct{ Stars []Star }
+	var index struct{ Refs []starRef }
+	doStar(t, mux, "GET", "", "full", "", 200, &list)
+	doStar(t, mux, "GET", "?index=1", "full", "", 200, &index)
+	if len(list.Stars) != 1 || list.Stars[0].StarSource != star.StarSource ||
+		len(index.Refs) != 1 || index.Refs[0].StarSource != star.StarSource || index.Refs[0].ID != star.ID {
+		t.Fatalf("inconsistent list or index: %+v %+v", list, index)
+	}
+	if retry := post(item, proof, 200); retry.ID != star.ID || len(*events) != 1 || store.revision != 1 {
+		t.Fatal("normalized retry wrote another star")
+	}
+	for _, bad := range []string{digest, "segment:part2:" + digest, "segment::" + digest, proof[:len(proof)-1], proof + "0", proof[:len(proof)-1] + "z"} {
+		post(item, bad, 400)
+	}
+	for _, id := range []string{"line12#0", "segment::line12#0", "segment:Part2:msg-1", "msg-1"} {
+		post(id, proof, 400)
+	}
+	post("msg-1", digest, 400)
+	post("segment:Part2:msg-1", "", 200)
+	if legacy := post(item, "", 200); legacy.ID == star.ID || legacy.SourceFingerprint != "" {
+		t.Fatal("legacy snapshot claimed a verified position")
+	}
+	var deleted struct{ Removed *Star }
+	doStar(t, mux, "DELETE", "/"+star.ID, "full", "", 200, &deleted)
+	if deleted.Removed == nil || deleted.Removed.StarSource != star.StarSource {
+		t.Fatal("delete lost the segmented source")
+	}
+}

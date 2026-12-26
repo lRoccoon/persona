@@ -3,16 +3,9 @@ package persona.core.contracts.api
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-private val segmentPrefix = Regex("^segment:[^:]+:")
-
-/** Only reactions require the positional proof to carry the same segment prefix as the item. */
+/** Reactions only require a proof for positional items. */
 val StarredSource.isVerifiedReactionSource: Boolean
-    get() {
-        val prefix = segmentPrefix.find(itemId)?.value.orEmpty()
-        if (!itemId.removePrefix(prefix).isBarePositionalItemId()) return true
-        val proof = sourceFingerprint ?: return false
-        return proof.startsWith(prefix) && proof.removePrefix(prefix).isSourceDigest()
-    }
+    get() = verifiedSource(allowStableFingerprint = true)
 
 @Serializable
 data class MessageReaction(

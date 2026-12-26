@@ -108,10 +108,21 @@ func (in *StarInput) validate() error {
 		return errStarInput
 	}
 	if in.SourceFingerprint != "" {
-		if _, err := hex.DecodeString(in.SourceFingerprint); len(in.SourceFingerprint) != 32 || err != nil || !proto.PositionalItemID(in.Item) {
+		if !proto.PositionalItemID(in.Item) {
 			return errStarInput
 		}
-		in.SourceFingerprint = strings.ToLower(in.SourceFingerprint)
+		prefix := ""
+		if segment, _, ok := proto.ParseSegmentItemID(in.Item); ok {
+			prefix = proto.SegmentItemID(segment, "")
+		}
+		digest, ok := strings.CutPrefix(in.SourceFingerprint, prefix)
+		if !ok || len(digest) != 32 {
+			return errStarInput
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return errStarInput
+		}
+		in.SourceFingerprint = prefix + strings.ToLower(digest)
 	}
 	in.Title, in.Speaker = starLabel(in.Title), starLabel(in.Speaker)
 	in.Text = strings.ReplaceAll(in.Text, "\x00", "")

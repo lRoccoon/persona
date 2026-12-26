@@ -106,11 +106,13 @@ describe("buildTurnStarControl", () => {
     expect(await loadText?.()).toBe("Cold turn prompt");
   });
 
-  it("verifies source_fingerprint via fullItem before starring an unloaded positional turn", async () => {
+  it.each(["", "segment:s2:"])("checks the full item before starring an unloaded %s position", async (prefix) => {
+    const id = prefix + "line40#0";
+    const proof = prefix + "a".repeat(32);
     mocks.fullItem.mockResolvedValueOnce({
-      id: "line40#0", seq: 40, role: "user", kind: "text", text: "Complete positional prompt", source_fingerprint: "fp-40",
+      id, seq: 40, role: "user", kind: "text", text: "Complete positional prompt", source_fingerprint: proof,
     });
-    const tick: NavRailTick = { id: "seg:line40#0", seq: 40, ordinal: 20, preview: "Complete positional..." };
+    const tick: NavRailTick = { id: "seg:" + id, seq: 40, ordinal: 20, preview: "Complete positional..." };
     const ctl = buildTurnStarControl({
       tick, mid: "node-1", sid: "cold-agent", lines: [], items: [], starredRows: new Map(),
       chat: { ...chat, assistant: false },
@@ -118,11 +120,24 @@ describe("buildTurnStarControl", () => {
     ctl.toggle();
     await vi.waitFor(() => expect(mocks.addStar).toHaveBeenCalledOnce());
     expect(mocks.addStar.mock.calls[0][0]).toMatchObject({
-      item_id: "line40#0",
-      source_fingerprint: "fp-40",
+      item_id: id,
+      source_fingerprint: proof,
       seq: 40,
       text: "Complete positional prompt",
     });
+  });
+
+  it("ignores unverified segmented snapshots even if their sequence matches", () => {
+    const item_id = "segment:s2:line40#0";
+    const tick: NavRailTick = { id: "seg:" + item_id, seq: 40, ordinal: 20, preview: "Prompt" };
+    for (const source_fingerprint of [undefined, "a".repeat(32), "segment:s3:" + "a".repeat(32)]) {
+      const key = starKey({ machine_id: "m", session_id: "s", item_id, conversation: "assistant", source_fingerprint, id: "saved" });
+      const ctl = buildTurnStarControl({
+        tick, mid: "m", sid: "s", lines: [], items: [], chat,
+        starredRows: new Map([[key, { id: "saved", seq: 40 }]]),
+      });
+      expect(ctl?.starred).toBe(false);
+    }
   });
 
   it("matches unloaded cold-session stars by seq interval for one-click unstar", async () => {

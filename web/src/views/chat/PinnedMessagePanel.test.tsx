@@ -711,6 +711,36 @@ describe("PinnedMessagePanel", () => {
     expect(host.querySelector('[data-pinned-message-panel="a1#0"]')?.textContent).toContain("Lazy loaded side-by-side message body.");
   });
 
+  it("offers Star with the original segmented position and fingerprint", async () => {
+    setToken("test-pinned-star-token");
+    setStarredEnabled(true);
+    setStarredSummary(0, true);
+    setStarredRows(new Map(), true);
+    const id = "segment:Part2:line11#0";
+    const fingerprint = "segment:Part2:" + "a".repeat(32);
+    const text = "Pinned positional reply.";
+    writeMemoryPage(feedCacheScope(), {
+      machineID: "m", sessionID: "s", hasMore: false,
+      items: [{ id, kind: "text", role: "assistant", text, seq: 11, source_fingerprint: fingerprint }],
+    });
+    onTestFinished(registerChatActions("m", "s", { actions: makeLiveActions() }));
+    const panel: MessagePanel = { kind: "message", mid: "m", sid: "s", id, role: "assistant", speaker: "Persona", text };
+    await act(async () => {
+      root.render(<PinnedMessagePanel panel={panel} onClose={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector(`[data-items="${id}"]`)?.getAttribute("data-source-fingerprint")).toBe(fingerprint);
+    const more = host.querySelector<HTMLButtonElement>(`[data-reply-bar] button[aria-label="${t("chat-replybar.more_actions")}"]`)!;
+    act(() => more.click());
+    const add = vi.spyOn(await import("../../lib/starred"), "addStar").mockResolvedValue();
+    onTestFinished(() => { add.mockRestore(); });
+    const star = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === t("starred.star"));
+    expect(star).toBeDefined();
+    act(() => star!.click());
+    expect(add.mock.calls[0]?.[0]).toMatchObject({ item_id: id, source_fingerprint: fingerprint, text });
+  });
+
   it("renders MessageActions bar with Copy/Fork/More (Quote/Forward/Share/Star/Publish), omits duplicate pin controls, and blocks left-pane pick checkboxes", async () => {
     // Importing the list registers all modules. Keep that work local to this one case.
     const { conn, features } = getState();
@@ -742,7 +772,6 @@ describe("PinnedMessagePanel", () => {
           role: "assistant",
           text: "Whole message actions parity test.",
           seq: 11,
-          source_fingerprint: "fp-a1",
           text_lang: "zh",
         },
       ],
@@ -788,7 +817,7 @@ describe("PinnedMessagePanel", () => {
 
       // Left-pane pick mode is stripped from panel ChatActionsContext.
       expect(host.querySelector('input[type="checkbox"]')).toBeNull();
-      expect(host.querySelector('[data-items="a1#0"]')?.getAttribute("data-source-fingerprint")).toBe("fp-a1");
+      expect(host.querySelector('[data-items="a1#0"]')?.hasAttribute("data-source-fingerprint")).toBe(false);
 
       // ReplyBar is mounted and visible at rest (LatestReplyId) without duplicate pin button.
       const replyBar = host.querySelector<HTMLElement>("[data-reply-bar]")!;

@@ -4,6 +4,7 @@ import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search-history";
 import { ApiError, fullItem, READ_TIMEOUT_MS } from "../../lib/api";
 import { rangeInMessage, textOf, turnCommentReply } from "../../lib/comment-marks";
 import type { TextAnchor } from "../../lib/comments";
+import { starProof } from "../../lib/starred-rows";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import type { BranchRef, Item } from "../../lib/types";
 import { insideFold } from "../../lib/turns";
@@ -20,12 +21,14 @@ const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() 
 
 /** Guarded links keep the identity even after reloading or opening in another tab. */
 export function readStarTarget(target: string) {
-  const match = /^star:([a-f0-9]{32}):(line[0-9]+#[0-9]+)$/.exec(target);
-  return match ? { fingerprint: match[1]!, item: match[2]! } : undefined;
+  const match = /^star:((?:segment:[^:]+:)?[^:]+):(.+)$/.exec(target);
+  if (!match) return undefined;
+  const fingerprint = starProof(match[2], match[1]);
+  return fingerprint ? { fingerprint, item: match[2] } : undefined;
 }
 
 interface LandingProof {
-  selector: string;
+  matchesRow: (row: HTMLElement) => boolean;
   matches: (items: readonly Item[]) => boolean;
   unavailable: () => void;
 }
@@ -60,7 +63,8 @@ async function seekItem(view: MessageView, itemId: string, current: () => boolea
     // Give opening rows a few frames before falling back to the line that owns the item.
     locate: (waited) => {
       if (!sourceMatches()) return null;
-      const exact = sc.querySelector<HTMLElement>(`[data-items~="${CSS.escape(itemId)}"]${proof?.selector ?? ""}`);
+      const selector = `[data-items~="${CSS.escape(itemId)}"]`;
+      const exact = proof ? [...sc.querySelectorAll<HTMLElement>(selector)].find(proof.matchesRow) : sc.querySelector<HTMLElement>(selector);
       const lineId = exact || proof || waited <= FIND_ROW_MS ? undefined : view.lineFor(itemId);
       const el = exact ?? (lineId ? sc.querySelector(`[data-line="${CSS.escape(lineId)}"]`)?.firstElementChild : null);
       return el instanceof HTMLElement ? { y: el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop, value: el } : null;
@@ -68,7 +72,7 @@ async function seekItem(view: MessageView, itemId: string, current: () => boolea
   });
   finishReveal();
   if (!current() || result === "cancelled") return;
-  if (proof && (result === "missing" || !sourceMatches() || !result.value.matches(proof.selector))) {
+  if (proof && (result === "missing" || !sourceMatches() || !proof.matchesRow(result.value))) {
     view.endSeek?.();
     return proof.unavailable();
   }
@@ -212,8 +216,8 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
   const saved = readStarTarget(target);
   const item = saved?.item ?? target;
   const proof: LandingProof | undefined = saved ? {
-    selector: `[data-source-fingerprint="${saved.fingerprint}"]`,
-    matches: (items) => items.some((entry) => entry.id === item && entry.source_fingerprint === saved.fingerprint),
+    matchesRow: (row) => starProof(item, row.dataset.sourceFingerprint) === saved.fingerprint,
+    matches: (items) => items.some((entry) => entry.id === item && starProof(item, entry.source_fingerprint) === saved.fingerprint),
     unavailable: () => toast(t("starred.source_unavailable")),
   } : undefined;
   const open = (quiet = false, fold?: Item) => requestAnimationFrame(() => void seekItem(view, item, current, quiet, proof, fold));
@@ -225,7 +229,7 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     try {
       verified = await fullItem(mid, sid, item);
       if (!current()) return;
-      if (verified.id !== item || verified.source_fingerprint !== saved.fingerprint) {
+      if (verified.id !== item || starProof(item, verified.source_fingerprint) !== saved.fingerprint) {
         view.endSeek?.();
         return proof?.unavailable();
       }

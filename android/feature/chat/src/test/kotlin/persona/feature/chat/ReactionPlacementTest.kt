@@ -113,7 +113,9 @@ class ReactionPlacementTest {
         assertEquals(source, context.reactionSource(item))
 
         val bare = item.copy(sourceFingerprint = proof)
-        assertNotNull(context.source(bare))
+        assertNull(context.source(bare))
+        assertNull(context.source(item.copy(sourceFingerprint = "segment:xyz:$proof")))
+        assertNull(context.source(item.copy(sourceFingerprint = null)))
         assertNull(context.reactionSource(bare))
         assertNull(context.reactionSource(item.copy(sourceFingerprint = "segment:xyz:$proof")))
     }

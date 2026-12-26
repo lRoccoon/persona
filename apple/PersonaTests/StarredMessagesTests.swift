@@ -9,6 +9,43 @@ struct StarredMessagesTests {
     private let key = SessionKey(group: "fixture", machineID: "computer", sessionID: "session")
     private let proof = String(repeating: "a", count: 32)
 
+    @Test func verifiesOnlyTheOriginalPositionWithinItsSegment() {
+        func source(_ item: String, _ fingerprint: String?) -> StarredSource {
+            StarredSource(machine: "computer", session: "session", item: item, conversation: .agent, fingerprint: fingerprint)
+        }
+        let id = "segment:Part2:line2#0"
+        let fingerprint = "segment:Part2:" + proof
+        var item = Item(id: id, seq: 2, role: "assistant", kind: .text, sourceFingerprint: fingerprint)
+        let saved = source(id, fingerprint)
+        #expect(saved.isPositional && saved.matches(item))
+        let upper = source(id, "segment:Part2:" + proof.uppercased())
+        #expect(upper.matches(item))
+        #expect(Set([saved, upper]).count == 1)
+        item.sourceFingerprint = "segment:Part2:" + proof.uppercased()
+        #expect(saved.matches(item))
+        item.sourceFingerprint = "segment:Part2:" + String(repeating: "b", count: 32)
+        #expect(!saved.matches(item))
+        for bad in [nil, "", proof, "segment::" + proof, "segment:part2:" + proof,
+                    fingerprint + "a", "segment:Part2:z" + proof.dropLast()] as [String?] {
+            item.sourceFingerprint = bad
+            #expect(!source(id, bad).isVerified)
+            #expect(!source(id, bad).matches(item))
+        }
+        #expect(source("line2#0", proof).isVerified)
+        #expect(source("line2#0", proof) == source("line2#0", proof.uppercased()))
+        #expect(!source("line2#0", fingerprint).isVerified)
+    }
+
+    @Test func stableItemsUseTheirFullIDWithoutProof() {
+        for id in ["msg-1", "segment:Part2:msg-1"] {
+            let saved = StarredSource(machine: "computer", session: "session", item: id, conversation: .agent, fingerprint: nil)
+            #expect(!saved.isPositional)
+            #expect(saved == StarredSource(machine: "computer", session: "session", item: id, conversation: .agent, fingerprint: ""))
+            #expect(saved.matches(Item(id: id, seq: 2, role: "assistant", kind: .text)))
+            #expect(!StarredSource(machine: "computer", session: "session", item: id, conversation: .agent, fingerprint: proof).isVerified)
+        }
+    }
+
     private func snapshot() -> StarredSnapshot {
         StarredSnapshot(machine_id: "computer", session_id: "session", item_id: "line2#0", conversation: .agent,
                         source_fingerprint: proof, role: "assistant", title: "Review", speaker: "Agent",

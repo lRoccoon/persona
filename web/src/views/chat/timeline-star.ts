@@ -2,7 +2,7 @@
 import { lineItemIds } from "../../lib/chat-search";
 import type { NavRailTick } from "../../lib/nav-rail";
 import { tickItemId } from "../../lib/nav-rail-highlights";
-import { positionalStar, starrable, type StarInput, type StarMark, type StarOrigin, type StarSource } from "../../lib/starred-rows";
+import { matchesStarSource, positionalStar, starrable, verifiedStarSource, type StarInput, type StarMark, type StarOrigin, type StarSource } from "../../lib/starred-rows";
 import { parseUserText, type ChatLine, type Segment } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import type { ChatActions } from "./chat-actions";
@@ -63,13 +63,6 @@ function parseSessionStarRows(
     });
   }
   return out;
-}
-
-function matchesPositional(itemId: string, proof: string, itemFingerprints: ReadonlyMap<string, string>): boolean {
-  if (!positionalStar(itemId)) return true;
-  const fp = itemFingerprints.get(itemId);
-  if (fp) return proof === fp;
-  return proof !== "";
 }
 
 function findLoadedSegment(tick: NavRailTick, lines: readonly ChatLine[]): Segment | undefined {
@@ -175,7 +168,7 @@ export function buildTurnStarControl({
 }): TurnStarControl | undefined {
   const itemFingerprints = new Map<string, string>();
   for (const it of items) {
-    if (it.source_fingerprint) itemFingerprints.set(it.id, it.source_fingerprint);
+    if (positionalStar(it.id)) itemFingerprints.set(it.id, it.source_fingerprint ?? "");
   }
 
   const seg = findLoadedSegment(tick, lines);
@@ -193,7 +186,7 @@ export function buildTurnStarControl({
   const sessionRows = parseSessionStarRows(starredRows, mid, sid);
   const matched: ParsedRow[] = [];
   for (const row of sessionRows) {
-    if (!matchesPositional(row.ref.item_id, row.proof, itemFingerprints)) continue;
+    if (!matchesStarSource(row.ref.item_id, row.proof, itemFingerprints)) continue;
     const byLine = segItemIds.has(row.ref.item_id);
     const byTickId = row.ref.item_id === rawId;
     const bySeq = row.ref.seq !== undefined && startSeq !== undefined
@@ -270,7 +263,7 @@ export function buildTurnStarControl({
                 const raw = whole.role === "user" ? parseUserText(whole.text ?? "").text : (whole.text ?? "");
                 return {
                   text: raw.trim() || fallbackText,
-                  fp: whole.source_fingerprint,
+                  fp: verifiedStarSource(rawId, whole.source_fingerprint) ? whole.source_fingerprint : undefined,
                   seq: validSeq(whole.seq ?? startSeq),
                   ts: isoTime(whole.ts),
                   role: whole.role === "assistant" ? "assistant" : "user",

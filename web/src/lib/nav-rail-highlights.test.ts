@@ -237,3 +237,24 @@ describe("nav-rail-highlights", () => {
     expect(out[2].marks).toEqual(["conclusion"]);
   });
 });
+
+it("never highlights an unverified or reused segmented position", () => {
+  const id = "segment:Part2:line4#0";
+  const tick = makeTick(1, { id: "seg:" + id });
+  const proof = "segment:Part2:" + "a".repeat(32);
+  const item: Item = { id, seq: 3, role: "assistant", kind: "text", source_fingerprint: proof };
+  const marks = (fingerprint: string | undefined, items: Item[]) => {
+    const key = starKey({ machine_id: "m", session_id: "s", item_id: id, conversation: "agent", id: "saved", source_fingerprint: fingerprint });
+    return overlayLocalHighlights([tick], [], items, "m", "s", new Map([[key, { id: "saved" }]]), [])[0].marks;
+  };
+  expect(marks(proof, [item])).toEqual(["starred"]);
+  const upper = "segment:Part2:" + "A".repeat(32);
+  expect(marks(upper, [item])).toEqual(["starred"]);
+  expect(marks(proof, [{ ...item, source_fingerprint: upper }])).toEqual(["starred"]);
+  expect(marks(proof, [{ ...item, source_fingerprint: "segment:part2:" + "A".repeat(32) }])).toBeUndefined();
+  expect(marks(proof, [])).toEqual(["starred"]);
+  expect(marks(undefined, [])).toBeUndefined();
+  expect(marks("segment:s3:" + "a".repeat(32), [])).toBeUndefined();
+  expect(marks(proof, [{ ...item, source_fingerprint: undefined }])).toBeUndefined();
+  expect(marks(proof, [{ ...item, source_fingerprint: "segment:Part2:" + "b".repeat(32) }])).toBeUndefined();
+});

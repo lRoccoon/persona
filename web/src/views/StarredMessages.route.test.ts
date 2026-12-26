@@ -72,3 +72,17 @@ describe("starSessionRow: which row a star resolves to", () => {
     expect(starSessionRow({ sessions: { mac: [row] }, sessionSummaries: [row] }, star)).toBeUndefined();
   });
 });
+
+it("only guards routes to segmented positions with a same-segment proof", () => {
+  const item_id = "segment:AbC:line3#0";
+  const digest = "a".repeat(32);
+  const source_fingerprint = "segment:AbC:" + digest;
+  expect(starRoute({ ...star, item_id, source_fingerprint })).toMatchObject({ at: `star:${source_fingerprint}:${item_id}` });
+  expect(starRoute({ ...star, item_id, source_fingerprint: "segment:AbC:" + digest.toUpperCase() }))
+    .toMatchObject({ at: `star:${source_fingerprint}:${item_id}` });
+  for (const bad of [undefined, digest, "segment:abc:" + digest]) {
+    const route = starRoute({ ...star, item_id, source_fingerprint: bad });
+    expect(route.name === "persona" && route.at).toBeUndefined();
+  }
+  expect(starRoute({ ...star, item_id: "segment:AbC:msg-1" })).toMatchObject({ at: "segment:AbC:msg-1" });
+});

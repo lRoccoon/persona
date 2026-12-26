@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, credentialOwner, errorText, fullItem, getToken, subscribeCredentialOwner } from "./api";
 import { chosenManager, defaultKnown, onDefaultManager, onManagerChoice, shownManager, stampedHeaders } from "./manager-choice";
-import { setStarredRows, starKey, type Star, type StarInput, type StarSource } from "./starred-rows";
+import { setStarredRows, starKey, starProof, type Star, type StarInput, type StarSource } from "./starred-rows";
 import { setStarredSummary } from "./starred-summary";
 import { onHubEvent } from "./store";
 
@@ -162,11 +162,14 @@ function bounded(input: StarInput): StarInput {
 
 /** Preflight positional originals before leaving the snapshot page. The destination checks again when landing. */
 export async function checkStarSource(star: Star): Promise<"verified" | "unavailable" | "failed" | "retired"> {
+  const proof = starProof(star.item_id, star.source_fingerprint);
+  if (proof === undefined) return "unavailable";
+  if (!proof) return "verified";
   const owner = request();
   try {
     const item = await fullItem(star.machine_id, star.session_id, star.item_id);
     if (!owner.current()) return "retired";
-    return star.source_fingerprint && item.id === star.item_id && item.source_fingerprint === star.source_fingerprint
+    return item.id === star.item_id && starProof(item.id, item.source_fingerprint) === proof
       ? "verified" : "unavailable";
   } catch (error) {
     if (!owner.current()) return "retired";

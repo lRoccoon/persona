@@ -20,8 +20,8 @@ func (starHost) OpenTaskPlansForSession(context.Context, string) []time.Time    
 
 func (starHost) LoadHighlightItemMeta(context.Context, string, string, string, []proto.UserInputPosition, []saved.Star) map[string]db.ConversationItemSummary {
 	return map[string]db.ConversationItemSummary{
-		"segment:two:line1#0": {Seq: 1, SourceFingerprint: "current"},
-		"segment:two:line2#0": {Seq: 2, SourceFingerprint: "current"},
+		"segment:two:line1#0": {Seq: 1, SourceFingerprint: "segment:two:abcdef0123456789abcdef0123456789"},
+		"segment:two:line2#0": {Seq: 2, SourceFingerprint: "segment:two:abcdef0123456789abcdef0123456789"},
 	}
 }
 
@@ -36,8 +36,8 @@ func TestPositionalStarsStayInTheOverlayForFingerprintChecks(t *testing.T) {
 		}}
 	}
 	stars := []saved.Star{
-		star("segment:two:line1#0", "current", 1),
-		star("segment:two:line2#0", "stale", 2),
+		star("segment:two:line1#0", "segment:two:abcdef0123456789abcdef0123456789", 1),
+		star("segment:two:line2#0", "segment:two:00000000000000000000000000000000", 2),
 		star("segment:two:line3#0", "", 3),
 		star("segment:two:stable", "", 0),
 	}

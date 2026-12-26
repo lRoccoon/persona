@@ -7,7 +7,9 @@ import persona.core.contracts.SessionKey
 
 const val STARRED_MESSAGES_FEATURE = "starred_messages"
 
-internal fun String.isBarePositionalItemId(): Boolean {
+private val segmentPrefix = Regex("^segment:[^:]+:")
+
+private fun String.isBarePositionalItemId(): Boolean {
     if (!startsWith("line")) return false
     val rest = removePrefix("line")
     val hash = rest.indexOf('#')
@@ -17,8 +19,8 @@ internal fun String.isBarePositionalItemId(): Boolean {
     return linePart.all { it in '0'..'9' } && indexPart.all { it in '0'..'9' }
 }
 
-internal fun String?.isSourceDigest(): Boolean =
-    this != null && length == 32 && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+private fun String.isSourceDigest(): Boolean =
+    length == 32 && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
 @Serializable
 enum class StarredConversation {
@@ -37,20 +39,44 @@ data class StarredSource(
     val conversation: StarredConversation,
     val sourceFingerprint: String? = null,
 ) {
+    // An empty prefix identifies a bare position. Stable IDs have no position.
+    private val positionalPrefix: String?
+        get() {
+            val prefix = segmentPrefix.find(itemId)?.value.orEmpty()
+            return prefix.takeIf { itemId.removePrefix(it).isBarePositionalItemId() }
+        }
+
     val isPositional: Boolean
-        get() = itemId.isBarePositionalItemId()
+        get() = positionalPrefix != null
+
+    private fun positionalProof(value: String?): String? {
+        val prefix = positionalPrefix ?: return null
+        if (value == null || !value.startsWith(prefix)) return null
+        val digest = value.removePrefix(prefix)
+        return if (digest.isSourceDigest()) prefix + digest.lowercase() else null
+    }
+
+    // Preserve the wire value for reactions. Star index keys use the server's canonical digest.
+    private val proof = positionalProof(sourceFingerprint)
+    private val fingerprintKey = proof ?: sourceFingerprint.orEmpty()
+
+    override fun equals(other: Any?): Boolean =
+        other is StarredSource && machineId == other.machineId && sessionId == other.sessionId &&
+            itemId == other.itemId && conversation == other.conversation && fingerprintKey == other.fingerprintKey
+
+    override fun hashCode(): Int = java.util.Objects.hash(machineId, sessionId, itemId, conversation, fingerprintKey)
+
+    internal fun verifiedSource(allowStableFingerprint: Boolean): Boolean =
+        proof != null || (!isPositional && (allowStableFingerprint || sourceFingerprint.isNullOrEmpty()))
 
     val isVerified: Boolean
-        get() {
-            if (!isPositional) return true
-            return sourceFingerprint.isSourceDigest()
-        }
+        get() = verifiedSource(allowStableFingerprint = false)
 
     val sessionKey: SessionKey
         get() = SessionKey(machineId, sessionId)
 
     fun matches(item: Item): Boolean =
-        item.id == itemId && isVerified && (!isPositional || item.sourceFingerprint == sourceFingerprint)
+        item.id == itemId && isVerified && (proof == null || positionalProof(item.sourceFingerprint) == proof)
 }
 
 @Serializable

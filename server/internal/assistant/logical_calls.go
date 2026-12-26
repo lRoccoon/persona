@@ -237,11 +237,17 @@ func (s *Service) loadLogicalHighlightItemMeta(ctx context.Context, st conversat
 		}
 		found := loadPhysicalHighlightItemMeta(ctx, st, seg.MachineID, seg.SessionID, "", segIDs)
 		for rawID, summary := range found {
+			if seg.FrozenEnd != nil && summary.Seq > *seg.FrozenEnd {
+				continue
+			}
 			pubSeq, err := logread.Seq(seg, summary.Seq)
 			if err != nil {
 				continue
 			}
 			summary.Seq = pubSeq
+			if seg.Ordinal > 1 && summary.SourceFingerprint != "" && !strings.HasPrefix(summary.SourceFingerprint, "segment:") {
+				summary.SourceFingerprint = seg.ItemID(summary.SourceFingerprint)
+			}
 			out[rawToPublic[rawID]] = summary
 		}
 	}

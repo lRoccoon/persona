@@ -12,21 +12,45 @@ nonisolated struct StarredSource: Hashable, Sendable {
     let conversation: Conversation
     let fingerprint: String?
 
-    var isPositional: Bool {
-        guard item.hasPrefix("line") else { return false }
-        let parts = item.dropFirst(4).split(separator: "#", omittingEmptySubsequences: false)
-        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }
+    /// Bare positions have an empty prefix. Stable IDs have no positional prefix.
+    private static func positionalPrefix(_ item: String) -> Substring? {
+        var source = item[...]
+        if item.hasPrefix("segment:") {
+            let parts = item.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3, !parts[1].isEmpty else { return nil }
+            source = parts[2]
+        }
+        guard source.hasPrefix("line") else { return nil }
+        let parts = source.dropFirst(4).split(separator: "#", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        return item[..<source.startIndex]
     }
 
+    private static func positionalProof(_ item: String, _ value: String?) -> String? {
+        guard let value, let prefix = positionalPrefix(item), value.utf8.starts(with: prefix.utf8) else { return nil }
+        let digest = value.utf8.dropFirst(prefix.utf8.count)
+        guard digest.count == 32, digest.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { return nil }
+        return String(prefix) + String(decoding: digest, as: UTF8.self).lowercased()
+    }
+
+    init(machine: String, session: String, item: String, conversation: Conversation, fingerprint: String?) {
+        self.machine = machine
+        self.session = session
+        self.item = item
+        self.conversation = conversation
+        // Keep malformed nonempty values distinct from a stable ID without a proof.
+        self.fingerprint = Self.positionalProof(item, fingerprint) ?? (fingerprint == "" ? nil : fingerprint)
+    }
+
+    var isPositional: Bool { Self.positionalPrefix(item) != nil }
+
     var isVerified: Bool {
-        guard isPositional else { return true }
-        return fingerprint.map { proof in
-            proof.utf8.count == 32 && proof.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-        } ?? false
+        isPositional ? Self.positionalProof(item, fingerprint) != nil : fingerprint == nil
     }
 
     func matches(_ value: Item) -> Bool {
-        value.id == item && isVerified && (!isPositional || value.sourceFingerprint == fingerprint)
+        guard value.id == item, isVerified else { return false }
+        return !isPositional || Self.positionalProof(item, value.sourceFingerprint) == fingerprint
     }
 
     /// Saved snapshots already contain the complete source identity. They never use the short-link prefix lookup.

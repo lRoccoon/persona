@@ -39,12 +39,32 @@ export interface Star extends StarInput {
   starred_at: string;
 }
 
-export const positionalStar = (item: string) => /^line[0-9]+#[0-9]+$/.test(item);
+const position = /^(segment:[^:]+:)?line[0-9]+#[0-9]+$/;
+export const positionalStar = (item: string) => position.test(item);
+
+/** A stable ID has an empty proof. Undefined means the source cannot be verified. */
+export function starProof(item: string, fingerprint?: string): string | undefined {
+  const match = position.exec(item);
+  if (!match) return fingerprint ? undefined : "";
+  const prefix = match[1] ?? "";
+  if (!fingerprint?.startsWith(prefix)) return undefined;
+  const digest = fingerprint.slice(prefix.length);
+  return /^[a-fA-F0-9]{32}$/.test(digest) ? prefix + digest.toLowerCase() : undefined;
+}
+
+export const verifiedStarSource = (item: string, fingerprint?: string) => starProof(item, fingerprint) !== undefined;
+
+/** Cold turns only have the saved index. Loaded positions must still carry the same proof. */
+export function matchesStarSource(item: string, proof: string, loaded: ReadonlyMap<string, string>): boolean {
+  const saved = starProof(item, proof);
+  return saved !== undefined && (!saved || !loaded.has(item) || starProof(item, loaded.get(item)) === saved);
+}
+
 export const starrable = (source?: StarOrigin): source is StarOrigin =>
-  !!source && (!positionalStar(source.item) || !!source.fingerprint);
+  !!source && verifiedStarSource(source.item, source.fingerprint);
 
 export function starKey(s: StarSource & { id?: string }) {
-  const proof = s.source_fingerprint || (s.id && positionalStar(s.item_id) ? `saved:${s.id}` : "");
+  const proof = starProof(s.item_id, s.source_fingerprint) ?? (s.id ? `saved:${s.id}` : s.source_fingerprint ?? "");
   return JSON.stringify([s.machine_id, s.session_id, s.item_id, s.conversation, proof]);
 }
 
