@@ -250,7 +250,7 @@ final class MessageReactionStore {
                 guard activeWriter(id, version: version) else { return }
                 if pending[id]?.token == intent.token {
                     pending[id] = nil
-                    if applied && rows[id]?.owner == old && writable { failed = true }
+                    if (!applied || rows[id]?.owner == old) && writable { failed = true }
                     return
                 }
             }

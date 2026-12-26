@@ -139,6 +139,43 @@ struct MessageReactionTests {
         #expect(!store.failed && store.complete == 1)
     }
 
+    @Test(arguments: [false, true])
+    func transientWriteFailureDependsOnRefresh(confirmed: Bool) async throws {
+        var reads = 0
+        let store = MessageReactionStore(scope: scope(), current: { true }, read: { _ in
+            reads += 1
+            if reads == 1 { return try page(1) }
+            guard confirmed else { throw APIError(status: 503, message: "offline") }
+            return try page(2, key: "heart")
+        }, write: { _, _ in throw APIError(status: 503, message: "unavailable") })
+        await store.refresh()
+        store.choose(id: "i", fingerprint: "", key: "heart")
+        try await settle(store)
+        #expect(reads == 2)
+        #expect(store.display("i", "").owner == (confirmed ? "heart" : "ok"))
+        #expect(store.failed == !confirmed)
+    }
+
+    @Test func failedRefreshPreservesNewerTap() async throws {
+        var store: MessageReactionStore!
+        var reads = 0
+        store = MessageReactionStore(scope: scope(), current: { true }, read: { _ in
+            reads += 1
+            if reads == 1 { return try page(1) }
+            store.choose(id: "i", fingerprint: "", key: "joy")
+            throw URLError(.notConnectedToInternet)
+        }, write: { change, _ in
+            if change.key == "heart" { throw URLError(.timedOut) }
+            return try receipt(2, key: change.key)
+        })
+        defer { store = nil }
+        await store.refresh()
+        store.choose(id: "i", fingerprint: "", key: "heart")
+        try await settle(store)
+        #expect(store.display("i", "").owner == "joy")
+        #expect(!store.failed)
+    }
+
     @Test func oldFailureCannotClearSameKeyRetap() async throws {
         var store: MessageReactionStore!
         var writes = 0
