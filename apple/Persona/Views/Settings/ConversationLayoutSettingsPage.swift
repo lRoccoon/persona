@@ -635,6 +635,7 @@ extension MessageFooterPlacement {
         case .forward: "Forward [Message Menu]"
         case .shareImage: "Share as Image…"
         case .star: "Star"
+        case .react: "React to Message"
         case .edit: "Edit [Message Menu 051836]"
         case .selectText: "Select Text [Message Menu 4d8efc]"
         case .rewindConversation: "Rewind Chat Only"

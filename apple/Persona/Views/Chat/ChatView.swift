@@ -926,6 +926,9 @@ struct ChatView: View {
         .environment(\.jumpToCardLine, actions.jumpToCardLine)
         #if os(iOS)
         .environment(\.starredChat, starredChatContext)
+        .modifier(ReactionHost(hub: model.link(shownKey.group), key: shownKey, manager: feedManager,
+                               history: store.history, enabled: style == .assistant && viewing == nil &&
+                                   !backgroundActivity && !editBranches.viewingHistory && editBranches.activeEdit == nil))
         #endif
         #if os(iOS)
         .tabActiveTask(id: directionLinkRequest) {

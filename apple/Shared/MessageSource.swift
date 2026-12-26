@@ -9,10 +9,11 @@ nonisolated struct MessageSource: Hashable, Sendable {
     var title: String?
     var ownerSubscribed = false
     var ownerQuoted = false
+    var reactionID: String?
 
     /// Sources that are not the owner typing: a supervising conversation's message, a follow-up, a scheduled run, a
     /// scheduled task, an extension report or an automated notice.
-    static let automatedKinds: Set<String> = ["supervision", "conversation", "followup", "patrol", "scheduled_task", "extension", "notice"]
+    static let automatedKinds: Set<String> = ["supervision", "conversation", "followup", "patrol", "scheduled_task", "extension", "notice", "reaction"]
 
     var ownerVisible: Bool { ownerSubscribed || ownerQuoted }
     var isCollaborationRole: Bool { kind == "supervision" }
@@ -28,6 +29,7 @@ nonisolated struct MessageSource: Hashable, Sendable {
         case "followup": return String(localized: "Follow-up [Message Source]")
         case "scheduled_task": return String(localized: "Sent by a scheduled task")
         case "supervision": return String(localized: "Supervision [Message Source]")
+        case "reaction": return String(localized: "Message reaction [Message Source]")
         case "notice": return String(localized: "Task Notifications")
         case "extension": return String(localized: "Extension [Integrations]")
         // A batch from a recorded meeting the session attends (#2981); its title is the meeting's name when it has one.
@@ -93,6 +95,11 @@ nonisolated struct MessageSource: Hashable, Sendable {
         guard item.role == "user", item.kind == .text else { return nil }
         if let value = item.source, let source = decode(value) { return source }
         // Only unmarked runtime input is text-inferred. Explicit injected metadata still carries server provenance.
+        if let client = item.clientMsgID, client.hasPrefix("segment-once:relay-"), item.from == nil {
+            let persisted = metadata(item.text ?? "")
+            if let source = persisted.source, source.kind == "reaction", let relay = persisted.relayID,
+               client == "segment-once:" + relay, source.reactionID == relay { return source }
+        }
         let inferText = item.clientMsgID == nil && item.from == nil
         if inferText {
             let persisted = metadata(item.text ?? "")
@@ -121,9 +128,11 @@ nonisolated struct MessageSource: Hashable, Sendable {
 
     private static func decode(_ value: JSONValue) -> MessageSource? {
         guard let kind = clean(string(value["kind"])) else { return nil }
+        if kind == "reaction", string(value["kind"]) != kind || string(value["author"]) == "user" { return nil }
         return MessageSource(kind: kind, conversationID: clean(string(value["conversation_id"])),
                              title: clean(string(value["title"])), ownerSubscribed: value["owner_subscribed"]?.bool == true,
-                             ownerQuoted: value["owner_quoted"]?.bool == true)
+                             ownerQuoted: value["owner_quoted"]?.bool == true,
+                             reactionID: clean(string(value["reaction_id"])))
     }
 
     /// JSONValue.string deliberately coerces numbers/bools for generic UI; provenance requires actual strings.
@@ -147,6 +156,7 @@ nonisolated struct MessageSource: Hashable, Sendable {
     private struct Metadata: Sendable {
         var found: Bool
         var source: MessageSource?
+        var relayID: String?
     }
     private static let metadataMemo = TextMemo<Metadata>(limit: 1024)
     private static let strippedMemo = TextMemo<String>(limit: 1024)
@@ -224,7 +234,12 @@ nonisolated struct MessageSource: Hashable, Sendable {
                 if block.attributes.contains(#"kind="message-source""#) {
                     let value = try? JSONDecoder().decode(JSONValue.self, from: Data(block.body.utf8))
                     guard let value, string(value["author"]) != "user" else { return Metadata(found: true, source: nil) }
-                    return Metadata(found: true, source: decode(value))
+                    let source = decode(value)
+                    let relay = string(value["relay_id"])
+                    if source?.kind == "reaction", let relay, relay != source?.reactionID {
+                        return Metadata(found: true, source: nil)
+                    }
+                    return Metadata(found: true, source: source, relayID: relay)
                 }
             }
             return Metadata(found: false, source: nil)

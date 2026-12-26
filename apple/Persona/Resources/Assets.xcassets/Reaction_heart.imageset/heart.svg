@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="heart (红心)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <radialGradient id="heart_ruby" cx="37%" cy="23%" r="80%">
+      <stop offset="0%" stop-color="#ffada0"/>
+      <stop offset="20%" stop-color="#ff7074"/>
+      <stop offset="48%" stop-color="#ff364f"/>
+      <stop offset="73%" stop-color="#ed1042"/>
+      <stop offset="90%" stop-color="#c90840"/>
+      <stop offset="100%" stop-color="#ff4862"/>
+    </radialGradient>
+    <linearGradient id="heart_gleam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff" stop-opacity="0.94"/>
+      <stop offset="55%" stop-color="#fff1db" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#ffc8ba" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="heart_rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff866a" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#ff725c" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffad84" stop-opacity="0.72"/>
+    </linearGradient>
+  </defs>
+  <path d="M16 7.52C21.27 .11 31.09 3.82 30.84 12.28C30.65 19.27 23.25 25.28 17.44 28.83Q16 29.75 14.56 28.83C8.75 25.28 1.35 19.27 1.16 12.28C.91 3.82 10.73 .11 16 7.52Z" fill="url(#heart_ruby)" stroke="#c3143d" stroke-width="0.64"/>
+  <path d="M3.54 11.75C3.07 8.07 7.52 4.15 11.48 5.59C12.81 6.09 12.21 7.52 10.82 7.83C6.46 8.79 6.23 13.35 4.46 12.84Q3.69 12.65 3.54 11.75Z" fill="url(#heart_gleam)"/>
+  <path d="M17.23 8.86C19.33 4.46 25.86 3.29 28.44 9.25C25.21 6.02 20.68 6.42 17.23 8.86Z" fill="url(#heart_gleam)" opacity="0.58"/>
+  <path d="M4.46 17.14Q7.59 22.78 15.13 27.86Q16.04 28.51 17.33 27.59Q25.66 21.8 27.93 16.48Q21.86 23.27 16 23.72Q9.42 23.27 4.46 17.14Z" fill="url(#heart_rim)"/>
+  <ellipse cx="6.71" cy="7.64" rx="1.44" ry="0.8" fill="#fff" opacity="0.8" transform=" rotate(-36 6.71 7.64)"/>
+</svg>

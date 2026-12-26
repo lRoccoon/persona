@@ -198,7 +198,8 @@ struct ChatLines {
                 continue
             }
             let quietRelay = foldRoutineRelayReplies && source?.kind == "conversation"
-            guard Supervision.completedSilent(trace.flatMap(Self.lineItems), results: results, live: running, showReply: { item in
+            // Reaction lines were admitted only after validating the complete raw round below.
+            guard source?.kind == "reaction" || Supervision.completedSilent(trace.flatMap(Self.lineItems), results: results, live: running, showReply: { item in
                 !quietRelay || item.id == attentionReply || APIErrorInfo.parse(item.text) != nil
             }, needsAttention: { item in
                 item.id == attentionReply || APIErrorInfo.parse(item.text) != nil
@@ -302,6 +303,7 @@ struct ChatLines {
 
     /// A scheduled task's or a follow-up's input: its prompt is never shown while background rounds fold, only its line.
     static func hidesPrompt(_ item: Item) -> Bool {
+        if MessageSource.of(item)?.kind == "reaction" { return true }
         guard let kind = backgroundSource(item)?.kind else { return false }
         return kind == "followup" || kind == "patrol"
     }
@@ -360,7 +362,9 @@ struct ChatLines {
                 : BackgroundFoldPolicy.Evaluation(failVisible: false, forceFold: false, category: nil)
             let attentionHere = lastAnswerID != nil && evidence.contains { $0.id == lastAnswerID }
             let visible: Bool
-            if foldBackground {
+            if source?.kind == "reaction" {
+                visible = running || attentionHere || !SilentReaction.completed(evidence, results: results, pending: activePending)
+            } else if foldBackground {
                 if running || policy.failVisible || attentionHere {
                     // Running live tail, active cards, owner signals and terminal errors stay expanded (fail-visible).
                     visible = true
@@ -377,7 +381,7 @@ struct ChatLines {
                 out += trace
             } else {
                 var line = ChatLine.supervision(id: "sv-" + first.id, lines: trace, live: running, source: source)
-                line.backgroundCategory = policy.category ?? .supervision
+                line.backgroundCategory = source?.kind == "reaction" ? .notice : (policy.category ?? .supervision)
                 if !running { line.backgroundSummary = Self.backgroundSummary(evidence, results: results, source: source) }
                 if collaborationRoles, source == nil, let input = trace.lazy.compactMap(\.supervisionActivity).first {
                     let stopped = evidence.last(where: { $0.role == "assistant" || isTurnInterrupt($0) }).map {
@@ -405,7 +409,16 @@ struct ChatLines {
             if case .turn(let turn) = block { isLive = turn.id == liveID }
             if case .turn(let turn) = block, turn.ordered.contains(where: \.isUserInput) {
                 flush()
-                if items.contains(where: {
+                if let wake = items.first(where: { MessageSource.of($0)?.kind == "reaction" }) {
+                    // Inputs absorbed by the owner's unanswered turn stay in that turn, including its final reply.
+                    if items.first?.id != wake.id || turn.continued.contains(wake.id) || wake.queued == true {
+                        out += lines
+                        continue
+                    }
+                    source = MessageSource.of(wake)
+                    round = []
+                    lines = lines.map(Self.hidingPrompt)
+                } else if items.contains(where: {
                     !turn.continued.contains($0.id) &&
                         (Injected.of($0)?.isSupervision == true || (collaborationRoles && MessageSource.of($0)?.isCollaborationRole == true))
                 }) {

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="ok (好的)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <linearGradient id="ok_front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffe986"/>
+      <stop offset="27%" stop-color="#ffae15"/>
+      <stop offset="72%" stop-color="#ff6d09"/>
+      <stop offset="100%" stop-color="#ffae15"/>
+    </linearGradient>
+    <linearGradient id="ok_bevel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff9ea"/>
+      <stop offset="25%" stop-color="#ffe986"/>
+      <stop offset="74%" stop-color="#ff6d09"/>
+      <stop offset="100%" stop-color="#c23e06"/>
+    </linearGradient>
+    <linearGradient id="ok_side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff6d09"/>
+      <stop offset="64%" stop-color="#c23e06"/>
+      <stop offset="89%" stop-color="#c23e06"/>
+      <stop offset="100%" stop-color="#ff6d09"/>
+    </linearGradient>
+  </defs>
+  <path d="M7.17 0C-2.37 0-2.37 18 7.17 18S16.71 0 7.17 0ZM7.17 4.35C11.18 4.35 11.18 13.65 7.17 13.65S3.16 4.35 7.17 4.35Z" fill="url(#ok_side)" stroke="#c23e06" stroke-width="0.89" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(0 1.26)"/>
+  <path d="M0 2.59Q0 .24 2.46 .24T4.92 2.59V7L9.75 1.18C11.82-1.31 15.53 1.39 13.5 4.01L9.12 9.05L13.96 14.46C16.09 17.07 12.15 19.42 10.13 17.25L4.92 11.31V15.51Q4.92 17.89 2.46 17.89T0 15.51Z" fill="url(#ok_side)" stroke="#c23e06" stroke-width="0.89" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(16.53 1.26)"/>
+  <path d="M7.17 0C-2.37 0-2.37 18 7.17 18S16.71 0 7.17 0ZM7.17 4.35C11.18 4.35 11.18 13.65 7.17 13.65S3.16 4.35 7.17 4.35Z" fill="#c23e06" stroke="#c23e06" stroke-width="0.92" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(0 0.29)"/>
+  <path d="M0 2.59Q0 .24 2.46 .24T4.92 2.59V7L9.75 1.18C11.82-1.31 15.53 1.39 13.5 4.01L9.12 9.05L13.96 14.46C16.09 17.07 12.15 19.42 10.13 17.25L4.92 11.31V15.51Q4.92 17.89 2.46 17.89T0 15.51Z" fill="#c23e06" stroke="#c23e06" stroke-width="0.92" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(16.53 0.29)"/>
+  <path d="M7.17 0C-2.37 0-2.37 18 7.17 18S16.71 0 7.17 0ZM7.17 4.35C11.18 4.35 11.18 13.65 7.17 13.65S3.16 4.35 7.17 4.35Z" fill="url(#ok_bevel)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(0 0)"/>
+  <path d="M0 2.59Q0 .24 2.46 .24T4.92 2.59V7L9.75 1.18C11.82-1.31 15.53 1.39 13.5 4.01L9.12 9.05L13.96 14.46C16.09 17.07 12.15 19.42 10.13 17.25L4.92 11.31V15.51Q4.92 17.89 2.46 17.89T0 15.51Z" fill="url(#ok_bevel)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(16.53 0)"/>
+  <path d="M7.17 0C-2.37 0-2.37 18 7.17 18S16.71 0 7.17 0ZM7.17 4.35C11.18 4.35 11.18 13.65 7.17 13.65S3.16 4.35 7.17 4.35Z" fill="url(#ok_front)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(0 0.72) translate(.38 0) scale(.945 .951)"/>
+  <path d="M0 2.59Q0 .24 2.46 .24T4.92 2.59V7L9.75 1.18C11.82-1.31 15.53 1.39 13.5 4.01L9.12 9.05L13.96 14.46C16.09 17.07 12.15 19.42 10.13 17.25L4.92 11.31V15.51Q4.92 17.89 2.46 17.89T0 15.51Z" fill="url(#ok_front)" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(16.53 0.72) translate(.38 0) scale(.945 .951)"/>
+  <path d="M0-2.17Q.28-.33 1.98 0Q.32.27 0 2.17Q-.27.26-1.98 0Q-.32-.31 0-2.17" fill="#fff" opacity="0.96" transform="rotate(-4 16 16) translate(16 15) skewX(-12) scale(0.891 0.98) translate(-15.6004 -9) translate(11 2.53)"/>
+</svg>

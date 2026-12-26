@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"
+  role="img" aria-label="done (完成)" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <radialGradient id="done_sun" cx="43%" cy="27%" r="75%">
+      <stop offset="0%" stop-color="#fff9b2"/>
+      <stop offset="28%" stop-color="#ffeb77"/>
+      <stop offset="55%" stop-color="#ffda3d"/>
+      <stop offset="77%" stop-color="#ffb41b"/>
+      <stop offset="92%" stop-color="#f78517"/>
+      <stop offset="100%" stop-color="#ffbb32"/>
+    </radialGradient>
+    <radialGradient id="done_light" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff" stop-opacity="0.86"/>
+      <stop offset="48%" stop-color="#fff9dd" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="done_blush" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff5947" stop-opacity="0.96"/>
+      <stop offset="39%" stop-color="#ff7258" stop-opacity="0.77"/>
+      <stop offset="75%" stop-color="#ff624b" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#ff623c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="done_pupil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#35152d"/>
+      <stop offset="66%" stop-color="#582037"/>
+      <stop offset="100%" stop-color="#963a26"/>
+    </linearGradient>
+    <linearGradient id="done_enamel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#60f29e"/>
+      <stop offset="12%" stop-color="#06a966"/>
+      <stop offset="40%" stop-color="#019256"/>
+      <stop offset="81%" stop-color="#018a59"/>
+      <stop offset="100%" stop-color="#00b67d"/>
+    </linearGradient>
+    <radialGradient id="done_paw" cx="38%" cy="26%" r="75%">
+      <stop offset="0%" stop-color="#fff8c8"/>
+      <stop offset="43%" stop-color="#ffe369"/>
+      <stop offset="72%" stop-color="#ffbd25"/>
+      <stop offset="100%" stop-color="#f58317"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="16" cy="14.09" rx="13.08" ry="13.04" fill="url(#done_sun)" stroke="#e98718" stroke-width="0.59"/>
+  <ellipse cx="12.2068" cy="5.0924" rx="6.8016" ry="2.608" fill="url(#done_light)" transform="rotate(-21 12.2068 5.0924)"/>
+  <ellipse cx="6.96" cy="12.22" rx="3.39" ry="2.5086" fill="url(#done_blush)"/>
+  <ellipse cx="6.35" cy="11.82" rx="0.56" ry="0.31" fill="#fff8c9" opacity="0.82"/>
+  <ellipse cx="25.04" cy="12.22" rx="3.39" ry="2.5086" fill="url(#done_blush)"/>
+  <ellipse cx="24.43" cy="11.82" rx="0.56" ry="0.31" fill="#fff8c9" opacity="0.82"/>
+  <ellipse cx="10.53" cy="9.7" rx="1.74" ry="2.1228" fill="#fff6aa" opacity="0.8"/>
+  <ellipse cx="10.53" cy="9.46" rx="1.74" ry="2.1228" fill="url(#done_pupil)"/>
+  <ellipse cx="9.9906" cy="8.6074" rx="0.5568" ry="0.5568" fill="#fff"/>
+  <path d="M19.7 9.16Q22.45 6.22 24.24 7.58L21.46 9.5Q24.3 9.91 24.63 11.26Q22.03 10.69 20.28 11.08Q18.32 11.18 19.7 9.16" fill="#502136"/>
+  <path d="M12.68 11.23Q16 12.47 19.32 11.23C18.29 15.78 13.71 15.78 12.68 11.23" fill="#502136"/>
+  <path d="M14.45 13.67Q16 12.51 17.55 13.67Q16 14.9 14.45 13.67" fill="#ff7882"/>
+  <rect x="0.93" y="15.45" width="30.14" height="15.42" rx="3.6" fill="#056447" stroke="#056447" stroke-width="0.49"/>
+  <rect x="0.93" y="14.98" width="30.14" height="14.98" rx="3.39" fill="url(#done_enamel)" stroke="#056447" stroke-width="0.44"/>
+  <path d="M1.58 19Q1.46 15.56 4.59 15.54H27.41Q30.54 15.56 30.42 19Q29.93 16.54 27.41 16.66H4.59Q2.07 16.54 1.58 19" fill="#fff" opacity="0.43"/>
+  <path d="M3.34 18.97V27.72H4.76C7.96 27.72 7.96 18.97 4.76 18.97ZM12.61 18.59C9.45 18.59 9.45 27.85 12.61 27.85S15.77 18.59 12.61 18.59ZM17.97 27.72V18.72L21.94 27.72V18.72M28.88 18.97H24.87V27.72H28.88M24.87 23.21H28.33" fill="none" stroke="#056447" stroke-width="2.18" opacity="0.72" transform="translate(0 .51) translate(.81 0) skewX(-2)"/>
+  <path d="M3.34 18.97V27.72H4.76C7.96 27.72 7.96 18.97 4.76 18.97ZM12.61 18.59C9.45 18.59 9.45 27.85 12.61 27.85S15.77 18.59 12.61 18.59ZM17.97 27.72V18.72L21.94 27.72V18.72M28.88 18.97H24.87V27.72H28.88M24.87 23.21H28.33" fill="none" stroke="#fff" stroke-width="1.73" transform="translate(.81 0) skewX(-2)"/>
+  <ellipse cx="0" cy="0.5" rx="3.02" ry="2.48" fill="#056447" opacity="0.65" transform="translate(5.44 14.69) rotate(-12)"/>
+  <ellipse cx="0" cy="0" rx="2.83" ry="2.36" fill="url(#done_paw)" stroke="#ce6716" stroke-width="0.48" transform="translate(5.44 14.69) rotate(-12)"/>
+  <path d="M-1.83-.6Q-1.42-1.49-.41-1.53" fill="none" stroke="#fff" stroke-width="0.63" opacity="0.84" transform="translate(5.44 14.69) rotate(-12)"/>
+  <path d="M-.83 1.96l.06-.9M.78 1.96l.06-.9" fill="none" stroke="#e78421" stroke-width="0.46" opacity="0.9" transform="translate(5.44 14.69) rotate(-12)"/>
+  <ellipse cx="0" cy="0.5" rx="3.02" ry="2.48" fill="#056447" opacity="0.65" transform="translate(26.56 14.69) rotate(12)"/>
+  <ellipse cx="0" cy="0" rx="2.83" ry="2.36" fill="url(#done_paw)" stroke="#ce6716" stroke-width="0.48" transform="translate(26.56 14.69) rotate(12)"/>
+  <path d="M-1.83-.6Q-1.42-1.49-.41-1.53" fill="none" stroke="#fff" stroke-width="0.63" opacity="0.84" transform="translate(26.56 14.69) rotate(12)"/>
+  <path d="M-.83 1.96l.06-.9M.78 1.96l.06-.9" fill="none" stroke="#e78421" stroke-width="0.46" opacity="0.9" transform="translate(26.56 14.69) rotate(12)"/>
+</svg>

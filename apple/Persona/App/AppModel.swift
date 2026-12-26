@@ -5685,6 +5685,13 @@ final class AppModel {
             if SavedPromptStore.concerns(eventManager: manager, shownManager: api?.shownManager) {
                 SavedPromptStore.shared.reload()
             }
+        case .messageReactions(let key, let manager, let history, let revision):
+            #if os(iOS)
+            if let hub = link(group) {
+                hub.reactionSessions.changed(machine: key.machineID, session: key.sessionID, manager: manager,
+                                            defaultID: hub.managerRoster()?.defaultID, history: history, revision: revision)
+            }
+            #endif
         case .starredMessages(let manager):
             #if os(iOS)
             if isHub { StarredStore.shared.invalidate(manager: manager) }
@@ -5753,6 +5760,7 @@ final class AppModel {
             // This belongs to the connection's public owner, independently of the shown assistant.
             link(group)?.uiPlacements.invalidate(event)
             #if os(iOS)
+            if let hub = link(group), hub.hello.readOnly { hub.reactionSessions.refreshPlacement(hub) }
             if isHub, event.owner.managerId.rawValue == promptPlacementManager {
                 SavedPromptStore.shared.placements.invalidate(event)
             }
@@ -6027,6 +6035,7 @@ final class AppModel {
         case .inbox: "inbox"
         case .todos: "todos"
         case .savedPrompts: "assistant_saved_prompts"
+        case .messageReactions: MessageReactions.event
         case .starredMessages: "assistant_starred"
         case .assistantNotifications: "assistant_notifications"
         case .assistantWatches: "assistant_watches"

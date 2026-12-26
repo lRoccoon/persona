@@ -4472,6 +4472,9 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     var usage: [TokenUsage]? = nil
     /// Raw record identity for a text item with a positional ID, stable before clipping. Older nodes omit it.
     var sourceFingerprint: String? = nil
+    var stored: JSONValue? = nil
+    /// Computed from this page's raw pairings, never serialized.
+    var ambiguousReactionPair = false
     /// The model that wrote this assistant item, including tool work after the last words. Older hubs omit it.
     var model: String? = nil
     /// The language an assistant reply is written in, "zh", "ja" or "en" (`text_lang`, #21695): set by the hub, nil when
@@ -4498,7 +4501,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
         case visualization
         case withdrawn
         case modelRefusal = "model_refusal", modelSwitch = "model_switch", turnModel = "turn_model", narration, codexHeartbeatQuiet = "codex_heartbeat_quiet"
-        case sourceFingerprint = "source_fingerprint", textLang = "text_lang"
+        case stored, sourceFingerprint = "source_fingerprint", textLang = "text_lang"
         case toolUseID = "tool_use_id", toolName = "tool_name", toolInput = "tool_input", isError = "is_error", fullSize = "full_size",
              clientMsgID = "client_msg_id", supervisionUser = "supervision_user"
         case toolViews = "tool_views"

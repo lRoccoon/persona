@@ -104,6 +104,12 @@ nonisolated enum Supervision {
     /// The last call that closed the round quietly: a `supervision_finish` recorded silent (not a no-op or downgraded
     /// one), or a scheduled run's `schedule_run_quiet` when every such call was confirmed.
     static func quietClose(_ items: [Item], results: [String: Item]) -> Item? {
+        #if (os(iOS) || os(visionOS)) && !SHARE_EXTENSION
+        // A reaction wake requires the same complete evidence as the activity projection.
+        if let first = items.first, MessageSource.of(first)?.kind == "reaction" {
+            return SilentReaction.close(items, results: results, pending: nil)
+        }
+        #endif
         var finish: Item?, quietRun: Item?, unconfirmedRun = false
         for use in items where use.kind == .toolUse {
             let name = bareTool(use)
@@ -131,7 +137,7 @@ nonisolated enum Supervision {
         if item.kind == .fold { return item.fold?.isBackground != true }
         guard item.kind == .toolUse else { return false }
         let name = bareTool(item)
-        return name != "supervision_finish" && name != "schedule_run_quiet"
+        return name != "supervision_finish" && name != "schedule_run_quiet" && name != "message_react"
     }
 
     private static func bareTool(_ use: Item) -> String? {

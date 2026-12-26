@@ -360,6 +360,7 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
               Supervision.lastFormalReply(items) == nil else { return false }
         let entry = opening.userInput?.entry
         let stretch = [opening] + rest.dropFirst().prefix { row in
+            if case .backgroundFold = row { return false }
             if case .notice(let item) = row { return item.wake != true }
             guard let input = row.userInput, input.entry != entry else { return true }
             return input.queued == true && isAutomatedInput(input)
@@ -2373,9 +2374,28 @@ final class ChatStore {
         var results: [String: [Item]] = [:]
         var images: [String: [ImagePayload]] = [:]
         var unpairedPlans: Set<String> = []
+        var uses = Set<String>()
+        var ambiguous = Set<String>()
+        var open = Set<String>()
+        var opening: String?
+        var incomplete = Set<String>()
         for it in items {
+            if it.isUserInput || it.kind == .fold {
+                open.removeAll(keepingCapacity: true)
+                opening = it.isUserInput ? it.id : nil
+            }
+            // Ordinary orphan results do not render a row. Preserve the missing pair on
+            // the opening input so projecting a truncated page cannot hide an escalation.
+            if it.kind == .toolResult, let opening, it.toolUseID.map(open.contains) != true {
+                incomplete.insert(opening)
+            }
             guard let tid = it.toolUseID else { continue }
+            if it.kind == .toolUse {
+                if !uses.insert(tid).inserted { ambiguous.insert(tid) }
+                open.insert(tid)
+            }
             if it.kind == .toolResult {
+                if open.remove(tid) == nil { ambiguous.insert(tid) }
                 results[tid, default: []].append(it)
                 if it.planSnapshot != nil { unpairedPlans.insert(tid) }
             }
@@ -2405,6 +2425,7 @@ final class ChatStore {
                 let agent = it.toolName == "Agent" || it.toolName == "Task"
                 var call = ToolCall(use: it, result: deliveries.last, results: agent ? deliveries : [],
                                     agentStatus: deliveries.last(where: { $0.task?.kind == "agent" }).map { $0.task?.status ?? "" })
+                if let id = it.toolUseID, ambiguous.contains(id) { call.use.ambiguousReactionPair = true }
                 call.images = it.toolUseID.flatMap { images[$0] } ?? []
                 call.toolViews = deliveries.flatMap { $0.toolViews ?? [] }
                 run.append(.call(call))
@@ -2433,7 +2454,10 @@ final class ChatStore {
             default:
                 if run.isEmpty { flushThoughts(asRows: true) } else { flushThoughts(asRows: false); flushRun() }
                 switch it.kind {
-                case .text: rows.append(it.role == "user" ? .user(it) : .assistant(it))
+                case .text:
+                    var item = it
+                    if incomplete.contains(item.id) { item.ambiguousReactionPair = true }
+                    rows.append(item.role == "user" ? .user(item) : .assistant(item))
                 case .notice: rows.append(.notice(it))
                 case .recap: rows.append(.recap(it))
                 case .image: rows.append(.image(it))

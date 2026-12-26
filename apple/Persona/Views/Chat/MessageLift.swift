@@ -21,6 +21,7 @@ struct MessageBarInfo {
     var delete: MessageBarDelete? = nil
     var starItem: Item? = nil
     var showsShortcuts = true
+    var quiet = false
     /// `text` is only the start of the message: how the rest is read (`MessageMenu.withWhole`). nil: it is all here.
     var rest: MessageRest? = nil
 
@@ -43,6 +44,28 @@ struct MessageRest {
     /// Why it could not be read, always in words: no network says so too (`Error.shown` is nil then).
     static func failure(_ error: Error) -> String {
         error.isOffline ? String(localized: "Can't reach the hub") : error.shown ?? error.localizedDescription
+    }
+}
+
+/// The lifted preview and the rendered cards must reserve the same vertical space.
+struct MessageLiftCards {
+    let pickerHeight: CGFloat
+    let rows: Int
+    let stars: Bool
+    let selects: Bool
+    var reading: MessageLift.Reading? = nil
+
+    var readingRow: MessageLift.Reading? { reading?.shows == true ? reading : nil }
+    var showsActions: Bool { rows > 0 || stars || selects || readingRow != nil }
+    // Full-width rows still need room when every action icon is hidden.
+    var minimumColumns: Int {
+        if pickerHeight > 0 { return 6 }
+        if readingRow != nil { return 4 }
+        return selects || stars ? 3 : 1
+    }
+    var spacing: CGFloat { showsActions && pickerHeight > 0 ? Theme.Space.s : Theme.Space.flush }
+    var height: CGFloat {
+        pickerHeight + spacing + MessageActionBar.height(selects: selects, stars: stars, reading: readingRow != nil, rows: rows)
     }
 }
 
@@ -804,6 +827,7 @@ struct LiftBackdrop: View {
 
 private struct LiftedMessage: View {
     var lift: MessageLift
+    @State private var expandedReactions = false
     var menu: MessageMenu
     /// The layer's frame, global.
     var space: CGRect
@@ -853,11 +877,16 @@ private struct LiftedMessage: View {
                              height: height > 0 ? height : f.height + pad.top + pad.bottom)
         #if os(iOS)
         let placement = lift.environment?.messagePlacementHub?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+        let target = ReactionTarget(lift.bar, store: lift.environment?.reactionStore)
+        let reacts = target?.display.writable == true
+        let pickerHeight = reacts ? ReactionPicker.height(expandedReactions) : 0
         let star = MessageFooterPlacement.star
         let shownStar = placement?.deviceVisibility(of: star.id) ?? star.nativeVisibility
         let menuStar = shownStar == .more ? lift.environment?.starredChat?.action(for: lift.bar) : nil
         #else
         let placement: UIPlacementProjection? = nil
+        let reacts = false
+        let pickerHeight: CGFloat = 0
         let menuStar: StarredMenuAction? = nil
         #endif
         let translate = ReplyTranslations.shared.menuAction(
@@ -874,13 +903,12 @@ private struct LiftedMessage: View {
             MessageActionBar.count(id: lift.bar.id, isUser: lift.bar.isUser, menu: menu, pending: lift.bar.pending,
                                    deletes: lift.bar.delete != nil, item: lift.bar.starItem) + (translate == nil ? 0 : 1)
         }
-        // Select Messages and Star use a full row even when the owner hides the icons above them.
-        let minimumColumns = selects || menuStar != nil ? 3 : 1
-        let barWidth = min(MessageActionBar.width(count: max(columns, minimumColumns)), bounds.width - 2 * Theme.Space.s)
-        let rows = (actions.count + columns - 1) / columns
+        let rows = actions.isEmpty ? 0 : (actions.count + columns - 1) / columns
         // Read from the menu: it changes while the lifted message stays as it is.
-        let reading = menu.lift?.reading?.shows == true ? menu.lift?.reading : nil
-        let bar = CGSize(width: barWidth, height: MessageActionBar.height(selects: selects, stars: menuStar != nil, reading: reading != nil, rows: rows))
+        let cards = MessageLiftCards(pickerHeight: pickerHeight, rows: rows, stars: menuStar != nil, selects: selects,
+                                     reading: menu.lift?.reading)
+        let barWidth = min(MessageActionBar.width(count: max(columns, cards.minimumColumns)), bounds.width - 2 * Theme.Space.s)
+        let bar = CGSize(width: barWidth, height: cards.height)
         let p = LiftLayout.place(message: message, press: lift.press.y + pad.top + above, bar: bar, bounds: bounds,
                                  margin: Theme.Space.s, gap: Theme.Space.s, trailing: lift.bar.isUser,
                                  part: lift.part != nil ? above : nil, pressInSight: Theme.Size.tapTarget)
@@ -897,9 +925,19 @@ private struct LiftedMessage: View {
                 .frame(width: p.preview.width, height: p.preview.height)
                 .position(x: p.preview.midX, y: p.preview.midY)
             // Out of the way of the edit menu while the words are selected.
-            if !selecting, !actions.isEmpty || menuStar != nil || selects {
-                MessageActionBar(id: lift.bar.id, menu: menu, width: barWidth, columns: columns,
-                                 actions: actions, starredAction: menuStar, selects: selects, reading: reading)
+            if !selecting, cards.showsActions || reacts {
+                VStack(spacing: cards.spacing) {
+                    #if os(iOS)
+                    if reacts, let target {
+                        ReactionPicker(target: target, width: barWidth, expanded: $expandedReactions) { menu.close() }
+                            .liftBarSurface()
+                    }
+                    #endif
+                    if cards.showsActions {
+                        MessageActionBar(id: lift.bar.id, menu: menu, width: barWidth, columns: columns,
+                                         actions: actions, starredAction: menuStar, selects: selects, reading: cards.readingRow)
+                    }
+                }
                     .position(x: p.bar.midX, y: p.bar.midY)
                     .transition(reduceMotion ? .opacity.animation(Theme.Motion.tabFade)
                                 : .scale(scale: 0.85, anchor: p.below ? .top : .bottom).combined(with: .opacity))

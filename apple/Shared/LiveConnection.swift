@@ -82,6 +82,7 @@ nonisolated enum ServerEvent: Sendable {
     case savedPrompts(manager: String?)
     /// An invalidation for the assistant's starred snapshots. The event does not carry saved text.
     case starredMessages(manager: String?)
+    case messageReactions(SessionKey, manager: String?, history: String?, revision: Int64?)
     /// The assistant notification log changed: clients re-read `GET /api/v1/assistant/notifications`.
     case assistantNotifications(manager: String?)
     /// The assistant's watches changed (created, paused, resumed, deleted or matched, #21594): Watching for You re-reads
@@ -416,6 +417,10 @@ nonisolated enum ServerEvent: Sendable {
         case "inbox": return .inbox
         case "todos": return .todos
         case "assistant_saved_prompts": return .savedPrompts(manager: e.manager?.string)
+        case MessageReactions.event:
+            guard let key else { return nil }
+            return .messageReactions(key, manager: e.manager?.string, history: e.history,
+                                     revision: e.revision?.string.flatMap(Int64.init))
         case "assistant_starred": return .starredMessages(manager: e.manager?.string)
         case "assistant_notifications": return .assistantNotifications(manager: e.manager?.string)
         case "assistant_watches": return .assistantWatches(manager: e.manager?.string)
@@ -519,6 +524,8 @@ nonisolated extension ServerEvent {
             return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback, batchMore: batchMore)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
+        case .messageReactions(let key, let manager, let history, let revision):
+            return .messageReactions(k(key), manager: manager, history: history, revision: revision)
         case .conversationDeleted(let key): return .conversationDeleted(k(key))
         case .live(let key, let live): return .live(k(key), live)
         case .interaction(let ix): var ix = ix; ix.group = group; return .interaction(ix)

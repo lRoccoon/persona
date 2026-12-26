@@ -52,6 +52,9 @@ final class HubLink: Identifiable {
     }
 
     @ObservationIgnored lazy var uiPlacements = Self.placementReader(for: Self.placementScope)
+    #if os(iOS)
+    @ObservationIgnored let reactionSessions = ReactionSessions()
+    #endif
     private var placementsCredential: String?
 
     static func placementReader(for placementScope: AppleUIPlacementScope) -> UIPlacementReader {
@@ -292,6 +295,9 @@ final class HubLink: Identifiable {
     /// Updates active socket and capability-gate pins in lockstep after an authenticated `wsHello` rotation.
     func syncActivePins(from previous: ServerConfig, to pin: HubTLSPin?, next: HubTLSPin?) {
         live.updateActivePins(pin, next: next)
+        #if os(iOS)
+        reactionSessions.syncActivePins(from: previous, to: pin, next: next)
+        #endif
         if var cap = surfaceCapabilitiesConfig, cap == previous {
             cap.spkiPin = pin
             cap.spkiPinNext = next
@@ -307,6 +313,9 @@ final class HubLink: Identifiable {
         let changed = f != features
         if changed { features = f }
         receiveUIPlacementsHello(hello)
+        #if os(iOS)
+        reactionSessions.reconnect(self)
+        #endif
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }

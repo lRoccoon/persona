@@ -10,6 +10,7 @@ public enum MessageFooterPlacement: String, CaseIterable, Sendable {
     case forward = "core/message.forward"
     case shareImage = "core/message.share-image"
     case star = "core/message.star"
+    case react = "core/message.react"
     case edit = "core/message.edit"
     case selectText = "core/message.select-text"
     case rewindConversation = "core/message.rewind-conversation"

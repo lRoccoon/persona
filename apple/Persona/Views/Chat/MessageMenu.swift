@@ -501,9 +501,9 @@ extension View {
     /// delete: one only on this phone ends in Delete (#4626), on the bar and in the plain context menu alike.
     func messageActionBar(id: String, text: String, isUser: Bool, date: Date? = nil, pending: Bool = false, from: String? = nil,
                           delete: MessageBarDelete? = nil, starItem: Item? = nil, showsStar: Bool = true,
-                          showsShortcuts: Bool = true, rest: MessageRest? = nil) -> some View {
+                          showsShortcuts: Bool = true, quiet: Bool = false, rest: MessageRest? = nil) -> some View {
         let bar = MessageBarInfo(id: id, text: text, isUser: isUser, date: date, pending: pending, from: from,
-                                 delete: delete, starItem: starItem, showsShortcuts: showsShortcuts, rest: rest)
+                                 delete: delete, starItem: starItem, showsShortcuts: showsShortcuts, quiet: quiet, rest: rest)
         return modifier(MessageActionBarHost(bar: bar, showsStar: showsStar))
     }
 }
@@ -666,15 +666,12 @@ private struct MessageActionBarHost: ViewModifier {
 
     @ViewBuilder private func row(_ content: Content, _ menu: MessageMenu) -> some View {
         #if os(iOS)
-        if bar.showsShortcuts,
-           let placement,
-           !placement.pinnedDeviceEntries.isEmpty {
-            VStack(alignment: bar.isUser ? .trailing : .leading, spacing: Theme.Space.flush) {
-                swipeable(content, menu)
+        VStack(alignment: bar.isUser ? .trailing : .leading, spacing: Theme.Space.flush) {
+            swipeable(content, menu)
+                .modifier(ReactionRow(bar: bar))
+            if bar.showsShortcuts, let placement, !placement.pinnedDeviceEntries.isEmpty {
                 MessagePinnedActions(bar: bar, menu: menu, placement: placement)
             }
-        } else {
-            swipeable(content, menu)
         }
         #else
         swipeable(content, menu)
@@ -825,9 +822,11 @@ struct MessageActionBar: View {
         #endif
     }
 
-    /// The bar's height, with the Select Messages row when it has one.
+    /// The action grid is one section. Each full-width row adds a section, with dividers only between sections.
     static func height(selects: Bool, stars: Bool = false, reading: Bool = false, rows: Int = 1) -> CGFloat {
-        CGFloat(rows) * height + CGFloat((selects ? 1 : 0) + (stars ? 1 : 0) + (reading ? 1 : 0)) * (selectRow + Theme.Size.hairline)
+        let extras = (selects ? 1 : 0) + (stars ? 1 : 0) + (reading ? 1 : 0)
+        let sections = (rows > 0 ? 1 : 0) + extras
+        return CGFloat(rows) * height + CGFloat(extras) * selectRow + CGFloat(max(sections - 1, 0)) * Theme.Size.hairline
     }
     /// The Select Messages row's height: a list row's.
     static let selectRow: CGFloat = 44
@@ -1003,7 +1002,7 @@ struct MessageActionBar: View {
         VStack(spacing: Theme.Space.flush) {
             if let reading {
                 readingRow(reading)
-                Divider().frame(width: width)
+                if !actions.isEmpty || starredAction != nil || selects { Divider().frame(width: width) }
             }
             ForEach(Array(stride(from: 0, to: actions.count, by: columns)), id: \.self) { start in
                 HStack(spacing: Theme.Space.flush) {
@@ -1115,6 +1114,7 @@ private struct MessagePinnedActions: View {
     @Environment(\.replyAnswers) private var answers
     @Environment(\.replyTranslationGroup) private var translationGroup
     @Environment(\.rowMemoScope) private var rowScope
+    @Environment(\.reactionStore) private var reactions
     @Environment(\.starredChat) private var starred
     let bar: MessageBarInfo
     let menu: MessageMenu
@@ -1124,13 +1124,15 @@ private struct MessagePinnedActions: View {
         let translate = pins(.translate) ? ReplyTranslations.shared.menuAction(
             for: bar, group: translationGroup, memoScope: rowScope, finished: answers.contains(bar.id), includesFooter: true
         ) : nil
+        let target = pins(.react) ? ReactionTarget(bar, store: reactions) : nil
+        let picker = target?.display.writable == true ? target : nil
         let actions = MessageActionBar.actions(for: bar, menu: menu, placement: placement, memoScope: rowScope, pinned: true,
                                                translate: translate, usage: pins(.turnUsage) ? usage[bar.id] : nil,
                                                star: pins(.star) ? starred?.action(for: bar) : nil)
-        if !actions.isEmpty {
+        if !actions.isEmpty || picker != nil {
             ViewThatFits(in: .horizontal) {
-                buttons(actions).fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal) { buttons(actions) }.scrollIndicators(.hidden)
+                buttons(actions, picker: picker).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { buttons(actions, picker: picker) }.scrollIndicators(.hidden)
             }
             .frame(maxWidth: .infinity, alignment: bar.isUser ? .trailing : .leading)
         }
@@ -1140,24 +1142,28 @@ private struct MessagePinnedActions: View {
         placement.deviceVisibility(of: action.id) == .pinned
     }
 
-    private func buttons(_ actions: [MessageActionBar.Action]) -> some View {
+    private func buttons(_ actions: [MessageActionBar.Action], picker: ReactionTarget?) -> some View {
         HStack(spacing: Theme.Space.flush) {
-            ForEach(actions) { action in
-                Button {
-                    if action.closes { menu.close() }
-                    action.perform()
-                } label: {
-                    ThemedIcon(action.symbol)
-                        .font(Theme.Font.secondary)
-                        .foregroundStyle(action.tint.map { AnyShapeStyle($0) }
-                            ?? AnyShapeStyle(action.dimmed ? HierarchicalShapeStyle.tertiary : .secondary))
-                        .tapTargetFrame()
-                        .contentShape(.rect)
+            ForEach(placement.pinnedDeviceEntries, id: \.self) { id in
+                if id == MessageFooterPlacement.react.id, let picker {
+                    PinnedReactionPicker(target: picker)
+                } else if let action = actions.first(where: { $0.placement.id == id }) {
+                    Button {
+                        if action.closes { menu.close() }
+                        action.perform()
+                    } label: {
+                        ThemedIcon(action.symbol)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(action.tint.map { AnyShapeStyle($0) }
+                                ?? AnyShapeStyle(action.dimmed ? HierarchicalShapeStyle.tertiary : .secondary))
+                            .tapTargetFrame()
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(action.title)
+                    .accessibilityShowsLargeContentViewer { ThemedIcon(action.symbol); Text(action.title) }
+                    .accessibilityIdentifier("message-shortcut-" + action.id)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(action.title)
-                .accessibilityShowsLargeContentViewer { ThemedIcon(action.symbol); Text(action.title) }
-                .accessibilityIdentifier("message-shortcut-" + action.id)
             }
         }
     }
