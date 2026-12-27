@@ -42,6 +42,11 @@
     },
     {
       "client": "apple",
+      "path": "apple/Persona/Views/Settings/ExtensionAuthViews.swift",
+      "rationale": "Local sign-in controls for two secondary Settings screens. ExtensionsViews hosts ExtensionAuthSection, and ConnectorSignInViews reuses OAuthAuthorizationCard. This file hosts no registered slot and contains no shell, navigation or conversation UI. Both callers remain governed."
+    },
+    {
+      "client": "apple",
       "path": "apple/Persona/Views/Settings/ModelLaunchersView.swift",
       "rationale": "Standalone secondary Settings › Model Providers / Launcher detail page body. Not a registered slot host, carries no protected shell or conversation symbol, and is opened only from governed Settings routes."
     },
