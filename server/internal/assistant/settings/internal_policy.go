@@ -53,10 +53,12 @@ func (v PayloadGuardVerdict) DecisionClass() proto.DecisionClass { return v.deci
 // ReversibleOK reports whether the edit passed all deterministic spend and permission-escalation guards.
 func (v PayloadGuardVerdict) ReversibleOK() bool { return v.reversibleOK }
 
-// WithoutRestore keeps the risk classification but requires approval when the old override cannot be saved.
+// WithoutRestore requires the owner even in autonomous mode. Reversible eligibility
+// alone only controls whether the guided flow can offer an undo.
 func (v PayloadGuardVerdict) WithoutRestore() PayloadGuardVerdict {
-	if v.reversibleOK {
-		v.reversibleOK = false
+	v.decisionClass = proto.DecisionInPerson
+	v.reversibleOK = false
+	if v.reason == "" {
 		v.reason = "the previous launcher override cannot be restored"
 	}
 	return v

@@ -113,7 +113,7 @@ func (c *Component) profileEditBasis(ctx context.Context, p *ModelProfileEdit) (
 			func(id string) bool { return c.IsAPIProvider(ctx, id) },
 			func(name string) bool { return c.IsAPILauncher(ctx, name) },
 			func(b assistantwire.ModelBinding) string { return c.BindingAPIWarning(ctx, "api", b) })
-		if guard.ReversibleOK() && !p.canRestoreLaunchers(stored) {
+		if !p.canRestoreLaunchers(stored) {
 			guard = guard.WithoutRestore()
 		}
 	}
