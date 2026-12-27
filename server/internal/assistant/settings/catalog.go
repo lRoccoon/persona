@@ -1251,7 +1251,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"model_profiles.bindings": {
 			Title: "Model profile purpose and launcher bindings",
 			About: "one model profile's purpose bindings and managed-launcher model fields; set atomically patches the named profile at the revision read for its approval card, without applying current settings or changing tiers",
-			Value: `{"profile": id from model_profiles_list, "purposes": {purpose id (assistant, agent.new, kb, inbox.triage, agent.delegate, translate): {provider, model, effort, permission_mode} | null}, "launchers": {launcher name: {model field: string | null}}}; a purpose object replaces that whole binding, null or {} inherits on the next switch; omitted launcher fields stay unchanged, null or "" clears to the launcher default on the next switch (model cannot be cleared)`,
+			Value: `{"profile": id from model_profiles_list, "purposes": {purpose id (assistant, agent.new, kb, inbox.triage, agent.delegate, translate): {provider, model, effort, permission_mode} | null}, "launchers": {launcher name: {model field: string | null} | null}}; a purpose object replaces that whole binding, null or {} inherits on the next switch; a null launcher entry removes its saved override even for a deleted launcher; omitted fields stay unchanged, a field set to null or "" clears to the launcher default on the next switch (model cannot be cleared)`,
 		},
 		"model_profiles.tiers": {
 			Title: "Collaboration roles",

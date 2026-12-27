@@ -31,13 +31,16 @@ func ModelProfileBindingsCardDiff(l i18n.Lang, id string, beforeProfile, afterPr
 			groups = append(groups, group)
 		case strings.HasPrefix(field, "launchers."):
 			remainder := strings.TrimPrefix(field, "launchers.")
-			dot := strings.LastIndexByte(remainder, '.')
-			if dot < 1 {
+			name, label := launcherCardField(remainder, beforeProfile)
+			if name == "" {
 				return nil
 			}
+			if label == "" {
+				label = settings.DiffLabel(l, "binding")
+			}
 			before, after := ModelProfileCardValues(l, field, beforeProfile, afterProfile)
-			groups = append(groups, settings.CardDiffGroup{Title: profile + " · " + remainder[:dot], Fields: []settings.CardDiffField{
-				settings.DiffField(strings.ReplaceAll(remainder[dot+1:], "_", " "), before, after),
+			groups = append(groups, settings.CardDiffGroup{Title: profile + " · " + name, Fields: []settings.CardDiffField{
+				settings.DiffField(strings.ReplaceAll(label, "_", " "), before, after),
 			}})
 		default:
 			// The ordinary summary remains available for a proposal this projection does not cover.

@@ -3,11 +3,13 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 func TestModelProfileSaveEventRecordsActualWebDiffNotLiveDrift(t *testing.T) {
@@ -40,5 +42,118 @@ func TestModelProfileSaveEventRecordsActualWebDiffNotLiveDrift(t *testing.T) {
 	}
 	if raw := managedJSONM8(t, state.Events[0]); json.Unmarshal([]byte(raw), &oldReader) != nil || oldReader.Action != "save" || oldReader.To != "performance" {
 		t.Fatalf("old reader compatibility: %s", raw)
+	}
+}
+
+func TestMissingLauncherStillBlocksSaveSwitchAndRollback(t *testing.T) {
+	s, _, st := managedProfileServiceM8(t)
+	ctx := context.Background()
+	overrides := map[string]LauncherModels{"retired": {Model: ProfileValue("old")}}
+	storeProfiles(t, st, ModelProfile{ID: "work", Name: "Work", Launchers: overrides})
+	state := ModelProfileState{Previous: &ModelProfileImage{Profile: "work", Launchers: overrides}}
+	if err := st.PutSetting(ctx, ModelProfileStateKey, state); err != nil {
+		t.Fatal(err)
+	}
+	requireMissing := func(err error) {
+		t.Helper()
+		var msg *i18n.Message
+		if !errors.As(err, &msg) || msg.Key != "assistant-model_profiles.err_launcher_missing" {
+			t.Fatalf("expected missing launcher, got %v", err)
+		}
+	}
+	_, err := s.PrepareModelProfileEdit(ctx, "work", false, nil, nil)
+	requireMissing(err)
+	_, err = s.ApplyModelProfile(ctx, "work", ProfileActor{Kind: "hub"})
+	requireMissing(err)
+	_, err = s.RollbackModelProfile(ctx, ProfileActor{Kind: "hub"})
+	requireMissing(err)
+	got, err := s.ReadModelProfileState(ctx)
+	if err != nil || len(got.Events) != 0 || len(got.RollbackStack()) != 1 {
+		t.Fatalf("failed operation changed history: %+v %v", got, err)
+	}
+}
+
+func TestManagedLauncherPatchShapes(t *testing.T) {
+	if _, err := ParseManagedLauncher(json.RawMessage(" null ")); err != nil {
+		t.Fatalf("whole-entry removal rejected: %v", err)
+	}
+	for _, invalid := range []string{`""`, `[]`, `false`, `{"unknown":null}`, `{"api_key":null}`, `{"model":"bad model"}`} {
+		if _, err := ParseManagedLauncher(json.RawMessage(invalid)); err == nil {
+			t.Errorf("accepted invalid launcher patch %s", invalid)
+		}
+	}
+}
+
+func TestLauncherRemovalCardValues(t *testing.T) {
+	before := ModelProfile{Name: "Work", Launchers: map[string]LauncherModels{
+		"old.one": {Model: ProfileValue("old-main"), SmallModel: ProfileValue("")},
+		"old.two": {},
+	}}
+	after := ModelProfile{Name: before.Name}
+	changed := ModelProfileChangedFields(before, after)
+	diff := ModelProfileBindingsCardDiff(i18n.En, "work", before, after, changed)
+	if diff == nil || len(diff.Groups) != 3 {
+		t.Fatalf("removal preview: %+v", diff)
+	}
+	none := i18n.T(i18n.En, "assistant-settings_tool.none")
+	for i, want := range []string{"old-main", i18n.T(i18n.En, "assistant-settings_tool.model_launcher_default"), "{}"} {
+		group := diff.Groups[i]
+		name := []string{"old.one", "old.one", "old.two"}[i]
+		if group.Title != "Work · "+name || len(group.Fields) != 1 || group.Fields[0].Before != want ||
+			group.Fields[0].After == nil || *group.Fields[0].After != none {
+			t.Fatalf("group %d: %+v", i, group)
+		}
+	}
+}
+
+func TestLauncherRemovalRechecksRestoreEligibility(t *testing.T) {
+	s, _, st := managedProfileServiceM8(t)
+	ctx := t.Context()
+	storeProfiles(t, st, ModelProfile{ID: "work", Name: "Work", Launchers: map[string]LauncherModels{
+		"gw": {Model: ProfileValue("saved")},
+	}})
+	remove := map[string]*LauncherModels{"gw": nil}
+	edit, err := s.PrepareModelProfileEdit(ctx, "work", false, nil, remove)
+	if err != nil || !edit.Guard().ReversibleOK() {
+		t.Fatalf("expected a reversible removal: %v", err)
+	}
+	putLaunchers(t, s)
+	if err := s.ApplyModelProfileEdit(ctx, edit); !errors.Is(err, ErrModelProfileConflict) {
+		t.Fatalf("launcher disappeared after preview: %v", err)
+	}
+	fresh, err := s.PrepareModelProfileEdit(ctx, "work", false, nil, remove)
+	if err != nil || fresh.Guard().ReversibleOK() || len(fresh.Changed()) != 1 {
+		t.Fatalf("expected a new confirmation for cleanup: %+v %v", fresh, err)
+	}
+}
+
+func TestLauncherRemovalRequiresReplayableInverse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		old   LauncherModels
+		patch *LauncherModels
+	}{
+		{"old model accepted by PUT but not by the tool", LauncherModels{Model: ProfileValue("bad model")}, nil},
+		{"cannot unset a field added to a retained entry", LauncherModels{SmallModel: ProfileValue("small")}, &LauncherModels{Model: ProfileValue("new")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, st := managedProfileServiceM8(t)
+			ctx := t.Context()
+			gw := s.StoredLaunchers(ctx)[0]
+			other := gw
+			other.Name = "other"
+			putLaunchers(t, s, gw, other)
+			before := ModelProfile{ID: "work", Name: "Work", Launchers: map[string]LauncherModels{
+				"other": {Model: ProfileValue("saved")}, "gw": tc.old,
+			}}
+			if err := CheckModelProfile(&before, s.StoredLaunchers(ctx)); err != nil {
+				t.Fatal(err)
+			}
+			storeProfiles(t, st, before)
+			edit, err := s.PrepareModelProfileEdit(ctx, "work", false, nil, map[string]*LauncherModels{"other": nil, "gw": tc.patch})
+			if err != nil || edit.Guard().ReversibleOK() {
+				t.Fatalf("expected owner confirmation: %+v %v", edit, err)
+			}
+		})
 	}
 }

@@ -53,6 +53,15 @@ func (v PayloadGuardVerdict) DecisionClass() proto.DecisionClass { return v.deci
 // ReversibleOK reports whether the edit passed all deterministic spend and permission-escalation guards.
 func (v PayloadGuardVerdict) ReversibleOK() bool { return v.reversibleOK }
 
+// WithoutRestore keeps the risk classification but requires approval when the old override cannot be saved.
+func (v PayloadGuardVerdict) WithoutRestore() PayloadGuardVerdict {
+	if v.reversibleOK {
+		v.reversibleOK = false
+		v.reason = "the previous launcher override cannot be restored"
+	}
+	return v
+}
+
 // Reason explains why a guarded edit stayed non-reversible, or "" when allowed.
 func (v PayloadGuardVerdict) Reason() string { return v.reason }
 
@@ -280,6 +289,12 @@ func ProfileBindingsRestoreArgs(id string, changed []string, before assistantwir
 				continue
 			}
 			name, fieldName := rest[:dot], rest[dot+1:]
+			// A field-level null would select the launcher's default (and is invalid for model).
+			// To undo a newly added override, remove the entire entry.
+			if _, existed := before.Launchers[name]; !existed {
+				launchers[name] = nil
+				continue
+			}
 			if launchers[name] == nil {
 				launchers[name] = map[string]any{}
 			}

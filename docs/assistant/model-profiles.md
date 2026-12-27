@@ -320,12 +320,19 @@ An older client renames a tier by sending it under its new name in the flat shap
     "translate": null
   },
   "launchers": {
-    "coding": {"small_model": null, "effort": "medium"}
+    "coding": {"small_model": null, "effort": "medium"},
+    "retired": null
   }
 }
 ```
 
-Each purpose object replaces that purpose's whole binding; omitted purpose fields are empty. `null` or `{}` stores an explicit empty binding, so the next switch restores the purpose's inherited default (this differs from omitting the purpose, which leaves its current override untouched on a switch). Launcher entries patch only the fields sent: an omitted field keeps the profile's saved value, while `null` or `""` clears that field to the launcher's own default on the next switch. The main launcher `model` cannot be cleared. Tiers are not accepted by this key and remain unchanged; use `model_profiles.tiers` for their existing candidates/aliases behavior.
+Each purpose object replaces that purpose's whole binding; omitted purpose fields are empty. `null` or `{}` stores an explicit empty binding, so the next switch restores the purpose's inherited default (this differs from omitting the purpose, which leaves its current override untouched on a switch). Launcher entries patch only the fields sent: an omitted field keeps the profile's saved value, while `null` or `""` clears that field to the launcher's own default on the next switch. The main launcher `model` cannot be cleared. An empty launcher object `{}` leaves existing fields unchanged.
+
+Set a **launcher entry** to `null` to remove the entire override from this profile, even if the managed launcher has already been deleted. The example removes `retired` but keeps `coding` and resets only its small model to the launcher default on the next switch. Removing an absent entry is a no-op. A switch leaves that launcher's live fields alone once the override is gone. Include all stale launcher overrides in one patch, since every retained entry still has to validate. This does not remove purpose or tier references, change the launcher catalog or rewrite rollback points. Switch and rollback still reject missing launchers they need.
+
+The card shows each removed field changing to “none”. Cleanup requires confirmation if the tool cannot restore the exact old overrides. For example, a launcher may be missing, a legacy model ID may be invalid, or the patch may add a previously omitted field to another existing override. Undoing a new launcher entry uses a whole-entry `null`. Restoring a removed entry submits its old fields through the usual validation and approval checks, including metered API checks.
+
+Tiers are not accepted by this key and remain unchanged; use `model_profiles.tiers` for their existing candidates/aliases behavior.
 
 The setter validates known purposes, model identifiers, permission modes, launcher names and fields, and rejects every credential/endpoint key in `forbiddenProfileFields` before creating a card. Provider availability and whether a model can actually run retain the existing profile boundary: they are checked when the profile is explicitly switched to, not by a save-only edit. The approval card lists each actual `purposes.<id>` or `launchers.<name>.<field>` before → after value and says that current configuration stays unchanged. Denial or timeout writes no model state. Approval saves at the catalog revision read while preparing the card and also compares the exact target before-image; any intervening profile edit is a conflict, never a silent overwrite. A successful apply reads the profile back and returns it with the new revision. The card retains the approved before-values for reversing a profile-only edit with another managed patch; a later explicit switch still creates the ordinary switch rollback point.
 

@@ -116,24 +116,24 @@ func ParseManagedPurpose(raw json.RawMessage) (assistantwire.ModelBinding, error
 	return assistantwire.ModelBinding{Provider: in.Provider, Model: in.Model, Effort: in.Effort, PermissionMode: in.PermissionMode}, nil
 }
 
-// ParseManagedLauncher parses one launcher model patch object for model_profiles.bindings.
-func ParseManagedLauncher(raw json.RawMessage) (LauncherModels, error) {
+// ParseManagedLauncher returns nil for removal and a non-nil field patch for any object, including {}.
+func ParseManagedLauncher(raw json.RawMessage) (*LauncherModels, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return LauncherModels{}, err
+		return nil, err
 	}
 	if fields == nil {
-		return LauncherModels{}, errors.New("a launcher patch must be an object of model fields")
+		return nil, nil
 	}
 	if err := CheckForbiddenObjectKeys(fields); err != nil {
-		return LauncherModels{}, err
+		return nil, err
 	}
 	var out LauncherModels
 	known := LauncherModelFields(&out, nil)
 	for name, rawValue := range fields {
 		i := slices.IndexFunc(known, func(f LauncherField) bool { return f.Name == name })
 		if i < 0 {
-			return LauncherModels{}, fmt.Errorf("unknown launcher model field %q", name)
+			return nil, fmt.Errorf("unknown launcher model field %q", name)
 		}
 		if bytes.Equal(bytes.TrimSpace(rawValue), []byte("null")) {
 			*known[i].Set = ProfileValue("")
@@ -141,14 +141,18 @@ func ParseManagedLauncher(raw json.RawMessage) (LauncherModels, error) {
 		}
 		var value string
 		if err := json.Unmarshal(rawValue, &value); err != nil {
-			return LauncherModels{}, fmt.Errorf("launcher field %s must be a string or null: %w", name, err)
+			return nil, fmt.Errorf("launcher field %s must be a string or null: %w", name, err)
 		}
-		if name != "effort" && value != "" && !proto.ValidModelID(value) {
-			return LauncherModels{}, fmt.Errorf("launcher field %s has an invalid model identifier", name)
+		if !validManagedLauncherValue(name, value) {
+			return nil, fmt.Errorf("launcher field %s has an invalid model identifier", name)
 		}
 		*known[i].Set = ProfileValue(value)
 	}
-	return out, nil
+	return &out, nil
+}
+
+func validManagedLauncherValue(name, value string) bool {
+	return name == "effort" || value == "" || proto.ValidModelID(value)
 }
 
 // ModelProfileCardChange formats one changed field of a model profile for approval cards and audit summaries.
@@ -166,9 +170,11 @@ func ModelProfileCardValues(l i18n.Lang, field string, before, after ModelProfil
 		beforeText, afterText = bindingCardText(l, before.Purposes, purpose), bindingCardText(l, after.Purposes, purpose)
 	case strings.HasPrefix(field, "launchers."):
 		remainder := strings.TrimPrefix(field, "launchers.")
-		dot := strings.LastIndex(remainder, ".")
-		if dot > 0 {
-			name, nameField := remainder[:dot], remainder[dot+1:]
+		name, nameField := launcherCardField(remainder, before)
+		if nameField == "" {
+			return "{}", i18n.T(l, "assistant-settings_tool.none")
+		}
+		if name != "" {
 			beforeText = launcherCardText(l, before.Launchers, name, nameField)
 			afterText = launcherCardText(l, after.Launchers, name, nameField)
 		}
@@ -202,6 +208,17 @@ func bindingCardText(l i18n.Lang, bindings map[string]assistantwire.ModelBinding
 	}
 	raw, _ := json.Marshal(b)
 	return string(raw)
+}
+
+// An empty legacy entry has only a presence change, with no field suffix. Names can contain dots.
+func launcherCardField(path string, before ModelProfile) (string, string) {
+	if old, ok := before.Launchers[path]; ok && old == (LauncherModels{}) {
+		return path, ""
+	}
+	if dot := strings.LastIndexByte(path, '.'); dot > 0 {
+		return path[:dot], path[dot+1:]
+	}
+	return "", ""
 }
 
 func launcherCardText(l i18n.Lang, launchers map[string]LauncherModels, name, field string) string {

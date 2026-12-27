@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -27,7 +28,7 @@ type ModelProfileEdit struct {
 }
 
 // PrepareModelProfileEdit reads and validates one target under the profile lock, but performs no write.
-func (c *Component) PrepareModelProfileEdit(ctx context.Context, id string, capture bool, purposes map[string]assistantwire.ModelBinding, launchers map[string]LauncherModels) (*ModelProfileEdit, error) {
+func (c *Component) PrepareModelProfileEdit(ctx context.Context, id string, capture bool, purposes map[string]assistantwire.ModelBinding, launchers map[string]*LauncherModels) (*ModelProfileEdit, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, errors.New("profile id is required; use model_profiles_list")
@@ -68,8 +69,13 @@ func (c *Component) PrepareModelProfileEdit(ctx context.Context, id string, capt
 			after.Launchers = map[string]LauncherModels{}
 		}
 		for name, patch := range launchers {
+			// Remove before validation so a retired launcher can be dropped without admitting stale references.
+			if patch == nil {
+				delete(after.Launchers, name)
+				continue
+			}
 			fields := after.Launchers[name]
-			edits := LauncherModelFields(&patch, nil)
+			edits := LauncherModelFields(patch, nil)
 			for i, f := range LauncherModelFields(&fields, nil) {
 				if *edits[i].Set != nil {
 					*f.Set = ProfileValue(**edits[i].Set)
@@ -107,9 +113,38 @@ func (c *Component) profileEditBasis(ctx context.Context, p *ModelProfileEdit) (
 			func(id string) bool { return c.IsAPIProvider(ctx, id) },
 			func(name string) bool { return c.IsAPILauncher(ctx, name) },
 			func(b assistantwire.ModelBinding) string { return c.BindingAPIWarning(ctx, "api", b) })
+		if guard.ReversibleOK() && !p.canRestoreLaunchers(stored) {
+			guard = guard.WithoutRestore()
+		}
 	}
 	basis, err := c.modelEvaluator(ctx).profileBindingDigest(p.after.Purposes, p.after.Launchers)
-	return guard, bindingDigest(basis, guard.DecisionClass(), p.after.Purposes, p.after.Launchers, p.after.Tiers), err
+	return guard, bindingDigest(basis, guard.DecisionClass(), guard.ReversibleOK(), p.after.Purposes, p.after.Launchers, p.after.Tiers), err
+}
+
+// Cardless edits need an exact inverse. New entries can be removed with null. For existing
+// entries, check the old fields against both the tool's stricter ID rules and today's catalog.
+func (p *ModelProfileEdit) canRestoreLaunchers(stored []StoredLauncher) bool {
+	for name, old := range p.before.Launchers {
+		next, kept := p.after.Launchers[name]
+		if kept && reflect.DeepEqual(next, old) {
+			continue
+		}
+		fields := LauncherModelFields(&next, nil)
+		for i, f := range LauncherModelFields(&old, nil) {
+			// A field-level null selects the launcher default. It cannot restore an omitted field.
+			if *f.Set == nil && *fields[i].Set != nil {
+				return false
+			}
+			if *f.Set != nil && !validManagedLauncherValue(f.Name, **f.Set) {
+				return false
+			}
+		}
+		restore := ModelProfile{ID: p.id, Name: p.before.Name, Launchers: map[string]LauncherModels{name: old}}
+		if CheckModelProfile(&restore, stored) != nil || len(restore.Launchers) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // ApplyModelProfileEdit commits the approved image without recapturing or rebasing it.

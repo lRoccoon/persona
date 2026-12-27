@@ -302,3 +302,20 @@ func TestPayloadGuards(t *testing.T) {
 		t.Fatalf("Antigravity account fallback must require owner confirmation: %+v", v)
 	}
 }
+
+func TestLauncherRemovalPreservesPayloadGuards(t *testing.T) {
+	model := "old"
+	before := assistantwire.ModelProfile{Launchers: map[string]assistantwire.LauncherModels{"paid": {Model: &model}}}
+	paid := func(name string) bool { return name == "paid" }
+	empty := assistantwire.ModelProfile{}
+	if v := EvaluateProfileBindingsGuard(before, empty, nil, paid, nil); v.DecisionClass() != proto.DecisionDirection || !v.ReversibleOK() {
+		t.Fatalf("removing a metered override adds no spend: %+v", v)
+	}
+	if v := EvaluateProfileBindingsGuard(empty, before, nil, paid, nil); v.DecisionClass() != proto.DecisionMoney || v.ReversibleOK() {
+		t.Fatalf("restoring a metered override must be guarded: %+v", v)
+	}
+	after := assistantwire.ModelProfile{Purposes: map[string]assistantwire.ModelBinding{"assistant": {Provider: "launcher.gw", PermissionMode: "bypassPermissions"}}}
+	if v := EvaluateProfileBindingsGuard(before, after, nil, paid, nil); v.DecisionClass() != proto.DecisionInPerson || v.ReversibleOK() {
+		t.Fatalf("removal masked escalation: %+v", v)
+	}
+}
