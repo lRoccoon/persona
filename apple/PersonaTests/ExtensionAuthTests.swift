@@ -153,6 +153,105 @@ struct ExtensionAuthTests {
         #expect(ExtensionSignIn.link(try decode(ConnectorPrompt.self, #"{"kind":"device_code","url":"javascript:alert(1)"}"#)) == nil)
     }
 
+    @Test func aFormLinkIsOptionalAndNeverStartsPolling() throws {
+        var form = try decode(ConnectorPrompt.self, #"""
+        {"step":"authorize","hint":"Paste the code here","url":"https://accounts.example.com/auth?state=a%2Fb",
+         "fields":[{"name":"code","label":"Authorization code"}]}
+        """#)
+        #expect(ExtensionSignIn.isForm(form))
+        #expect(ExtensionSignIn.link(form)?.absoluteString == "https://accounts.example.com/auth?state=a%2Fb")
+        #expect(!ExtensionSignIn.polls(form) && ExtensionSignIn.pollKey(form) == nil)
+        form.url = "HTTPS://accounts.example.com/auth?login_hint=me@example.com"
+        #expect(ExtensionSignIn.link(form)?.absoluteString == form.url)
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            form.url = "http://\(host):8080/auth"
+            #expect(ExtensionSignIn.link(form)?.absoluteString == form.url)
+        }
+        form.url = nil
+        #expect(ExtensionSignIn.link(form) == nil && ExtensionSignIn.isForm(form))
+    }
+
+    @Test func unsafeFormLinksLeaveTheFieldsAvailable() throws {
+        var form = try decode(ConnectorPrompt.self, #"{"step":"token","fields":[{"name":"token","label":"Token"}]}"#)
+        let privateIP = [192, 168, 1, 1].map(String.init).joined(separator: ".")
+        for url in ["", "javascript:alert(1)", "data:text/plain,hello", "file:///tmp/example", "custom://login",
+                    "http://example.com", "http://\(privateIP)/cb", "http://localhost.example.com",
+                    "https://user@example.com", "https://good.example@evil.example/x", "https://me:pw@example.com/x",
+                    "http://user@127.0.0.1:8080/cb", "https://@evil.example/x", "https://:@evil.example/x",
+                    "http://@127.0.0.1:8080/cb", "http://:@localhost:3000/cb",
+                    "https://good.example\\@evil.example/x", "https://a\\b", "https://example.com/\\path",
+                    "https:/admin", "https:///path", "https://", "https://example.com%40evil.example/x",
+                    "https://example.com/\u{0000}x", " https://example.com/auth", "https://example.com/auth ",
+                    "https://example.com/a b", "https://example.com/a\tb", "/relative"] {
+            form.url = url
+            #expect(ExtensionSignIn.link(form) == nil, "Rejected link: \(url)")
+            #expect(ExtensionSignIn.isForm(form) && !ExtensionSignIn.cannotDraw(form))
+        }
+        let qr = try decode(ConnectorPrompt.self, #"{"kind":"qr","url":"custom://login","qr":{"size":1,"rows":["1"]}}"#)
+        #expect(ExtensionSignIn.link(qr)?.absoluteString == "custom://login")
+        for kind in ["oauth2", "loopback_oauth"] {
+            let valid = try decode(ConnectorPrompt.self, #"{"kind":"\#(kind)","state":"s1","url":"https://accounts.example.com/oauth"}"#)
+            #expect(ExtensionSignIn.isOAuth(valid) && ExtensionSignIn.link(valid)?.absoluteString == "https://accounts.example.com/oauth")
+            for bad in ["https://@evil.example/x", "https://:@evil.example/x", "https://good.example\\@evil.example/x"] {
+                var prompt = valid
+                prompt.url = bad
+                #expect(!ExtensionSignIn.isOAuth(prompt), "OAuth \(kind) must reject \(bad)")
+                #expect(ExtensionSignIn.link(prompt) == nil, "OAuth \(kind) link must reject \(bad)")
+            }
+        }
+    }
+
+    @Test func formSignInSequenceEnforcesLinkBoundaryAndNeverPolls() async throws {
+        let hub = FakeHub()
+        let base = "/api/v1/plugins/lookup/-/auth"
+        hub.on("POST", base + "/step") { req in
+            let body = (try? JSONSerialization.jsonObject(with: req.body ?? Data())) as? [String: Any]
+            let step = body?["step"] as? String ?? ""
+            let values = body?["values"] as? [String: String] ?? [:]
+            if step.isEmpty {
+                return Data(#"""
+                {"step":"step-1","hint":"Check the sign-in instructions","url":"https://@evil.example/x",
+                 "fields":[{"name":"code","label":"Code"}]}
+                """#.utf8)
+            }
+            if step == "step-1" {
+                #expect(values["code"] == "first")
+                return Data(#"""
+                {"step":"step-2","hint":"Open the sign-in page and paste the token",
+                 "url":"https://accounts.example.com/auth?login_hint=me@example.com",
+                 "fields":[{"name":"token","label":"Token","secret":true}]}
+                """#.utf8)
+            }
+            #expect(step == "step-2" && values["token"] == "sec-123")
+            return Data(#"{"step":"step-2","done":true,"account":"me@example.com"}"#.utf8)
+        }
+        hub.on("GET", base, json: #"{"title":"登录","state":"signed_in","account":"me@example.com"}"#)
+        let store = ExtensionAuthStore()
+        let model = ExtensionSignInModel(id: "lookup", deps: .init(api: { hub.client }, store: store))
+
+        await model.start()
+        let p1 = try #require(model.prompt)
+        #expect(ExtensionSignIn.isForm(p1) && !ExtensionSignIn.cannotDraw(p1))
+        #expect(ExtensionSignIn.link(p1) == nil, "empty userinfo URL must be stripped while form remains usable")
+        #expect(!ExtensionSignIn.polls(p1) && ExtensionSignIn.pollKey(p1) == nil)
+        #expect(await model.waitForAuthorization() == false)
+        #expect(hub.sent("POST", base + "/step").count == 1, "form step must never auto-poll")
+
+        model.values["code"] = "first"
+        #expect(model.canSend)
+        #expect(await model.next() == false)
+        let p2 = try #require(model.prompt)
+        #expect(ExtensionSignIn.isForm(p2))
+        #expect(ExtensionSignIn.link(p2)?.absoluteString == "https://accounts.example.com/auth?login_hint=me@example.com")
+        #expect(await model.waitForAuthorization() == false)
+        #expect(hub.sent("POST", base + "/step").count == 2)
+
+        model.values["token"] = "sec-123"
+        #expect(await model.next() == true)
+        #expect(!model.signingIn && model.error == nil)
+        #expect(store.auth("lookup", else: nil)?.account == "me@example.com")
+    }
+
     @Test func signingInAndOut() async throws {
         let hub = FakeHub()
         let base = "/api/v1/plugins/lookup/-/auth"

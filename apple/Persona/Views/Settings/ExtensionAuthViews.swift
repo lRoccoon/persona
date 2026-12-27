@@ -113,7 +113,7 @@ struct ExtensionAuthSection: View {
     /// One step of the sign-in.
     @ViewBuilder private func card(_ p: ConnectorPrompt) -> some View {
         if let hint = p.hint, !hint.isEmpty {
-            Text(hint).font(Theme.Font.secondary).foregroundStyle(.secondary)
+            Text(hint).font(Theme.Font.secondary).foregroundStyle(.secondary).textSelection(.enabled)
         }
         if let e = p.error, !e.isEmpty {
             Text(e).font(Theme.Font.label).foregroundStyle(Theme.danger)
@@ -139,6 +139,7 @@ struct ExtensionAuthSection: View {
                 (String(localized: "Open Sign-In Page"), "extension-auth-open", { UIApplication.shared.open(url) })
             })
         } else if ExtensionSignIn.isForm(p) {
+            if let url = ExtensionSignIn.link(p) { formLink(url) }
             ForEach(p.fields ?? []) { field($0) }
             buttons(primary: (model.busy ? String(localized: "Verifying…") : String(localized: "Next [Inbox Line acfc4e]"), "extension-auth-next", {
                 Task { await model.next() }
@@ -149,6 +150,41 @@ struct ExtensionAuthSection: View {
                 .accessibilityIdentifier("extension-auth-cannot-draw")
             buttons(primary: (String(localized: "Start Over"), "extension-auth-restart", { Task { await model.restart() } }))
         }
+    }
+
+    private func formLink(_ url: URL) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Button {
+                UIApplication.shared.open(url)
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    ThemedIcon(Theme.Icon.openExternal)
+                    Text("Open Sign-In Page").lineLimit(1)
+                }
+                .formActionWidth()
+            }
+            .themedButton(prominent: true)
+            .accessibilityIdentifier("extension-auth-open")
+            HStack(spacing: Theme.Space.s) {
+                Text(url.absoluteString).font(Theme.Font.label).foregroundStyle(.secondary)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .accessibilityIdentifier("extension-auth-link")
+                Spacer(minLength: 0)
+                Button {
+                    copyLink(url.absoluteString)
+                } label: {
+                    Label("Copy Link", systemImage: Theme.Icon.copy).labelStyle(.iconOnly)
+                        .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("extension-auth-copy-link")
+            }
+        }
+    }
+
+    private func copyLink(_ text: String) {
+        UIPasteboard.general.string = text
+        Haptics.success()
     }
 
     private func waiting(_ text: String) -> some View {
