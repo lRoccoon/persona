@@ -99,9 +99,9 @@ func (s *Service) modelProfileOwnChange(ctx context.Context, p *models.ModelProf
 		ch.cardDiff = func(l i18n.Lang) *settings.CardDiff {
 			return models.ModelProfileBindingsCardDiff(l, p.ID(), before, after, changed)
 		}
-		verdict := p.Guard()
-		ch.decisionClass = verdict.DecisionClass()
-		reversibleOK = verdict.ReversibleOK()
+	}
+	if verdict := p.Guard(); !p.Capture() || verdict.DecisionClass() != "" {
+		ch.decisionClass, reversibleOK = verdict.DecisionClass(), verdict.ReversibleOK()
 	}
 	if reversibleOK {
 		toolName, op := settings.ToolName, "persona_settings.set"

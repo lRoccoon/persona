@@ -113,9 +113,9 @@ func (c *Component) profileEditBasis(ctx context.Context, p *ModelProfileEdit) (
 			func(id string) bool { return c.IsAPIProvider(ctx, id) },
 			func(name string) bool { return c.IsAPILauncher(ctx, name) },
 			func(b assistantwire.ModelBinding) string { return c.BindingAPIWarning(ctx, "api", b) })
-		if !p.canRestoreLaunchers(stored) {
-			guard = guard.WithoutRestore()
-		}
+	}
+	if !p.canRestoreLaunchers(stored) {
+		guard = guard.WithoutRestore()
 	}
 	basis, err := c.modelEvaluator(ctx).profileBindingDigest(p.after.Purposes, p.after.Launchers)
 	return guard, bindingDigest(basis, guard.DecisionClass(), guard.ReversibleOK(), p.after.Purposes, p.after.Launchers, p.after.Tiers), err

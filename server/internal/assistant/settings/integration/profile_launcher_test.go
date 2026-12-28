@@ -115,3 +115,45 @@ func TestManagedProfileLauncherRestoreRoundTrip(t *testing.T) {
 		call.Name, call.Arguments = input.Restore.Tool, input.Restore.Arguments
 	}
 }
+
+func TestManagedProfileCaptureRequiresOwner(t *testing.T) {
+	for _, name := range []string{"proxy", "retired"} {
+		t.Run(name, func(t *testing.T) {
+			s, hub, store, _, _, _ := newFleetHarness(t, true)
+			ctx := t.Context()
+			seedAutonomousDirectionSettings(ctx, t, store, "main-1")
+			if err := store.PutSetting(ctx, models.ModelRecordKey("assistant"), models.ModelRecord{
+				Binding: assistant.ModelBinding{Provider: "launcher.proxy"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			initial := models.ModelProfiles{Revision: 1, Profiles: []models.ModelProfile{{
+				ID: "work", Name: "Work", Launchers: map[string]models.LauncherModels{name: {Model: models.ProfileValue("saved")}},
+			}}}
+			if err := store.PutSetting(ctx, models.ModelProfilesKey, initial); err != nil {
+				t.Fatal(err)
+			}
+			call := assistant.ToolCall{Name: "model_profile_capture", MachineID: "server", SessionID: "main-1", Arguments: json.RawMessage(`{"id":"work"}`)}
+			_, card, shown := runToolWithCardDeny(t, s, hub, call)
+			if !shown || card.DecisionClass != proto.DecisionInPerson {
+				t.Fatalf("expected owner approval, shown=%t class=%s", shown, card.DecisionClass)
+			}
+			var saved models.ModelProfiles
+			if ok, err := store.Setting(ctx, models.ModelProfilesKey, &saved); err != nil || !ok || saved.Revision != initial.Revision {
+				t.Fatalf("denied capture changed the profile: %+v %v", saved, err)
+			}
+			res, card, shown := runToolWithCardAllow(t, s, hub, call)
+			if res.IsError || !shown || card.DecisionClass != proto.DecisionInPerson || store.auditCount() != 0 {
+				t.Fatalf("expected confirmed capture without automatic restore: %+v, audits=%d", res, store.auditCount())
+			}
+			var captured models.ModelProfiles
+			if ok, err := store.Setting(ctx, models.ModelProfilesKey, &captured); err != nil || !ok || captured.Revision != 2 || len(captured.Profiles) != 1 {
+				t.Fatalf("confirmed capture was not saved: %+v %v", captured, err)
+			}
+			live := captured.Profiles[0].Launchers
+			if _, stale := live["retired"]; stale || live["proxy"].SmallModel == nil || live["proxy"].Effort == nil {
+				t.Fatalf("unexpected captured overrides: %+v", live)
+			}
+		})
+	}
+}

@@ -246,3 +246,36 @@ func TestLauncherPatchRejectsMalformedFields(t *testing.T) {
 		}
 	})
 }
+
+func TestModelProfileCaptureRequiresReplayableLaunchers(t *testing.T) {
+	for _, name := range []string{"gw", "retired"} {
+		t.Run(name, func(t *testing.T) {
+			s, _, st := managedProfileServiceM8(t)
+			ctx := t.Context()
+			if err := st.PutSetting(ctx, ModelRecordKey("assistant"), ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.gw"}}); err != nil {
+				t.Fatal(err)
+			}
+			storeProfiles(t, st, ModelProfile{ID: "work", Name: "Work", Launchers: map[string]LauncherModels{
+				name: {Model: ProfileValue("saved")},
+			}})
+			edit, err := s.PrepareModelProfileEdit(ctx, "work", true, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, kept := edit.After().Launchers[name]
+			if name == "gw" && (!kept || got.SmallModel == nil || got.Effort == nil) || name == "retired" && kept {
+				t.Fatalf("unexpected captured override: %+v, kept=%t", got, kept)
+			}
+			if guard := edit.Guard(); guard.DecisionClass() != proto.DecisionInPerson || guard.ReversibleOK() {
+				t.Errorf("capture must require the owner: %+v", guard)
+			}
+			if name == "retired" {
+				// Restoring the missing launcher changes only the inverse, not the captured target.
+				putLaunchers(t, s, s.StoredLaunchers(ctx)[0], StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: name, Model: "saved"}})
+				if err := s.ApplyModelProfileEdit(ctx, edit); !errors.Is(err, ErrModelProfileConflict) {
+					t.Fatalf("restore eligibility changed after preview: %v", err)
+				}
+			}
+		})
+	}
+}
