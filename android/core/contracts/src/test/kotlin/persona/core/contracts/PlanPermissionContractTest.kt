@@ -61,11 +61,13 @@ class PlanPermissionContractTest {
             cwd = "/Users/me/app",
             permission = "auto",
             permissionDeferred = true,
+            skipped = true,
             permissionConfirmation = first,
             nativePermission = "auto",
         )
         val encoded = JsonCodec.encodeToString(task)
         assertFalse(encoded.contains("permission_deferred"))
+        assertFalse(encoded.contains("skipped"))
         assertFalse(encoded.contains("permission_confirmation"))
         assertFalse(encoded.contains("native_permission"))
 
@@ -133,6 +135,16 @@ class PlanPermissionContractTest {
         assertFalse(completePlan.hasDeferredTasks)
         assertFalse(completePlan.isPendingStart)
         assertEquals(0, completePlan.pendingTaskCount)
+    }
+
+    @Test fun dispatchedTasksLeaveOutDeferredAndSkippedOnes() {
+        val plan = JsonCodec.decodeFromString<TaskPlan>(
+            """{"id":"p","state":"started","tasks":[{"title":"A","todo_id":"t-1"},
+               {"title":"B","todo_id":"external","skipped":true,"covered_by":{"todo_id":"external","auto":true}},
+               {"title":"C","todo_id":"other","permission_deferred":true}]}""",
+        )
+        assertEquals(listOf("A"), plan.dispatchedTasks.map { it.title })
+        assertEquals(1, plan.pendingTaskCount)
     }
 
     @Test fun decodesEffectivePermissionAndSupervisionFields() {

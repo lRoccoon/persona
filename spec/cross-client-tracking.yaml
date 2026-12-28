@@ -3372,3 +3372,37 @@ items:
         - server/internal/hub/httpauth/side_images.go
         - web/src/views/assistant/DecisionReply.tsx
         - web/src/views/assistant/DecisionReply.images.test.tsx
+  - id: partial-plan-dismissal
+    title: Dismiss remaining tasks on a partially started plan
+    priority: P2
+    kind: sync-fix
+    client_changes:
+      - Keep a started plan actionable while a task has `permission_deferred`, even with an existing to-do ID.
+      - Accept the settled plan as started and preserve the tasks already running.
+    impact: Owners can clear a blocked plan without stopping work or closing a to-do.
+    rollout: Uses the existing dismissal route. Older servers may return the unchanged partial plan, which stays pending.
+    clients:
+      server:
+        status: shipped
+        note: Versioned dismissal and withdrawal skip deferred tasks, and the feed carries the settled plan.
+      web:
+        status: shipped
+        note: The dismissal button shows the number of deferred tasks.
+      ios:
+        status: shipped
+        note: The existing plan footer and store already support dismissal on pending plans.
+      android:
+        status: shipped
+        note: Both card styles use the deferred flag for pending rows and leave skipped tasks out of the started count.
+      harmony:
+        status: shipped
+        note: The card and tray share the deferred flag and accept a settled started response.
+    exit_bar: Dismissal removes the plan from pending work and preserves every started assignment.
+    evidence:
+      issues: [6739, 35807]
+      paths:
+        - server/internal/assistant/task/taskapp/integration/partial_plan_test.go
+        - web/src/views/assistant/PlanPermissionPreview.test.tsx
+        - apple/Persona/Views/Assistant/Tasks/TaskViews.swift
+        - android/core/contracts/src/main/kotlin/persona/core/contracts/Tasks.kt
+        - harmony/tests/assistant-feed.test.mjs

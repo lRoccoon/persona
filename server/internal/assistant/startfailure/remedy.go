@@ -1,6 +1,7 @@
 package startfailure
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -38,4 +39,21 @@ func KeptTab(code string, args map[string]string, now time.Time) (string, time.T
 		return "", time.Time{}
 	}
 	return args["pane"], until
+}
+
+// Withdrawal validates the originating conversation's plan reference and audit reason.
+func Withdrawal(args json.RawMessage) (string, string, error) {
+	var a struct {
+		PlanID string `json:"plan_id"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", "", err
+	}
+	id := strings.TrimSpace(a.PlanID)
+	if id == "" {
+		return "", "", errors.New("plan_id is required: the plan's id, as task_plan's answer or the snapshot's plans waiting to start give it")
+	}
+	reason, err := RemedyReason(a.Reason)
+	return id, reason, err
 }

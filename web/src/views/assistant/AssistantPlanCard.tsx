@@ -306,6 +306,10 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
     if (!plan.tasks[i]!.skipped && (c.certainty === "confirmed" || c.isPreSkipped)) skipIndices.push(i);
     if (c.suspected && activeOverrides[i]) allowOverlapIndices.push(i);
   });
+  const onDismiss = () => run(() => dismissPlan(plan));
+  const dismissLabel = partial
+    ? `${t("assistant-tasks.plan_dismiss")} (${plan.tasks.filter((task) => task.permission_deferred).length})`
+    : t("assistant-tasks.plan_dismiss");
   const startCount = activeIndicesSet.size;
   const hasAnySkipped = startCount < plan.tasks.length;
   const singleSuspected = plan.tasks.length === 1 && startCount === 0 && Boolean(classifications[0]?.suspected);
@@ -660,10 +664,10 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
             <button
               type="button"
               data-plan-overlap-dismiss
-              onClick={() => run(() => dismissPlan(plan))}
+              onClick={onDismiss}
               className="whitespace-nowrap font-semibold underline underline-offset-2 hover:opacity-80"
             >
-              {t("assistant-tasks.plan_dismiss")}
+              {dismissLabel}
             </button>
           </div>
         </div>
@@ -706,16 +710,16 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
                   {t("assistant-tasks.plan_edit")}
                 </Button>
               )}
-              <Button tone="accent" testId="plan-primary" busy={busy} onClick={() => run(() => dismissPlan(plan))} className="whitespace-nowrap">
-                {t("assistant-tasks.plan_dismiss")}
+              <Button tone="accent" testId="plan-primary" busy={busy} onClick={onDismiss} className="whitespace-nowrap">
+                {dismissLabel}
               </Button>
             </div>
           </>
         ) : (
           <>
-            {!partial && <Button tone="quiet" disabled={busy} onClick={() => run(() => dismissPlan(plan))} className="whitespace-nowrap">
-              {t("assistant-tasks.plan_dismiss")}
-            </Button>}
+            <Button testId="plan-dismiss" tone="quiet" disabled={busy} onClick={onDismiss} className="whitespace-nowrap">
+              {dismissLabel}
+            </Button>
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               <Button disabled={busy} onClick={() => setEditing(true)} className="whitespace-nowrap">
                 {preview?.blocked_count ? t("assistant-tasks.plan_permission_adjust") : t("assistant-tasks.plan_edit")}

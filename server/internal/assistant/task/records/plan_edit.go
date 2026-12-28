@@ -99,6 +99,36 @@ func (b *Plans) SaveAdmission(ctx context.Context, store platform.Store, row *db
 	return saved, err
 }
 
+// Settle saves a decision about a plan still in from over the progress its other tasks keep saving, and publishes it
+// before the next edit can save: clients replace the card with each broadcast, so a later save must also be the later
+// broadcast. decide reports false once the plan no longer takes the decision, which returns closed.
+func (b *Plans) Settle(ctx context.Context, store platform.Store, id, from string, decide func(db.TaskPlanRow) (db.TaskPlanRow, bool), publish func(db.TaskPlanRow), closed error) error {
+	defer b.editing(id)()
+	var next db.TaskPlanRow
+	saved, err := permconfirm.RetrySavePlan(3, func() (bool, error) {
+		cur, err := b.Load(ctx, store, id)
+		if err != nil {
+			return false, err
+		}
+		ok := cur.State == from
+		if ok {
+			next, ok = decide(cur)
+		}
+		if !ok {
+			return false, closed
+		}
+		return b.MoveCovered(ctx, store, &next, from, cur.UpdatedAt)
+	})
+	if err != nil {
+		return err
+	}
+	if !saved {
+		return closed
+	}
+	publish(next)
+	return nil
+}
+
 // ReconcileCoverage rechecks that the plan is still open after admission.
 // Only the winning revision can clear the overlap cache and publish the card.
 func (b *Plans) ReconcileCoverage(ctx context.Context, store platform.Store, id string, cover func(db.TaskPlanRow) (db.TaskPlanRow, bool), publish func(db.TaskPlanRow)) {

@@ -503,9 +503,10 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
     val glass = PersonaTheme.style == persona.core.designsystem.AppStyle.Glass
     if (!plan.isPendingStart) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            val failed = plan.tasks.filter { it.error != null }
+            val dispatched = plan.dispatchedTasks
+            val failed = dispatched.filter { it.error != null }
             when {
-                plan.state == "started" -> PlanStartedHeading(plan.tasks.size, failed.size)
+                plan.state == "started" -> PlanStartedHeading(dispatched.size, failed.size)
                 glass -> GlassPlanNotStarted(plan.tasks.size)
                 else -> Text(pluralStringResource(R.plurals.chat_tasks_plan_dismissed, plan.tasks.size, plan.tasks.size),
                     style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)

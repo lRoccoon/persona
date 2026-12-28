@@ -118,6 +118,48 @@ func TestPlanEditsSerializeThroughPublication(t *testing.T) {
 	}
 }
 
+func TestPlanSettlementSerializesThroughPublication(t *testing.T) {
+	ctx := t.Context()
+	b := NewPlans()
+	row := db.TaskPlanRow{ID: "plan", State: "started", Tasks: json.RawMessage("[0,0,0,0]")}
+	if err := b.Create(ctx, nil, row); err != nil {
+		t.Fatal(err)
+	}
+	closed := errors.New("closed")
+	p := &planProgress{b: &b, t: t}
+	settle := func(from string, take bool) error {
+		return b.Settle(ctx, nil, row.ID, from, func(cur db.TaskPlanRow) (db.TaskPlanRow, bool) {
+			p.expectEditor(cur.ID)
+			cur.Tasks[7] = '2'
+			return cur, take
+		}, func(saved db.TaskPlanRow) { p.PublishSaved(ctx, saved) }, closed)
+	}
+	var wg sync.WaitGroup
+	for i := range 3 {
+		wg.Go(func() {
+			if ok, err := b.EditTask(ctx, nil, row.ID, i, "", nil, nil, p); err != nil || !ok {
+				t.Errorf("edit %d: %v, %v", i, ok, err)
+			}
+		})
+	}
+	wg.Go(func() {
+		if err := settle("started", true); err != nil {
+			t.Errorf("settle: %v", err)
+		}
+	})
+	wg.Wait()
+	if err := settle("open", true); !errors.Is(err, closed) {
+		t.Fatalf("settled a plan in another state: %v", err)
+	}
+	if err := settle("started", false); !errors.Is(err, closed) {
+		t.Fatalf("settled a declined decision: %v", err)
+	}
+	got, err := b.Load(ctx, nil, row.ID)
+	if err != nil || string(got.Tasks) != "[1,1,1,2]" || len(p.published) != 4 || p.published[3] != string(got.Tasks) || len(b.edits) != 0 {
+		t.Fatalf("saved %s, %v, published %v, remaining edits %d", got.Tasks, err, p.published, len(b.edits))
+	}
+}
+
 type rejectingPlanStore struct {
 	platform.Store
 	row db.TaskPlanRow

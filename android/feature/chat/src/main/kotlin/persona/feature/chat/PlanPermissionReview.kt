@@ -73,7 +73,7 @@ internal class PlanPermissionController(
 
     fun isTaskPending(index: Int): Boolean {
         val task = plan.tasks.getOrNull(index) ?: return false
-        return if (plan.state == "open") true else task.permissionDeferred == true && task.todoId.isNullOrBlank()
+        return if (plan.state == "open") true else task.permissionDeferred == true
     }
 
     fun overrideFor(index: Int): String? = overrides[index]
@@ -261,7 +261,7 @@ internal fun PlanPermissionBanner(controller: PlanPermissionController) {
     val retryLabel = stringResource(R.string.chat_plan_perm_retry)
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         if (controller.plan.hasDeferredTasks) {
-            val startedCount = controller.plan.tasks.count { !it.todoId.isNullOrBlank() }
+            val startedCount = controller.plan.dispatchedTasks.count { !it.todoId.isNullOrBlank() }
             val deferredCount = controller.plan.pendingTaskCount
             Text(
                 stringResource(R.string.chat_plan_perm_partial_summary, startedCount, deferredCount),

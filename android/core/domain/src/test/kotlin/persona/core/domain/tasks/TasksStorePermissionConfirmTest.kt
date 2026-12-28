@@ -134,7 +134,7 @@ class TasksStorePermissionConfirmTest {
                 usedPermissionStart = true
                 sentReadyOnly = startReadyOnly
                 sentConfirm = confirmUnverified
-                return TaskPlan(id = id, state = "started", tasks = listOf(PlanTask(title = "T1", todoId = "t-1"), PlanTask(title = "T2", permissionDeferred = true)))
+                return TaskPlan(id = id, state = "started", tasks = listOf(PlanTask(title = "T1", todoId = "t-1"), PlanTask(title = "T2", todoId = "external", permissionDeferred = true)))
             }
         }
         val store = TasksStore(api, connection, backgroundScope)
@@ -152,5 +152,6 @@ class TasksStorePermissionConfirmTest {
         assertTrue(sentReadyOnly)
         assertEquals(listOf(0), sentConfirm)
         assertTrue(store.plans.value["p-1"]?.hasDeferredTasks == true)
+        assertTrue(store.plans.value["p-1"]?.pendingTaskCount == 1)
     }
 }

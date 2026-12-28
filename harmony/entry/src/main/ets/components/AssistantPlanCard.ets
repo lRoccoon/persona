@@ -1,6 +1,7 @@
 import {
   computePlanStartReadiness,
   ExecutionPermissionChoice,
+  planTaskIsDeferred,
   isOwnerConfirmablePreview,
   unverifiedPlanCopy,
   ownerConfirmModeForRow,
@@ -278,7 +279,7 @@ export struct AssistantPlanCard {
   }
   private planDeferredCount(item: Record<string, Object>): number {
     return this.planTasks(item).filter((t: Record<string, Object>) =>
-      t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
+      planTaskIsDeferred(t)
     ).length;
   }
   private planPipelineSummary(task: Record<string, Object>): string {
@@ -434,7 +435,7 @@ export struct AssistantPlanCard {
     }
     if (this.feed.planHasDeferredTasks(entry.id)) {
       const deferredCount = tasks.filter((t: Record<string, Object>) =>
-        t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
+        planTaskIsDeferred(t)
       ).length;
       return tr('perm_resume_button').replace('{n}', String(deferredCount));
     }
@@ -700,6 +701,9 @@ export struct AssistantPlanCard {
       JSON.stringify(task['after']),
       JSON.stringify(task['resolved']),
       JSON.stringify(task['dispatch']),
+      JSON.stringify(task['covered_by']),
+      String(planTaskIsDeferred(task)),
+      String(Wire.bool(task, 'skipped')),
       Wire.text(task, 'prompt'),
       Wire.text(task, 'error')
     ].join('\u001e'));

@@ -52,7 +52,7 @@ test('parses plan permission review and tracks deferred tasks', () => {
     state: 'started',
     tasks: [
       { title: 'A', todo_id: 't1' },
-      { title: 'B', permission_deferred: true }
+      { title: 'B', todo_id: 'external', permission_deferred: true }
     ]
   };
   assert.equal(mod.planHasDeferredTasks(deferredPlan), true);

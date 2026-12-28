@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { planTray } from './support/assistant-plan-tray.mjs';
+import { planTaskRowKey, planTray } from './support/assistant-plan-tray.mjs';
 import { resolveArkTSImport } from './support/arkts-import.mjs';
 
 registerHooks({
@@ -56,7 +56,7 @@ test('an expanded pending plan scrolls once and pins only its own current author
   let scope='hub-a/owner/main',open=true,authorized=true,fresh=false;
   Object.assign(tray,{active:true,trayOpen:true,trayBucket:'needs',trayOwner:scope,trayScope:()=>scope,trayRows:[plan],expandedEntry:'',
     trayScroller:{scrollTo:position=>scrolls.push(position)},planId:item=>item.id,planActionsHeight:60,dockRoom:350,composerHeight:74,actionBarHeight:44,
-    environment:{keyboardHeightPx:0},trayContentHeight:700,feed:{planState:()=>open?'open':'started',planIsFresh:()=>fresh,planLoading:()=>false,refreshPlan:id=>{reads.push(id);fresh=true;},
+    environment:{keyboardHeightPx:0},trayContentHeight:700,feed:{planIsPendingStart:()=>open,planState:()=>open?'open':'started',planIsFresh:()=>fresh,planLoading:()=>false,refreshPlan:id=>{reads.push(id);fresh=true;},
       planCanEdit:id=>authorized && id===tray.trayRows[0].id,planCanStart:()=>authorized,planCanDismiss:id=>authorized && id===tray.trayRows[0].id,
       planHasDeferredTasks:()=>false,rememberPlan:()=>false,
       editPlan:id=>writes.push(['edit',id]),startPlan:(...args)=>writes.push(['start',...args]),dismissPlan:(...args)=>writes.push(['dismiss',...args])}});
@@ -277,6 +277,19 @@ test('open plan rows come from the scoped plan inventory without needing a local
   assert.deepEqual(tray('main','').map(r=>r.id),['local']);
   assert.equal(tray('main')[0].data,plans.domain);
   assert.equal(tray('main')[0].title,'domain title');
+  plans.domain.state='started';
+  plans.domain.tasks.push({title:'Remaining',todo_id:'external',permission_deferred:true});
+  assert.equal(tray('main')[0].title,'Remaining');
+});
+
+test('a deferred task row is rebuilt once it is skipped or covered, though its title and to-do stay the same',async()=>{
+  const {Wire}=await import('../entry/src/main/ets/models/Wire.ets');
+  const row={title:'B',todo_id:'external',permission_deferred:true};
+  const settled={title:'B',todo_id:'external',skipped:true};
+  const covered={...settled,covered_by:{todo_id:'external',todo_title:'Ship it',auto:true}};
+  const keys=[row,settled,covered].map(task=>planTaskRowKey(Wire,task));
+  assert.equal(new Set(keys).size,3);
+  assert.equal(planTaskRowKey(Wire,{...row}),keys[0]);
 });
 
 test('a held review card and a failed supervised start do not ask the person; a newly explicit handoff does',()=>{

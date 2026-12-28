@@ -203,7 +203,7 @@ export function previewToOffer(preview: TaskPermissionPreview): ExecutionPermiss
 export function planTaskIsDeferred(task: Object | null | undefined): boolean {
   const obj = asRecord(task);
   if (!obj) return false;
-  return obj['permission_deferred'] === true && !str(obj, 'todo_id').trim();
+  return obj['permission_deferred'] === true;
 }
 
 export function planHasDeferredTasks(plan: Object | null | undefined): boolean {

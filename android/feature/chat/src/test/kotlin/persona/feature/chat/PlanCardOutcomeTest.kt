@@ -72,6 +72,13 @@ class PlanCardOutcomeTest {
         rule.onNodeWithTag("plan-started").assertTextEquals("✓ Started 2 tasks")
     }
 
+    @Test fun aSkippedTaskIsNotCountedAsStarted() {
+        show(ok, ok.copy(title = "Look into the crash"), changed.copy(title = "Tidy up", skipped = true))
+
+        rule.onNodeWithTag("plan-started").assertTextEquals("✓ Started 2 tasks")
+        rule.onNodeWithText("Tidy up", substring = true).assertDoesNotExist()
+    }
+
     @Test fun someStartedSaysHowManyWithoutTheCheck() {
         show(ok, changed)
 

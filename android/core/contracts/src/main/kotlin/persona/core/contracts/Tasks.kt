@@ -54,6 +54,8 @@ data class PlanTask(
     val permission: String? = null,
     /** Read-only permission deferral metadata returned when a batch plan partially starts. */
     @SerialName("permission_deferred") val permissionDeferred: Boolean? = null,
+    /** Settled without a start: the owner dropped this task or existing work covers it. Read-only. */
+    val skipped: Boolean? = null,
     @SerialName("permission_confirmation") val permissionConfirmation: TaskPermissionPreview? = null,
     @SerialName("native_permission") val nativePermission: String? = null,
     val readonly: Boolean? = null,
@@ -136,7 +138,7 @@ data class TaskPlan(
 ) {
     /** True when a started plan still holds tasks deferred by a partial permission start. */
     val hasDeferredTasks: Boolean
-        get() = state == "started" && tasks.any { it.permissionDeferred == true && it.todoId.isNullOrBlank() }
+        get() = state == "started" && tasks.any { it.permissionDeferred == true }
 
     /** True while a plan is open or still has deferred tasks waiting for confirmation on this card. */
     val isPendingStart: Boolean
@@ -144,7 +146,11 @@ data class TaskPlan(
 
     /** Number of tasks waiting to start on this plan card. */
     val pendingTaskCount: Int
-        get() = if (state == "open") tasks.size else tasks.count { it.permissionDeferred == true && it.todoId.isNullOrBlank() }
+        get() = if (state == "open") tasks.size else tasks.count { it.permissionDeferred == true }
+
+    /** The tasks a started plan dispatched. A deferred or skipped task can name a to-do of another plan. */
+    val dispatchedTasks: List<PlanTask>
+        get() = tasks.filter { it.permissionDeferred != true && it.skipped != true }
 }
 
 /** A message card's reply that went out: when, and what it said. */
@@ -903,6 +909,7 @@ object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerialize
             todoWriteSeq = null,
             prerequisites = null,
             permissionDeferred = null,
+            skipped = null,
             permissionConfirmation = null,
             nativePermission = null,
             rolePipeline = null,

@@ -1446,11 +1446,11 @@ func (s *Service) taskRoutes() {
 			return
 		}
 		p, err := s.dismissPlan(r.Context(), r.PathValue("id"))
-		// Don't Start on a card already started, dismissed or withdrawn elsewhere (another device, the conversation's
-		// task_plan_withdraw) while no event reached this client: answer with the plan as it is, so the client's card
-		// shows what happened instead of a 409 the user can only tap again (an iOS app held such a card until restarted).
-		if errors.Is(err, errPlanNotOpen) {
-			if cur, lerr := s.loadPlan(r.Context(), r.PathValue("id")); lerr == nil && cur.State != planOpen {
+		if err == nil && p.State == planDismissed {
+			s.recordSecondOpinionPlanOutcome(r.Context(), p, assistantwire.SecondOpinionActionRejected)
+		} else if err == nil || errors.Is(err, errPlanNotOpen) {
+			// A stale tap succeeds only if no decision remains on the card. A sibling can have saved progress since.
+			if cur, lerr := s.loadPlan(r.Context(), r.PathValue("id")); lerr == nil && !planPending(cur) {
 				p, err = cur, nil
 			}
 		}
@@ -1458,7 +1458,6 @@ func (s *Service) taskRoutes() {
 			planErr(w, err)
 			return
 		}
-		s.recordSecondOpinionPlanOutcome(r.Context(), p, assistantwire.SecondOpinionActionRejected)
 		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), p)})
 	})
 	s.handleTodoAndTask("POST /api/v1/todos/{id}/retry", assistantwire.RouteTaskRetry, func(w http.ResponseWriter, r *http.Request) {
@@ -1549,18 +1548,20 @@ func (s *Service) taskRoutes() {
 			apierr.Write(w, status, err)
 			return
 		}
-		plans := s.feedPlans(ctx, items, tail.PlanIDs()...)
+		var pending []*TaskPlan
 		var pendingIDs []string
 		if main && (!read.Tail() || tail.IncludesPending()) {
-			pending, readErr := s.feedMainPendingPlans(ctx, read.Tail(), tail.OpenPlanIDs())
-			if readErr != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, readErr)
+			// Read before the plans: it can settle one, and an older copy here would bring the card back.
+			if pending, err = s.feedMainPendingPlans(ctx, read.Tail(), tail.OpenPlanIDs()); err != nil {
+				apierr.Write(w, http.StatusServiceUnavailable, err)
 				return
 			}
 			pendingIDs = make([]string, 0, len(pending))
-			for _, p := range pending {
+		}
+		plans := s.feedPlans(ctx, items, tail.PlanIDs()...)
+		for _, p := range pending {
+			if plans[p.ID] = cmp.Or(plans[p.ID], p); planPending(plans[p.ID]) {
 				pendingIDs = append(pendingIDs, p.ID)
-				plans[p.ID] = p
 			}
 		}
 

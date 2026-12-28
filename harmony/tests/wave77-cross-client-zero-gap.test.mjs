@@ -362,13 +362,20 @@ const SUPPLEMENTAL_HARMONY_EVIDENCE = new Map([
     'harmony/entry/src/main/ets/components/AssistantTrayPanel.ets',
     'harmony/entry/src/main/ets/components/AssistantTaskBoard.ets',
     'harmony/tests/wave80-capstone-closeout.test.mjs'
+  ]],
+  ['partial-plan-dismissal', [
+    'harmony/entry/src/main/ets/core/ExecutionPermission.ts',
+    'harmony/entry/src/main/ets/models/AssistantPlanController.ets',
+    'harmony/entry/src/main/ets/models/AssistantTrays.ets',
+    'harmony/entry/src/main/ets/components/AssistantPlanCard.ets',
+    'harmony/tests/assistant-feed.test.mjs'
   ]]
 ]);
 
-test('Wave 77 evidence-path audit covers all 76 spec/cross-client-tracking.yaml items with existing Harmony implementation files', () => {
+test('Wave 77 evidence-path audit covers all 79 spec/cross-client-tracking.yaml items with existing Harmony implementation files', () => {
   const raw = readFileSync(path.join(REPO_ROOT, 'spec/cross-client-tracking.yaml'), 'utf8').replace(/\r\n/g, '\n');
   const chunks = raw.split('\n  - id: ');
-  assert.equal(chunks.length - 1, 76, 'cross-client tracking item count changed; update the frozen audit expectation deliberately');
+  assert.equal(chunks.length - 1, 79, 'cross-client tracking item count changed; update the frozen audit expectation deliberately');
   const missing = [];
   const knownGaps = [];
   const missingFiles = [];
@@ -414,6 +421,8 @@ test('Wave 77 evidence-path audit covers all 76 spec/cross-client-tracking.yaml 
   // The audit tracks deliberate Harmony gaps separately. They must remain explicit in
   // the cross-client matrix and must not be disguised with implementation paths.
   assert.deepEqual(knownGaps.sort(), [
+    'decision-reply-images',
+    'inbox-twin-computer-and-retry',
     'machine-op-guard-switch',
     'orca-bot-rows',
     'rewind-any-point',

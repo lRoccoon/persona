@@ -230,7 +230,7 @@ function mainPlanFixture(options={}) {
       assert.equal(call.admit(),true);writes.push([call.path,call.body,call.repository.owner]);
       const state=call.path.endsWith('/start?manager='+manager)?'started':'dismissed';
       response=feedPage([],{},options.legacy?{}:{pending_plan_ids:[]});
-      return {plan:{...offered,state}};
+      return {plan:options.result || {...offered,state}};
     }
     return {};
   },{manager,row:conversation(options.conversation||'main',manager)});
@@ -238,6 +238,18 @@ function mainPlanFixture(options={}) {
   const feed=new AssistantFeedModel();
   return {...f,feed,offered,writes,load:()=>feed.open(f.model,f.row),setPage:value=>{response=value},setRead:fn=>{read=fn}};
 }
+
+test('Main dismisses deferred tasks with existing to-dos and accepts the settled started plan',async()=>{
+  const result={...plan('shared'),conversation:'ordinary',space:'design',state:'started',tasks:[{todo_id:'live'},{todo_id:'external',skipped:true}]};
+  const v=mainPlanFixture({result});
+  Object.assign(v.offered,{state:'started',tasks:[{todo_id:'live'},{todo_id:'external',permission_deferred:true}]});
+  await v.load();
+  assert.equal(await v.feed.refreshPlan('shared'),true);
+  assert.equal(v.feed.planCanDismiss('shared'),true);
+  assert.equal(await v.feed.dismissPlan('shared'),true);
+  assert.equal(v.feed.planCanDismiss('shared'),false);
+  assert.equal(v.writes.length,1);
+});
 
 test('Main starts or dismisses the original pending plan exactly once on the captured manager; merely opening performs only reads',async()=>{
   for(const action of ['start','dismiss']) {

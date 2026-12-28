@@ -97,6 +97,7 @@
 | [plan-owner-confirm-unverified](#plan-owner-confirm-unverified) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [decision-reply-images](#decision-reply-images) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [partial-plan-dismissal](#partial-plan-dismissal) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 
 ## Item profiles
 
@@ -1706,3 +1707,23 @@
 6. **Evidence**:
    - Issues: [#45841](https://github.com/nwverse/persona/issues/45841)
    - Paths: `schema/wire/todo-view.schema.json`, `server/internal/assistant/task/taskapp/decision_reply_images.go`, `server/internal/hub/httpauth/side_images.go`, `web/src/views/assistant/DecisionReply.tsx`, `web/src/views/assistant/DecisionReply.images.test.tsx`
+
+### partial-plan-dismissal
+
+**Title:** Dismiss remaining tasks on a partially started plan · **Priority:** `P2` · **Kind:** `sync-fix`
+
+1. **Client changes** (`sync-fix`):
+   - Keep a started plan actionable while a task has `permission_deferred`, even with an existing to-do ID.
+   - Accept the settled plan as started and preserve the tasks already running.
+2. **Impact**: Owners can clear a blocked plan without stopping work or closing a to-do.
+3. **Rollout**: Uses the existing dismissal route. Older servers may return the unchanged partial plan, which stays pending.
+4. **Client status**:
+   - **Server** (`shipped`): Versioned dismissal and withdrawal skip deferred tasks, and the feed carries the settled plan.
+   - **Web** (`shipped`): The dismissal button shows the number of deferred tasks.
+   - **iOS** (`shipped`): The existing plan footer and store already support dismissal on pending plans.
+   - **Android** (`shipped`): Both card styles use the deferred flag for pending rows and leave skipped tasks out of the started count.
+   - **Harmony** (`shipped`): The card and tray share the deferred flag and accept a settled started response.
+5. **Exit bar**: Dismissal removes the plan from pending work and preserves every started assignment.
+6. **Evidence**:
+   - Issues: [#6739](https://github.com/nwverse/persona/issues/6739), [#35807](https://github.com/nwverse/persona/issues/35807)
+   - Paths: `server/internal/assistant/task/taskapp/integration/partial_plan_test.go`, `web/src/views/assistant/PlanPermissionPreview.test.tsx`, `apple/Persona/Views/Assistant/Tasks/TaskViews.swift`, `android/core/contracts/src/main/kotlin/persona/core/contracts/Tasks.kt`, `harmony/tests/assistant-feed.test.mjs`

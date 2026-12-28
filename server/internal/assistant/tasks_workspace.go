@@ -874,7 +874,7 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		planErr(w, err)
 		return
 	}
-	if p.State != planOpen && !hasDeferredPermissions(p) {
+	if !planPending(p) {
 		planErr(w, errPlanNotOpen)
 		return
 	}

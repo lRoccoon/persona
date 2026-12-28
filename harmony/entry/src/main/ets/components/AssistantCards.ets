@@ -812,7 +812,7 @@ export struct AssistantCards {
     if (!this.active || !this.trayOpen || this.trayBucket!=='needs' ||
       this.trayOwner!==this.trayScope() || !this.expandedEntry.startsWith('plan:')) return undefined;
     return this.trayRows.find((row: TaskTrayRow) => row.kind==='plan' && row.bucket==='needs' &&
-      row.key()===this.expandedEntry && this.feed.planState(row.id)==='open');
+      row.key()===this.expandedEntry && this.feed.planIsPendingStart(row.id));
   }
   private alignOpenedTrayPlan(entry:TaskTrayRow, area:Area): void {
     if (!this.planScrollKey || this.planScrollKey!==entry.key() || this.pinnedTrayPlan?.id!==entry.id) return;

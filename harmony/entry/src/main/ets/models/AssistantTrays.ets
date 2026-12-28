@@ -1,3 +1,4 @@
+import { planIsPendingStart, planTaskIsDeferred } from '../core/ExecutionPermission';
 import { ResourceRow, Wire } from './Wire';
 import { extractDriverDescriptor, resolveDriverDisplayTitle } from '../core/DriverDescriptor';
 import { TodoWorkspaceItem, TodoWorkspaceAgent, relatedTodoMembers } from './TodoWorkspace';
@@ -377,10 +378,11 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
   if (isMain) rows.push(...independentAgentRows(todos,lookup,folded,asking));
   for (const id of Object.keys(plans).sort()) {
     const plan=Wire.record(plans[id]), origin=Wire.text(plan,'conversation');
-    if (!origin || Wire.text(plan,'id')!==id || Wire.text(plan,'state')!=='open' ||
+    if (!origin || Wire.text(plan,'id')!==id || !planIsPendingStart(plan) ||
         Wire.text(plan,'manager',manager)!==manager || Wire.text(plan,'group',group)!==group ||
         origin!==conversation && (!isMain || Wire.text(plan,'space')==='health')) continue;
-    const first=Wire.rows(plan,'tasks')[0] || {};
+    const tasks=Wire.rows(plan,'tasks');
+    const first=tasks.find((task: Fields) => planTaskIsDeferred(task)) || tasks[0] || {};
     const row=new TaskTrayRow('plan',id,'needs','plan',Wire.text(first,'title'),Wire.text(first,'prompt'),plan);
     row.order=1; row.at=date(Wire.text(plan,'created_at')); rows.push(row);
   }

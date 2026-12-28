@@ -119,6 +119,17 @@ func CoveredBy(overlap assistantwire.PlanTaskOverlap, auto bool) *assistantwire.
 	}
 }
 
+// CoveredRows is the rows, by index, that by finds covered.
+func CoveredRows[T any](rows []T, by func(T) *assistantwire.PlanTaskCoveredBy) map[int]*assistantwire.PlanTaskCoveredBy {
+	covered := map[int]*assistantwire.PlanTaskCoveredBy{}
+	for i, row := range rows {
+		if c := by(row); c != nil {
+			covered[i] = c
+		}
+	}
+	return covered
+}
+
 // Covered reports whether reasons contains a nonempty declaration for todoID.
 func Covered(todoID string, reasons map[string]string) bool {
 	return strings.TrimSpace(reasons[strings.TrimSpace(todoID)]) != ""

@@ -833,6 +833,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     const entry = { id: 'plan-a', kind: 'plan', bucket: 'needs', data: twoTaskPlan, key: () => 'plan:plan-a' };
     const minimalFeed = {
       planState: () => 'open',
+      planIsPendingStart: () => true,
       planCanEdit: () => true,
       planCanDismiss: () => true,
       planCanStart: () => true,

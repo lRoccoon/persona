@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { computePlanStartReadiness, parsePlanPermissionReview, previewToWireObject } from '../../entry/src/main/ets/core/ExecutionPermission.ts';
+import { computePlanStartReadiness, parsePlanPermissionReview, planTaskIsDeferred, previewToWireObject } from '../../entry/src/main/ets/core/ExecutionPermission.ts';
 
 const read = name => readFileSync(new URL(`../../entry/src/main/ets/components/${name}.ets`, import.meta.url), 'utf8');
 const cards = read('AssistantCards');
@@ -27,13 +27,19 @@ function slot(name) {
   return match[0];
 }
 
+/** The key ArkUI keeps a mounted task row by. A row whose key does not move keeps showing its old state. */
+export function planTaskRowKey(Wire, task, index = 0) {
+  return component(['planTaskKey', 'taskBrief', 'taskGoal', 'taskOutOfBounds', 'taskDoneWhen', 'taskBriefSource']
+    .map(name => member(plan, name)), { Wire, planTaskIsDeferred, fastTextHash: value => value }).planTaskKey(task, index);
+}
+
 export function planTray(Wire, tr = key => key) {
   const footer = component([
     ...['build', 'pinnedTrayPlan', 'trayPlanAction', 'startPlan', 'startReviewedPlan', 'planReviewFor',
       'trayPlanAllBlocked', 'canStartPlan', 'trayPlanStartLabel', 'planId', 'plan'].map(name => member(plan, name)),
     `pinnedPlanActions(entry, owner) { ${slot('trayButtons')} }`,
     `inlineActions(item) { ${slot('startButton')} }`
-  ], { Wire, tr, ForEach, parsePlanPermissionReview, computePlanStartReadiness, previewToWireObject,
+  ], { Wire, tr, ForEach, parsePlanPermissionReview, computePlanStartReadiness, planTaskIsDeferred, previewToWireObject,
     assistantPlanId: new Function('Wire', 'return ' + stripTypeScriptTypes(planFile.match(/function assistantPlanId\([^]*?^}/m)[0]))(Wire) });
 
   let buttons, mountedKey = '', mountedItem, mountedIndex = 0;

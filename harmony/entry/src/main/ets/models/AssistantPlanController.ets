@@ -4,7 +4,7 @@ import type { AssistantFeedHost } from './AssistantFeedActions';
 import type { AssistantFeedModel, PlanEditTask } from './AssistantFeed';
 import { feedSnapshot, hasId, replaceStringMap, segment, updated } from './AssistantFeedActions';
 import { Wire } from './Wire';
-import { isOwnerConfirmablePreview, parseTaskPermissionPreview, parsePlanPermissionReview, previewToWireObject, type TaskPermissionPreview } from '../core/ExecutionPermission';
+import { planIsPendingStart, planHasDeferredTasks, isOwnerConfirmablePreview, parseTaskPermissionPreview, parsePlanPermissionReview, previewToWireObject, type TaskPermissionPreview } from '../core/ExecutionPermission';
 
 interface AcceptedPlanPreview {
   readonly version: string;
@@ -97,10 +97,10 @@ export class AssistantPlanController {
     const origin=Wire.text(plan,'conversation'), previous=Wire.text(this.plan(id),'conversation');
     if (previous && origin!==previous) return false;
     if (!origin || origin===this.model.conversationId) {
-      return !this.host.isMainConversation() || Wire.text(plan,'state')!=='open' || !this.mainPendingIds || this.mainPendingIds.includes(id);
+      return !this.host.isMainConversation() || !planIsPendingStart(plan) || !this.mainPendingIds || this.mainPendingIds.includes(id);
     }
     return this.host.isMainConversation() && Wire.text(plan,'space')!=='health' && !!previous &&
-      (Wire.text(plan,'state')!=='open' || !this.mainPendingIds || this.mainPendingIds.includes(id));
+      (!planIsPendingStart(plan) || !this.mainPendingIds || this.mainPendingIds.includes(id));
   }
 
   // Also detach the repository's shared GET. A subsequent read must not join the retired request.
@@ -145,7 +145,7 @@ export class AssistantPlanController {
     for (const id of Object.keys(this.model.plans)) {
       if (Wire.has(incoming,id)) continue;
       const old=this.plan(id), origin=Wire.text(old,'conversation'), foreign=!!origin && origin!==this.model.conversationId;
-      if (prunePending && main && Wire.text(old,'state')==='open' && (this.mainPendingIds && !this.mainPendingIds.includes(id) ||
+      if (prunePending && main && planIsPendingStart(old) && (this.mainPendingIds && !this.mainPendingIds.includes(id) ||
           !hasIndex && complete && foreign)) continue;
       next[id]=old;
     }
@@ -154,11 +154,11 @@ export class AssistantPlanController {
       if (!this.matchesPlanOwner(id,plan)) continue;
       if (Wire.text(previous,'conversation') && origin!==Wire.text(previous,'conversation')) continue;
       if (origin && origin!==this.model.conversationId) {
-        if (!main || Wire.text(plan,'space')==='health' || Wire.text(plan,'state')!=='open' ||
+        if (!main || Wire.text(plan,'space')==='health' || !planIsPendingStart(plan) ||
             prunePending && this.mainPendingIds && !this.mainPendingIds.includes(id)) continue;
       } else if (!related.includes(id) && !this.model.plans[id] &&
-          !(main && origin && Wire.text(plan,'state')==='open')) continue;
-      if (prunePending && main && this.mainPendingIds && Wire.text(plan,'state')==='open' && !this.mainPendingIds.includes(id)) continue;
+          !(main && origin && planIsPendingStart(plan))) continue;
+      if (prunePending && main && this.mainPendingIds && planIsPendingStart(plan) && !this.mainPendingIds.includes(id)) continue;
       next[id]=plan;
     }
     for (const id of Object.keys(this.model.plans)) {
@@ -226,15 +226,11 @@ export class AssistantPlanController {
   }
 
   planHasDeferredTasks(id: string): boolean {
-    const p = this.plan(id);
-    if (Wire.text(p, 'state') !== 'started') return false;
-    return Wire.rows(p, 'tasks').some((task: Record<string, Object>): boolean =>
-      task['permission_deferred'] === true && !Wire.text(task, 'todo_id').trim()
-    );
+    return planHasDeferredTasks(this.plan(id));
   }
 
   planIsPendingStart(id: string): boolean {
-    return this.planState(id) === 'open' || this.planHasDeferredTasks(id);
+    return planIsPendingStart(this.plan(id));
   }
 
   planPermissionPreview(id: string): Record<string, Object> {
@@ -425,7 +421,7 @@ export class AssistantPlanController {
     return this.writable(id) && this.planIsFresh(id) && this.planIsPendingStart(id) && !this.planWriteBlocked(id);
   }
   planCanDismiss(id: string): boolean {
-    return this.writable(id) && this.planIsFresh(id) && this.planState(id) === 'open' && !this.planWriteBlocked(id);
+    return this.planCanStart(id);
   }
   planCanEdit(id: string): boolean {
     return this.writable(id) && this.planState(id) === 'open' && !this.planWriteBlocked(id);
@@ -662,7 +658,7 @@ export class AssistantPlanController {
     }
     const admit = (): boolean => this.host.current(run) && this.repository === repository && this.host.routeIsCurrent(route) &&
       !this.planWriteBlocked(id, path) && this.planAllowsWrites() && this.planInScope(id, this.plan(id)) &&
-      this.planState(id) === 'open' && feedSnapshot(this.plan(id)) === planVersion;
+      this.planIsPendingStart(id) && feedSnapshot(this.plan(id)) === planVersion;
     this.model.error = ''; this.setPlanActionError(id, ''); this.host.markBusy('plan:' + id, true);
     try {
       if (!admit()) {
@@ -673,7 +669,9 @@ export class AssistantPlanController {
       const response = await repository.call(path, 'POST', Wire.payload([], []), '', admit);
       if (!this.host.current(run)) return false;
       const dismissed = Wire.object(response, 'plan');
-      if (Wire.text(dismissed, 'state') !== 'dismissed' || !this.planInScope(id,dismissed)) {
+      const settled = Wire.text(dismissed, 'state') === 'dismissed' ||
+        (Wire.text(dismissed, 'state') === 'started' && !planHasDeferredTasks(dismissed));
+      if (!settled || !this.planInScope(id,dismissed)) {
         this.host.markUncertain(path, true); this.model.error = 'result_unknown'; this.setPlanActionError(id, this.model.error);
         await this.reconcilePlan(id, run); return false;
       }

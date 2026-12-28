@@ -160,7 +160,7 @@ func (h *permTestHub) startedList() []map[string]any {
 	return out
 }
 
-func setupPermService(t *testing.T, hub assistant.Hub) (*assistant.Service, *db.DB) {
+func setupPermService(t *testing.T, hub assistant.Hub, fleet ...assistant.Devices) (*assistant.Service, *db.DB) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
 	if err := database.PutSetting(t.Context(), "assistant", map[string]any{
@@ -170,11 +170,15 @@ func setupPermService(t *testing.T, hub assistant.Hub) (*assistant.Service, *db.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	svc := newService(assistant.Options{
+	opts := assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return database },
 		Logf:  safeTestLogf(t),
-	})
+	}
+	if len(fleet) > 0 {
+		opts.Devices = fleet[0]
+	}
+	svc := newService(opts)
 	t.Cleanup(svc.Close)
 	return svc, database
 }

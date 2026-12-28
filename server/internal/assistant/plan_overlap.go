@@ -481,17 +481,10 @@ func (s *Service) reconcileOpenPlansForTodo(ctx context.Context, todo Todo) {
 		if p == nil || p.State != planOpen || len(p.Tasks) == 0 || (todo.PlanID != "" && p.ID == todo.PlanID) {
 			continue
 		}
-		hasMatch := false
-		for i, task := range p.Tasks {
-			if task.Skipped {
-				continue
-			}
-			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, task, single, p.CreatedAt); m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
-				hasMatch = true
-				break
-			}
-		}
-		if !hasMatch {
+		if !slices.ContainsFunc(p.Tasks, func(task PlanTask) bool {
+			m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, 0, task, single, p.CreatedAt)
+			return m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed
+		}) {
 			continue
 		}
 		if allCandidates == nil {
@@ -501,9 +494,6 @@ func (s *Service) reconcileOpenPlansForTodo(ctx context.Context, todo Todo) {
 			cur := planFromRow(row)
 			changed := false
 			for i := range cur.Tasks {
-				if cur.Tasks[i].Skipped {
-					continue
-				}
 				m := s.deterministicTaskOverlap(ctx, cur.Conversation, cur.ID, i, cur.Tasks[i], allCandidates, cur.CreatedAt)
 				if m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
 					cur.Tasks[i].Skipped = true
@@ -852,11 +842,6 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 	if len(blocking) > 0 {
 		s.setPlanOverlapCache(p.ID, s.currentTodoOverlapVersion(), s.planConflictsToOverlaps(ctx, blocking))
 		if opts.permissions == nil && autoCoveredAny && from == planOpen && !p.directWorkerPlan() {
-			now := time.Now()
-			if !now.After(prevUpdated) {
-				now = prevUpdated.Add(time.Nanosecond)
-			}
-			p.UpdatedAt = now
 			if moved, moveErr := s.movePlanCAS(ctx, p, from, prevUpdated); moveErr == nil && moved {
 				s.publishTaskPlan(ctx, p)
 			}
@@ -867,20 +852,9 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		}}
 	}
 
-	remaining := 0
-	for i := range p.Tasks {
-		if !p.Tasks[i].Skipped {
-			remaining++
-		}
-	}
-	if remaining == 0 {
+	if !slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return !t.Skipped }) {
 		p.State = planDismissed
 		p.Resolution = planResolution(p)
-		now := time.Now()
-		if !now.After(prevUpdated) {
-			now = prevUpdated.Add(time.Nanosecond)
-		}
-		p.UpdatedAt = now
 		moved, moveErr := s.movePlanCAS(ctx, p, from, prevUpdated)
 		if moveErr != nil {
 			return false, nil, moveErr

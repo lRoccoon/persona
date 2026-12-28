@@ -2653,45 +2653,19 @@ var (
 // conversation, reason, tasks (their titles).
 const taskPlanWithdrawnEvent = "task_plan_withdrawn"
 
-// withoutWithdrawn is plans less those their own conversation withdrew (task_plan_withdrawn in events): dismissed as
-// the owner's Dismiss leaves them, but the owner did not answer them, so they say nothing about which kinds of task the
-// owner starts or turns down (rulePlanRuns, the setup suggestions).
+// Exclude proposals withdrawn without an owner decision. A partial withdrawal keeps earlier owner starts.
 func withoutWithdrawn(plans []*TaskPlan, events []db.WorkEvent) []*TaskPlan {
-	withdrawn := map[string]bool{}
-	for _, e := range events {
-		if id, _ := e.Detail["plan"].(string); e.Kind == taskPlanWithdrawnEvent && id != "" {
-			withdrawn[id] = true
-		}
-	}
-	out := make([]*TaskPlan, 0, len(plans))
-	for _, p := range plans {
-		if !withdrawn[p.ID] && p.Resolution != planResolutionCovered {
-			out = append(out, p)
-		}
-	}
-	return out
+	withdrawn := permconfirm.WithdrawnPlans(events, taskPlanWithdrawnEvent)
+	return slices.DeleteFunc(slices.Clone(plans), func(p *TaskPlan) bool {
+		return p.Resolution == planResolutionCovered || p.State != planStarted && withdrawn[p.ID]
+	})
 }
 
-// toolTaskPlanWithdraw is task_plan_withdraw: the conversation that put up plan card plan_id takes it down while nothing
-// of it has started, as the owner's Dismiss does (dismissPlan), its reason kept as a task_plan_withdrawn work event
-// (#6739). A card whose work was done elsewhere, or that the owner dropped, otherwise waited for "Start" in every list
-// of what is the owner's to handle until they dismissed it themselves. Another conversation's plan, and one that
-// started or was dismissed, are refused, and nothing changes.
+// A conversation can withdraw only its own outstanding work. Keep the started tasks in owner history.
 func (s *Service) toolTaskPlanWithdraw(ctx context.Context, self string, args json.RawMessage) (string, error) {
-	var a struct {
-		PlanID string `json:"plan_id"`
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return "", err
-	}
-	reason, err := startfailure.RemedyReason(a.Reason)
+	id, reason, err := startfailure.Withdrawal(args)
 	if err != nil {
 		return "", err
-	}
-	id := strings.TrimSpace(a.PlanID)
-	if id == "" {
-		return "", errors.New("plan_id is required: the plan's id, as task_plan's answer or the snapshot's plans waiting to start give it")
 	}
 	p, err := s.loadPlan(ctx, id)
 	if err != nil {
@@ -2700,19 +2674,13 @@ func (s *Service) toolTaskPlanWithdraw(ctx context.Context, self string, args js
 	if p.Conversation != self {
 		return "", fmt.Errorf("plan %s was put up by another conversation: only that one withdraws it (or the user dismisses it); nothing was changed", id)
 	}
-	if p.State != planOpen {
-		return "", fmt.Errorf("plan %s is %s, no longer waiting for Start: nothing was withdrawn", id, p.State)
-	}
-	if p, err = s.dismissPlan(ctx, id); err != nil {
+	titles, err := s.dismissPending(ctx, p, nil)
+	if err != nil {
 		return "", fmt.Errorf("plan %s: %w; nothing was withdrawn", id, err)
-	}
-	titles := make([]string, 0, len(p.Tasks))
-	for _, t := range p.Tasks {
-		titles = append(titles, t.Title)
 	}
 	s.workEvent("", self, taskPlanWithdrawnEvent, map[string]any{"plan": id, "conversation": self, "reason": reason, "tasks": titles})
 	s.logf("plan %s: withdrawn by its conversation %s: %s", id, short(self), reason)
-	return fmt.Sprintf("Withdrew plan %s (%d task(s): %s): its card no longer waits for Start. Reason kept: %s", id, len(titles),
+	return fmt.Sprintf("Withdrew pending work from plan %s (%d task(s): %s). Reason kept: %s", id, len(titles),
 		strings.Join(titles, "; "), reason), nil
 }
 
@@ -2721,19 +2689,47 @@ func (s *Service) dismissPlan(ctx context.Context, id string) (*TaskPlan, error)
 	if err != nil {
 		return nil, err
 	}
-	if p.State != planOpen {
+	_, err = s.dismissPending(ctx, p, nil)
+	return p, err
+}
+
+// dismissPending dismisses an open plan, or skips a started plan's deferred rows: every one, or only those in covered.
+// Started siblings keep saving progress, so it writes over the current save and refuses once a row it skips changed.
+func (s *Service) dismissPending(ctx context.Context, p *TaskPlan, covered map[int]*assistantwire.PlanTaskCoveredBy) ([]string, error) {
+	from := p.State
+	rows, titles := permconfirm.PickPending(p.Tasks, func(i int, t PlanTask) (string, bool) {
+		return t.Title, from == planOpen || t.PermissionDeferred && (covered == nil || covered[i] != nil)
+	})
+	if from != planOpen && (from != planStarted || len(titles) == 0) {
 		return nil, errPlanNotOpen
 	}
-	p.State = planDismissed
-	ok, err := s.movePlanVersion(ctx, p, planOpen, nil)
+	saved := context.WithoutCancel(ctx) // a client that left must not lose the broadcast or the outcome of a saved plan
+	err := s.tasks.planBook.Settle(ctx, s.store(), p.ID, from, func(row db.TaskPlanRow) (db.TaskPlanRow, bool) {
+		cur := planFromRow(row)
+		if from == planOpen {
+			cur.State = planDismissed
+			return cur.storedRow(), true
+		}
+		ok := rows.Settle(cur.Tasks, marshalPlanTasks, func(i int, t *PlanTask) {
+			t.PermissionDeferred, t.Skipped, t.CoveredBy = false, true, covered[i]
+		})
+		return cur.storedRow(), ok
+	}, func(row db.TaskPlanRow) {
+		*p = *planFromRow(row)
+		s.snapshotStale()
+		s.clearPlanOverlapCache(p.ID)
+		s.publishTaskPlan(saved, p)
+	}, errPlanNotOpen)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, errPlanNotOpen
+	if !planPending(p) {
+		s.resolveCard(p.ID)
 	}
-	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
-	return p, nil
+	if from == planStarted && !planPending(p) {
+		s.recordSecondOpinionPlanOutcome(saved, p, assistantwire.SecondOpinionActionEdited)
+	}
+	return titles, nil
 }
 
 // failedStart is whether a start's error counts against its candidate: a start that waits in a queue (admission, a

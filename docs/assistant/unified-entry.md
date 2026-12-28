@@ -1996,11 +1996,18 @@ Table `task_plans`: `id`, `conversation`, `tasks` (JSON: each item's `title`, `n
   With `remember: true`, record this kind (`machine|<repository or folder>|read-or-edit`, "Start These Directly" above) in `tasks.trust`.
   With `schedule_grant: true` on a plan a scheduled task's round made, add the same kind to that scheduled task's start grant (below).
   Both options are ignored for plans with an irreversible step. `POST …/dismiss` closes an unstarted plan.
-- MCP tool `task_plan_withdraw` (assistant only, #6739): the conversation that put up an `open` plan takes it down with a
-  one-sentence `reason`: `dismissed` as `POST …/dismiss` leaves it (the apps are told), with a `task_plan_withdrawn`
-  work event (plan, conversation, reason, task titles). Another conversation's plan, a plan not `open`, and an empty
-  reason are refused. A withdrawn plan is no answer of the owner's: the "Start These Directly" count and the setup
-  suggestions leave it out. The snapshot's plans waiting to start give each plan's id for it.
+- The proposing conversation can use `task_plan_withdraw` with a one-sentence reason (#6739). An open plan becomes
+  `dismissed`. Both withdrawal and owner dismissal on a partially started plan skip only the remaining
+  `permission_deferred` tasks. The plan stays `started` and keeps its existing assignments. The withdrawal event
+  records only the withdrawn titles. A fully withdrawn proposal does not count as an owner refusal.
+- Main reconciles deferred tasks when listing pending plans. A directly linked to-do closed elsewhere or a newly
+  linked working Agent can resolve a row. Continuations, ambiguous links and missing session data stay pending.
+  The row records that to-do in `covered_by`, so later tasks in the plan keep waiting for it. The feed response that
+  settles a row already carries the settled plan.
+- A dismissal rereads the plan under the edit lock and retries when only other tasks changed. It is refused when a
+  deferred task it would skip was started or edited meanwhile. Refresh the card if it still has pending work.
+- When the last deferred task is skipped, by dismissal, withdrawal or reconciliation, the plan's second-opinion
+  review records one `edited` outcome.
 - A plan made in a round the hub started for a scheduled task names it: each task's `schedule` (its id) and `schedule_title`, the hub's alone (a tool call's or an edit's are dropped). Never in the health space.
 - `ultracode` (#12): the assistant sets it per task, as on `agent_start`, rather than writing the word into the prompt; the Agent starts with Claude Code's ultracode on (`session.start` `ultracode: true`). On start, `true` / `false` from the card overrides it and leaving it out keeps the assistant's choice.
 
