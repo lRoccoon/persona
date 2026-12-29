@@ -1,5 +1,11 @@
 # larkx changelog
 
+## 0.14.1 - 2026-12-29
+
+- Mark whom each group message in an inbox item's context mentions, right after its sender: the signed-in user, everyone, or other people by name. The marks for the user and for everyone are the ones the hub's tier criteria already read. Before, a topic or opted-in group listed every mention on one neutral line, so a request to somebody else could be sorted as needing you.
+- Add the same marks to a group's main chat, where a message that mentions you carried none. Direct chats and a bot chat's main view are unchanged.
+- Tell the user from other people by account id, not by display name, so somebody with the same name is not taken for the user.
+
 ## 0.14.0 - 2026-12-29
 
 - Add opt-in Owner Perspective guidance (`perspective_enabled`, default `false`) to `larkx` advanced settings so owners can model Decision-before-Style replies across four layers (`Persona`, `Perspective`, `Relationship`, `Style`) with zero behavior change when disabled.

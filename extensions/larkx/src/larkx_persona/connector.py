@@ -3772,10 +3772,12 @@ class Connector:
             where = "的这个话题" if root else ""
             reply_to = "回复会以你本人的身份发到群『%s』%s，群里所有人都能看到" % (title, where)
         if root or (kind == "group" and opted_in):
-            older = "\n".join(_inbox_line(m) for m in recent[:-1])
-            context = ("较早的消息：\n" + older + "\n\n" if older else "") + "最新消息：\n" + _inbox_line(last)
-        else:
+            older = "\n".join(_inbox_line(m, self._account_id) for m in recent[:-1])
+            context = ("较早的消息：\n" + older + "\n\n" if older else "") + "最新消息：\n" + _inbox_line(last, self._account_id)
+        elif dm or is_bot:
             context = "\n".join(_line(m) for m in recent)
+        else:
+            context = "\n".join(_inbox_line(m, self._account_id) for m in recent)
         thing = {
             "thread": thread, "kind": kind, "title": title, "sender": last["sender_name"],
             "label": {"dm": "私聊", "mention": "群里 @ 了你", "group": "群消息", "bot": "机器人消息"}[kind],
@@ -4905,13 +4907,32 @@ def _channel_routing(m, topics=True):
     return out
 
 
-def _line(m):
-    return "%s（%s）：%s" % (m["sender_name"] or "系统", local_time(m["at"]), m["text"])
+def _line(m, marks=""):
+    return "%s%s（%s）：%s" % (m["sender_name"] or "系统", marks, local_time(m["at"]), m["text"])
 
 
-def _inbox_line(m):
-    names = dict.fromkeys(mention["label"] for mention in m["mentions"] if mention.get("label"))
-    return ("提及：%s\n" % "、".join(names) if names else "") + _line(m)
+def _inbox_line(m, me):
+    """A line of an inbox item's context, with whom the message @s marked right after its sender."""
+    return _line(m, _mention_marks(m, me))
+
+
+def _mention_marks(m, me):
+    """Whom m @s, as marks after its sender: the signed-in user me, everyone, then anybody else by name. The hub's tier
+    criteria read the first two exactly as written, and a Lark group message without them did not @ the user. No mark has
+    a colon of its own: the hub takes what follows a line's first one for the message's text."""
+    at_me, at_all, names = bool(m.get("at_me")), bool(m.get("at_all")), {}
+    for mention in m.get("mentions") or []:
+        user = str(mention.get("id") or "").strip()
+        if user.lower() in ("all", "ou_all"):
+            at_all = True
+        elif me and user == me:
+            at_me = True
+        elif mention.get("label"):
+            names[mention["label"]] = names.get(mention["label"]) or bool(me and user)
+    # When the message @s the user, a name whose id does not show it is somebody else's may be the user's own.
+    others = [name for name, somebody_else in names.items() if somebody_else or not at_me]
+    return "%s%s%s" % ("（@了我）" if at_me else "", "（@所有人）" if at_all else "",
+                       "（提及他人 %s）" % "、".join(others) if others else "")
 
 
 def _message_line(m, owner_reactions=()):
