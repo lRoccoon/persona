@@ -310,7 +310,7 @@ private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean
     val prerequisiteWait = handoff.prerequisiteWait
     val (words, color) = when {
         failure != null -> startFailureCardLine(failure) to palette.danger.text
-        handoff.ended && handoff.todoId != null -> stringResource(R.string.chat_handoff_closed) to palette.ink3
+        handoff.closedUnstarted -> stringResource(R.string.chat_handoff_closed) to palette.ink3
         handoff.ended -> stringResource(R.string.chat_handoff_gone) to palette.ink3
         placementWait != null -> placementWait to palette.ink2
         prerequisiteWait != null -> prerequisiteWait.displayText() to palette.ink2

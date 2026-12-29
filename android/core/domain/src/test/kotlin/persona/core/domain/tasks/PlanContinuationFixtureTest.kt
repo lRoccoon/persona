@@ -42,7 +42,12 @@ class PlanContinuationFixtureTest {
         card["state"]?.text(),
     )
 
-    private fun drawn(plans: List<TaskPlan>, todos: List<Todo>): Map<String, List<Card>> {
+    /** The list is in and as new as any plan's write, so a to-do it lacks is settled as missing. */
+    private val current = HandoffTodoSync(loaded = true, syncedWriteSeq = Long.MAX_VALUE, legacyRefetchDone = true,
+        legacyElapsedMs = HANDOFF_TODO_LEGACY_GRACE_MS)
+
+    /** [older]: the list has a history cursor, so a missing to-do's card keeps its link. */
+    private fun drawn(plans: List<TaskPlan>, todos: List<Todo>, older: Boolean = false): Map<String, List<Card>> {
         val byId = plans.associateBy { it.id }
         val feed = plans.filter { it.conversation == conversation }
             .map { FeedItem("line-${it.id}", conversation, it.createdAt, "plan", it.id) }
@@ -52,14 +57,14 @@ class PlanContinuationFixtureTest {
             item.ref!! to hints[item.ref].orEmpty().flatMap { task ->
                 taskHandoffs(todos.firstOrNull { it.id == task.todoId }, PlannedHandoff(
                     key = task.key!!, title = task.title, error = task.error, todoId = task.todoId,
-                    tenure = task.tenure, successor = task.successor,
-                ), feedWake(task.wake), byId)
+                    todoWriteSeq = task.todoWriteSeq, tenure = task.tenure, successor = task.successor,
+                ), feedWake(task.wake), byId, hasOlderTodos = older, sync = current)
             }.map { card ->
                 Card(card.todoId ?: card.missingTodoId, card.sessionId, card.superseded, when {
                     card.sessionId != null -> null
                     card.failure != null -> "failed"
-                    card.missingTodoId != null -> "missing"
-                    card.ended -> "closed"
+                    card.closedUnstarted -> "closed"
+                    card.ended -> "missing"
                     else -> "starting"
                 })
             }
@@ -72,7 +77,9 @@ class PlanContinuationFixtureTest {
             val plans = json.decodeFromJsonElement<List<TaskPlan>>(case.getValue("plans"))
             val todos = json.decodeFromJsonElement<List<Todo>>(case.getValue("todos"))
             val expected = case.getValue("expected").jsonObject.mapValues { (_, cards) -> cards.jsonArray.map { expected(it.jsonObject) } }
-            assertEquals(case.getValue("name").jsonPrimitive.content, expected, drawn(plans, todos))
+            for (older in listOf(false, true)) {
+                assertEquals("${case.getValue("name").jsonPrimitive.content}, older=$older", expected, drawn(plans, todos, older))
+            }
         }
     }
 
@@ -95,12 +102,12 @@ class PlanContinuationFixtureTest {
             TaskPlan("a", conversation, listOf(PlanTask("t", todoId = todoId, todoWriteSeq = seq, reservedTodoId = "t")), "started", hour(8))
         fun todo(vararg agents: TodoAgent, doneAt: String? = null) =
             Todo("t", "t", origin = conversation, planId = "a", agents = agents.toList(), doneAt = doneAt, cancelledAt = doneAt)
-        fun card(plan: TaskPlan, todo: Todo?): AgentHandoff {
+        fun card(plan: TaskPlan, todo: Todo?, older: Boolean = false): AgentHandoff {
             val line = FeedItem("line", conversation, plan.createdAt, "plan", plan.id)
             val task = AssistantTaskCards.lines(emptyList(), listOf(line), mapOf("a" to plan), listOfNotNull(todo), inline = true)
                 .filterIsInstance<ChatLine.Extra>().mapNotNull { it.payload as? DispatchHint }.single().tasks.single()
             return taskHandoffs(todo, PlannedHandoff(key = task.key!!, title = task.title, todoId = task.todoId, todoWriteSeq = task.todoWriteSeq,
-                tenure = task.tenure, successor = task.successor), feedWake(task.wake), mapOf("a" to plan),
+                tenure = task.tenure, successor = task.successor), feedWake(task.wake), mapOf("a" to plan), hasOlderTodos = older,
                 sync = HandoffTodoSync(loaded = true, syncedWriteSeq = mark)).single()
         }
         fun session(state: String) = json.decodeFromString<Session>(
@@ -125,9 +132,13 @@ class PlanContinuationFixtureTest {
         // it started no Agent: the task's newest one, with the to-do's state
         val bare = card(taken, todo(third))
         assertEquals("third" to false, bare.sessionId to bare.superseded)
-        // reopened after enough later tasks closed: the list no longer has the row
-        val gone = card(taken, null)
-        assertEquals(listOf("t", true), listOf(gone.missingTodoId, gone.ended))
+        // reopened after enough later tasks closed: the list no longer has the row. With a history cursor the card keeps its
+        // link, and still does not say the task closed before an Agent started
+        for (older in listOf(false, true)) {
+            val gone = card(taken, null, older)
+            assertEquals(listOf("t", true, false), listOf(gone.missingTodoId, gone.ended, gone.closedUnstarted))
+            assertEquals("t".takeIf { older }, gone.todoId)
+        }
     }
 
     /** Before the takeover lets the Agent go, an earlier card still says when that Agent needs its owner. */

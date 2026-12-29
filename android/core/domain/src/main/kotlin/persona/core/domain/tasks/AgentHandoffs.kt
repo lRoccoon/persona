@@ -47,7 +47,13 @@ data class AgentHandoff(
     val superseded: Boolean = false,
     /** When this Agent was released from the task; null while it is on it. */
     val releasedAt: String? = null,
-)
+) {
+    /**
+     * [ended] by closing before an Agent started, which only the to-do itself can say. One the list no longer has may keep
+     * [todoId] for an exact read, and nothing here says how it ended.
+     */
+    val closedUnstarted: Boolean get() = ended && todoId != null && missingTodoId == null
+}
 
 /** The list facts used before a missing to-do may be called deleted. */
 data class HandoffTodoSync(

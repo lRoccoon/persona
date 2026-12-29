@@ -101,11 +101,17 @@ class AgentHandoffTest {
         val planned = PlannedHandoff("older", "Older task", todoId = "older")
         val cards = taskHandoffs(null, planned, HandoffWake.Created, emptyMap(), hasOlderTodos = true)
         assertEquals("older", cards.single().todoId)
+        // read again and still not listed: the link stays, and the card cannot say how the task ended
+        val settled = taskHandoffs(null, planned, HandoffWake.Created, emptyMap(), hasOlderTodos = true,
+            sync = HandoffTodoSync(loaded = true, legacyRefetchDone = true, legacyElapsedMs = HANDOFF_TODO_LEGACY_GRACE_MS)).single()
+        assertEquals("older", settled.todoId)
+        assertEquals(listOf(true, false), listOf(settled.ended, settled.closedUnstarted))
     }
 
     @Test fun aClosedTaskWithNoAgentSaysItEnded() {
         val cards = taskHandoffs(todo(doneAt = at), null, HandoffWake.Created, emptyMap())
         assertEquals(true, cards.single().ended)
+        assertEquals(true, cards.single().closedUnstarted)
         assertEquals("task", cards.single().todoId)
     }
 
