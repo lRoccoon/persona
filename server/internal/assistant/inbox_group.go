@@ -277,7 +277,7 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 		rules = s.inboxConfig(ctx).Rules
 	}
 	hello := s.hello(ctx)
-	system := prompts.RenderInboxGroup(prompts.InboxGroup{Owner: hello.Owner, MetaDescription: strings.TrimSpace(c.MetaDescription),
+	system := prompts.RenderInboxGroup(prompts.InboxGroup{Owner: hello.Owner, Aliases: s.settings(ctx).OwnerAliases, MetaDescription: strings.TrimSpace(c.MetaDescription),
 		Rules: rules, MaxCalls: groupCalls, NewMax: inboxreconcile.GroupNewMax, OpenMax: groupOpenMax, DoneMax: groupDoneMax,
 		DoneDays: int(groupDoneFor / (24 * time.Hour)), Language: answerLanguage(hello.Locale)})
 	seen := map[string]groupEvent{} // every event the model was shown: the only ones its answer may name

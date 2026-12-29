@@ -149,7 +149,7 @@ type Settings struct {
 	TimezonePicked *bool `json:"timezone_picked,omitempty"`
 	// Notes, once edited in the app, replace manager.json's assistant.notes.
 	Notes *string `json:"notes,omitempty"`
-	// OwnerAliases are the names the user explicitly adds for kb.owner; an empty list clears them.
+	// OwnerAliases are the names the user adds for kb.owner and the Inbox's triage (settings.OwnerAliasesKey).
 	OwnerAliases []string `json:"owner_aliases,omitempty"`
 	// Main is the main conversation (the Persona tab opens it): one long-running conversation, the others are side ones.
 	Main          string `json:"main,omitempty"`

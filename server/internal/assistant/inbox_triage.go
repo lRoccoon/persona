@@ -43,11 +43,11 @@ const triageConcurrency = 4
 // 2: the rule fallback stops over-calling action: a Lark group mention needs an actual @me (not merely @all, and not a
 // mention kind with no @me flag at all) to be Needs you, and a doc notice is Needs you only when it is a mention of the
 // owner (a reply, a comment or a share falls back to FYI, since the owner may not even be the one being asked).
-// 3: tiers.md narrows "continuing a conversation" and "an @ in the body" to what actually names the owner (absent that,
-// default FYI), and narrows the "when unsure" default itself to needing a specific person waiting on a specific thing;
-// a plain card @ or bot @ in a lark-cli group (not a role-labeled card) now only sorts through the model, and an event
-// with nothing else to go on (fallbackEventTier) defaults to FYI instead of Needs you.
-const inboxTriageRev = 3
+// 3: tiers.md takes only what names the owner as aimed at them (else FYI), and when unsure needs a specific person
+// waiting on a specific thing; a plain card or bot @ in a lark-cli group sorts only through the model, and an event with
+// nothing else to go on (fallbackEventTier) is FYI.
+// 4: in a group that does not @ the owner, a message's "you" is whoever it names; an unset owner name is said to be so.
+const inboxTriageRev = 4
 
 // triageInbox sorts open items whose content changed since they were last looked at into "Needs you" / "FYI" / "Noise"
 // with a one-line summary (the small-task model, inbox.triage). It runs in the background; one pass at a time. When and
@@ -314,7 +314,7 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 	}
 	extContext, _ := s.inboxExtensionContext(ctx)
 	extContext = append(extContext, s.inboxMemoryContext(ctx, input)...) // memory_extension_source.go
-	system := prompts.RenderInboxTriage(prompts.InboxTriage{Owner: hello.Owner, Rules: rules, Language: answerLanguage(hello.Locale),
+	system := prompts.RenderInboxTriage(prompts.InboxTriage{Owner: hello.Owner, Aliases: s.settings(ctx).OwnerAliases, Rules: rules, Language: answerLanguage(hello.Locale),
 		Context: extContext})
 	var out struct {
 		Tier         string `json:"tier"`

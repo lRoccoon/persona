@@ -893,6 +893,7 @@
   "title_feature_channel": "Feature channel",
   "change_feature_channel": "Feature channel: {before} → {after}",
   "title_timezone": "Assistant time zone",
+  "title_owner_aliases": "Names people call you",
   "change_timezone": "Assistant time zone: {before} → {after}",
   "title_next_suggestions": "Next-step reply suggestions",
   "change_next_suggestions": "Next-step reply suggestions: {before} → {after}",

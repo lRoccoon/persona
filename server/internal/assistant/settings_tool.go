@@ -908,7 +908,7 @@ func (s *Service) labsOwnSettings() []ownSetting {
 		},
 		func(k string, v *Settings) *string {
 			return map[string]*string{"visual_answers_density": &v.VisualAnswersDensity, "feature_channel": &v.FeatureChannel, "timezone": &v.Timezone}[k]
-		},
+		}, func(v *Settings) *[]string { return &v.OwnerAliases },
 		func(k string, v *Settings) **int {
 			return map[string]**int{"stale_todo_unstarted_after_minutes": &v.StaleTodoUnstartedAfterMinutes, "approval_inline_preview_max_chars": &v.ApprovalInlinePreviewMaxChars}[k]
 		},

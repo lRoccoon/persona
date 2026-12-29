@@ -893,6 +893,7 @@
   "title_feature_channel": "機能チャンネル",
   "change_feature_channel": "機能チャンネル：{before} → {after}",
   "title_timezone": "アシスタントのタイムゾーン",
+  "title_owner_aliases": "あなたの呼ばれ方",
   "change_timezone": "アシスタントのタイムゾーン：{before} → {after}",
   "title_next_suggestions": "次の返信候補を表示",
   "change_next_suggestions": "次の返信候補：{before} → {after}",

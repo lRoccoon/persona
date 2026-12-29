@@ -384,7 +384,11 @@ a summary up to 40 characters, and a short reason:
   explicit line stating the owner themselves is the one named, counts as an @mention; other sources write no markers at all,
   so their absence there defaults to FYI rather than assuming a personal mention (#9124). A reply that directly answers the
   owner, quotes them or names them is addressed to them; merely continuing the same topic or thread the owner took part in
-  earlier is not, and defaults to FYI on its own. Grouping's input names the other side of a direct chat in
+  earlier is not, and defaults to FYI on its own. In a group message that does not @ the owner, "you" and "please confirm"
+  mean whoever the message names, @s or replies to: unless that is the owner, it is someone else's matter and never Needs you
+  for its wording alone. Triage and grouping are given the owner's names for this: `assistant.owner` plus `owner_aliases` (up
+  to 8; anything shaped like a contact handle is left out). With neither set, the prompt says the name is not configured and
+  must not be guessed, rather than calling the owner "you". Grouping's input names the other side of a direct chat in
   the connector's kind words (`group_input.md`: a person, a bot or an app), so a bot's "在问你" isn't read as a person asking.
   The user's own rules are unchanged and still come last and win.
   For a `larkcli` human DM, the triage input also names the newest message's preview separately from the conversation.
