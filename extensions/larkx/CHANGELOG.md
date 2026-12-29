@@ -5,6 +5,8 @@
 - Mark whom each group message in an inbox item's context mentions, right after its sender: the signed-in user, everyone, or other people by name. The marks for the user and for everyone are the ones the hub's tier criteria already read. Before, a topic or opted-in group listed every mention on one neutral line, so a request to somebody else could be sorted as needing you.
 - Add the same marks to a group's main chat, where a message that mentions you carried none. Direct chats and a bot chat's main view are unchanged.
 - Tell the user from other people by account id, not by display name, so somebody with the same name is not taken for the user.
+- Keep a name in these lines, a sender's or a mentioned person's, from breaking the line or posing as a mark: colons and line breaks become spaces, full-width brackets become plain ones, and an `@` that would spell a mark is dropped. The names themselves are unchanged everywhere else.
+- Do not mark the user when Feishu flags a message as one that mentions you but its own mentions name everyone and not you. Such a message carries only the mark for everyone.
 
 ## 0.14.0 - 2026-12-29
 

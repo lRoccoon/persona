@@ -23,7 +23,7 @@ Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX
 - **Opt-in Owner Perspective guidance (`perspective_*`, 0.14.0).**
   - Adds five default-off advanced settings (`perspective_enabled`, `perspective_mode`, `perspective_profile_file`, `perspective_inline_notes`, `perspective_use_memory_hints`) to inject a Decision-before-Style Owner Perspective advisory layer (Persona, Perspective heuristics, Relationship scope, Style) while keeping security, guest airlock, anti-prompt-injection, `guest_dm_review`, and confirmation gates strictly authoritative. See [Owner Perspective](#owner-perspective-0140).
 - **Mention marks in group inbox context (0.14.1).**
-  - Each message in a group or topic item's context says after its sender whom it really mentions: the signed-in user, everyone, or other people by name. People are told apart by account id, and an `@name` typed as plain text gets no mark. Triage reads these marks to tell a request to you from one to somebody else.
+  - Each message in a group or topic item's context says after its sender whom it really mentions: the signed-in user, everyone, or other people by name. People are told apart by account id, and an `@name` typed as plain text gets no mark. Triage reads these marks to tell a request to you from one to somebody else. Names in these lines are written without colons, line breaks or full-width brackets, so a name cannot pose as a mark.
 
 ## Persona Messages
 

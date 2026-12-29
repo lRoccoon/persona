@@ -4913,25 +4913,39 @@ def _line(m, marks=""):
 
 def _inbox_line(m, me):
     """A line of an inbox item's context, with whom the message @s marked right after its sender."""
-    return _line(m, _mention_marks(m, me))
+    name = m["sender_name"]
+    return _line(dict(m, sender_name=name and (_plain_name(name) or UNKNOWN_SENDER)), _mention_marks(m, me))
+
+
+_NAME_PUNCTUATION = str.maketrans({":": " ", "：": " ", "（": "(", "）": ")"})
+
+
+def _plain_name(name):
+    """A display name that is safe before a context line's colon. The hub takes what follows the first colon for the
+    message's text and looks for the user's mark, brackets or not, in what precedes it. So a name keeps no colon, line
+    break or full-width bracket, and no @ that would spell one of the marks."""
+    return re.sub(r"[@＠]+(?=了我|所有人)", "", " ".join(name.translate(_NAME_PUNCTUATION).split()))
 
 
 def _mention_marks(m, me):
     """Whom m @s, as marks after its sender: the signed-in user me, everyone, then anybody else by name. The hub's tier
-    criteria read the first two exactly as written, and a Lark group message without them did not @ the user. No mark has
-    a colon of its own: the hub takes what follows a line's first one for the message's text."""
-    at_me, at_all, names = bool(m.get("at_me")), bool(m.get("at_all")), {}
+    criteria read the first two exactly as written, and a Lark group message without them did not @ the user."""
+    named, everyone, unknown, names = False, False, not me, {}
     for mention in m.get("mentions") or []:
-        user = str(mention.get("id") or "").strip()
+        user, name = str(mention.get("id") or "").strip(), _plain_name(mention.get("label") or "")
+        unknown = unknown or not user
         if user.lower() in ("all", "ou_all"):
-            at_all = True
+            everyone = True
         elif me and user == me:
-            at_me = True
-        elif mention.get("label"):
-            names[mention["label"]] = names.get(mention["label"]) or bool(me and user)
+            named = True
+        elif name:
+            names[name] = names.get(name) or bool(me and user)
+    # A push's at_me may stand for an @ of everyone, and the hub takes both marks together for an @ of the user. So
+    # at_me alone does not mark the user when the message's own mentions name everyone and, by id, nobody who is the user.
+    at_me = named or bool(m.get("at_me")) and (unknown or not everyone)
     # When the message @s the user, a name whose id does not show it is somebody else's may be the user's own.
     others = [name for name, somebody_else in names.items() if somebody_else or not at_me]
-    return "%s%s%s" % ("（@了我）" if at_me else "", "（@所有人）" if at_all else "",
+    return "%s%s%s" % ("（@了我）" if at_me else "", "（@所有人）" if everyone or m.get("at_all") else "",
                        "（提及他人 %s）" % "、".join(others) if others else "")
 
 

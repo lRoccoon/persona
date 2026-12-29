@@ -1101,6 +1101,42 @@ class TrustedPostLiveEndToEndTest(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(self.hub.received, [])
 
+    def test_a_flagged_mention_of_everyone_and_an_odd_name_reach_the_inbox_as_no_mention_of_the_user(self):
+        # From the wire to the inbox item: Feishu's at-me flag on an @ of everyone, together with somebody whose name
+        # has a colon and spells the user's mark.
+        self.connector._account_id = OWNER
+        self.backend.chats[GROUP_CHAT] = {"name": "Example group", "last_position": 0, "mute": "normal"}
+        everyone, odd, me = ("all", "@所有人"), ("7003", "@Ops：Oncall（@了我）"), (OWNER, "@Owner")
+        cases = [
+            ("m1", [everyone, odd], "（@所有人）（提及他人 @Ops Oncall(了我)）", False),
+            ("m2", [everyone, odd, me], "（@了我）（@所有人）（提及他人 @Ops Oncall(了我)）", True),
+        ]
+        real_backend = _backend()
+
+        async def received(message):
+            self.connector.on_message(message)
+
+        for position, (msg_id, mentions, marks, at_me) in enumerate(cases, 1):
+            with self.subTest(marks=marks):
+                elements = {str(i): _rich_element(5, _field_bytes(1, user) + _field_bytes(2, label))
+                            for i, (user, label) in enumerate(mentions)}
+                elements["9"] = _rich_element(1, _text_property(" fill in the report"))
+                text = "".join(label for _, label in mentions) + " fill in the report"
+                raw = _message_raw(msg_id, content=_text_content(text) + _field_bytes(3, _rich_text(elements)),
+                                   position=position, create_time=int(time.time()), at_out=["all"])
+                frame = _frame(_packet(6, _push_request([("k", raw)], at_me=[msg_id])))
+                with mock.patch.dict(sys.modules, self.modules), contextlib.redirect_stderr(io.StringIO()):
+                    asyncio.run(real_backend._handle_ws_raw(frame, object(), FakeClient(), received, self.P, self.L))
+                stored = self.store.message(msg_id)
+                self.assertTrue(stored["at_me"] and stored["at_all"])
+                self.assertEqual([m["id"] for m in stored["mentions"]], [user for user, _ in mentions])
+                thing = next(t for t in self.connector.inbox_collect({})["things"] if t["thread"] == GROUP_CHAT)
+                self.assertEqual(thing["kind"], "mention")
+                sender, body = thing["context"].split("\n")[-1].split("：", 1)
+                self.assertTrue(sender.startswith(stored["sender_name"] + marks + "（"), sender)
+                self.assertEqual("@了我" in sender, at_me)
+                self.assertEqual(body, text)
+
 
 if __name__ == "__main__":
     unittest.main()
