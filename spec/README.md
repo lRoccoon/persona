@@ -19,6 +19,7 @@ spec/
     wire/             协议解码
     wire-envelope/    WebSocket 共享 Envelope 的宽容解码，iOS 源码推导并由 Rust / Kotlin host JNI 回放
     injected/         hub 注入给模型的消息怎么认
+    plan-continuation/ a to-do several plans ran: the cards each plan's line keeps, checked by the web, iOS and Android
     comments/         comment blocks a message leads with (web and iOS)
     sync/             chat sync scenarios: hub state, frames with faults, what each device shows
     sync-driver/      one hub group's reconnect, event cursor and lifecycle decisions

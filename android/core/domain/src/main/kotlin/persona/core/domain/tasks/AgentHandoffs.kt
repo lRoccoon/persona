@@ -43,6 +43,10 @@ data class AgentHandoff(
     val missingTodoId: String? = null,
     val todoWriteSeq: Long? = null,
     val prerequisiteWait: PrerequisiteWait? = null,
+    /** A later plan carried the to-do on: the card is only about its own Agent, not the to-do's state. */
+    val superseded: Boolean = false,
+    /** When this Agent was released from the task; null while it is on it. */
+    val releasedAt: String? = null,
 )
 
 /** The list facts used before a missing to-do may be called deleted. */
@@ -114,6 +118,8 @@ data class PlannedHandoff(
     val placementWait: String? = null,
     val binding: HandoffBinding? = null,
     val prerequisiteWait: PrerequisiteWait? = null,
+    val tenure: PlanTenure? = null,
+    val successor: PlanSuccessor? = null,
 )
 
 data class PrerequisiteWait(val titles: List<String>)
@@ -183,7 +189,12 @@ fun taskHandoffs(
     sessionLookup: ((SessionKey) -> Session?)? = null,
 ): List<AgentHandoff> {
     val started = todo?.agents.orEmpty().filter { it.isPriorAgentRound(sessionLookup) }
-    val shown = agentsOfThisHandoff(started)
+    val own = ownAgents(started, planned?.tenure, planned?.successor)
+    // An earlier plan with no Agent of its own: the later plan's card in this conversation stands for the task, and
+    // without one here the card is the task's newest Agent.
+    if (own.isEmpty() && planned?.successor == PlanSuccessor.Here) return emptyList()
+    val superseded = own.isNotEmpty() && planned?.successor != null
+    val shown = if (own.isEmpty() && planned?.successor != null) latestAgents(started) else own
     if (todo != null && shown.isNotEmpty()) {
         return shown.map { agent ->
             AgentHandoff(
@@ -196,10 +207,18 @@ fun taskHandoffs(
                 todoId = todo.id,
                 binding = planned?.binding,
                 reportedAgent = dispatchAgentKind(agent.agent),
+                superseded = superseded,
+                releasedAt = agent.releasedAt,
             )
         }
     }
-    val failure = (todo?.let { whyNotStarted(it, plans, sessionLookup) } ?: planned?.error)?.trim()?.takeIf { it.isNotEmpty() }
+    // An Agent an earlier plan failed to start says nothing about this plan's.
+    val mine = planned?.tenure?.let { tenure ->
+        todo?.copy(agents = todo.agents.filter { agent ->
+            agent.startError.isNullOrBlank() || AssistantLines.time(agent.linkedAt)?.let { it in tenure } != false
+        })
+    } ?: todo
+    val failure = (mine?.let { whyNotStarted(it, plans, sessionLookup) } ?: planned?.error)?.trim()?.takeIf { it.isNotEmpty() }
     val missingState = if (todo == null && planned?.todoId != null) {
         missingTodoState(planned.todoId, planned.todoWriteSeq, planned.placementWait, sync)
     } else {

@@ -12,7 +12,7 @@ import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { field, isConfirmedInboxAutoForward, isInboxAutoForwardFeed, lockedByBody, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { isSettledDispatchedFeed } from "../../lib/dispatched-feed";
-export { isSettledDispatchedFeed, isSettledDispatchedTodo, planTaskTodo } from "../../lib/dispatched-feed";
+export { isSettledDispatchedFeed, isSettledDispatchedTodo, planTaskRun, planTaskTodo } from "../../lib/dispatched-feed";
 import { startFailureCardLine } from "../../lib/start-failure";
 import { failedToStart, interruption, isSupersededFailedStart, todoStatus, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
 import { stateOf, when } from "../../lib/format";
@@ -89,6 +89,8 @@ export interface Handoff {
   /** A plan/feed named this missing to-do; the card asks for an immediate list read while it is absent. */
   missingTodoId?: string;
   todoWriteSeq?: number;
+  /** A later plan carried the to-do on (#11854): the card is only about its own Agent, not the to-do's state. */
+  superseded?: boolean;
   /** Covered by an existing or replacement to-do (superseded failed start or plan overlap), or skipped in a plan. */
   covered?: boolean;
   /** Plan task was skipped without a covering to-do target. */
@@ -187,7 +189,9 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   const coveredTargetTitle = covered
     ? (handoff.coveredTodoTitle || todoItem?.view?.line?.args?.todo_title?.trim() || coveredFallbackTitle?.trim() || undefined)
     : undefined;
-  const result = todoItem?.result_report;
+  // the running plan's card has the to-do's result, pipeline and trouble; an earlier plan's only how its own Agent is
+  const superseded = Boolean(agent && handoff.superseded);
+  const result = superseded ? undefined : todoItem?.result_report;
   const closed = Boolean(todoItem?.done_at);
   const linkedAgent = agent ? todoItem?.agents?.find((a) => a.machine_id === agent.mid && a.session_id === agent.sid) : undefined;
   useNow(60_000, Boolean(agent)); // "last active" moves on by the minute
@@ -213,19 +217,20 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   // and "running already" only beside its Agent: on a closed or deleted task it read as the task's state.
   const fromBefore = (wake === "active" && agent) || wake === "continuation";
   const badge = !carriedOver && !covered && !closed && !handoff.ended && fromBefore ? t(`assistant-tasks.handoff_wake_${wake}`) : undefined;
-  const hasRolePipeline = Boolean(rolesEnabled && todoItem?.role_pipeline);
+  const hasRolePipeline = Boolean(rolesEnabled && !superseded && todoItem?.role_pipeline);
   const open = () => {
     if (hasRolePipeline && todo) openTask(todo);
     else if (agent) openAgent(agent.mid, agent.sid);
     else if (covered && coveredTargetId) openTask(coveredTargetId);
     else if (todo) openTask(todo);
   };
-  const state = session ? stateOf(session) : undefined;
+  const live = session ? stateOf(session) : undefined;
+  const state = superseded && (!live || live === "error") ? "done" : live;
   const reason = todoItem?.view?.reason;
   const queued = reason === "queued";
   const placement = handoff.placementWait;
   // a turn the model service cut off, while the task is open: the card says so with why (the row in Needs you continues it)
-  const cut = !closed ? interruption(session) : undefined;
+  const cut = !closed && !superseded ? interruption(session) : undefined;
   const phone = useMedia(PHONE);
   const narrowPhase = !session && todoItem ? narrowPhaseLook(todoItem) : undefined;
   const fallbackAt = (session || closed || linkedAgent?.released_at || narrowPhase)

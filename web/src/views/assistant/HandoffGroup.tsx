@@ -22,6 +22,7 @@ import {
   HandoffCard,
   HandoffGroupStateContext,
   isMainHandover,
+  planTaskRun,
   planTaskTodo,
   sessionIn,
   whyNotStarted,
@@ -37,13 +38,14 @@ export function feedWake(wake: string | undefined): HandoffWake {
   return wake === "active" || wake === "resumed" ? wake : "created";
 }
 
-/** The Agents a card stands for (#11854). */
-export function handoffAgents(agents: TodoAgent[], since?: string, fallback = true, slack = 0): TodoAgent[] {
+/** The Agents a card stands for (#11854). `until`: when a later plan took the to-do over; one linked from then on is not
+ *  this card's. */
+export function handoffAgents(agents: TodoAgent[], since?: string, fallback = true, slack = 0, until = Infinity): TodoAgent[] {
   const started = agents.filter((a) => !a.start_error);
   const at = (a: TodoAgent) => Date.parse(a.linked_at);
   const anchor = since ? Date.parse(since) : NaN;
   if (Number.isFinite(anchor) && started.every((a) => Number.isFinite(at(a)))) {
-    const after = started.filter((a) => at(a) >= anchor - slack);
+    const after = started.filter((a) => at(a) >= anchor - slack && at(a) < until);
     if (after.length > 0) {
       const first = Math.min(...after.map(at));
       return after.filter((a) => at(a) - first <= SAME_HANDOFF_MS);
@@ -73,7 +75,9 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
   firstSeenAt?: number;
   /** The to-do's own read answered 404 (State.todoGone). */
   deleted?: boolean;
-  superseded?: boolean;
+  /** Where the plan that carried this task's to-do on has its card, and when it took the to-do over. */
+  successor?: "here" | "elsewhere";
+  until?: number;
   coveredBy?: { id?: string; title?: string };
 };
 
@@ -82,15 +86,24 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
 export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, sync: MissingTodoSync, since?: string, slack = 0): Handoff[] {
   // a task made of a running Agent, or resumed: its Agent may be linked before the line; one a plan started never is
   const linked = (todo?.agents ?? []).filter((agent) => agent.source !== "spawned");
-  const shown = handoffAgents(linked, since, wake === "active" || wake === "resumed" || Boolean(planned?.superseded), slack);
+  const { successor, until } = planned ?? {};
+  // with no usable link time nothing tells the plans' Agents apart: the newest are the running plan's
+  const undated = Boolean(successor) && linked.some((a) => !a.start_error && !Number.isFinite(Date.parse(a.linked_at)));
+  const own = undated ? [] : handoffAgents(linked, since, wake === "active" || wake === "resumed", slack, until);
+  // carried on in another conversation, with no Agent of its own: the card stands for the task, as its newest Agent
+  const shown = own.length === 0 && successor === "elsewhere" ? handoffAgents(linked) : own;
   const { preset, presetDisplayName, manager, agentKind, launcher } = planned ?? {};
+  const placedAgent = !todo || todo.agents === undefined ? planned?.placedAgent : undefined;
+  const superseded = successor && (own.length > 0 || placedAgent) ? true : undefined;
   if (todo && shown.length > 0) {
     return shown.map((a) => ({
       key: `${a.machine_id}/${a.session_id}`, title: todo.title, wake, mid: a.machine_id, sid: a.session_id,
-      agentTitle: a.title, todo: todo.id, quotaNote: planned?.quotaNote,
+      agentTitle: a.title, todo: todo.id, quotaNote: planned?.quotaNote, superseded,
       preset, presetDisplayName, manager, agentKind: a.agent || agentKind, launcher,
     }));
   }
+  // an earlier plan with no Agent of its own: the later plan's card in this conversation stands for the task
+  if (successor === "here" && !placedAgent) return [];
   const viewSuperseded = Boolean(todo && isSupersededFailedStart(todo));
   if (viewSuperseded || planned?.coveredBy) {
     const targetId = todo?.view?.line?.args?.todo_id?.trim() || planned?.coveredBy?.id?.trim() || undefined;
@@ -105,9 +118,13 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
       coveredTodoTitle: targetTitle,
     }];
   }
-  const failure = ((todo ? whyNotStarted(todo, plans) : undefined) ?? planned?.error)?.trim();
-  if (!failure && planned?.placedAgent && (!todo || todo.agents === undefined)) {
-    const { mid, sid } = planned.placedAgent;
+  // an Agent an earlier plan failed to start says nothing about this plan's
+  const from = wake === "started" || wake === "continuation" ? Date.parse(since ?? "") : NaN;
+  const earlier = (a: TodoAgent) => Boolean(a.start_error) && Date.parse(a.linked_at) < from;
+  const mine = todo?.agents?.some(earlier) ? { ...todo, agents: todo.agents.filter((a) => !earlier(a)) } : todo;
+  const failure = ((mine ? whyNotStarted(mine, plans) : undefined) ?? planned?.error)?.trim();
+  if (!failure && planned && placedAgent) {
+    const { mid, sid } = placedAgent;
     return [{
       key: `${mid}/${sid}`,
       title: todo?.title ?? planned.title,
@@ -116,6 +133,7 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
       sid,
       todo: todo?.id ?? planned.todoId,
       quotaNote: planned.quotaNote,
+      superseded,
       preset, presetDisplayName, manager, agentKind, launcher,
     }];
   }
@@ -369,9 +387,10 @@ export function handoffLiveBucket(h: Handoff, s: State, superseded?: ReadonlySet
     const session = sessionIn(s, h.mid, h.sid);
     const todoItem = h.todo ? s.todos.find((x) => x.id === h.todo) : undefined;
     const closed = Boolean(todoItem?.done_at);
-    if (!closed && interruption(session)) return "interrupted";
-    if (!session) return closed ? "done" : (narrowPhaseBucket(todoItem) ?? "starting");
+    if (!closed && !h.superseded && interruption(session)) return "interrupted";
+    if (!session) return closed || h.superseded ? "done" : (narrowPhaseBucket(todoItem) ?? "starting");
     const phase = stateOf(session);
+    if (h.superseded && phase === "error") return "done";
     if (phase === "needs_you") return "needs_you";
     if (phase === "error") return "failed";
     if (phase === "working") return "working";
@@ -585,7 +604,7 @@ function retriedFailedStart(plan: TaskPlan, i: number, plans: Record<string, Tas
   return undefined;
 }
 
-function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
+export function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
   const targets = supersededTargets ?? supersededFailedStartTargets(state.todos, Date.now());
   return plan.tasks.flatMap((task, i) => {
     if (task.permission_deferred) return [];
@@ -614,9 +633,9 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
         planSkipped: true,
       }];
     }
-    const id = planTaskTodo(plan, i, state.todos);
+    const run = planTaskRun(plan, i, plans, state.todos);
+    const id = run?.id;
     const todo = id ? state.todos.find((x) => x.id === id) : undefined;
-    const superseded = Boolean(id && !task.todo_id && Object.values(plans).some((p) => p.id !== plan.id && p.tasks.some((x) => x.todo_id === id)));
     const coveredBy = todo ? targets.get(todo.id) : !id ? retriedFailedStart(plan, i, plans, state.todos) : undefined;
     const prereq = resolveHandoffPrerequisites(todo, task, plan, state.todos);
     const placementWait = taskPlacementWait(task);
@@ -629,7 +648,7 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
       ? { mid: placedMid, sid: placedSid }
       : undefined;
     return taskHandoffs(todo, {
-      key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, superseded,
+      key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, successor: run?.successor, until: run?.until,
       todoWriteSeq: task.todo_write_seq,
       placedAgent,
       ...legacyRefetch(state, id),

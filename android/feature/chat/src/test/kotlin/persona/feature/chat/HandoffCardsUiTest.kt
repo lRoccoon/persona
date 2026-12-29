@@ -136,6 +136,39 @@ class HandoffCardsUiTest {
         rule.onNodeWithText("ALREADY ACTIVE").assertDoesNotExist()
     }
 
+    /** #11854: each plan that ran the to-do keeps its own Agent, and none stays at "Starting" once a later one took over. */
+    @Test fun earlierPlansOfAContinuedTaskShowTheirOwnAgentsAndNeverStarting() {
+        fun hour(h: Int, m: Int = 0) = "2026-11-10T%02d:%02d:00Z".format(h, m)
+        fun agent(id: String, linked: String, released: String?) = TodoAgent("m", id, title = id, linkedAt = linked, releasedAt = released)
+        val task = PlanTask("Example task", continues = "t", reuseTodo = "t")
+        val plans = listOf(
+            TaskPlan("a", "main", listOf(PlanTask("Example task", reservedTodoId = "t")), "started", hour(8)),
+            TaskPlan("b", "main", listOf(task), "started", hour(9)),
+            TaskPlan("c", "main", listOf(task.copy(todoId = "t")), "started", hour(12)),
+        ).associateBy { it.id }
+        val feed = plans.values.map { FeedItem("line-${it.id}", "main", it.createdAt, "plan", it.id) }
+        val todo = Todo("t", "Example task", origin = "main", planId = "a", doneAt = hour(13), cancelledAt = hour(13), agents = listOf(
+            agent("third agent", hour(12, 1), hour(13)), agent("second agent", hour(9, 1), hour(12)), agent("first agent", hour(8, 1), hour(9))))
+        val api = Api()
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        val host = AssistantTaskHost(store, "main", emptyList(), { it }, {}, { throw it }, {})
+        store.reloadTodos()
+        api.rows = listOf(todo)
+        api.gate.complete(Unit)
+        rule.setContent {
+            PersonaTheme {
+                Column {
+                    AssistantTaskCards.lines(emptyList(), feed, plans, listOf(todo), inline = true).filterIsInstance<ChatLine.Extra>()
+                        .mapNotNull { it.payload as? DispatchHint }.forEach { DispatchHandoffCards(it, host) }
+                }
+            }
+        }
+        for (title in listOf("first agent", "second agent", "third agent")) rule.onAllNodesWithText(title).assertCountEquals(1)
+        rule.onNodeWithText("Starting the agent").assertDoesNotExist()
+        // the earlier two say when their own Agent stopped, though its session has left the list
+        rule.onAllNodesWithText("last active", substring = true, ignoreCase = true).assertCountEquals(2)
+    }
+
     @Test fun waitingOnPrerequisitesAppearsOnBothCardsAndClearsWhenTheyFinish() {
         val at = Instant.now().toString()
         val blocker = TaskPrerequisite(TodoID("draft"), "Draft the notes", done = false)

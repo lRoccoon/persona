@@ -1,19 +1,61 @@
 import { hasDeferredPlanTasks, itemPlan, type FeedItem, type TaskPlan } from "./feed";
 import { todoStatus, type Todo } from "./todos";
 
+type PlanTask = TaskPlan["tasks"][number];
+
+/** Started with no to-do named: it is being made, or a later plan carried it on and the hub cleared the link. */
+function lostTodo(task: PlanTask): boolean {
+  return !task.todo_id && !task.error && !task.skipped && !task.covered_by && !task.permission_deferred;
+}
+
+/** Whether this task ran, or runs, the to-do. One that did not start, or waits for permission, took nothing over. */
+function runsTodo(task: PlanTask, id: string): boolean {
+  if (task.skipped || task.covered_by) return false;
+  return task.todo_id === id || (lostTodo(task) && (task.continues === id || task.reuse_todo === id));
+}
+
 /** The to-do plan task i ran on: its todo_id, or, once a later plan continued that to-do and cleared it (#11854), the
- *  one it continued or reused, else the one only this task can have made (the to-do keeps the plan it came from). A
- *  task that failed to start keeps none: its card says why. */
-export function planTaskTodo(plan: TaskPlan, i: number, todos: readonly Todo[]): string | undefined {
+ *  one it continued or reused, else the id the hub kept for the one it made, else the one only this task can have made
+ *  (the to-do keeps the plan it came from). The kept id counts once the list or one of the `others` plans names it:
+ *  until then the to-do may still be ahead. A task that failed to start keeps none: its card says why. */
+export function planTaskTodo(plan: TaskPlan, i: number, todos: readonly Todo[], others: readonly TaskPlan[] = []): string | undefined {
   const task = plan.tasks[i];
   if (!task) return undefined;
   if (task.todo_id) return task.todo_id;
   if (task.error || plan.state !== "started") return undefined;
   if (task.continues || task.reuse_todo) return task.continues || task.reuse_todo;
-  const bare = plan.tasks.filter((x) => !x.todo_id && !x.error && !x.continues && !x.reuse_todo);
+  const kept = task.reserved_todo_id;
+  if (kept && (todos.some((x) => x.id === kept) || others.some((p) => p.tasks.some((x) => runsTodo(x, kept))))) return kept;
+  const bare = plan.tasks.filter((x) => lostTodo(x) && !x.continues && !x.reuse_todo);
   const held = new Set(plan.tasks.map((x) => x.todo_id || x.continues || x.reuse_todo).filter(Boolean));
   const made = todos.filter((x) => x.plan_id === plan.id && !held.has(x.id));
   return bare.length === 1 && made.length === 1 ? made[0]!.id : undefined;
+}
+
+export interface PlanTaskRun {
+  id: string;
+  /** When the next plan took the to-do over: an Agent linked from then on is not this plan's. */
+  until?: number;
+  /** Where the plan that carried the to-do on has its own card for it: this conversation or another one. */
+  successor?: "here" | "elsewhere";
+}
+
+/** What plan task i ran and, when a later plan carried that to-do on, how long and who did. The rules are iOS's
+ *  (`DispatchedTasks`) and Android's (`planRun`) too: spec/fixtures/plan-continuation. */
+export function planTaskRun(plan: TaskPlan, i: number, plans: Readonly<Record<string, TaskPlan>>, todos: readonly Todo[]): PlanTaskRun | undefined {
+  const linked = plan.tasks[i]?.todo_id;
+  if (linked) return { id: linked };
+  const others = Object.values(plans).filter((p) => p.id !== plan.id && p.state === "started");
+  const id = planTaskTodo(plan, i, todos, others);
+  if (!id) return undefined;
+  const at = (p: TaskPlan) => Date.parse(p.created_at ?? "");
+  const later = others.filter((p) => at(p) > at(plan) && p.tasks.some((x) => runsTodo(x, id)));
+  const holders = [...later, ...others.filter((p) => p.tasks.some((x) => x.todo_id === id && !x.skipped && !x.covered_by))];
+  return {
+    id,
+    until: later.length > 0 ? Math.min(...later.map(at)) : undefined,
+    successor: holders.length === 0 ? undefined : holders.some((p) => p.conversation === plan.conversation) ? "here" : "elsewhere",
+  };
 }
 
 /** Whether a dispatched to-do is definitively terminal and safe to fold. Reuses the same `todoStatus` derivation the

@@ -140,6 +140,9 @@ export interface PlanTask {
    *  `reuse_todo`): both stay when `todo_id` is cleared. */
   continues?: string;
   reuse_todo?: string;
+  /** The id the hub kept for the to-do this task makes, written before that to-do exists; it stays when `todo_id` is
+   *  cleared. */
+  reserved_todo_id?: string;
   after?: string[];
   /** Server-resolved `after` prerequisite to-dos with current titles and completion status; omitted when none. */
   prerequisites?: PlanTaskPrerequisite[];
@@ -1220,14 +1223,18 @@ export function itemPlan(item: FeedItem): TaskPlan | undefined {
 // included; the store replaces its plans whenever one of them changes.
 const plannedTodos = new WeakMap<Readonly<Record<string, TaskPlan>>, Map<string, Set<string>>>();
 
-/** Whether a plan of the conversation lists the to-do of `task` item `it`: the plan's own item draws its card. */
+/** Whether a plan of the conversation lists the to-do of `task` item `it`, or did until a later plan carried it on
+ *  (#11854): the plan's own item draws its card. */
 export function plannedTaskItem(it: FeedItem, plans: Readonly<Record<string, TaskPlan>>): boolean {
   let planned = plannedTodos.get(plans);
   if (!planned) {
     planned = new Map();
     for (const plan of Object.values(plans)) {
       const todos = planned.get(plan.conversation) ?? new Set<string>();
-      for (const task of plan.tasks) if (task.todo_id) todos.add(task.todo_id);
+      for (const task of plan.tasks) {
+        const lost = plan.state === "started" && !task.error && !task.skipped && !task.covered_by && !task.permission_deferred;
+        for (const id of task.todo_id ? [task.todo_id] : lost ? [task.continues, task.reuse_todo, task.reserved_todo_id] : []) if (id) todos.add(id);
+      }
       planned.set(plan.conversation, todos);
     }
     plannedTodos.set(plans, planned);

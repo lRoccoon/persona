@@ -96,6 +96,8 @@ internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
                     placementWait = task.placementWait,
                     binding = task.binding,
                     prerequisiteWait = task.prerequisiteWait,
+                    tenure = task.tenure,
+                    successor = task.successor,
                 ),
                 feedWake(task.wake),
                 plans,
@@ -136,7 +138,8 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
     }
     val agent = !handoff.machineId.isNullOrBlank() && !handoff.sessionId.isNullOrBlank()
     val closed = todo?.effectiveDoneAt { key -> host.sessions.firstOrNull { session -> session.key == key } } != null
-    val rolePipeline = todo?.rolePipeline?.takeIf { host.collaborationRolesEnabled }
+    // An earlier plan's card is its own Agent only: the pipeline is the running plan's.
+    val rolePipeline = todo?.rolePipeline?.takeIf { host.collaborationRolesEnabled && !handoff.superseded }
     val interactive = agent || handoff.todoId != null
     val open: (() -> Unit)? = if (!interactive) null else {
         {
@@ -259,19 +262,21 @@ private fun HandoffBadge(wake: HandoffWake) {
 private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean, closed: Boolean) {
     val palette = PersonaTheme.palette
     if (agent) {
-        val at = AssistantLines.time(session?.activityAt ?: session?.updatedAt)
+        val at = AssistantLines.time(session?.activityAt ?: session?.updatedAt ?: handoff.releasedAt.takeIf { handoff.superseded })
+        // a later plan carried the task on: its card says what holds the task, this one only how its own Agent is (#11854)
+        val open = !closed && !handoff.superseded
         // the minute tick, so a usage limit's line and Continue change when its grace ends
         val ticking = !session?.turnError.isNullOrBlank()
         val now by rememberNow(60_000, ticking || at != null)
         val nowMs = now.toEpochMilli()
         // a usage limit, the task still open: when it resets, in the caution color, not "Interrupted" (#8237)
-        if (!closed && session?.isUsageLimited(nowMs) == true) {
+        if (open && session?.isUsageLimited(nowMs) == true) {
             Text(usageLimitCardLine(session, nowMs), Modifier.testTag("handoff-usage-limit"), style = PersonaTheme.type.caption,
                 color = palette.cautionText, maxLines = 2, overflow = TextOverflow.Ellipsis)
             return
         }
         // a turn the model service cut off, the task still open: said here, in the danger color (#8237)
-        if (!closed && session?.interrupted == true) {
+        if (open && session?.interrupted == true) {
             Text(interruptedLine(session.turnError), Modifier.testTag("handoff-interrupted"), style = PersonaTheme.type.caption,
                 color = palette.danger.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             return

@@ -74,6 +74,10 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var retryWith: [String]?
     /// The existing to-do this plan carries on, if any. Read-only.
     var continues: String?
+    /// The existing to-do it runs on instead of a new one, and the id the hub kept for the one it makes. All three stay
+    /// when a later plan carries that to-do on and the hub clears this task's `todoID` (#11854). Read-only.
+    var reuseTodo: String?
+    var reservedTodoID: String?
     /// What the task will be held to, shown on the plan card before Start (docs/assistant/unified-entry.md "Briefs").
     /// Read-only: it is never sent back (`encode(to:)` leaves it out), and one that does not decode is as if there were none.
     var brief: TaskBrief?
@@ -156,7 +160,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         case after, prerequisites, resolved
         case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
         case permissionDeferred = "permission_deferred", permissionConfirmation = "permission_confirmation", nativePermission = "native_permission"
-        case rolePipeline = "role_pipeline"
+        case rolePipeline = "role_pipeline", reuseTodo = "reuse_todo", reservedTodoID = "reserved_todo_id"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
@@ -219,6 +223,8 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         errorArgs = (try? c.decodeIfPresent([String: String].self, forKey: .errorArgs)) ?? nil
         retryWith = (try? c.decodeIfPresent([String].self, forKey: .retryWith)) ?? nil
         continues = try c.decodeIfPresent(String.self, forKey: .continues)
+        reuseTodo = (try? c.decodeIfPresent(String.self, forKey: .reuseTodo)) ?? nil
+        reservedTodoID = (try? c.decodeIfPresent(String.self, forKey: .reservedTodoID)) ?? nil
         brief = (try? c.decodeIfPresent(TaskBrief.self, forKey: .brief)) ?? nil
         schedule = (try? c.decodeIfPresent(String.self, forKey: .schedule)).flatMap { $0?.isEmpty == false ? $0 : nil }
         scheduleTitle = (try? c.decodeIfPresent(String.self, forKey: .scheduleTitle)) ?? nil

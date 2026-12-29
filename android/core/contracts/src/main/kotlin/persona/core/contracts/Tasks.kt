@@ -63,6 +63,13 @@ data class PlanTask(
     @SerialName("todo_id") val todoId: String? = null,
     /** Hub to-do write high-water mark when this task acquired [todoId]; absent from older hubs. */
     @SerialName("todo_write_seq") val todoWriteSeq: Long? = null,
+    /**
+     * The to-do this task carries on in or runs on instead of a new one, and the id the hub kept for the one it makes.
+     * All three stay when a later plan carries that to-do on and the hub clears [todoId] (#11854). Read-only.
+     */
+    val continues: String? = null,
+    @SerialName("reuse_todo") val reuseTodo: String? = null,
+    @SerialName("reserved_todo_id") val reservedTodoId: String? = null,
     val error: String? = null,
     /** Why the start failed; its arguments carry a launcher name or a terminal question. */
     @SerialName("error_code") val errorCode: String? = null,
@@ -907,6 +914,9 @@ object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerialize
             resolved = null,
             dispatch = null,
             todoWriteSeq = null,
+            continues = null,
+            reuseTodo = null,
+            reservedTodoId = null,
             prerequisites = null,
             permissionDeferred = null,
             skipped = null,
